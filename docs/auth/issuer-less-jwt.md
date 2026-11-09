@@ -22,7 +22,8 @@ In both modes the token is still gated by:
 
 - **signature** — verified against the keys fetched from the configured
   `jwks_uri` (or the discovered JWKS endpoint), and
-- **audience** — `audience` is mandatory and checked against the token's `aud`.
+- **audience** — `audience` is mandatory, and the token's `aud` claim must be present
+  and name it. A token without `aud` is refused (401).
 
 ## Configuration (`server.toml`)
 
@@ -53,7 +54,8 @@ audience = "<your-client-id>"
 With a **pinned `jwks_uri`**, the signing keys come from the endpoint you
 configured — not from a URL discovered inside the token's own `iss`. Forgery is
 prevented by the signature (only your IdP holds the private key), and
-cross-service token confusion is prevented by the mandatory `audience` check.
+cross-service token confusion is prevented by the `aud` claim, which every token must
+carry and which must name your `audience`.
 `iss` validation is defence-in-depth against *key confusion* when multiple
 issuers share one JWKS — which does not apply to a single-IdP, direct-`jwks_uri`
 deployment.

@@ -18,6 +18,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A token must carry `aud` when an audience is configured.** The OIDC validator requires
+  the `aud` claim on every token, for every trusted issuer, with an issuer configured or
+  without one, and `aud` must name a configured audience; a list naming this service
+  among others is accepted. A webhook JWKS route with `audience` set requires `aud` and
+  that it names that audience; a route without `audience` is unchanged. An identity
+  provider or webhook publisher that issues tokens without `aud` to such a configuration
+  now gets 401.
+
 - **An organisation reads a global observer's actions with only their behaviour shown.**
   For an organisation-scoped token, `GET /api/observers` and `GET /api/observers/{id}`
   return a global observer's actions with their type, method, header names, templates,

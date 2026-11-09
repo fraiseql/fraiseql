@@ -422,26 +422,25 @@ impl OidcValidator {
         // Build validation
         let mut validation = Validation::new(algorithm);
 
-        // Validate the `iss` claim only when an issuer is configured.
+        // The claims a token must carry. `set_issuer` and `set_audience` check
+        // `iss` and `aud` *only when the claim is present* (jsonwebtoken's default
+        // `required_spec_claims` is just `{exp}`), so each is also required here:
+        // a configured value means "the claim is present AND matches".
         //
-        // `set_issuer` alone checks `iss` *only if the claim is present*
-        // (jsonwebtoken's default `required_spec_claims` is just `{exp}`), so we
-        // also require `iss` — a configured issuer then means "iss must be
-        // present AND match", matching operator intent.
-        //
-        // In issuer-less mode both are skipped: tokens that omit `iss` (e.g.
-        // Hanko access tokens) are accepted, gated only by signature (against
-        // the pinned JWKS) and `audience`.
+        // `aud` is required in both modes. `iss` is required only when an issuer
+        // is configured: in issuer-less mode, tokens that omit `iss` (e.g. Hanko
+        // access tokens) are accepted, gated by signature (against the pinned
+        // JWKS) and `aud`.
         if let Some(ref expected) = issuer.config.issuer {
             validation.set_issuer(&[expected]);
-            validation.set_required_spec_claims(&["exp", "iss"]);
+            validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+        } else {
+            validation.set_required_spec_claims(&["exp", "aud"]);
         }
 
-        // Set audience validation — always enabled when any audience is configured.
-        // The validate() call earlier guarantees at least one audience is set,
-        // so this else branch (validate_aud = false) is never reached in practice.
-        // It is kept as a defensive fallback; the real protection is the mandatory
-        // audience check in OidcConfig::validate().
+        // The accepted audiences. `OidcConfig::validate()` guarantees at least one
+        // is configured, so the last arm is not reached in practice; it stays as
+        // the closed fallback, refusing every token.
         if let Some(ref aud) = issuer.config.audience {
             let mut audiences = vec![aud.clone()];
             audiences.extend(issuer.config.additional_audiences.clone());

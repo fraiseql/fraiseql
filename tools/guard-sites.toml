@@ -3262,7 +3262,9 @@ patterns = [
   '(?<!\.)\bheader\.kid\.as_(?:ref|deref)\(\)\.ok_or_else',
   '\.min\(MAX_CLOCK_SKEW_SECS\)',
   '\.require_jti && claims\.jti',
-  'set_required_spec_claims\(&\["exp", "iss"\]\)',
+  'set_required_spec_claims\(&\["exp", "iss", "aud"\]\)',
+  'set_required_spec_claims\(&\["exp", "aud"\]\)',
+  'set_required_spec_claims\(&\["aud"\]\)',
   '\bvalidation\.set_audience\s*\(',
   '\bvalidation\.validate_nbf = true',
   'allowed_algorithms\.contains\(',
@@ -3339,11 +3341,32 @@ joint = "oidc-iss-required-layers"
 id = "jwt.oidc.iss-layers.required"
 file = "crates/fraiseql-core/src/security/oidc/token.rs"
 function = "validate_token"
-anchor = 'validation.set_required_spec_claims(&["exp", "iss"]);'
-mutant = 'validation.set_required_spec_claims(&["exp"]);'
+anchor = 'validation.set_required_spec_claims(&["exp", "iss", "aud"]);'
+mutant = 'validation.set_required_spec_claims(&["exp", "aud"]);'
 killers = ["validate_token_missing_iss_rejected_when_issuer_set"]
 shard = "core-lib-oidc"
 joint = "oidc-iss-required-layers"
+
+[[site]]
+id = "jwt.oidc.aud-required.issuer"
+file = "crates/fraiseql-core/src/security/oidc/token.rs"
+function = "validate_token"
+anchor = 'validation.set_required_spec_claims(&["exp", "iss", "aud"]);'
+mutant = 'validation.set_required_spec_claims(&["exp", "iss"]);'
+killers = [
+  "a_token_without_an_audience_is_refused_with_an_issuer",
+  "each_issuer_refuses_a_token_without_an_audience",
+]
+shard = "core-lib-oidc"
+
+[[site]]
+id = "jwt.oidc.aud-required.issuer-less"
+file = "crates/fraiseql-core/src/security/oidc/token.rs"
+function = "validate_token"
+anchor = 'validation.set_required_spec_claims(&["exp", "aud"]);'
+mutant = 'validation.set_required_spec_claims(&["exp"]);'
+killers = ["a_token_without_an_audience_is_refused_without_an_issuer"]
+shard = "core-lib-oidc"
 
 [[site]]
 id = "jwt.oidc.audience"
@@ -3432,9 +3455,18 @@ shard = "webhooks-lib-jwt"
 id = "jwt.webhook.audience"
 file = "crates/fraiseql-webhooks/src/signature/jwt_jwks.rs"
 function = "verify"
-anchor = "Some(audience) => validation.set_audience(&[audience]),"
-mutant = "Some(audience) => {\n                let _ = audience;\n                validation.validate_aud = false;\n            },"
+anchor = "validation.set_audience(&[audience]);"
+mutant = "let _ = audience;\n                validation.validate_aud = false;"
 killers = ["a_webhook_shaped_token_for_a_different_audience_is_refused"]
+shard = "webhooks-lib-jwt"
+
+[[site]]
+id = "jwt.webhook.audience-required"
+file = "crates/fraiseql-webhooks/src/signature/jwt_jwks.rs"
+function = "verify"
+anchor = 'validation.set_required_spec_claims(&["aud"]);'
+mutant = "validation.set_required_spec_claims::<&str>(&[]);"
+killers = ["with_an_audience_configured_a_token_without_aud_is_refused"]
 shard = "webhooks-lib-jwt"
 
 [[site]]

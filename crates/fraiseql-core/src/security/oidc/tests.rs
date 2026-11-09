@@ -1082,6 +1082,89 @@ async fn validate_token_missing_iss_rejected_when_issuer_set() {
     );
 }
 
+// ============================================================================
+// The `aud` claim is part of the token contract: it must be present and match
+// ============================================================================
+
+mod audience_claim {
+    use jsonwebtoken::{Algorithm, EncodingKey, Header};
+    use serde_json::{Value, json};
+
+    use super::{JWKS_FIXTURE_PATH, TEST_RSA_PRIVATE_KEY_PEM, jwks_serving};
+    use crate::security::{
+        errors::SecurityError,
+        oidc::{providers::OidcConfig, token::OidcValidator},
+    };
+
+    const ISSUER: &str = "https://issuer.example.com";
+    const AUDIENCE: &str = "fraiseql-test-api";
+
+    fn signed(kid: &str, claims: &Value) -> String {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(kid.to_string());
+        jsonwebtoken::encode(
+            &header,
+            claims,
+            &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes())
+                .expect("the test key parses"),
+        )
+        .expect("the fixture token encodes")
+    }
+
+    async fn validator(issuer: Option<&str>) -> (OidcValidator, wiremock::MockServer) {
+        let publisher = jwks_serving(&["aud-key"]).await;
+        let jwks_uri = format!("{}{JWKS_FIXTURE_PATH}", publisher.uri());
+        let config = OidcConfig {
+            issuer: issuer.map(ToString::to_string),
+            audience: Some(AUDIENCE.to_string()),
+            jwks_uri: Some(jwks_uri.clone()),
+            allowed_algorithms: vec!["RS256".to_string()],
+            ..Default::default()
+        };
+        let validator = OidcValidator::with_jwks_uri(config, &jwks_uri)
+            .expect("a loopback http jwks_uri is accepted");
+        (validator, publisher)
+    }
+
+    #[tokio::test]
+    async fn a_token_without_an_audience_is_refused_with_an_issuer() {
+        let (validator, _publisher) = validator(Some(ISSUER)).await;
+        let now = fraiseql_time::Timestamp::now().as_second();
+        let token =
+            signed("aud-key", &json!({ "sub": "u1", "iss": ISSUER, "exp": now + 600, "iat": now }));
+        let result = validator.validate_token(&token).await;
+        assert!(matches!(result, Err(SecurityError::InvalidToken)), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_token_without_an_audience_is_refused_without_an_issuer() {
+        let (validator, _publisher) = validator(None).await;
+        let now = fraiseql_time::Timestamp::now().as_second();
+        let token = signed("aud-key", &json!({ "sub": "u1", "exp": now + 600, "iat": now }));
+        let result = validator.validate_token(&token).await;
+        assert!(matches!(result, Err(SecurityError::InvalidToken)), "{result:?}");
+    }
+
+    /// The audience a token lists may name other services too: one match is enough.
+    #[tokio::test]
+    async fn an_audience_list_naming_this_service_is_accepted() {
+        let (validator, _publisher) = validator(Some(ISSUER)).await;
+        let now = fraiseql_time::Timestamp::now().as_second();
+        let token = signed(
+            "aud-key",
+            &json!({
+                "sub": "u1",
+                "iss": ISSUER,
+                "aud": ["another-api", AUDIENCE],
+                "exp": now + 600,
+                "iat": now,
+            }),
+        );
+        let user = validator.validate_token(&token).await.expect("one audience matches");
+        assert_eq!(user.user_id.as_str(), "u1");
+    }
+}
+
 mod audience_tests {
     #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
@@ -1630,6 +1713,29 @@ mod additional_issuers {
         let (validator, _idp, _exchange) = two_issuers().await;
         let result = validator.validate_token(&token("exchange-key", EXCHANGE, "api")).await;
         assert!(matches!(result, Err(SecurityError::InvalidToken)), "{result:?}");
+    }
+
+    /// Every issuer requires the `aud` claim, not only the primary one.
+    #[tokio::test]
+    async fn each_issuer_refuses_a_token_without_an_audience() {
+        let (validator, _idp, _exchange) = two_issuers().await;
+        let now = fraiseql_time::Timestamp::now().as_second();
+        let mut accepted = Vec::new();
+        for (kid, iss) in [("idp-key", IDP), ("exchange-key", EXCHANGE)] {
+            let mut header = Header::new(Algorithm::RS256);
+            header.kid = Some(kid.to_string());
+            let token = jsonwebtoken::encode(
+                &header,
+                &json!({ "sub": "u1", "iss": iss, "exp": now + 600, "iat": now }),
+                &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes()).unwrap(),
+            )
+            .unwrap();
+            let result = validator.validate_token(&token).await;
+            if !matches!(result, Err(SecurityError::InvalidToken)) {
+                accepted.push(format!("{iss}: {result:?}"));
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:#?}");
     }
 
     fn with_extra(primary_issuer: Option<&str>, extra: &[&str]) -> OidcConfig {

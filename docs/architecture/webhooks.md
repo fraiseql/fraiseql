@@ -136,8 +136,9 @@ Until a capture settles them, three choices are the conservative ones:
 
 - **`audience` is optional** for the JWT presets. Requiring it is the stronger defence
   against a token minted for something else, but neither Kinde nor FusionAuth is confirmed
-  to send `aud`. Each preset's claim guard (below) always applies, so a session token signed
-  by the same key set is refused either way.
+  to send `aud`. Once set, every token must carry `aud` and name it. Each preset's claim
+  guard (below) always applies, so a session token signed by the same key set is refused
+  either way.
 - **`max_age_secs` needs an `iat`.** A route setting it refuses, at runtime, every token
   without one, and Kinde documents none.
 - **A Svix sender that spells its event type `event_type`** records an empty event type;
@@ -443,7 +444,7 @@ Optional keys:
 | `prefix` | `hmac-sha256`, `hmac-sha1` | a literal stripped before decoding, e.g. `sha256=`. |
 | `header_prefix` | `standard-webhooks` | the spelling of the Standard Webhooks header triple — `{prefix}-id`, `{prefix}-timestamp`, `{prefix}-signature`. Defaults to `webhook`, the spec's own; Svix and Clerk send `svix`. The `clerk` preset **is** that spelling and refuses the key. |
 | `jwks_uri` | `jwt-jwks`, `hanko`, `kinde`, `fusionauth` | where the provider serves the keys its tokens are signed by. **Required** for these schemes — a route without one does not boot. Must be `https`, or `http` on a loopback host for a local development IdP. A tenant's key set is per deployment, which is why even a preset reads this. |
-| `audience` | the four JWT schemes | the `aud` a token must carry. Validated when set; see [token confusion](#token-confusion-why-each-preset-checks-claims-not-just-the-signature) for why you want it set. |
+| `audience` | the four JWT schemes | the `aud` a token must carry. When set, a token without `aud`, or whose `aud` does not name it, is refused; see [token confusion](#token-confusion-why-each-preset-checks-claims-not-just-the-signature) for why you want it set. |
 | `algorithms` | the four JWT schemes | the `alg` allow-list. Defaults to `["RS256"]`, except `fusionauth`, which defaults to RSA **and** EC because its signing key may be either. Checked **before** any key lookup, so a token this route would refuse on its header alone costs no request to the provider. `none` and the `HS*` family are refused at boot whatever this says: an HMAC algorithm verified against a *public* key set means anyone who can read that key set can forge a token. |
 | `max_age_secs` | the four JWT schemes | an additional freshness window on `iat`, beyond the token's own `exp`. Leave it unset unless you know your provider re-signs on retry: a provider that retries for hours with a reused token would have every retry past this age refused. A route that sets it and receives a token with no `iat` refuses the delivery — the age cannot be established. |
 | `credential` | `jwt-jwks` | where the token is: `header:<Name>`, `body`, or `body:<field>`. **Required** — the generic scheme has no default, because no provider puts a JWT in the HMAC families' `X-Signature` and inheriting that spelling would only produce a 401 per delivery. The three presets fix their own and refuse the key. |

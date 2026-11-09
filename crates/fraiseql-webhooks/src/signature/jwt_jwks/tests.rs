@@ -576,6 +576,27 @@ async fn a_webhook_shaped_token_for_a_different_audience_is_refused() {
         .expect("the audience matches");
 }
 
+/// A configured `audience` means the token's `aud` must be present and name it: a
+/// webhook-shaped token that carries no `aud` is refused on such a route.
+#[tokio::test]
+async fn with_an_audience_configured_a_token_without_aud_is_refused() {
+    let issued = now();
+    let token = sign(&json!({
+        "sub":  "hanko webhooks",
+        "iat":  issued,
+        "exp":  issued + 300,
+        "evt":  "user.create",
+        "data": { "id": "u1" },
+    }));
+    let scheme = scheme_for("hanko", &with_audience("my-app"));
+    let body = json!({ "token": token }).to_string();
+
+    let error = receive(&*scheme, &no_headers(), body.as_bytes())
+        .await
+        .expect_err("a route with an audience requires the `aud` claim");
+    assert!(matches!(error, SignatureError::Mismatch), "got {error}");
+}
+
 /// Hanko's guard is a claim *value*, not merely a claim's presence: an end-user
 /// token has a `sub` too. A guard that only checked presence would accept one.
 #[tokio::test]

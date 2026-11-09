@@ -14,7 +14,8 @@ at its own JWKS URL.
 1. The server reads the token's `iss` claim **before** checking its signature, and only
    to choose which issuer's keys apply.
 2. It verifies the token with that issuer's keys, audience, algorithms and clock skew
-   **alone**. `iss` is then checked again by the validation itself.
+   **alone**. `iss` is then checked again by the validation itself. Every issuer requires
+   the `aud` claim: a token without one is refused.
 3. A token whose `iss` names no configured issuer, or that carries no `iss`, is refused
    without contacting any key endpoint. It is never tried against every key set: that
    would make `iss` meaningless, and a key published by one issuer could vouch for a

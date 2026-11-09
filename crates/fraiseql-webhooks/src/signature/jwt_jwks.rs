@@ -46,7 +46,7 @@
 //!
 //! Each preset therefore fixes the claims that tell a webhook token from a user
 //! token and refuses a token without them. `audience` is defence in depth on top,
-//! validated when configured — not instead of the claims, because a publisher's
+//! required and matched when configured — not instead of the claims, because a publisher's
 //! webhook token may not carry an `aud` at all and a route that required one would
 //! refuse every genuine delivery.
 //!
@@ -736,7 +736,11 @@ impl SignatureVerifier for JwtJwksVerifier {
         // publishers' tokens do not reliably carry one, and the pinned key set plus
         // the required claims are what establish who signed.
         match self.audience.as_deref() {
-            Some(audience) => validation.set_audience(&[audience]),
+            // A configured audience means the token's `aud` is present and names it.
+            Some(audience) => {
+                validation.set_audience(&[audience]);
+                validation.set_required_spec_claims(&["aud"]);
+            },
             // Defence in depth, not the only defence: a publisher's webhook token
             // may carry no `aud` at all, and a route that required one would refuse
             // every genuine delivery. `required` is what always applies.
