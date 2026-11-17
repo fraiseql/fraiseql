@@ -2040,7 +2040,9 @@ def fact_table(  # noqa: PLR0913 — public API; all parameters are meaningful
             ``"column"``, the SQL column the measure is stored in when it is not ``name``.
             The measure is published as ``name`` and typed by its ``sql_type`` either way.
         dimensions: The JSONB dimensions column: ``{"name", "paths": [{"name", "json_path",
-            "data_type"}]}``. Absent: column ``data``, no declared paths.
+            "data_type"}]}``. Only declared paths are readable: a query that names any
+            other key is refused. Absent: column ``data``, no declared paths, so the table
+            serves its measures and flat columns only.
         denormalized_filters: Flat columns to filter and bucket by: ``{"name", "sql_type",
             "indexed"}``, and an optional ``"hierarchy"`` naming the hierarchy an ``ltree``
             path column belongs to.

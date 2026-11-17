@@ -558,26 +558,8 @@ impl AggregationPlanner {
         for selection in selections {
             match selection {
                 GroupBySelection::Dimension { path, alias } => {
-                    // When the schema declares dimension paths, validate against the allowlist.
-                    // This prevents unrecognised paths from reaching `jsonb_extract_sql` even
-                    // after SQL-level escaping (defence in depth). If no paths are declared,
-                    // all paths are accepted — escaping in the runtime layer still applies.
-                    //
-                    // A declared path is read where it says it is (#1517), not at a
-                    // top-level key named after it.
-                    let location = match metadata.declared_dimension_segments(path) {
-                        Some(segments) => segments?,
-                        None if metadata.dimensions.paths.is_empty() => vec![path.clone()],
-                        None => {
-                            return Err(FraiseQLError::Validation {
-                                message: format!(
-                                    "Dimension '{}' not found in fact table '{}'",
-                                    path, metadata.table_name
-                                ),
-                                path:    None,
-                            });
-                        },
-                    };
+                    // Only a declared path is readable, at the location it declares (#1517).
+                    let location = metadata.dimension_location(path)?;
                     expressions.push(GroupByExpression::JsonbPath {
                         jsonb_column: metadata.dimensions.name.clone(),
                         path:         location,

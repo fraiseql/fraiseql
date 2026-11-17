@@ -206,23 +206,72 @@ impl FactTableMetadata {
         violations
     }
 
-    /// Where the declared dimension path named `field` (in either casing) is read: its
-    /// [`DimensionPath::segments`]. `None` when no declared path has that name (#1517).
-    ///
-    /// # Errors
-    ///
-    /// The declared path's `json_path` does not parse (load refuses such a schema).
+    /// The declared dimension path named `field`, in either casing.
     #[must_use]
-    pub fn declared_dimension_segments(
-        &self,
-        field: &str,
-    ) -> Option<crate::error::Result<Vec<String>>> {
+    pub fn declared_dimension(&self, field: &str) -> Option<&DimensionPath> {
         let key = dimension_key(field);
         self.dimensions
             .paths
             .iter()
             .find(|p| p.name == field || dimension_key(&p.name) == key)
-            .map(|p| p.segments(&self.dimensions.name))
+    }
+
+    /// Where the JSONB dimension a request names as `field` is read: the
+    /// [`DimensionPath::segments`] of the declared path of that name (#1517).
+    ///
+    /// The one resolution of a JSONB dimension: `groupBy`, a window's select, partition,
+    /// order and function keys, and `where` on both roots go through it. A fact table's
+    /// JSONB dimensions are readable only at declared paths, so a name no path declares
+    /// is refused whatever the column holds, and a table that declares none serves its
+    /// measures and columns only.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::Validation`](crate::error::FraiseQLError::Validation) when no path
+    /// declares `field`, or when the declared `json_path` does not parse (load refuses such
+    /// a schema).
+    pub fn dimension_location(&self, field: &str) -> crate::error::Result<Vec<String>> {
+        self.declared_dimension(field).map_or_else(
+            || {
+                Err(crate::error::FraiseQLError::validation(format!(
+                    "Dimension '{field}' not found in fact table '{}': its JSONB dimensions are \
+                     readable only at declared paths; declare it under dimensions.paths",
+                    self.table_name
+                )))
+            },
+            |p| p.segments(&self.dimensions.name),
+        )
+    }
+
+    /// The name of the declared dimension path read at `location`: the inverse of
+    /// [`dimension_location`](Self::dimension_location), for a gate that classifies a
+    /// resolved filter by the field it names.
+    #[must_use]
+    pub fn dimension_named_at(&self, location: &[String]) -> Option<&str> {
+        self.dimensions
+            .paths
+            .iter()
+            .find(|p| p.segments(&self.dimensions.name).is_ok_and(|s| s == location))
+            .map(|p| p.name.as_str())
+    }
+
+    /// The dimension at `location` (a [`dimension_location`](Self::dimension_location)) as
+    /// text: `data->'outer'->>'inner'`, each key escaped.
+    #[must_use]
+    pub fn dimension_text_sql(&self, location: &[String]) -> String {
+        use crate::backend::path_escape::escape_postgres_jsonb_segment;
+        let mut sql = self.dimensions.name.clone();
+        if let Some((last, steps)) = location.split_last() {
+            for step in steps {
+                sql.push_str("->'");
+                sql.push_str(&escape_postgres_jsonb_segment(step));
+                sql.push('\'');
+            }
+            sql.push_str("->>'");
+            sql.push_str(&escape_postgres_jsonb_segment(last));
+            sql.push('\'');
+        }
+        sql
     }
 }
 

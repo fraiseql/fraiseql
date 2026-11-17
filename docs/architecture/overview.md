@@ -644,9 +644,10 @@ execute("SELECT data FROM v_user WHERE (data->>'id')::bigint = $1", &[user_id])
 ```
 
 **Aggregate and window queries** (updated in v2.1.0): These paths use
-`execute_parameterized_aggregate` with `$N` bind parameters throughout. Column names in `PARTITION BY` / `ORDER BY` are schema-derived and
-validated against `WindowAllowlist` before SQL assembly; they are never taken
-directly from user input. The guarantee of fully parameterised execution
+`execute_parameterized_aggregate` with `$N` bind parameters throughout. Column names in `PARTITION BY` / `ORDER BY` are schema-derived:
+a dimension name resolves through the fact table's declared paths
+(`FactTableMetadata::dimension_location`) before SQL assembly, and the location it
+resolves to is never taken directly from user input. The guarantee of fully parameterised execution
 extends to all query paths.
 
 ### 2. Authentication Layers

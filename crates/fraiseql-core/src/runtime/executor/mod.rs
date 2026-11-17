@@ -40,8 +40,8 @@
 //!
 //! > **Note on window queries**: Window queries use `execute_parameterized_aggregate`
 //! > with `$N`/`?`/`@P1` bind parameters, matching the aggregate query path.
-//! > Column names in `PARTITION BY` / `ORDER BY` are schema-derived and validated
-//! > against `WindowAllowlist` — they are not user-controlled at runtime.
+//! > A dimension named in `PARTITION BY` / `ORDER BY` resolves through the fact
+//! > table's declared paths; the location read is the declaration's, never the request's.
 //!
 //! ## 3. Execution Phase — Run and Process Results
 //! The `DatabaseAdapter` executes the parameterized SQL:

@@ -122,8 +122,8 @@ fn camel_filter_recasing_is_identical_across_surfaces() {
     .expect("where-input parses");
     assert_eq!(single_field_path(&where_input), vec![SNAKE.to_string()], "where-input surface");
 
-    // 3 & 4. Aggregate `where` and `groupBy` fallback dimension.
-    let metadata = empty_fact_metadata();
+    // 3 & 4. Aggregate `where` and `groupBy` on a declared dimension.
+    let metadata = organization_fact_metadata();
     let native = HashMap::new();
     let agg = crate::runtime::AggregateQueryParser::parse(
         &serde_json::json!({
@@ -164,13 +164,16 @@ fn camel_filter_recasing_is_identical_across_surfaces() {
     assert_eq!(single_field_path(&win_where), vec![SNAKE.to_string()], "window-where surface");
 }
 
-/// Minimal fact-table metadata with an empty dimension allowlist, so the
-/// `groupBy` fallback dimension (priority 5) is the live path.
-fn empty_fact_metadata() -> crate::compiler::fact_table::FactTableMetadata {
+/// Minimal fact-table metadata declaring `organization_id`: only a declared path is
+/// readable, so the camelCase name reaches it through the declaration's casing match.
+fn organization_fact_metadata() -> crate::compiler::fact_table::FactTableMetadata {
     serde_json::from_value(serde_json::json!({
         "table_name": "tf_x",
         "measures": [],
-        "dimensions": { "name": "dimensions", "paths": [] },
+        "dimensions": { "name": "dimensions", "paths": [
+            { "name": "organization_id", "json_path": "dimensions->>'organization_id'",
+              "data_type": "text" }
+        ] },
         "denormalized_filters": []
     }))
     .expect("valid empty fact-table metadata")

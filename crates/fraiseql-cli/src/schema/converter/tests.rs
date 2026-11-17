@@ -5098,3 +5098,35 @@ fn a_query_declaring_the_empty_document_column_is_refused() {
     assert!(message.contains("jsonb_column = ''"), "{message}");
     assert!(message.contains("on its type, not on a query"), "{message}");
 }
+
+// ── A fact table's JSONB dimensions are readable only at declared paths ─────
+
+fn fact_table_with_paths(paths: serde_json::Value) -> FactTableMetadata {
+    serde_json::from_value(serde_json::json!({
+        "table_name": "tf_sales",
+        "measures": [{"name": "revenue", "sql_type": "Decimal", "nullable": false}],
+        "dimensions": {"name": "data", "paths": paths},
+        "denormalized_filters": []
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_fact_table_declaring_no_path_compiles_with_a_warning() {
+    let warnings =
+        SchemaConverter::fact_table_warnings(&fact_table_with_paths(serde_json::json!([])));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("'tf_sales' declares no dimension path")
+            && warnings[0].contains("under dimensions.paths"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_fact_table_declaring_its_paths_compiles_without_a_warning() {
+    let warnings = SchemaConverter::fact_table_warnings(&fact_table_with_paths(serde_json::json!(
+        [{"name": "region", "json_path": "data->>'region'", "data_type": "text"}]
+    )));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

@@ -52,18 +52,30 @@ impl<'r> References<'r> {
         self.names.push((name, usage));
     }
 
-    fn add_where(&mut self, clause: &'r WhereClause) -> Result<()> {
+    fn add_where(
+        &mut self,
+        clause: &'r WhereClause,
+        metadata: &'r FactTableMetadata,
+    ) -> Result<()> {
         match clause {
             WhereClause::And(clauses) | WhereClause::Or(clauses) => {
-                clauses.iter().try_for_each(|c| self.add_where(c))
+                clauses.iter().try_for_each(|c| self.add_where(c, metadata))
             },
-            WhereClause::Not(inner) | WhereClause::Typed { inner, .. } => self.add_where(inner),
+            WhereClause::Not(inner) | WhereClause::Typed { inner, .. } => {
+                self.add_where(inner, metadata)
+            },
             WhereClause::Field { path, .. } => {
-                // One key: a fact table's filter is flat (`data->>'key'`).
-                path.first().map_or(Ok(()), |key| {
-                    self.add(key, "filter by");
-                    Ok(())
-                })
+                // The parser resolves a dimension filter to its declared path's location; the
+                // reference is the declared name, not the first key it is stored under.
+                let name = metadata.dimension_named_at(path).ok_or_else(|| {
+                    FraiseQLError::validation(format!(
+                        "a filter on fact table '{}' reads {path:?}, which no declared \
+                         dimension path names",
+                        metadata.table_name
+                    ))
+                })?;
+                self.add(name, "filter by");
+                Ok(())
             },
             WhereClause::NativeField { column, .. } => {
                 self.add(column, "filter by");
@@ -124,7 +136,7 @@ pub(super) fn refuse_unreadable_aggregate(
     };
     let mut refs = References::new();
     if let Some(clause) = &request.where_clause {
-        refs.add_where(clause)?;
+        refs.add_where(clause, metadata)?;
     }
     for selection in &request.group_by {
         refs.add(group_by_name(selection, metadata), "group by");
@@ -164,7 +176,7 @@ pub(super) fn refuse_unreadable_window(
     };
     let mut refs = References::new();
     if let Some(clause) = &request.where_clause {
-        refs.add_where(clause)?;
+        refs.add_where(clause, metadata)?;
     }
     for column in &request.select {
         match column {

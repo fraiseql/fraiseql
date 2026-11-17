@@ -25,7 +25,18 @@ fn create_aggregation_test_metadata() -> crate::compiler::fact_table::FactTableM
         }],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "data->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "data->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![FilterColumn {
             name:      "customer_id".to_string(),
@@ -54,7 +65,18 @@ fn create_test_plan() -> AggregationPlan {
         }],
         dimensions:               DimensionColumn {
             name:  "dimensions".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "dimensions->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "dimensions->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![FilterColumn {
             name:      "occurred_at".to_string(),
@@ -377,7 +399,7 @@ mod native_columns_integration {
     }
 
     #[test]
-    fn empty_native_map_falls_back_to_jsonb() {
+    fn a_column_outside_the_native_map_is_not_read_from_jsonb() {
         let query_json = serde_json::json!({
             "groupBy": { "customer_id": true },
             "aggregates": [{ "count": true }]
@@ -385,17 +407,12 @@ mod native_columns_integration {
         let metadata = create_aggregation_test_metadata();
         let empty: HashMap<String, String> = HashMap::new();
 
-        let request = AggregateQueryParser::parse(&query_json, &metadata, &empty).unwrap();
-        let plan = AggregationPlanner::plan(request, metadata).unwrap();
-        let gen = AggregationSqlGenerator::new(DatabaseType::PostgreSQL);
-        let result = gen.generate_parameterized(&plan).unwrap();
-
-        // Without native_columns, falls back to JSONB extraction
-        assert!(
-            result.sql.contains("data->>'customer_id'"),
-            "expected JSONB fallback: {}",
-            result.sql
-        );
+        // `customer_id` is no declared dimension path, so without a native column it names
+        // nothing readable: refused, not read as `data->>'customer_id'`.
+        let refused = AggregateQueryParser::parse(&query_json, &metadata, &empty)
+            .and_then(|request| AggregationPlanner::plan(request, metadata))
+            .expect_err("an undeclared key is not read from the JSONB column");
+        assert!(refused.to_string().contains("declare it under dimensions.paths"), "{refused}");
     }
 }
 
@@ -682,7 +699,18 @@ fn make_where_plan(clause: WhereClause) -> AggregationPlan {
         measures:                 vec![],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "data->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "data->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![FilterColumn {
             name:      "status".to_string(),
@@ -789,7 +817,18 @@ fn test_parameterized_postgres_placeholder_numbering() {
         }],
         dimensions:               DimensionColumn {
             name:  "dimensions".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "dimensions->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "dimensions->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![
             FilterColumn {
@@ -868,7 +907,18 @@ fn test_parameterized_in_array_expands_to_multiple_placeholders() {
         measures:                 vec![],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "data->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "data->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![FilterColumn {
             name:      "status".to_string(),
@@ -929,7 +979,18 @@ fn column_mapped_metadata() -> FactTableMetadata {
         }],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "data->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "data->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
@@ -1042,7 +1103,18 @@ fn test_non_native_measure_unchanged() {
         }],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "data->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "data->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
@@ -1095,7 +1167,18 @@ fn test_native_dimension_mapping_sql_output() {
         measures:                 vec![],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "data->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                },
+                crate::compiler::fact_table::DimensionPath {
+                    name:      "status".to_string(),
+                    json_path: "data->>'status'".to_string(),
+                    data_type: "text".to_string(),
+                },
+            ],
         },
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
@@ -1297,7 +1380,11 @@ mod fail_closed_filters {
         let query = serde_json::json!({
             "where": { key: 1 }, "aggregates": [{ "count": true }]
         });
-        AggregateQueryParser::parse(&query, metadata, &HashMap::new())
+        // The native columns the server builds: every filter column, read from itself.
+        let native = crate::runtime::native_columns::filter_columns_to_native_map(
+            &metadata.denormalized_filters,
+        );
+        AggregateQueryParser::parse(&query, metadata, &native)
             .map(|r| r.where_clause.expect("a where clause"))
     }
 
@@ -1305,6 +1392,11 @@ mod fail_closed_filters {
         match clause {
             WhereClause::And(c) => match c.as_slice() {
                 [WhereClause::Field { path, operator, .. }] => (path[0].as_str(), operator),
+                [
+                    WhereClause::NativeField {
+                        column, operator, ..
+                    },
+                ] => (column.as_str(), operator),
                 other => panic!("one field condition expected, got {other:?}"),
             },
             other => panic!("an And expected, got {other:?}"),

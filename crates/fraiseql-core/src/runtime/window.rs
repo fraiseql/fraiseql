@@ -29,10 +29,10 @@ pub struct WindowSql {
     /// **Identifiers here are user-controlled.** Aliases and dimension paths come from the
     /// request, so they are constrained rather than trusted: every one is rejected unless
     /// it matches `[_A-Za-z][_0-9A-Za-z]*` (`WindowPlanner::validate_identifier_charset`),
-    /// and dimension paths are additionally checked against
-    /// [`crate::compiler::window_allowlist::WindowAllowlist`] wherever the schema
-    /// enumerates them. The FROM target is the resolved fact table, not the request's
-    /// `table` key.
+    /// and a dimension name is resolved through the fact table's declared paths
+    /// ([`crate::compiler::fact_table::FactTableMetadata::dimension_location`]): a name no
+    /// path declares is refused, and a declared one is read at its declared location. The
+    /// FROM target is the resolved fact table, not the request's `table` key.
     ///
     /// This comment previously claimed the identifiers were "schema-derived",
     /// "allowlist-validated" and "not user-controlled at runtime". All three were false on

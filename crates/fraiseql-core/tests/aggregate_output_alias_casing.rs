@@ -64,7 +64,11 @@ fn metadata(mapping: &[(&str, &str)]) -> FactTableMetadata {
         }],
         dimensions:               DimensionColumn {
             name:  "data".to_string(),
-            paths: vec![],
+            paths: vec![fraiseql_core::compiler::fact_table::DimensionPath {
+                name:      "item_category".to_string(),
+                json_path: "data->>'item_category'".to_string(),
+                data_type: "text".to_string(),
+            }],
         },
         denormalized_filters:     vec![
             FilterColumn {

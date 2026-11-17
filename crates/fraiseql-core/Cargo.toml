@@ -447,6 +447,10 @@ name = "aggregate_grain_pg"
 required-features = ["postgres"]
 
 [[test]]
+name = "fact_table_declared_dimensions"
+required-features = ["postgres"]
+
+[[test]]
 name = "aggregate_linked_grain_pg"
 required-features = ["postgres"]
 

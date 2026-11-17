@@ -802,8 +802,9 @@ impl AggregateQueryParser {
 /// One resolution for aggregate and window queries (#1517; the window parser used to send
 /// every key to the JSONB column): a dimension mapped to a native column is read from the
 /// column, as its `groupBy` is (#1231), cast as the column's declared filter type is; a
-/// filter column is read from itself; anything else is a JSONB dimension
-/// ([`dimension_location`]).
+/// filter column is read from itself; anything else names a JSONB dimension, read only at
+/// its declared path
+/// ([`FactTableMetadata::dimension_location`]).
 pub(super) fn where_condition(
     key: &str,
     value: &Value,
@@ -857,23 +858,11 @@ pub(super) fn where_condition(
         }
     } else {
         WhereClause::Field {
-            path: dimension_location(metadata, field)?,
+            path: metadata.dimension_location(field)?,
             operator,
             value: value.clone(),
         }
     })
-}
-
-/// The JSON keys a `where` on the JSONB dimension `field` reads (#1517).
-///
-/// A declared dimension path is read at its declared location, whatever its depth, as
-/// `groupBy` reads it. Any other key is a top-level JSONB key, recased so a camelCase
-/// filter (`organizationId_eq`) builds `data->>'organization_id'` rather than a
-/// never-matching `organizationId` key (#486). Shared by the aggregate and window parsers.
-pub(super) fn dimension_location(metadata: &FactTableMetadata, field: &str) -> Result<Vec<String>> {
-    metadata
-        .declared_dimension_segments(field)
-        .unwrap_or_else(|| Ok(vec![crate::utils::to_snake_case(field)]))
 }
 
 /// Validate that a regular-JSONB-dimension GraphQL key is a safe SQL identifier

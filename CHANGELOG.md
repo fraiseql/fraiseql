@@ -18,6 +18,18 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A fact table's JSONB dimensions are readable only at declared paths.** `groupBy`, a
+  window's `select`, `partitionBy`, `orderBy` and function `field`, and `where` on aggregate
+  and window queries resolve a dimension name through `dimensions.paths`, read it at the
+  declared `json_path`, and refuse a name no path declares with "declare it under
+  dimensions.paths". A table that declares no path serves its measures and flat columns
+  only, and `fraiseql compile` warns about it; that is the Python `@fact_table` default.
+  Declare every key a query groups, filters or selects by. A window `select`, `partitionBy`
+  and function `field` on a nested declared path now read its declared location rather than
+  a top-level key of the same name, and a filter on such a path over a fact table read as a
+  type is gated as that field. `fraiseql_core::compiler::window_allowlist` and
+  `FactTableMetadata::declared_dimension_segments` are removed;
+  `FactTableMetadata::dimension_location` is the one resolution.
 - **A variable is held to its declaration wherever the document uses it, on every
   operation (#1876).** GraphQL § 5.8.5 (a variable is declared at a type its position can
   take) was checked where a root argument is the variable itself, on a query of one root, a

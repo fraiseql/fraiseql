@@ -617,8 +617,8 @@ fn test_resolve_field_rejects_injection_in_order_by() {
 // These drive the same three calls the shipped binary makes —
 // `WindowQueryParser::parse` -> `WindowPlanner::plan` -> `WindowSqlGenerator::generate`
 // — with the payloads verbatim from the issue bodies. They are deliberately *not*
-// written against `WindowFunctionPlanner`, a second planner that consulted
-// `WindowAllowlist` but that nothing in the shipped binary called: testing that one is
+// written against `WindowFunctionPlanner`, a second planner that consulted a schema
+// allowlist but that nothing in the shipped binary called: testing that one is
 // what let this ship. #881 has since deleted it, so every test here drives the live
 // chain by construction.
 // =============================================================================

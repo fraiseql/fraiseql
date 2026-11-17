@@ -18,12 +18,23 @@ use serde_json::json;
 // Helper Functions
 // =============================================================================
 
+/// The filter columns the server reads natively, as it builds them from the fact table: a
+/// filter column is read from its own column, not from the JSONB dimensions.
+fn native_columns(
+    metadata: &fraiseql_core::compiler::fact_table::FactTableMetadata,
+) -> std::collections::HashMap<String, String> {
+    metadata
+        .denormalized_filters
+        .iter()
+        .map(|f| (f.name.clone(), String::new()))
+        .collect()
+}
+
 fn parse_plan_generate_full(query: &serde_json::Value) -> ParameterizedAggregationSql {
     let metadata = create_sales_metadata();
     let generator = AggregationSqlGenerator::new(DatabaseType::PostgreSQL);
 
-    let parsed =
-        AggregateQueryParser::parse(query, &metadata, &std::collections::HashMap::new()).unwrap();
+    let parsed = AggregateQueryParser::parse(query, &metadata, &native_columns(&metadata)).unwrap();
     let plan =
         fraiseql_core::compiler::aggregation::AggregationPlanner::plan(parsed, metadata).unwrap();
     generator.generate_parameterized(&plan).unwrap()
@@ -167,15 +178,26 @@ fn test_where_jsonb_dimension() {
 fn test_where_with_comparison_operators() {
     let query = json!({
         "where": {
-            "revenue_gt": 100.0,
-            "quantity_lte": 10
+            "occurred_at_gt": "2026-01-01",
+            "customer_id_lte": "cust-900"
         },
         "aggregates": [{"count": true}]
     });
 
     let sql = parse_plan_generate(&query);
 
-    assert_sql_contains(&sql, &["WHERE", "revenue", ">", "quantity", "<="]);
+    assert_sql_contains(&sql, &["WHERE", "occurred_at", ">", "customer_id", "<="]);
+}
+
+/// A measure is not a dimension: a `where` on one names no declared path and is refused,
+/// rather than reading a JSONB key that happens to share its name.
+#[test]
+fn a_filter_on_a_measure_is_refused_as_an_undeclared_dimension() {
+    let metadata = create_sales_metadata();
+    let query = json!({"where": {"revenue_gt": 100.0}, "aggregates": [{"count": true}]});
+    let err = AggregateQueryParser::parse(&query, &metadata, &native_columns(&metadata))
+        .expect_err("a filter on a measure reads no JSONB key");
+    assert!(err.to_string().contains("declare it under dimensions.paths"), "{err}");
 }
 
 #[test]
@@ -266,7 +288,7 @@ fn test_complex_query_all_clauses() {
     let query = json!({
         "where": {
             "region_eq": "North",
-            "revenue_gt": 100.0
+            "occurred_at_gt": "2026-01-01"
         },
         "groupBy": {
             "category": true
@@ -305,7 +327,7 @@ fn test_multiple_where_conditions() {
         "where": {
             "customer_id_eq": "cust-001",
             "category_eq": "Electronics",
-            "revenue_gte": 50.0
+            "occurred_at_gte": "2026-01-01"
         },
         "aggregates": [{"count": true}]
     });
@@ -318,7 +340,7 @@ fn test_multiple_where_conditions() {
             "WHERE",
             "customer_id",
             "data->>'category'",
-            "revenue",
+            "occurred_at",
             "AND", // Multiple conditions should be AND-ed
         ],
     );
@@ -759,7 +781,7 @@ fn test_measure_columns_and_dimension_mapping_combined() {
     });
 
     let parsed =
-        AggregateQueryParser::parse(&query, &metadata, &std::collections::HashMap::new()).unwrap();
+        AggregateQueryParser::parse(&query, &metadata, &native_columns(&metadata)).unwrap();
     let plan =
         fraiseql_core::compiler::aggregation::AggregationPlanner::plan(parsed, metadata).unwrap();
     let result = generator.generate_parameterized(&plan).unwrap();
@@ -788,7 +810,7 @@ fn test_native_and_jsonb_dimensions_coexist() {
     });
 
     let parsed =
-        AggregateQueryParser::parse(&query, &metadata, &std::collections::HashMap::new()).unwrap();
+        AggregateQueryParser::parse(&query, &metadata, &native_columns(&metadata)).unwrap();
     let plan =
         fraiseql_core::compiler::aggregation::AggregationPlanner::plan(parsed, metadata).unwrap();
     let result = generator.generate_parameterized(&plan).unwrap();
@@ -812,7 +834,7 @@ fn test_measure_columns_with_where_filter() {
     });
 
     let parsed =
-        AggregateQueryParser::parse(&query, &metadata, &std::collections::HashMap::new()).unwrap();
+        AggregateQueryParser::parse(&query, &metadata, &native_columns(&metadata)).unwrap();
     let plan =
         fraiseql_core::compiler::aggregation::AggregationPlanner::plan(parsed, metadata).unwrap();
     let result = generator.generate_parameterized(&plan).unwrap();
@@ -850,8 +872,7 @@ mod table_reconciliation {
             "table": table,
             "aggregates": [{"count": true}]
         });
-        let parsed =
-            AggregateQueryParser::parse(&query, &metadata, &std::collections::HashMap::new())?;
+        let parsed = AggregateQueryParser::parse(&query, &metadata, &native_columns(&metadata))?;
         fraiseql_core::compiler::aggregation::AggregationPlanner::plan(parsed, metadata)?;
         Ok(())
     }

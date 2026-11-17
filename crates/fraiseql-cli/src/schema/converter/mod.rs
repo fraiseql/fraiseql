@@ -449,7 +449,13 @@ impl SchemaConverter {
             .fact_tables
             .unwrap_or_default()
             .into_iter()
-            .map(|ft| Ok((ft.table_name.clone(), Self::convert_fact_table(ft)?)))
+            .map(|ft| {
+                let metadata = Self::convert_fact_table(ft)?;
+                for message in Self::fact_table_warnings(&metadata) {
+                    warn!(fact_table = metadata.table_name.as_str(), "{message}");
+                }
+                Ok((metadata.table_name.clone(), metadata))
+            })
             .collect::<Result<_>>()?;
 
         let mut compiled = CompiledSchema {
@@ -983,6 +989,25 @@ impl SchemaConverter {
             grain: ft.grain,
             native_dimension_mapping: ft.native_dimension_mapping,
         })
+    }
+
+    /// What compiling `metadata` has to say about it, as values (asserted in tests; emitted
+    /// with `warn!`).
+    ///
+    /// A fact table that declares no dimension path compiles: it serves its measures and flat
+    /// columns. But its JSONB dimensions column is then readable by no query, which an author
+    /// who expected to group by its keys learns here rather than from a refused request.
+    pub(crate) fn fact_table_warnings(metadata: &FactTableMetadata) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if metadata.dimensions.paths.is_empty() {
+            warnings.push(format!(
+                "Fact table '{}' declares no dimension path, so it serves its measures and \
+                 flat columns only: no query can read a key of its JSONB column '{}'. Declare \
+                 each key a query may group, filter or select by under dimensions.paths.",
+                metadata.table_name, metadata.dimensions.name
+            ));
+        }
+        warnings
     }
 
     /// Parse a SQL type string into a `SqlType` enum variant.

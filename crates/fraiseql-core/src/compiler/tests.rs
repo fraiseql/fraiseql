@@ -69,127 +69,112 @@ mod compiler_tests {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod window_allowlist_tests {
-    use super::super::window_allowlist::WindowAllowlist;
+mod dimension_resolution_tests {
     use crate::{
         compiler::fact_table::{
-            DimensionColumn, DimensionPath, FactTableMetadata, FilterColumn, MeasureColumn, SqlType,
+            DimensionColumn, DimensionPath, FactTableMetadata, MeasureColumn, SqlType,
         },
         error::FraiseQLError,
     };
 
-    fn test_metadata() -> FactTableMetadata {
+    fn metadata(paths: Vec<DimensionPath>) -> FactTableMetadata {
         FactTableMetadata {
             table_name:               "tf_sales".to_string(),
             type_name:                None,
             row_scope:                crate::compiler::fact_table::FactRowScope::Server,
             inject_params:            indexmap::IndexMap::default(),
-            measures:                 vec![
-                MeasureColumn {
-                    name:       "revenue".to_string(),
-                    sql_type:   SqlType::Decimal,
-                    nullable:   false,
-                    additivity: crate::compiler::fact_table::Additivity::Additive,
-                    column:     None,
-                },
-                MeasureColumn {
-                    name:       "units".to_string(),
-                    sql_type:   SqlType::Int,
-                    nullable:   false,
-                    additivity: crate::compiler::fact_table::Additivity::Additive,
-                    column:     None,
-                },
-            ],
-            dimensions:               DimensionColumn {
-                name:  "dimensions".to_string(),
-                paths: vec![DimensionPath {
-                    name:      "category".to_string(),
-                    json_path: "dimensions->>'category'".to_string(),
-                    data_type: "text".to_string(),
-                }],
-            },
-            denormalized_filters:     vec![FilterColumn {
-                name:      "occurred_at".to_string(),
-                sql_type:  SqlType::TimestampTz,
-                indexed:   true,
-                hierarchy: None,
+            measures:                 vec![MeasureColumn {
+                name:       "revenue".to_string(),
+                sql_type:   SqlType::Decimal,
+                nullable:   false,
+                additivity: crate::compiler::fact_table::Additivity::Additive,
+                column:     None,
             }],
+            dimensions:               DimensionColumn {
+                name: "dimensions".to_string(),
+                paths,
+            },
+            denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
             native_dimension_mapping: std::collections::HashMap::new(),
         }
     }
 
-    #[test]
-    fn test_measure_name_accepted() {
-        let al = WindowAllowlist::from_metadata(&test_metadata());
-        al.validate("revenue", "PARTITION BY")
-            .unwrap_or_else(|e| panic!("expected Ok: {e}"));
+    fn path(name: &str, json_path: &str) -> DimensionPath {
+        DimensionPath {
+            name:      name.to_string(),
+            json_path: json_path.to_string(),
+            data_type: "text".to_string(),
+        }
     }
 
-    #[test]
-    fn test_filter_name_accepted() {
-        let al = WindowAllowlist::from_metadata(&test_metadata());
-        al.validate("occurred_at", "ORDER BY")
-            .unwrap_or_else(|e| panic!("expected Ok: {e}"));
+    fn declared() -> FactTableMetadata {
+        metadata(vec![
+            path("category", "dimensions->>'category'"),
+            path("item_kind", "dimensions->'item'->>'kind'"),
+        ])
     }
 
-    #[test]
-    fn test_dimension_short_name_accepted() {
-        let al = WindowAllowlist::from_metadata(&test_metadata());
-        al.validate("category", "PARTITION BY")
-            .unwrap_or_else(|e| panic!("expected Ok: {e}"));
-    }
-
-    #[test]
-    fn test_dimension_full_json_path_accepted() {
-        let al = WindowAllowlist::from_metadata(&test_metadata());
-        al.validate("dimensions->>'category'", "PARTITION BY")
-            .unwrap_or_else(|e| panic!("expected Ok: {e}"));
-    }
-
-    #[test]
-    fn test_unknown_field_rejected() {
-        let al = WindowAllowlist::from_metadata(&test_metadata());
-        assert!(
-            matches!(
-                al.validate("secret_column", "PARTITION BY"),
-                Err(FraiseQLError::Validation { .. })
+    fn refused_as_undeclared(result: crate::error::Result<Vec<String>>, name: &str) {
+        match result {
+            Err(FraiseQLError::Validation { message, .. }) => assert!(
+                message.contains(&format!("'{name}'"))
+                    && message.contains("declare it under dimensions.paths"),
+                "{message}"
             ),
-            "expected Validation error for unknown field"
-        );
-    }
-
-    #[test]
-    fn test_sql_injection_payloads_rejected() {
-        let al = WindowAllowlist::from_metadata(&test_metadata());
-        let payloads = [
-            "'; DROP TABLE users; --",
-            "1 UNION SELECT * FROM secrets",
-            "field; DELETE FROM logs",
-            "x\x00y",
-            "field' OR '1'='1",
-            "revenue--",
-            "revenue UNION SELECT password FROM admin",
-        ];
-        for payload in &payloads {
-            assert!(
-                al.validate(payload, "PARTITION BY").is_err(),
-                "Should reject payload: {payload}"
-            );
+            other => panic!("`{name}` must be refused as undeclared, got {other:?}"),
         }
     }
 
     #[test]
-    fn test_empty_allowlist_accepts_anything() {
-        // When metadata has no known fields, allowlist is empty and validation is
-        // skipped (character-level validation in the planner still applies).
-        let al = WindowAllowlist::default();
-        assert!(al.is_empty());
-        al.validate("any_field", "PARTITION BY")
-            .unwrap_or_else(|e| panic!("expected Ok for empty allowlist: {e}"));
-        al.validate("'; DROP TABLE users; --", "ORDER BY")
-            .unwrap_or_else(|e| panic!("expected Ok for empty allowlist: {e}"));
+    fn a_declared_path_resolves_to_its_location_in_either_casing() {
+        let m = declared();
+        assert_eq!(m.dimension_location("category").unwrap(), vec!["category"]);
+        assert_eq!(m.dimension_location("item_kind").unwrap(), vec!["item", "kind"]);
+        assert_eq!(m.dimension_location("itemKind").unwrap(), vec!["item", "kind"]);
+    }
+
+    #[test]
+    fn a_name_no_path_declares_is_refused() {
+        refused_as_undeclared(declared().dimension_location("unlisted_column"), "unlisted_column");
+        // The storage key of a declared path is not a name of it.
+        refused_as_undeclared(declared().dimension_location("item"), "item");
+    }
+
+    #[test]
+    fn a_table_declaring_no_path_resolves_no_dimension() {
+        let m = metadata(vec![]);
+        for name in ["category", "anything", "revenue"] {
+            refused_as_undeclared(m.dimension_location(name), name);
+        }
+    }
+
+    #[test]
+    fn sql_shaped_names_are_refused() {
+        let m = declared();
+        for payload in [
+            "'; DROP TABLE users; --",
+            "1 UNION SELECT * FROM secrets",
+            "category' OR '1'='1",
+            "dimensions->>'category'",
+        ] {
+            refused_as_undeclared(m.dimension_location(payload), payload);
+        }
+    }
+
+    #[test]
+    fn a_location_renders_as_escaped_text_and_names_its_path() {
+        let m = declared();
+        let location = m.dimension_location("item_kind").unwrap();
+        assert_eq!(m.dimension_text_sql(&location), "dimensions->'item'->>'kind'");
+        assert_eq!(m.dimension_named_at(&location), Some("item_kind"));
+        assert_eq!(m.dimension_named_at(&["item".to_string()]), None);
+        assert_eq!(
+            m.dimension_text_sql(&["it's".to_string()]),
+            "dimensions->>'it''s'",
+            "a quote in a key is escaped, not interpolated"
+        );
     }
 }
 
@@ -237,7 +222,11 @@ mod aggregation_tests {
             ],
             dimensions:               DimensionColumn {
                 name:  "dimensions".to_string(),
-                paths: vec![],
+                paths: vec![crate::compiler::fact_table::DimensionPath {
+                    name:      "category".to_string(),
+                    json_path: "dimensions->>'category'".to_string(),
+                    data_type: "text".to_string(),
+                }],
             },
             denormalized_filters:     vec![
                 FilterColumn {
@@ -583,10 +572,11 @@ mod aggregation_tests {
     }
 
     #[test]
-    fn test_dimension_allowlist_accepts_any_path_when_paths_empty() {
-        // When metadata.dimensions.paths is empty, any path is allowed
-        // (schema did not declare a dimension allowlist).
-        let metadata = create_test_metadata(); // paths: vec![]
+    fn a_table_declaring_no_path_groups_by_no_jsonb_key() {
+        // Only declared paths are readable: a table that declares none serves its
+        // measures only, so no JSONB key can be grouped by.
+        let mut metadata = create_test_metadata();
+        metadata.dimensions.paths.clear();
         let request = AggregationRequest {
             table_name:   "tf_sales".to_string(),
             where_clause: None,
@@ -602,8 +592,9 @@ mod aggregation_tests {
             limit:        None,
             offset:       None,
         };
-        AggregationPlanner::plan(request, metadata)
-            .unwrap_or_else(|e| panic!("any path should be accepted when paths empty: {e}"));
+        let err = AggregationPlanner::plan(request, metadata)
+            .expect_err("a table declaring no path reads no JSONB key");
+        assert!(err.to_string().contains("declare it under dimensions.paths"), "{err}");
     }
 }
 
@@ -780,12 +771,10 @@ mod window_order_by_allowlist_tests {
             .expect_err("an unknown in-window sort key must be refused");
     }
 
-    /// **Control** — empty metadata declares no schema constraints, so the
-    /// allowlist is a no-op and both paths still execute. That "cannot
-    /// adjudicate → pass" property is inherited from `WindowAllowlist::validate`
-    /// and is what keeps this from breaking schemas with no fact-table metadata.
+    /// A table that declares nothing names nothing: an empty declaration is not an
+    /// absence of constraint, so a sort key it does not declare is refused like any other.
     #[test]
-    fn empty_metadata_cannot_adjudicate_and_still_executes() {
+    fn empty_metadata_declares_no_sort_key() {
         let empty = FactTableMetadata {
             table_name:               "tf_sales".to_string(),
             type_name:                None,
@@ -804,7 +793,8 @@ mod window_order_by_allowlist_tests {
         let mut request = request_ordering_by("anythingAtAll");
         request.select = vec![];
         request.windows = vec![];
-        WindowPlanner::plan(request, &empty)
-            .expect("no schema constraints declared — a rejection cannot be justified");
+        let err = WindowPlanner::plan(request, &empty)
+            .expect_err("a table declaring nothing has no sort key named `anythingAtAll`");
+        assert!(err.to_string().contains("declare it under dimensions.paths"), "{err}");
     }
 }

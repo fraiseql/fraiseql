@@ -7,7 +7,6 @@ pub mod aggregate_types;
 pub mod aggregation;
 pub mod fact_table;
 pub mod time_reduction;
-pub mod window_allowlist;
 pub mod window_functions;
 
 pub use aggregation::{AggregationPlan, AggregationPlanner, AggregationRequest};

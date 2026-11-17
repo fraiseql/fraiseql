@@ -437,9 +437,9 @@ mod gated_fact_tables {
     #[tokio::test]
     async fn an_aggregate_filter_on_a_field_the_caller_may_not_read_is_refused() {
         assert_refused(
-            serde_json::json!({"where": {"margin_gt": 10}, "aggregates": [{"count": true}]}),
+            serde_json::json!({"where": {"segment_eq": "smb"}, "aggregates": [{"count": true}]}),
             "{ sales_aggregate { count } }",
-            "a count filtered by a masked measure answers a question about it",
+            "a count filtered by a masked dimension answers a question about it",
         )
         .await;
     }
@@ -510,10 +510,10 @@ mod gated_fact_tables {
             serde_json::json!({
                 "select": [{"type": "measure", "name": "revenue", "alias": "revenue"}],
                 "windows": [],
-                "where": {"margin_gt": 10}
+                "where": {"segment_eq": "smb"}
             }),
             "{ sales_window }",
-            "a window filtered by a masked measure answers a question about it",
+            "a window filtered by a masked dimension answers a question about it",
         )
         .await;
     }

@@ -3,7 +3,6 @@ use super::{
     WindowExecutionPlan, WindowFunction, WindowFunctionRequest, WindowFunctionSpec,
     WindowFunctionType, WindowOrderBy, WindowRequest, WindowSelectColumn,
 };
-use crate::compiler::window_allowlist::WindowAllowlist;
 
 /// The request locale a window query is planned in: the collation a text key sorts under
 /// (#1512), and the localized dimensions read as their label through `chain` (#1524).
@@ -18,28 +17,28 @@ pub struct WindowLocale<'a> {
 }
 
 impl WindowLocale<'_> {
-    /// A dimension `path` as text: `data->>'path'`, or a localized one's label (#1524).
+    /// The declared dimension `path` as text, read at its declared location: its value, or
+    /// a localized one's label (#1524).
     fn dimension(&self, metadata: &FactTableMetadata, path: &str) -> Result<String> {
+        let location = metadata.dimension_location(path)?;
         let key = crate::compiler::fact_table::dimension_key(path);
         if self.localized.contains(&key) {
             crate::backend::projection_generator::localized_key_expr(
                 &metadata.dimensions.name,
-                &[path.to_string()],
+                &location,
                 self.chain,
                 None,
             )
         } else {
-            Ok(format!("{}->>'{}'", metadata.dimensions.name, path))
+            Ok(metadata.dimension_text_sql(&location))
         }
     }
 }
 
-/// What converting an `ORDER BY` key needs: the fact table, its allowlist, and the request
-/// locale.
+/// What converting an `ORDER BY` key needs: the fact table and the request locale.
 struct OrderKeys<'a> {
-    metadata:  &'a FactTableMetadata,
-    allowlist: &'a WindowAllowlist,
-    locale:    WindowLocale<'a>,
+    metadata: &'a FactTableMetadata,
+    locale:   WindowLocale<'a>,
 }
 
 impl OrderKeys<'_> {
@@ -50,12 +49,8 @@ impl OrderKeys<'_> {
         output_aliases: &std::collections::HashSet<String>,
         text_aliases: &std::collections::HashMap<String, String>,
     ) -> Result<OrderByClause> {
-        let mut field = WindowPlanner::resolve_field_to_sql(
-            &order.field,
-            self.metadata,
-            self.allowlist,
-            output_aliases,
-        )?;
+        let mut field =
+            WindowPlanner::resolve_field_to_sql(&order.field, self.metadata, output_aliases)?;
         // Mirrors `resolve_field_to_sql`'s priority.
         let is_text = if self.metadata.measure(&order.field).is_some() {
             false
@@ -168,14 +163,8 @@ impl WindowPlanner {
             });
         }
 
-        // SECURITY (#794): defence-in-depth on top of the unconditional charset checks
-        // below. Built here, in the planner the shipped binary actually calls — the
-        // allowlist existed but was consulted only by a second, unreachable planner
-        // (deleted in #881, which moved its test coverage onto this one).
-        let allowlist = WindowAllowlist::from_metadata(metadata);
-
         // Convert select columns to SQL expressions
-        let select = Self::convert_select_columns(&request.select, metadata, &allowlist, locale)?;
+        let select = Self::convert_select_columns(&request.select, metadata, locale)?;
 
         // The select aliases that name a text column, with the expression behind each: a
         // collated key cannot be the alias (an output name may not appear in an expression).
@@ -190,11 +179,7 @@ impl WindowPlanner {
             })
             .map(|(c, converted)| (c.alias().to_string(), converted.expression.clone()))
             .collect();
-        let keys = OrderKeys {
-            metadata,
-            allowlist: &allowlist,
-            locale,
-        };
+        let keys = OrderKeys { metadata, locale };
 
         // Convert window functions to SQL expressions
         let windows = Self::convert_window_functions(&request.windows, &keys)?;
@@ -203,7 +188,7 @@ impl WindowPlanner {
         // The FINAL ORDER BY runs *after* the window functions, so every window
         // and select alias is a real output column at that point and must be
         // accepted (#1014). The in-window ORDER BY inside `OVER (…)` runs
-        // *before* they exist, so it gets the allowlist alone.
+        // *before* they exist, so it gets the declared names alone.
         let output_aliases: std::collections::HashSet<String> = request
             .windows
             .iter()
@@ -233,19 +218,17 @@ impl WindowPlanner {
     fn convert_select_columns(
         columns: &[WindowSelectColumn],
         metadata: &FactTableMetadata,
-        allowlist: &WindowAllowlist,
         locale: WindowLocale<'_>,
     ) -> Result<Vec<SelectColumn>> {
         columns
             .iter()
-            .map(|col| Self::convert_single_select_column(col, metadata, allowlist, locale))
+            .map(|col| Self::convert_single_select_column(col, metadata, locale))
             .collect()
     }
 
     fn convert_single_select_column(
         column: &WindowSelectColumn,
         metadata: &FactTableMetadata,
-        allowlist: &WindowAllowlist,
         locale: WindowLocale<'_>,
     ) -> Result<SelectColumn> {
         // SECURITY (#794): every arm below emits `<expr> AS <alias>` verbatim, so the alias
@@ -260,7 +243,7 @@ impl WindowPlanner {
             WindowSelectColumn::Dimension { path, alias } => {
                 // SECURITY (#794): `path` is interpolated as a single-quoted JSONB key, so an
                 // embedded quote breaks out of the literal and appends arbitrary SQL.
-                Self::validate_dimension_path(path, metadata, allowlist)?;
+                Self::validate_dimension_path(path)?;
                 let expression = locale.dimension(metadata, path)?;
                 Ok(SelectColumn {
                     expression,
@@ -299,18 +282,18 @@ impl WindowPlanner {
         request: &WindowFunctionRequest,
         keys: &OrderKeys<'_>,
     ) -> Result<WindowFunction> {
-        let (metadata, allowlist) = (keys.metadata, keys.allowlist);
+        let metadata = keys.metadata;
         // SECURITY (#794): emitted by `write!(sql, " AS {}", window.alias)`.
         Self::validate_alias(&request.alias)?;
 
         // Convert function spec to function type
-        let function = Self::convert_function_spec(&request.function, metadata, allowlist)?;
+        let function = Self::convert_function_spec(&request.function, metadata)?;
 
         // Convert PARTITION BY columns to SQL expressions
         let partition_by = request
             .partition_by
             .iter()
-            .map(|p| Self::convert_partition_by(p, metadata, allowlist, keys.locale))
+            .map(|p| Self::convert_partition_by(p, metadata, keys.locale))
             .collect::<Result<Vec<_>>>()?;
 
         // Convert ORDER BY within window to SQL expressions
@@ -333,7 +316,6 @@ impl WindowPlanner {
     fn convert_function_spec(
         spec: &WindowFunctionSpec,
         metadata: &FactTableMetadata,
-        allowlist: &WindowAllowlist,
     ) -> Result<WindowFunctionType> {
         match spec {
             // Ranking functions - no field conversion needed
@@ -350,8 +332,7 @@ impl WindowPlanner {
                 offset,
                 default,
             } => {
-                let sql_field =
-                    Self::resolve_field_to_sql(field, metadata, allowlist, &NO_OUTPUT_ALIASES)?;
+                let sql_field = Self::resolve_field_to_sql(field, metadata, &NO_OUTPUT_ALIASES)?;
                 Ok(WindowFunctionType::Lag {
                     field:   sql_field,
                     offset:  *offset,
@@ -363,8 +344,7 @@ impl WindowPlanner {
                 offset,
                 default,
             } => {
-                let sql_field =
-                    Self::resolve_field_to_sql(field, metadata, allowlist, &NO_OUTPUT_ALIASES)?;
+                let sql_field = Self::resolve_field_to_sql(field, metadata, &NO_OUTPUT_ALIASES)?;
                 Ok(WindowFunctionType::Lead {
                     field:   sql_field,
                     offset:  *offset,
@@ -372,18 +352,15 @@ impl WindowPlanner {
                 })
             },
             WindowFunctionSpec::FirstValue { field } => {
-                let sql_field =
-                    Self::resolve_field_to_sql(field, metadata, allowlist, &NO_OUTPUT_ALIASES)?;
+                let sql_field = Self::resolve_field_to_sql(field, metadata, &NO_OUTPUT_ALIASES)?;
                 Ok(WindowFunctionType::FirstValue { field: sql_field })
             },
             WindowFunctionSpec::LastValue { field } => {
-                let sql_field =
-                    Self::resolve_field_to_sql(field, metadata, allowlist, &NO_OUTPUT_ALIASES)?;
+                let sql_field = Self::resolve_field_to_sql(field, metadata, &NO_OUTPUT_ALIASES)?;
                 Ok(WindowFunctionType::LastValue { field: sql_field })
             },
             WindowFunctionSpec::NthValue { field, n } => {
-                let sql_field =
-                    Self::resolve_field_to_sql(field, metadata, allowlist, &NO_OUTPUT_ALIASES)?;
+                let sql_field = Self::resolve_field_to_sql(field, metadata, &NO_OUTPUT_ALIASES)?;
                 Ok(WindowFunctionType::NthValue {
                     field: sql_field,
                     n:     *n,
@@ -399,8 +376,7 @@ impl WindowPlanner {
             }),
             WindowFunctionSpec::RunningCount => Ok(WindowFunctionType::Count { field: None }),
             WindowFunctionSpec::RunningCountField { field } => {
-                let sql_field =
-                    Self::resolve_field_to_sql(field, metadata, allowlist, &NO_OUTPUT_ALIASES)?;
+                let sql_field = Self::resolve_field_to_sql(field, metadata, &NO_OUTPUT_ALIASES)?;
                 Ok(WindowFunctionType::Count {
                     field: Some(sql_field),
                 })
@@ -424,14 +400,13 @@ impl WindowPlanner {
     fn convert_partition_by(
         partition: &PartitionByColumn,
         metadata: &FactTableMetadata,
-        allowlist: &WindowAllowlist,
         locale: WindowLocale<'_>,
     ) -> Result<String> {
         match partition {
             PartitionByColumn::Dimension { path } => {
                 // SECURITY (#794): the same unvalidated JSONB-key interpolation as the
                 // select arm. Both sinks now go through one entry point.
-                Self::validate_dimension_path(path, metadata, allowlist)?;
+                Self::validate_dimension_path(path)?;
                 locale.dimension(metadata, path)
             },
             PartitionByColumn::Filter { name } => {
@@ -455,13 +430,11 @@ impl WindowPlanner {
     /// Priority:
     /// 1. Check if it's a measure (direct column)
     /// 2. Check if it's a filter column (direct column)
-    /// 3. Treat as a dimension path (JSONB extraction) — only if the name is a valid GraphQL
-    ///    identifier (`[_A-Za-z][_0-9A-Za-z]*`), to prevent SQL injection via the single-quoted key
-    ///    in `data->>'field'` expressions.
+    /// 3. A declared dimension path, read at its declared location — only if the name is a valid
+    ///    GraphQL identifier (`[_A-Za-z][_0-9A-Za-z]*`). A name no path declares is refused.
     fn resolve_field_to_sql(
         field: &str,
         metadata: &FactTableMetadata,
-        allowlist: &WindowAllowlist,
         output_aliases: &std::collections::HashSet<String>,
     ) -> Result<String> {
         // Check if it's a measure
@@ -490,19 +463,11 @@ impl WindowPlanner {
             return Ok(crate::backend::identifier::quote_postgres_identifier(field));
         }
 
-        // Validate identifier before embedding in JSONB extraction expression.
-        // Without this check, a field like "x'; DROP TABLE t; --" would produce
-        // `data->>'x'; DROP TABLE t; --'`, breaking the SQL structure.
+        // The charset check stays the first layer (#794), ahead of the declaration.
         Self::validate_field_identifier(field)?;
 
-        // Schema allowlist (#794/#1014): defence-in-depth *on top of* the charset
-        // check above, never a replacement for it. A no-op when the schema
-        // declares no fact-table metadata, which is the same "cannot adjudicate
-        // → pass" semantics the rest of this family uses.
-        allowlist.validate(field, "order by")?;
-
-        // Dimension path
-        Ok(format!("{}->>'{}'", metadata.dimensions.name, field))
+        // A JSONB dimension: only a declared path, at its declared location.
+        Ok(metadata.dimension_text_sql(&metadata.dimension_location(field)?))
     }
 
     /// Validate a result alias before it is emitted as `<expr> AS <alias>` (#794).
@@ -522,31 +487,15 @@ impl WindowPlanner {
         Self::validate_identifier_charset(alias, "window alias")
     }
 
-    /// Validate a JSONB dimension path before it is interpolated into `data->>'path'` (#794).
-    ///
-    /// Two layers, in this order:
-    /// 1. **Charset** — unconditional, and the load-bearing guard. It has to be, because the
-    ///    allowlist below no-ops when the schema declares no dimension paths, which is the
-    ///    realistic default (the same reasoning `aggregate_parser` records for its own parse-time
-    ///    check).
-    /// 2. **Allowlist** — defence-in-depth against the declared schema, applied only when the
-    ///    schema actually enumerates dimension paths. Where it declares none there is no constraint
-    ///    to enforce, and requiring membership would reject legitimate undeclared paths.
+    /// The charset layer of a requested dimension name (#794), ahead of its resolution: the
+    /// name must be `[_A-Za-z][_0-9A-Za-z]*`. Whether a path declares it, and where it is read,
+    /// is [`FactTableMetadata::dimension_location`]'s, which [`WindowLocale::dimension`] calls.
     ///
     /// # Errors
     ///
-    /// Returns [`FraiseQLError::Validation`] if `path` is outside `[_A-Za-z][_0-9A-Za-z]*`,
-    /// or is not a declared dimension when the schema enumerates them.
-    fn validate_dimension_path(
-        path: &str,
-        metadata: &FactTableMetadata,
-        allowlist: &WindowAllowlist,
-    ) -> Result<()> {
-        Self::validate_identifier_charset(path, "window dimension path")?;
-        if metadata.dimensions.paths.is_empty() {
-            return Ok(());
-        }
-        allowlist.validate(path, "dimension")
+    /// Returns [`FraiseQLError::Validation`] if `path` is outside `[_A-Za-z][_0-9A-Za-z]*`.
+    fn validate_dimension_path(path: &str) -> Result<()> {
+        Self::validate_identifier_charset(path, "window dimension path")
     }
 
     /// The single charset check for every client-supplied identifier on the window path.

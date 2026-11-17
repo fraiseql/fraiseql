@@ -92,8 +92,8 @@ For each table:
 FactTableMetadata { measures, dimensions, denormalized_filters }
 ```
 
-The resulting `FactTableMetadata` is used by `WindowPlanner` to validate that dimension
-and measure names in window function requests actually exist on the table.
+The resulting `FactTableMetadata` is what `WindowPlanner` and the aggregate planner resolve
+dimension and measure names against: a name the table does not declare is refused.
 
 ---
 
@@ -119,9 +119,33 @@ For each key found, it generates a PostgreSQL extraction expression, e.g.
 `dimensions->>'category'`, or `dimensions->'machine'->>'model'` for a nested key (named
 `machine_model`).
 
+### Only declared paths are readable
+
+A fact table's `dimensions.paths` is the published contract of its JSONB column: the
+aggregate row type lists those paths, and a query reads nothing else. `groupBy`, a window's
+`select`, `partitionBy`, `orderBy` and function `field`, and `where` on both roots resolve the
+name they are given through the declared paths, and refuse a name no path declares, whatever
+the column holds:
+
+```text
+Dimension 'unlisted' not found in fact table 'tf_sales': its JSONB dimensions are readable
+only at declared paths; declare it under dimensions.paths
+```
+
+A name matches a declared path in either casing (`itemCategory` names `item_category`). A
+path's storage keys are not names of it: a path `kind` declared at `data->'item'->>'kind'`
+is read as `kind`, and `item` is refused.
+
+A fact table that declares no path serves its measures, filter columns and native columns
+only; `fraiseql compile` says so with a warning. That is the default of the Python
+`@fact_table` decorator, and of the introspector when it cannot sample a row. When it can,
+the introspector declares every key it samples, so review its output before you compile:
+declaring a path publishes that key, including a key that holds an embedded document's
+field.
+
 ### The `json_path` contract
 
-A declared dimension path is read where its `json_path` says, by `groupBy` and by `where`
+A declared dimension path is read where its `json_path` says, by every reader above
 (aggregate and window queries alike). So `json_path` has one accepted shape: the dimensions
 column, any number of `->'key'` steps, and one final `->>'key'`, each key a single-quoted
 literal with `'` written `''`. `fraiseql compile` and the server's schema load refuse any
