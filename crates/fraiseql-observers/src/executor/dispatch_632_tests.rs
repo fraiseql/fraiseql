@@ -88,6 +88,31 @@ fn log_action_emits_a_rendered_structured_line() {
 }
 
 #[test]
+fn log_action_delivers_a_value_holding_a_placeholder_as_written() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let collector = Collector {
+        events: Arc::clone(&events),
+    };
+    let mut event = test_event();
+    event.data = serde_json::json!({"name": "{{ secret }}", "secret": "s3cr3t"});
+
+    let result = fraiseql_test_support::tracing_capture::with_default(collector, || {
+        dispatch_log("info", "hello {{ name }}", &event)
+    });
+
+    assert_eq!(
+        result.message, "hello {{ secret }}",
+        "a value must not be rendered as a template"
+    );
+    let captured = events.lock().expect("collector lock");
+    assert_eq!(captured.len(), 1);
+    assert_eq!(
+        captured[0].1, "hello {{ secret }}",
+        "the logged line must carry the value as written"
+    );
+}
+
+#[test]
 fn log_action_unknown_level_falls_back_to_info_not_dropped() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let collector = Collector {

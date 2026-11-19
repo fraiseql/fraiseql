@@ -4427,6 +4427,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **An observer's Slack, email and log messages carry a field's value as written.** The
+  text templates replaced each `{{ key }}` in turn over the text built so far, so a value
+  holding `{{ other_key }}` was rendered again and could bring into the message a field of
+  the row the template did not name. Every observer template is now filled in one pass
+  over the template; the cache action's `key_pattern` was rendered the same way and is
+  fixed with them. Unmatched placeholders in a text template are still left as written; a
+  placeholder written without its spaces (`{{key}}`) is now filled, as in a webhook template.
 - **A password sign-in starts a session only while the password it checked is still the
   user's.** A sign-in checks the password, then starts the session. A password reset, a
   password change, disabling password sign-in or another sign-in's re-hash landing between

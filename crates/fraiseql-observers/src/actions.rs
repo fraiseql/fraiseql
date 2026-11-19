@@ -562,12 +562,50 @@ fn unmatched(path: &str) -> ObserverError {
     }
 }
 
-/// The first `{{ path }}` in `text`: the text before it, the trimmed path, and the text
-/// after it. `None` when `text` holds no complete placeholder.
+/// The first `{{ path }}` in `text`: the text before it, the text between its braces as
+/// written (untrimmed), and the text after it. `None` when `text` holds no complete
+/// placeholder.
 fn next_placeholder(text: &str) -> Option<(&str, &str, &str)> {
     let (before, rest) = text.split_once("{{")?;
-    let (path, after) = rest.split_once("}}")?;
-    Some((before, path.trim(), after))
+    let (inner, after) = rest.split_once("}}")?;
+    Some((before, inner, after))
+}
+
+/// Fill each `{{ path }}` of `text` in one pass, left to right: `fill(path)` answers the
+/// text that replaces it, or `None` to keep the placeholder as written.
+///
+/// Only the template is scanned. Text a placeholder is replaced by is copied to the output
+/// and never read again, so a value that itself holds `{{ other }}` is delivered as
+/// written instead of pulling in another field of the event the template did not name.
+pub(crate) fn fill_placeholders<E>(
+    text: &str,
+    mut fill: impl FnMut(&str) -> std::result::Result<Option<String>, E>,
+) -> std::result::Result<String, E> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, inner, after)) = next_placeholder(rest) {
+        out.push_str(before);
+        if let Some(value) = fill(inner.trim())? {
+            out.push_str(&value);
+        } else {
+            // Kept as written: the braces and the text between them.
+            out.push_str("{{");
+            out.push_str(inner);
+            out.push_str("}}");
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The text a `{{ key }}` text template writes for a top-level field of `data`: a
+/// string as is, any other value as its JSON. `None` when `data` has no such field.
+pub(crate) fn top_level_text(data: &Value, key: &str) -> Option<String> {
+    data.as_object()?.get(key).map(|value| match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    })
 }
 
 /// Replace every `{{ path }}` in `text` by `render(value at path)`.
@@ -576,16 +614,9 @@ fn substitute(
     data: &Value,
     render: impl Fn(&Value) -> Result<String>,
 ) -> Result<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, path, after)) = next_placeholder(rest) {
-        let value = lookup(data, path).ok_or_else(|| unmatched(path))?;
-        out.push_str(before);
-        out.push_str(&render(value)?);
-        rest = after;
-    }
-    out.push_str(rest);
-    Ok(out)
+    fill_placeholders(text, |path| {
+        lookup(data, path).ok_or_else(|| unmatched(path)).and_then(&render).map(Some)
+    })
 }
 
 /// The dotted paths a webhook body template reads from the event's data, in order of
@@ -599,8 +630,8 @@ fn substitute(
 pub fn body_template_placeholders(template: &str) -> Vec<String> {
     fn scan(text: &str, paths: &mut Vec<String>) {
         let mut rest = text;
-        while let Some((_, path, after)) = next_placeholder(rest) {
-            paths.push(path.to_string());
+        while let Some((_, inner, after)) = next_placeholder(rest) {
+            paths.push(inner.trim().to_string());
             rest = after;
         }
     }
@@ -940,7 +971,7 @@ impl EmailAction {
                 reason: format!("invalid email recipient {to:?}: {e}"),
             })?;
 
-        let body = body_template.map_or_else(String::new, |t| render_text_template(t, &event.data));
+        let body = Self::render_body(body_template, &event.data);
 
         let message = Message::builder()
             .from(sender.from.clone())
@@ -978,6 +1009,11 @@ impl EmailAction {
             }),
         }
     }
+
+    /// The mail body: `body_template` rendered against the event's data, or empty.
+    pub(crate) fn render_body(body_template: Option<&str>, data: &Value) -> String {
+        body_template.map_or_else(String::new, |t| render_text_template(t, data))
+    }
 }
 
 impl Default for EmailAction {
@@ -988,20 +1024,13 @@ impl Default for EmailAction {
 
 /// Render a `{{ key }}` text template against a JSON object's top-level fields.
 ///
-/// Shared by the Slack and email actions. Unmatched placeholders are left as-is;
-/// non-string values are rendered via their JSON representation.
+/// Shared by the Slack, email and log actions. Unmatched placeholders are left as-is;
+/// non-string values are rendered via their JSON representation. One pass over the
+/// template (see [`fill_placeholders`]): a value is never read as a template.
 pub(crate) fn render_text_template(template: &str, data: &Value) -> String {
-    let mut rendered = template.to_string();
-    if let Value::Object(map) = data {
-        for (key, value) in map {
-            let placeholder = format!("{{{{ {key} }}}}");
-            let value_str = match value {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            rendered = rendered.replace(&placeholder, &value_str);
-        }
-    }
+    let Ok(rendered) = fill_placeholders::<std::convert::Infallible>(template, |key| {
+        Ok(top_level_text(data, key))
+    });
     rendered
 }
 
