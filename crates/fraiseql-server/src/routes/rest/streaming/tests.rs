@@ -408,3 +408,30 @@ fn a_refused_rows_terminal_line_is_the_buffered_bodys_message_sanitized_alike() 
         assert_eq!(body.message.contains("Note.n"), !enabled, "sanitization {enabled}");
     }
 }
+
+/// A failure that ends an export mid-stream is written as the same read's error body
+/// carries it: the mapped message with sanitization off, the sanitizer's generic one with it
+/// on, never the database's own text.
+#[test]
+fn a_terminal_line_is_the_buffered_bodys_message_sanitized_alike() {
+    let failure = || fraiseql_core::error::FraiseQLError::Database {
+        message:    "invalid input syntax for type integer: \"stored-value\"".to_string(),
+        sql_state:  Some("22P02".to_string()),
+        constraint: None,
+    };
+    for enabled in [false, true] {
+        let sanitizer = sanitizer(enabled);
+        let mut body = crate::routes::rest::handler::RestError::from(failure());
+        crate::routes::rest::router::helpers::sanitize(&mut body, &sanitizer);
+        let (bytes, failed) = ndjson_chunk(vec![Ok(json!({"n": 7})), Err(failure())], &sanitizer);
+        assert!(failed);
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last,
+            json!({"error": body.message, "code": body.code}),
+            "sanitization {enabled}"
+        );
+        assert_eq!(body.message.contains("stored-value"), !enabled, "sanitization {enabled}");
+    }
+}

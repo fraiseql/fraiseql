@@ -4427,6 +4427,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **An export's terminal error line is sanitized as a buffered read's error is.** An NDJSON
+  or CSV export that fails after its first row ends with a terminal line (`{"error":…}`,
+  `# error: …`) after the rows already sent. That line now carries the message the same
+  read's error body carries: the same mapping to a REST error, and the operator's error
+  sanitization applied to it. With sanitization on, it is the generic message, as the body's
+  is. An XLSX export, and a read that fails before its first row, already answered an error
+  body.
+
 - **An observer's Slack, email and log messages carry a field's value as written.** The
   text templates replaced each `{{ key }}` in turn over the text built so far, so a value
   holding `{{ other_key }}` was rendered again and could bring into the message a field of
