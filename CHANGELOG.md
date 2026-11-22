@@ -2799,6 +2799,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **Stripe and Slack webhook signatures are checked over the body's bytes as sent.**
+  Both verifiers built the signed content as text, reading the body with ill-formed
+  UTF-8 replaced, so a delivery whose body was not valid UTF-8 was refused although its
+  signature was genuine. They now feed the raw bytes to the MAC, as the Standard
+  Webhooks and JWT body-digest verifiers already did.
+
 - **Four refusals of a document that parses are now `VALIDATION_ERROR`, not `PARSE_ERROR`.**
   An argument given twice on one field or directive (GraphQL § 5.4.2), an input object
   naming a field twice (§ 5.6.3), a fragment name defined twice (§ 5.5.1.1), and a
