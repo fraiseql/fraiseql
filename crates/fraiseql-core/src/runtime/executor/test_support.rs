@@ -850,3 +850,34 @@ fn named_id(clause: &WhereClause) -> Option<&serde_json::Value> {
         _ => None,
     }
 }
+
+/// `document`, a one-root operation written `{ root ... }` with no arguments, with each key
+/// of `variables` declared as a `JSON` variable and written as the root's argument of that
+/// name: `{ users { id } }` and `{"limit": 3}` give
+/// `query($limit: JSON) { users(limit: $limit) { id } }`.
+///
+/// A root field's arguments are the ones the document writes, so a fixture that means a
+/// variable to reach an argument writes it there.
+///
+/// # Panics
+///
+/// When `document` is not of that shape, or `variables` is not an object.
+#[must_use]
+pub fn writing_each_variable(document: &str, variables: &serde_json::Value) -> String {
+    let names: Vec<&String> =
+        variables.as_object().expect("an object of variables").keys().collect();
+    if names.is_empty() {
+        return document.to_string();
+    }
+    let body = document.trim_start().strip_prefix('{').expect("a document `{ root ... }`");
+    let body = body.trim_start();
+    let end = body.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(body.len());
+    let (root, rest) = body.split_at(end);
+    assert!(
+        !rest.trim_start().starts_with('('),
+        "the root writes no arguments yet: {document}"
+    );
+    let declared: Vec<String> = names.iter().map(|n| format!("${n}: JSON")).collect();
+    let written: Vec<String> = names.iter().map(|n| format!("{n}: ${n}")).collect();
+    format!("query({}) {{ {root}({}){rest}", declared.join(", "), written.join(", "))
+}

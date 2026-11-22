@@ -3119,6 +3119,43 @@ mod field_authz {
         assert!(!msg.contains("alice@x.com"), "must never leak the field value: {msg}");
     }
 
+    /// Records the arguments each consultation is handed.
+    #[derive(Default)]
+    struct RecordsArguments {
+        seen: std::sync::Mutex<Vec<Option<serde_json::Value>>>,
+    }
+    impl FieldAuthorizer for RecordsArguments {
+        fn authorize_field(&self, req: &FieldAuthzRequest<'_>) -> FqlResult<FieldAuthzDecision> {
+            self.seen.lock().unwrap().push(req.arguments.cloned());
+            Ok(FieldAuthzDecision::Allow)
+        }
+    }
+
+    // A gated field's own argument, written `$level`, reaches the policy as the request's
+    // variable: it is read through the request's variables, not the root field's arguments.
+    #[tokio::test]
+    async fn a_gated_fields_variable_argument_reaches_the_policy_as_its_value() {
+        let authorizer = Arc::new(RecordsArguments::default());
+        let executor = Executor::with_config(
+            gated_schema(None),
+            Arc::new(MockAdapter::new(rows())),
+            RuntimeConfig::default().with_field_authorizer(Arc::clone(&authorizer) as _),
+        );
+        executor
+            .execute_with_security(
+                "query($level: String) { users { id email(mask: $level) } }",
+                Some(&serde_json::json!({"level": "full"})),
+                &ctx("user-1"),
+            )
+            .await
+            .expect("an allowed read is served");
+        let seen = authorizer.seen.lock().unwrap().clone();
+        assert!(!seen.is_empty(), "the gated field was adjudicated");
+        for arguments in seen {
+            assert_eq!(arguments, Some(serde_json::json!({"mask": "full"})));
+        }
+    }
+
     // HONESTY-2: an explicit Deny{Reject} is a 403 and names the field.
     #[tokio::test]
     async fn deny_reject_returns_authorization() {

@@ -16,6 +16,9 @@
 //! `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use fraiseql_core::{
@@ -151,7 +154,14 @@ async fn buckets(
         request["where"] = filter;
     }
     let response = executor
-        .execute(&format!("{{ {ROOT} {{ {alias} {measure} }} }}"), Some(&request))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                &format!("{{ {ROOT} {{ {alias} {measure} }} }}"),
+                &request,
+            ),
+            Some(&request),
+        )
         .await
         .unwrap_or_else(|e| panic!("{column} by {grain}: {e}"));
     assert_eq!(response.get("errors"), None, "{column} by {grain}: {response}");

@@ -10,6 +10,9 @@
 //! `is_error: true` and scalar fields (String, Int, `DateTime`, UUID).
 
 #![allow(clippy::literal_string_with_formatting_args)] // Reason: test expected strings contain format-like patterns that are literal data, not format args
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
@@ -186,7 +189,16 @@ async fn mutation_error_status_produces_graphql_level_response() {
     let executor = Executor::new(schema, mock);
     let vars = json!({"email": "dup@example.com", "name": "Alice"});
 
-    let result = executor.execute(r"mutation { createUser { id } }", Some(&vars)).await;
+    let result = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await;
 
     // The executor must return Ok with a JSON response (not Err)
     assert!(
@@ -226,7 +238,16 @@ async fn mutation_failed_conflict_returns_non_empty_response() {
     let executor = Executor::new(schema, mock);
     let vars = json!({"email": "dup@example.com", "name": "Alice"});
 
-    let result = executor.execute(r"mutation { createUser { id } }", Some(&vars)).await;
+    let result = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await;
 
     assert!(result.is_ok(), "executor must return Ok: {result:?}");
     let body = result.unwrap();
@@ -259,7 +280,16 @@ async fn mutation_generic_error_status_produces_valid_response() {
     let executor = Executor::new(schema, mock);
     let vars = json!({"email": "a@b.com", "name": "Alice"});
 
-    let result = executor.execute(r"mutation { createUser { id } }", Some(&vars)).await;
+    let result = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await;
 
     assert!(
         result.is_ok(),
@@ -297,7 +327,14 @@ async fn mutation_success_status_includes_entity_in_data() {
     let vars = json!({"email": "new@example.com", "name": "New User"});
 
     let result = executor
-        .execute(r"mutation { createUser { id } }", Some(&vars))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
         .await
         .expect("success mutation must succeed");
 

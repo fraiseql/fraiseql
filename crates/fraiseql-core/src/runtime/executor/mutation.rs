@@ -114,7 +114,7 @@ impl Executor {
             variables,
             security_context,
             selections,
-            &[],
+            runners::mutation::WriteArguments::Payload,
         )
         .await
     }
@@ -150,7 +150,7 @@ impl Executor {
             Some(arguments),
             security_context,
             WriteSelections::new(&selections)?,
-            &[],
+            runners::mutation::WriteArguments::Payload,
         )
         .await
         .map(|execution| execution.data)
@@ -337,7 +337,7 @@ impl Executor {
             variables,
             security_context,
             WriteSelections::new(selections)?,
-            inline_arguments,
+            runners::mutation::WriteArguments::Document(inline_arguments),
         )
         .await
     }
@@ -351,7 +351,7 @@ impl Executor {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         selections: WriteSelections<'_>,
-        inline_arguments: &[crate::graphql::GraphQLArgument],
+        arguments: runners::mutation::WriteArguments<'_>,
     ) -> Result<runners::mutation::MutationExecution> {
         runners::mutation::execute_mutation_impl(
             &self.ctx,
@@ -360,7 +360,7 @@ impl Executor {
             variables,
             security_context,
             selections,
-            inline_arguments,
+            arguments,
         )
         .await
     }

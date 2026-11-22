@@ -18,6 +18,9 @@
 //! **Parallelism:** creates and drops its own `tf_gr_*` fixtures → run `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use fraiseql_core::{
@@ -145,7 +148,14 @@ async fn by(
     });
     let root = root(table);
     let response = executor
-        .execute(&format!("{{ {root} {{ {group} {measure} }} }}"), Some(&request))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                &format!("{{ {root} {{ {group} {measure} }} }}"),
+                &request,
+            ),
+            Some(&request),
+        )
         .await
         .map_err(|e| e.to_string())?;
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);

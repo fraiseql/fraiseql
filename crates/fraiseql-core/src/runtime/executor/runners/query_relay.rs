@@ -166,8 +166,8 @@ impl QueryRunner {
         // (#904). Reading the raw request `variables` instead dropped every argument
         // written inline in the document — silently, because the query still returned
         // a page. `where:` is the sharp case: a dropped filter widens the result set.
-        // The matcher merges inline arguments under the request variables, variables
-        // winning, so this is the same source every other query path reads.
+        // The matcher's map holds the arguments the document writes, each `$var`
+        // resolved, the same source every other query path reads.
         let args = &query_match.arguments;
         // `nearest` (#386) has no relay lowering; ignoring it here would return
         // an unordered page that reads as a successful similarity search.

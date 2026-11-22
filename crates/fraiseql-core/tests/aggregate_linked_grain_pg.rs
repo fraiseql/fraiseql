@@ -28,6 +28,9 @@
 //! `tf_lgn_*`) → run `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -209,7 +212,11 @@ async fn answer(
     };
     let fields = [keys("groupBy"), keys("aggregates")].concat().join(" ");
     let root = root(table);
-    let document = format!("{{ {root} {{ {fields} }} }}");
+    let document = documents::writing_each_variable(
+        executor.schema(),
+        &format!("{{ {root} {{ {fields} }} }}"),
+        request,
+    );
     let response = match principal {
         Some(principal) => {
             executor.execute_with_security(&document, Some(request), principal).await

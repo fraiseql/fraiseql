@@ -27,6 +27,9 @@
 //! `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use fraiseql_core::{
@@ -149,7 +152,14 @@ async fn column_keys(executor: &Executor, column: &str) -> Vec<Value> {
         "orderBy": [{ "field": column, "direction": "ASC" }],
     });
     let response = executor
-        .execute(&format!("{{ {ROOT} {{ {column} }} }}"), Some(&request))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                &format!("{{ {ROOT} {{ {column} }} }}"),
+                &request,
+            ),
+            Some(&request),
+        )
         .await
         .unwrap_or_else(|e| panic!("by {column}: {e}"));
     // Each key is held to the scalar its column is published as: a refused one is a field
@@ -173,7 +183,14 @@ async fn keys(executor: &Executor, column: &str, grain: &str, measure: &str) -> 
         "orderBy": [{ "field": alias.clone(), "direction": "ASC" }],
     });
     let response = executor
-        .execute(&format!("{{ {ROOT} {{ {alias} }} }}"), Some(&request))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                &format!("{{ {ROOT} {{ {alias} }} }}"),
+                &request,
+            ),
+            Some(&request),
+        )
         .await
         .unwrap_or_else(|e| panic!("{column} by {grain}: {e}"));
     assert_eq!(response.get("errors"), None, "{column} by {grain}: {response}");
@@ -325,7 +342,14 @@ async fn a_timestamp_filter_compares_local_date_times_in_any_session_zone() {
         "aggregates": [{ "amount_sum": true }],
     });
     let response = executor
-        .execute(&format!("{{ {ROOT} {{ amount_sum }} }}"), Some(&request))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                &format!("{{ {ROOT} {{ amount_sum }} }}"),
+                &request,
+            ),
+            Some(&request),
+        )
         .await
         .unwrap();
     // A `bigint` sum is a `numeric`, served as its digits.
@@ -351,7 +375,14 @@ async fn a_local_date_time_operand_with_an_offset_is_refused() {
             "aggregates": [{ "amount_sum": true }],
         });
         let outcome = executor
-            .execute(&format!("{{ {ROOT} {{ amount_sum }} }}"), Some(&request))
+            .execute(
+                &documents::writing_each_variable(
+                    executor.schema(),
+                    &format!("{{ {ROOT} {{ amount_sum }} }}"),
+                    &request,
+                ),
+                Some(&request),
+            )
             .await;
         let text = match &outcome {
             Ok(response) => response.to_string(),
@@ -385,7 +416,14 @@ async fn an_instant_or_date_operand_outside_its_format_is_refused() {
             "aggregates": [{ "amount_sum": true }],
         });
         let outcome = executor
-            .execute(&format!("{{ {ROOT} {{ amount_sum }} }}"), Some(&request))
+            .execute(
+                &documents::writing_each_variable(
+                    executor.schema(),
+                    &format!("{{ {ROOT} {{ amount_sum }} }}"),
+                    &request,
+                ),
+                Some(&request),
+            )
             .await;
         let text = match &outcome {
             Ok(response) => response.to_string(),

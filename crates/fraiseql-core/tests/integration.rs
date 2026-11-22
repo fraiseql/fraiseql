@@ -4,6 +4,9 @@
 //! relay pagination, and cross-database operations against real database
 //! instances provisioned by testcontainers.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 mod integration {
     mod aggregation_integration;
     mod fact_table_integration;

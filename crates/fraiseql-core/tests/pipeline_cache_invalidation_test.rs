@@ -15,6 +15,9 @@
 //! invalidation / version-bumping logic is exercised through the same code path
 //! the production executor uses.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
@@ -268,7 +271,15 @@ async fn mutation_invalidates_listed_views_in_cache() {
     let ctx = admin_security_context();
     let vars = serde_json::json!({"amount": "99.99"});
     executor
-        .execute_with_security(r"mutation { createOrder { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createOrder { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .expect("mutation must succeed");
 
@@ -329,7 +340,15 @@ async fn failed_mutation_does_not_invalidate_cache() {
     // Execute — may return data or errors at the GraphQL level; either is fine
     let vars = serde_json::json!({"amount": "99.99"});
     let _ = executor
-        .execute_with_security(r"mutation { createOrder { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createOrder { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await;
 
     // Regardless of GraphQL-level result, valid cache entries must remain intact
@@ -395,7 +414,15 @@ async fn mutation_bumps_fact_table_version_counter() {
     let vars = serde_json::json!({"amount": "99.99"});
 
     executor
-        .execute_with_security(r"mutation { createOrder { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createOrder { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .expect("mutation must succeed");
 
@@ -447,7 +474,15 @@ async fn mutation_skips_bump_for_time_based_strategy() {
     // Must succeed without error
     let vars = serde_json::json!({"amount": "99.99"});
     executor
-        .execute_with_security(r"mutation { createOrder { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createOrder { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .expect("mutation with TimeBased fact-table strategy must succeed");
 

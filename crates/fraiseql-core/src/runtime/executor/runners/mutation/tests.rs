@@ -4231,6 +4231,102 @@ mod field_authz {
         .expect_err("adjudication failed, so the mutation must fail")
     }
 
+    /// Allows every field, recording the arguments each consultation is handed.
+    #[derive(Default)]
+    struct RecordsArguments {
+        seen: std::sync::Mutex<Vec<Option<serde_json::Value>>>,
+    }
+    impl FieldAuthorizer for RecordsArguments {
+        fn authorize_field(&self, req: &FieldAuthzRequest<'_>) -> Result<FieldAuthzDecision> {
+            self.seen.lock().unwrap().push(req.arguments.cloned());
+            Ok(FieldAuthzDecision::Allow)
+        }
+    }
+
+    // The payload's selection references the request's variables, not the write's bound
+    // arguments: a gated field's `$f` reaches the policy as its value, and `@skip(if: $s)`
+    // is decided by `$s`.
+    #[tokio::test]
+    async fn a_payload_selection_reads_the_requests_variables() {
+        let adapter = Arc::new(GatedEntityAdapter::default());
+        let authorizer = Arc::new(RecordsArguments::default());
+        let response = Executor::with_config(
+            schema(),
+            Arc::clone(&adapter),
+            RuntimeConfig::default().with_field_authorizer(Arc::clone(&authorizer) as _),
+        )
+        .execute_with_security(
+            "mutation($f: String, $s: Boolean!) { createUser { id email(format: $f) name \
+             @skip(if: $s) } }",
+            Some(&serde_json::json!({"f": "full", "s": true})),
+            &ctx(),
+        )
+        .await
+        .expect("an allowed write is served");
+
+        assert_eq!(
+            *authorizer.seen.lock().unwrap(),
+            vec![Some(serde_json::json!({"format": "full"}))],
+            "the gated field's argument, resolved: {response}"
+        );
+        let created = &response["data"]["createUser"];
+        assert!(created.get("id").is_some(), "{response}");
+        assert!(created.get("name").is_none(), "`name` is skipped: {response}");
+    }
+
+    /// Allows every operation, recording the input each nested level is asked with.
+    #[derive(Default)]
+    struct RecordsLevelInput {
+        nested: std::sync::Mutex<Vec<Option<serde_json::Value>>>,
+    }
+    impl crate::security::Authorizer for RecordsLevelInput {
+        fn authorize(
+            &self,
+            req: &crate::security::AuthzRequest<'_>,
+        ) -> Result<crate::security::AuthzDecision> {
+            if req.nesting.is_some() {
+                self.nested.lock().unwrap().push(req.input.cloned());
+            }
+            Ok(crate::security::AuthzDecision::Allow)
+        }
+    }
+
+    // A nested level of the payload is put to the operation authorizer with the request's
+    // variables, as a nested level of a read is, not with the write's bound arguments.
+    #[tokio::test]
+    async fn a_payload_level_is_asked_with_the_requests_variables() {
+        let mut schema = schema();
+        let user = schema.types.iter_mut().find(|t| t.name == "User").unwrap();
+        user.fields
+            .push(FieldDefinition::nullable("profile", FieldType::Object("Profile".to_string())));
+        let mut profile = TypeDefinition::new("Profile", "v_profile");
+        profile.fields = vec![FieldDefinition::new("id", FieldType::Id)];
+        schema.types.push(profile);
+        schema.build_indexes();
+        let authorizer = Arc::new(RecordsLevelInput::default());
+        let adapter = Arc::new(GatedEntityAdapter::default());
+        Executor::with_config(
+            schema,
+            Arc::clone(&adapter),
+            RuntimeConfig::default()
+                .with_field_authorizer(Arc::new(RecordsArguments::default()))
+                .with_authorizer(Arc::clone(&authorizer) as _),
+        )
+        .execute_with_security(
+            "mutation($s: Boolean!) { createUser { id name @include(if: $s) profile { id } } }",
+            Some(&serde_json::json!({"s": true})),
+            &ctx(),
+        )
+        .await
+        .expect("an allowed write is served");
+
+        assert_eq!(
+            *authorizer.nested.lock().unwrap(),
+            vec![Some(serde_json::json!({"s": true}))],
+            "the nested level `profile` is asked once, with the request's variables"
+        );
+    }
+
     // The server wraps every adapter in the caching one, so it has to be a `Writer`
     // whenever the adapter it wraps is: this compiles only if it is (ruling AA 6).
     #[test]
@@ -4323,7 +4419,7 @@ mod field_authz {
                 None,
                 Some(&ctx()),
                 WriteSelections::new(&selections).expect("two fields"),
-                &[],
+                crate::runtime::executor::runners::mutation::WriteArguments::Payload,
             )
             .await
             .expect_err("unreadable gated-field arguments must fail the mutation");
@@ -4482,7 +4578,7 @@ mod field_authz {
             None,
             Some(&ctx()),
             WriteSelections::new(&selections).expect("two fields"),
-            &[],
+            crate::runtime::executor::runners::mutation::WriteArguments::Payload,
         )
         .await
         .expect_err("unreadable gated-field arguments must fail the mutation");

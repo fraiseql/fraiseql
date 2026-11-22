@@ -7,8 +7,8 @@
 //! answered as if filtered, grouped or ordered when it was not.
 //!
 //! Every case is asked on each entry that reaches the parsers: written inline, as a
-//! variable named like the argument, as a declared `$variable`, and through the embedder
-//! entries, which skip the document entirely.
+//! declared `$variable` written as the argument, and through the embedder entries, which
+//! skip the document entirely.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
 
@@ -125,7 +125,7 @@ async fn by_embedder(root: Root, request: &Value) -> Outcome {
 }
 
 /// `argument` set to `value` (written inline as `literal`), on every entry: inline, as a
-/// variable named like the argument, and through the embedder entry.
+/// declared variable written as the argument, and through the embedder entry.
 async fn every_entry(
     root: Root,
     argument: &str,
@@ -139,7 +139,11 @@ async fn every_entry(
         ),
         (
             format!("{} variable {argument}: {value}", root.name()),
-            by_document(&root.document(argument, None), &json!({ argument: value })).await,
+            by_document(
+                &format!("query($v: JSON) {}", root.document(argument, Some("$v"))),
+                &json!({ "v": value }),
+            )
+            .await,
         ),
         (
             format!("{} embedder {argument}: {value}", root.name()),
@@ -501,3 +505,35 @@ async fn a_key_the_root_cannot_read_is_refused_naming_it() {
 
 #[path = "aggregate_argument_enum_tests.rs"]
 mod enum_tests;
+
+/// A root reads the arguments its document writes. A request variable the operation does
+/// not declare, named like an argument the root writes or one it leaves out, binds nothing:
+/// the statement is the one the document alone gives.
+#[tokio::test]
+async fn a_variable_the_operation_does_not_declare_binds_nothing() {
+    for (root, stray) in [
+        (
+            Root::Aggregate,
+            json!({
+                "where": {"tenant_id_eq": "another"},
+                "limit": 1,
+                "groupBy": {"tenant_id": true, "category": true},
+            }),
+        ),
+        (
+            Root::Window,
+            json!({
+                "where": {"tenant_id_eq": "another"},
+                "limit": 1,
+                "windows": [],
+            }),
+        ),
+    ] {
+        let document = root.document("limit", None);
+        let (plain, plain_sql) = by_document(&document, &json!({})).await;
+        assert!(plain.is_ok(), "{root:?}: {plain:?}");
+        let (res, sql) = by_document(&document, &stray).await;
+        assert!(res.is_ok(), "{root:?} with {stray}: {res:?}");
+        assert_eq!(sql, plain_sql, "{root:?}: the variables reached the statement");
+    }
+}

@@ -64,6 +64,10 @@ struct StreamPlan {
     client_limit:  Option<u64>,
     /// The client's own `offset` argument (start position).
     client_offset: u64,
+    /// The document each batch executes: the client's, with the streamed root's `limit`
+    /// and `offset` written as two variables it declares, `$limit` and `$offset`, which
+    /// each batch binds to its own bounds.
+    batch_query:   String,
 }
 
 /// Serve a negotiated SSE request. Returns the streaming response, or the
@@ -225,10 +229,17 @@ pub(in super::super) async fn handle_sse(
     let initial_requested =
         remaining_budget.map_or(plan.initial_count, |left| plan.initial_count.min(left));
     let initial_vars = batch_variables(&base_variables, initial_requested, start_offset);
-    let first =
-        run_batch(&state, &tenant, &query, &initial_vars, security_context.as_ref(), op, &scope)
-            .await
-            .map_err(ErrorResponse::from_error)?;
+    let first = run_batch(
+        &state,
+        &tenant,
+        &plan.batch_query,
+        &initial_vars,
+        security_context.as_ref(),
+        op,
+        &scope,
+    )
+    .await
+    .map_err(ErrorResponse::from_error)?;
 
     let initial_rows = extract_items(&first, &plan.response_key).map_or(0, <[Value]>::len) as u64;
     let delivered = already_delivered + initial_rows;
@@ -268,7 +279,7 @@ pub(in super::super) async fn handle_sse(
     let batch_size = u64::from(state.graphql_incremental_batch_size.max(1));
     let unfold_state = BatchState {
         state: state.clone(),
-        query,
+        query: plan.batch_query,
         operation_name,
         base_variables,
         security_context,
@@ -680,7 +691,8 @@ async fn run_batch(
     Ok(response)
 }
 
-/// Merge injected pagination into the client's variables.
+/// The client's variables with the batch's bounds bound as the `$limit` and `$offset` the
+/// batch document declares ([`StreamPlan::batch_query`]).
 fn batch_variables(base: &serde_json::Map<String, Value>, limit: u64, offset: u64) -> Value {
     let mut vars = base.clone();
     vars.insert("limit".to_string(), json!(limit));
@@ -855,11 +867,19 @@ fn plan_stream(
         ))
     })?;
 
+    // A root field's arguments are the ones its document writes, so the batches' paging is
+    // written into the document, once, as two variables it declares.
+    let response_key = matched.response_key().to_string();
+    let batch_query =
+        fraiseql_core::graphql::document::page_streamed_root(query, operation_name, &response_key)
+            .map_err(|e| bad_request(&format!("@stream planning failed: {e}")))?;
+
     Ok(Some(StreamPlan {
-        response_key: matched.response_key().to_string(),
+        response_key,
         initial_count,
         client_limit,
         client_offset,
+        batch_query,
     }))
 }
 

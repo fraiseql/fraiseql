@@ -3,6 +3,9 @@
 //! Uses proptest to verify invariants that hold across all inputs: parser safety,
 //! schema consistency, SQL generation correctness, and error handling behaviour.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 mod property {
     mod property_cache_invalidation;
     mod property_error_handling;

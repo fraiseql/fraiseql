@@ -108,7 +108,9 @@ async fn an_aggregate_takes_its_arguments_inline_or_as_variables_alike() {
         .unwrap();
     let variables = executor
         .execute(
-            "{ inline_sale_aggregate { region qty_sum } }",
+            "query($groupBy: JSON, $aggregates: JSON, $having: JSON, $orderBy: JSON, $limit: \
+             Int) { inline_sale_aggregate(groupBy: $groupBy, aggregates: $aggregates, having: \
+             $having, orderBy: $orderBy, limit: $limit) { region qty_sum } }",
             Some(&json!({
                 "groupBy": {"region": true}, "aggregates": [{"qty_sum": true}],
                 "having": {"qty_sum_gt": 1}, "orderBy": [{ "field": "qty_sum", "direction": "DESC" }, { "field": "region", "direction": "DESC" }],
@@ -142,10 +144,10 @@ async fn an_aggregate_takes_its_arguments_inline_or_as_variables_alike() {
     );
 }
 
-/// The matcher's rule for every root field: a variable named like an argument wins over the
-/// argument written inline.
+/// The rule for every root field: its arguments are the ones the document writes. A variable
+/// the operation does not declare, named like an argument written inline, binds nothing.
 #[tokio::test]
-async fn a_variable_wins_over_the_same_argument_written_inline() {
+async fn a_variable_the_operation_does_not_declare_binds_nothing() {
     let Some(executor) = executor().await else {
         return;
     };
@@ -159,7 +161,7 @@ async fn a_variable_wins_over_the_same_argument_written_inline() {
         .await
         .unwrap();
 
-    assert_eq!(regions(&response, "inline_sale_aggregate"), ["r1"], "{response}");
+    assert_eq!(regions(&response, "inline_sale_aggregate"), ["r1", "r2", "r3"], "{response}");
 }
 
 #[tokio::test]
@@ -198,7 +200,9 @@ async fn a_window_takes_its_arguments_inline_or_as_variables_alike() {
         .unwrap();
     let variables = executor
         .execute(
-            "{ inline_sale_window }",
+            "query($select: JSON, $windows: JSON, $orderBy: JSON, $limit: Int) { \
+             inline_sale_window(select: $select, windows: $windows, orderBy: $orderBy, \
+             limit: $limit) }",
             Some(&json!({
                 "select": [{"type": "dimension", "path": "region", "alias": "region"}],
                 "windows": [{"function": {"type": "row_number"}, "alias": "position"}],
@@ -261,7 +265,9 @@ async fn a_null_where_or_order_by_reads_as_absent_on_an_aggregate_and_a_window()
 
     let by_variable = executor
         .execute(
-            "{ inline_sale_aggregate { region } }",
+            "query($groupBy: JSON, $aggregates: JSON, $where: JSON, $orderBy: JSON) { \
+             inline_sale_aggregate(groupBy: $groupBy, aggregates: $aggregates, where: $where, \
+             orderBy: $orderBy) { region } }",
             Some(&json!({
                 "groupBy": {"region": true}, "aggregates": [{"count": true}],
                 "where": null, "orderBy": null

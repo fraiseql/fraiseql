@@ -231,6 +231,9 @@ mod introspection_null_members_tests;
 mod tests;
 
 #[cfg(test)]
+mod undeclared_variable_tests;
+
+#[cfg(test)]
 mod variable_visibility_tests;
 #[cfg(test)]
 mod write_pin_scope_tests;

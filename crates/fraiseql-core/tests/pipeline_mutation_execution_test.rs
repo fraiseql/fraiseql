@@ -10,6 +10,9 @@
 //! Tests that `sql_source` is correctly threaded from the compiled schema into the
 //! adapter call — catching the class of regression described in issue #53 for mutations.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
@@ -249,7 +252,16 @@ async fn mutation_executor_uses_sql_source_from_compiled_schema() {
     let executor = Executor::new(schema, Arc::clone(&mock));
     let vars = serde_json::json!({"email": "a@b.com", "name": "Alice"});
 
-    let result = executor.execute(r"mutation { createUser { id } }", Some(&vars)).await;
+    let result = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await;
 
     assert!(result.is_ok(), "mutation must succeed: {result:?}");
 
@@ -274,7 +286,16 @@ async fn mutation_executor_passes_arguments_to_function_call() {
     let executor = Executor::new(schema, Arc::clone(&mock));
     let vars = serde_json::json!({"email": "test@example.com", "name": "Bob"});
 
-    let result = executor.execute(r"mutation { createUser { id } }", Some(&vars)).await;
+    let result = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await;
 
     assert!(result.is_ok(), "mutation with arguments must succeed: {result:?}");
 
@@ -300,7 +321,14 @@ async fn mutation_executor_wraps_response_in_data_envelope() {
     let vars = serde_json::json!({"email": "a@b.com", "name": "Alice"});
 
     let result = executor
-        .execute(r"mutation { createUser { id } }", Some(&vars))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
         .await
         .expect("mutation must succeed");
 
@@ -341,7 +369,15 @@ async fn mutation_executor_appends_inject_params_from_jwt() {
     let vars = serde_json::json!({"amount": "99.99"});
 
     let result = executor
-        .execute_with_security(r"mutation { createOrder { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createOrder { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await;
 
     assert!(result.is_ok(), "mutation with inject_params must succeed: {result:?}");
@@ -403,8 +439,7 @@ async fn error_path_applies_selection_filtering() {
 
     // Only request message and code (not conflicting_id, affected_ids, details)
     let result = executor
-        .execute(
-            r#"mutation { createUser(email: "dup@example.com", name: "Alice") { __typename ... on DuplicateEmailError { message code } } }"#,
+        .execute( &documents::writing_each_variable(executor.schema(), r#"mutation { createUser(email: "dup@example.com", name: "Alice") { __typename ... on DuplicateEmailError { message code } } }"#, &vars),
             Some(&vars),
         )
         .await
@@ -443,8 +478,7 @@ async fn error_path_populates_array_fields() {
 
     // Request the array field
     let result = executor
-        .execute(
-            r#"mutation { createUser(email: "dup@example.com", name: "Alice") { __typename ... on DuplicateEmailError { message affected_ids } } }"#,
+        .execute( &documents::writing_each_variable(executor.schema(), r#"mutation { createUser(email: "dup@example.com", name: "Alice") { __typename ... on DuplicateEmailError { message affected_ids } } }"#, &vars),
             Some(&vars),
         )
         .await
@@ -470,8 +504,7 @@ async fn error_path_populates_nested_object_fields() {
     let vars = json!({"email": "dup@example.com", "name": "Alice"});
 
     let result = executor
-        .execute(
-            r#"mutation { createUser(email: "dup@example.com", name: "Alice") { ... on DuplicateEmailError { message details } } }"#,
+        .execute( &documents::writing_each_variable(executor.schema(), r#"mutation { createUser(email: "dup@example.com", name: "Alice") { ... on DuplicateEmailError { message details } } }"#, &vars),
             Some(&vars),
         )
         .await
@@ -511,7 +544,14 @@ async fn non_cascade_mutation_does_not_surface_cascade() {
     let vars = serde_json::json!({"email": "a@b.com", "name": "Alice"});
 
     let result = executor
-        .execute(r"mutation { createUser { id } }", Some(&vars))
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
         .await
         .expect("mutation must succeed");
 
@@ -538,7 +578,16 @@ async fn mutation_executor_rejects_inject_params_without_security_context() {
 
     // Call execute() (unauthenticated path) — must fail with Validation error
     let vars = serde_json::json!({"amount": "99.99"});
-    let result = executor.execute(r"mutation { createOrder { id } }", Some(&vars)).await;
+    let result = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createOrder { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await;
 
     assert!(result.is_err(), "mutation with inject_params must fail without SecurityContext");
 }

@@ -24,6 +24,8 @@
 //! `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::{Router, body::Body, routing::post};
@@ -102,6 +104,7 @@ async fn setup() -> Option<Router> {
 }
 
 async fn post_graphql(router: Router, body: &Value) -> (StatusCode, Value) {
+    let body = &common::documents::writing_each_variable(body);
     let response = router
         .oneshot(
             Request::builder()

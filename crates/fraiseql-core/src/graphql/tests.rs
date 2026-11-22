@@ -1413,3 +1413,112 @@ mod document_scope {
         assert_eq!(document_parses_on_this_thread() - before, 2, "nothing is kept");
     }
 }
+
+mod page_streamed_root_tests {
+    #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+
+    use crate::graphql::{document::page_streamed_root, parse_graphql_document};
+
+    /// The paged document's operation: its declared variables and the streamed root's
+    /// arguments, each by name, in order.
+    fn paged(source: &str, operation: Option<&str>, key: &str) -> (Vec<String>, Vec<String>) {
+        let text = page_streamed_root(source, operation, key).unwrap();
+        let document = parse_graphql_document(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let op = document
+            .operations
+            .iter()
+            .find(|op| op.name.as_deref() == operation || operation.is_none())
+            .unwrap();
+        let root = op.selections.iter().find(|s| s.response_key() == key).unwrap();
+        (
+            op.variables.iter().map(|v| v.name.clone()).collect(),
+            root.arguments.iter().map(|a| format!("{}={}", a.name, a.value_json)).collect(),
+        )
+    }
+
+    #[test]
+    fn a_bare_selection_set_becomes_a_query_declaring_the_page() {
+        let (declared, written) = paged("{ items @stream(initialCount: 2) { id } }", None, "items");
+        assert_eq!(declared, ["limit", "offset"]);
+        assert_eq!(written, [r#"limit={"$var":"limit"}"#, r#"offset={"$var":"offset"}"#]);
+    }
+
+    #[test]
+    fn a_written_limit_and_offset_are_replaced_and_other_arguments_kept() {
+        let (declared, written) = paged(
+            "query Q($w: JSON) { items(where: $w, limit: 9, offset: 3) @stream { id } }",
+            Some("Q"),
+            "items",
+        );
+        assert_eq!(declared, ["w", "limit", "offset"]);
+        assert_eq!(
+            written,
+            [
+                r#"where={"$var":"w"}"#,
+                r#"limit={"$var":"limit"}"#,
+                r#"offset={"$var":"offset"}"#
+            ]
+        );
+    }
+
+    #[test]
+    fn the_field_is_found_by_its_response_key_in_the_named_operation() {
+        let source = "query A { items @stream { id } } query B { first: items { id } \
+                      second: items @stream { id } }";
+        let (declared, written) = paged(source, Some("B"), "second");
+        assert_eq!(declared, ["limit", "offset"]);
+        assert_eq!(written.len(), 2);
+        let text = page_streamed_root(source, Some("B"), "second").unwrap();
+        assert!(text.contains("first: items { id }"), "only the streamed field is paged: {text}");
+        assert!(text.contains("query A { items @stream { id } }"), "{text}");
+    }
+
+    #[test]
+    fn an_operation_that_declares_the_page_variables_is_refused() {
+        let err = page_streamed_root("query($limit: Int) { items @stream { id } }", None, "items")
+            .unwrap_err();
+        assert!(err.to_string().contains("`$limit` is already declared"), "{err}");
+    }
+}
+
+mod page_streamed_root_unused_tests {
+    #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+
+    use crate::graphql::{document::page_streamed_root, parse_graphql_document};
+
+    fn declared(source: &str) -> Vec<String> {
+        let text = page_streamed_root(source, None, "items").unwrap();
+        let document = parse_graphql_document(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        document.operations[0].variables.iter().map(|v| v.name.clone()).collect()
+    }
+
+    // A variable only the replaced `limit` referenced is no longer declared (§ 5.8.4).
+    #[test]
+    fn a_variable_only_the_replaced_argument_used_is_dropped() {
+        assert_eq!(
+            declared("query($n: Int = 3) { items(limit: $n) @stream { id } }"),
+            ["limit", "offset"]
+        );
+    }
+
+    // One the operation still uses elsewhere stays: in another argument, a directive, or a
+    // fragment it spreads.
+    #[test]
+    fn a_variable_still_used_elsewhere_is_kept() {
+        assert_eq!(
+            declared("query($n: Int) { items(limit: $n, first: $n) @stream { id } }"),
+            ["n", "limit", "offset"]
+        );
+        assert_eq!(
+            declared("query($n: Int) { items(limit: $n) @stream(initialCount: $n) { id } }"),
+            ["n", "limit", "offset"]
+        );
+        assert_eq!(
+            declared(
+                "query($n: Int) { items(offset: $n) @stream { ...F } } \
+                 fragment F on Item { tag(at: $n) }"
+            ),
+            ["n", "limit", "offset"]
+        );
+    }
+}

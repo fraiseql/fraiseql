@@ -116,11 +116,13 @@ fn localize_where(
 }
 
 /// Runner for aggregate and window analytics queries.
-/// The request an aggregate or window root field makes (#1609): its arguments written inline,
-/// resolved against the request's variables (nested `$var`s substituted, an object literal's
-/// written key order kept), with a variable named like an argument winning over the argument
-/// written inline, as for every root field (`QueryMatcher`). An inline argument the planner
+/// The request an aggregate or window root field makes (#1609): the arguments the document
+/// writes on it, resolved against the request's variables (nested `$var`s substituted, an
+/// object literal's written key order kept), as for every root field (`QueryMatcher`). A
+/// request variable is read only where an argument names it. An inline argument the planner
 /// does not read is refused, naming the ones it does, rather than ignored.
+///
+/// With no root, an embedder's request, `variables` is the request itself.
 fn root_request(
     query_name: &str,
     root: Option<&FieldSelection>,
@@ -128,13 +130,13 @@ fn root_request(
     fact_table: &str,
     accepted: &[&str],
 ) -> Result<serde_json::Value> {
-    let mut request = match variables {
-        Some(serde_json::Value::Object(map)) => map.clone(),
-        _ => serde_json::Map::new(),
-    };
     let Some(root) = root else {
-        return Ok(serde_json::Value::Object(request));
+        return Ok(serde_json::Value::Object(match variables {
+            Some(serde_json::Value::Object(map)) => map.clone(),
+            _ => serde_json::Map::new(),
+        }));
     };
+    let mut request = serde_json::Map::new();
     let variable_map = crate::runtime::matcher::QueryMatcher::extract_arguments(variables);
     for argument in &root.arguments {
         if argument.name == "table" {
@@ -149,9 +151,6 @@ fn root_request(
                 ),
                 path:    Some(format!("{query_name}.{}", argument.name)),
             });
-        }
-        if request.contains_key(&argument.name) {
-            continue;
         }
         if let Some(value) =
             crate::runtime::matcher::QueryMatcher::resolve_inline_arg(argument, &variable_map)?

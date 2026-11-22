@@ -529,9 +529,9 @@ server, loading an older artifact) refuses the section by name.
 
 The `<name>_aggregate` and `<name>_window` root fields read the fact table `tf_<name>`, and
 take their request (`groupBy` or `select`, `aggregates` or `windows`, `where`, `having`,
-`orderBy`, `limit`, `offset`) as arguments, written inline or passed as variables, as every
-root field does: a variable named like an argument wins over the argument written inline,
-and an `orderBy` list applies its items in the order written (`orderBy: [{field: revenue_sum,
+`orderBy`, `limit`, `offset`) as arguments, written inline or as declared `$variables`, as
+every root field does: an argument is the one the document writes, and an `orderBy` list
+applies its items in the order written (`orderBy: [{field: revenue_sum,
 direction: DESC}, {field: region}]`). An argument the planner does not read is refused, naming the ones it does, never
 ignored (#1609). `limit` and `offset` are read as a list's: a value that is not a
 non-negative `Int` is refused, `limit` is held to `[validation] max_page_size` and `offset`

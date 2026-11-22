@@ -573,6 +573,7 @@ impl QueryRunner {
             };
             self.apply_dynamic_field_authorizer(
                 &query_match,
+                variables,
                 principal,
                 read.access(),
                 &rows,
@@ -608,6 +609,7 @@ impl QueryRunner {
     pub(super) fn apply_dynamic_field_authorizer(
         &self,
         query_match: &crate::runtime::matcher::QueryMatch,
+        variables: Option<&serde_json::Value>,
         security_context: &SecurityContext,
         access: &crate::runtime::field_filter::FieldAccessResult,
         rows: &[crate::backend::types::JsonbValue],
@@ -642,14 +644,13 @@ impl QueryRunner {
                 resource: Some(return_type.clone()),
             });
         }
-        // `query_match.arguments` is the request's variables, already merged with
-        // whole-argument inline values — the same map every other consumer resolves
-        // against (#903).
+        // A gated field's own arguments may reference the request's variables (#903); they
+        // are resolved against those, not against the root field's arguments.
         let gated = authz::collect_top_level_gated_fields(
             &self.ctx.schema,
             return_type,
             root_fields,
-            &query_match.arguments,
+            &crate::graphql::selection_set::variables_map(variables),
         )?;
         let pass = authz::FieldAuthzPass {
             authorizer:        authorizer.as_ref(),
@@ -894,7 +895,7 @@ impl QueryRunner {
             None => None,
         };
 
-        let gate = self.row_field_gate(query_match, security_context, &narrowed)?;
+        let gate = self.row_field_gate(query_match, variables, security_context, &narrowed)?;
         let localizer = RowLocalizer::new(type_def, &narrowed, &self.ctx.schema);
 
         Ok(RowReadPlan {
@@ -933,6 +934,7 @@ impl QueryRunner {
     fn row_field_gate(
         &self,
         query_match: &crate::runtime::matcher::QueryMatch,
+        variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         columns: &[fraiseql_db::types::ColumnSpec],
     ) -> Result<Option<crate::security::field_authorizer::RowFieldGate>> {
@@ -981,7 +983,7 @@ impl QueryRunner {
             &self.ctx.schema,
             return_type,
             root_fields,
-            &query_match.arguments,
+            &crate::graphql::selection_set::variables_map(variables),
         )?;
 
         Ok(authz::RowFieldGate::new(authorizer, principal, return_type, gated, columns))

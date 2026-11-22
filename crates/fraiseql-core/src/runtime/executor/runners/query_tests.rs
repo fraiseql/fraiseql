@@ -189,7 +189,16 @@ mod auto_params {
         let executor = Executor::new(schema, adapter.clone());
 
         let vars = serde_json::json!({"limit": 3});
-        let _result = executor.execute("{ users { id name } }", Some(&vars)).await.unwrap();
+        let _result = executor
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(adapter.captured_limit(), Some(3));
     }
@@ -207,7 +216,16 @@ mod auto_params {
         let executor = Executor::new(schema, adapter.clone());
 
         let vars = serde_json::json!({"limit": 5000});
-        let err = executor.execute("{ users { id name } }", Some(&vars)).await.unwrap_err();
+        let err = executor
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await
+            .unwrap_err();
         match err {
             crate::FraiseQLError::Validation { message, .. } => {
                 assert!(message.contains("maximum page size"), "message was: {message}");
@@ -231,7 +249,16 @@ mod auto_params {
 
         // Exactly at the default ceiling passes through unchanged.
         let vars = serde_json::json!({"limit": 1000});
-        executor.execute("{ users { id name } }", Some(&vars)).await.unwrap();
+        executor
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(adapter.captured_limit(), Some(1000));
     }
@@ -248,7 +275,16 @@ mod auto_params {
         let executor = Executor::new(schema, adapter.clone());
 
         let vars = serde_json::json!({"offset": 10});
-        let _result = executor.execute("{ users { id name } }", Some(&vars)).await.unwrap();
+        let _result = executor
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(adapter.captured_offset(), Some(10));
     }
@@ -267,7 +303,16 @@ mod auto_params {
         let vars = serde_json::json!({
             "where": {"name": {"eq": "Alice"}}
         });
-        let _result = executor.execute("{ users { id name } }", Some(&vars)).await.unwrap();
+        let _result = executor
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await
+            .unwrap();
 
         // The adapter should have received a WHERE clause
         let captured = adapter.captured_where();
@@ -302,15 +347,21 @@ mod auto_params {
             "where": {"name": {"eq": "Alice"}}
         });
         let err = executor
-            .execute("{ users { id name } }", Some(&vars))
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
             .await
             .expect_err("a filter this query cannot apply is refused");
+        // Written on the document, the filter is an argument the field does not publish
+        // (`where_clause = false` is the refusal of a transport's own filter, pinned in
+        // `query_params_tests`).
         let message = err.to_string();
         assert!(message.contains("users"), "the refusal names the query: {message}");
-        assert!(
-            message.contains("where_clause = false"),
-            "and the setting that produced it: {message}"
-        );
+        assert!(message.contains("'where'"), "and the argument: {message}");
 
         assert!(adapter.captured_where().is_none(), "and the read never reached the database");
     }
@@ -327,7 +378,16 @@ mod auto_params {
         let executor = Executor::new(schema, adapter.clone());
 
         let vars = serde_json::json!({"limit": 5, "offset": 20});
-        let _result = executor.execute("{ users { id name } }", Some(&vars)).await.unwrap();
+        let _result = executor
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id name } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(adapter.captured_limit(), Some(5));
         assert_eq!(adapter.captured_offset(), Some(20));
@@ -429,7 +489,14 @@ mod rls_composition {
         let vars =
             serde_json::json!({ "where": { "createdAt": { "eq": "2026-01-01T00:00:00Z" } } });
         executor
-            .execute_with_security("{ users { id } }", Some(&vars), &ctx)
+            .execute_with_security(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id } }",
+                    &vars,
+                ),
+                Some(&vars),
+                &ctx,
+            )
             .await
             .expect("`createdAt` is the declared spelling and must execute");
 
@@ -454,7 +521,14 @@ mod rls_composition {
         );
         let bad = serde_json::json!({ "where": { "created_at": { "eq": "2026-01-01" } } });
         let err = executor2
-            .execute_with_security("{ users { id } }", Some(&bad), &ctx)
+            .execute_with_security(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ users { id } }",
+                    &bad,
+                ),
+                Some(&bad),
+                &ctx,
+            )
             .await
             .expect_err("the storage spelling is not part of the published filter input");
         assert!(
@@ -2016,15 +2090,16 @@ mod row_read {
             .unwrap()
     }
 
-    /// `match_query` seeds the argument map from the variables, which is the
-    /// reachable spelling for `limit`/`offset`/`where` on this path.
+    /// A match of `query` with each of `vars` declared and written as the root's argument
+    /// of that name, the spelling that reaches `limit`/`offset`/`where` from a variable.
     fn match_with(
         schema: &CompiledSchema,
         query: &str,
         vars: &serde_json::Value,
     ) -> crate::runtime::matcher::QueryMatch {
+        let query = crate::runtime::executor::test_support::writing_each_variable(query, vars);
         crate::runtime::QueryMatcher::new(schema.clone())
-            .match_query(query, Some(vars))
+            .match_query(&query, Some(vars))
             .unwrap()
     }
 
@@ -2632,6 +2707,54 @@ mod row_read {
             "Int32(90000)",
             "an accepted principal must see the gated value"
         );
+    }
+
+    /// Records the arguments each consultation is handed.
+    #[derive(Default)]
+    struct RecordsArguments {
+        seen: std::sync::Mutex<Vec<Option<serde_json::Value>>>,
+    }
+    impl crate::security::FieldAuthorizer for RecordsArguments {
+        fn authorize_field(
+            &self,
+            req: &crate::security::FieldAuthzRequest<'_>,
+        ) -> crate::error::Result<crate::security::FieldAuthzDecision> {
+            self.seen.lock().unwrap().push(req.arguments.cloned());
+            Ok(crate::security::FieldAuthzDecision::Allow)
+        }
+    }
+
+    /// A gated field's own argument, written `$level` in a matched document, reaches the
+    /// policy as the variable the row read is handed: it is read through the variables, not
+    /// the root field's arguments.
+    #[tokio::test]
+    async fn a_gated_fields_variable_argument_reaches_the_policy_on_a_row_read() {
+        let schema = gated_schema();
+        let variables = serde_json::json!({"level": "full"});
+        let qm = crate::runtime::QueryMatcher::new(schema.clone())
+            .match_query(
+                "query($level: String) { users { id name salary(mask: $level) } }",
+                Some(&variables),
+            )
+            .unwrap();
+        let authorizer = Arc::new(RecordsArguments::default());
+        let adapter = Arc::new(CapturingMockAdapter::new(vec![]).with_row_results(salary_rows()));
+        let executor = Executor::with_config(
+            schema,
+            adapter.clone(),
+            with_field_authorizer(Arc::clone(&authorizer) as _),
+        );
+
+        let ctx = principal_named("owner");
+        executor
+            .execute_row_read(&qm, Some(&variables), Some(&ctx), &cols(&["id", "name", "salary"]))
+            .await
+            .expect("an Allow decision serves the row");
+        let seen = authorizer.seen.lock().unwrap().clone();
+        assert!(!seen.is_empty(), "the gated field was adjudicated");
+        for arguments in seen {
+            assert_eq!(arguments, Some(serde_json::json!({"mask": "full"})));
+        }
     }
 
     /// A `Reject` policy refuses the whole read, and no row is served.

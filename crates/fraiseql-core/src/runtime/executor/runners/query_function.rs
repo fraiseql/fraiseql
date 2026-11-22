@@ -206,7 +206,14 @@ impl QueryRunner {
         // allow. The anonymous arm never reaches here: it was refused before the
         // invocation.
         if let (true, Some(ctx)) = (gated_present, security_context) {
-            self.apply_dynamic_field_authorizer(query_match, ctx, access, &rows, &mut projected)?;
+            self.apply_dynamic_field_authorizer(
+                query_match,
+                variables,
+                ctx,
+                access,
+                &rows,
+                &mut projected,
+            )?;
         }
 
         let response =

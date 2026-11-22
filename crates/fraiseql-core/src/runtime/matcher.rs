@@ -29,7 +29,9 @@ pub struct QueryMatch {
     /// shared with every request of the same document that collected the same fields.
     pub selections: Arc<[FieldSelection]>,
 
-    /// Query arguments/variables.
+    /// The root field's arguments, by name. From a GraphQL document, the arguments it
+    /// writes on the root field, each `$var` resolved; never a request variable by name.
+    /// From a transport that holds structured arguments, those arguments.
     pub arguments: HashMap<String, serde_json::Value>,
 
     /// Query operation name (if provided).
@@ -492,9 +494,8 @@ impl QueryMatcher {
         variables: Option<&serde_json::Value>,
         caller: Option<&SecurityContext>,
     ) -> Result<QueryMatch> {
-        // 2. Build the variables map once. The same map is used for `@skip`/`@include` directive
-        //    evaluation (by reference) and then moved onto the returned `QueryMatch` as
-        //    `arguments`, so we never pay for a second clone of the JSON tree.
+        // 2. Build the variables map once, for `@skip`/`@include` evaluation and for the `$var`
+        //    references in the root field's arguments.
         let variables_map = Self::variables_to_map(variables);
 
         // 3b. Reduce the written set to the fields the client asked for: evaluate
@@ -685,22 +686,11 @@ impl QueryMatcher {
         // 6. Extract field names for backward compatibility
         let fields = self.extract_field_names(&final_selections);
 
-        // 7. Take ownership of the variables map for `QueryMatch.arguments`. `variables_map` was
-        //    built once at step 2 and only borrowed by the directive evaluator; no additional clone
-        //    needed.
-        let mut arguments = variables_map;
-
-        // 8. Merge inline arguments from root field selection (e.g., `posts(limit: 3)`). Variables
-        //    take precedence over inline arguments when both are provided.
-        if let Some(root) = final_selections.first() {
-            for arg in &root.arguments {
-                if !arguments.contains_key(&arg.name) {
-                    if let Some(val) = Self::resolve_inline_arg(arg, &arguments)? {
-                        arguments.insert(arg.name.clone(), val);
-                    }
-                }
-            }
-        }
+        // 7. The root field's arguments are the ones the document writes on it (GraphQL § 6.4.1
+        //    `CoerceArgumentValues`), each `$var` read through the request's variables. A request
+        //    variable is never an argument by sharing its name: a variable the operation does not
+        //    declare is never referenced (§ 5.8.3), so it reaches nothing here.
+        let mut arguments = Self::root_arguments(final_selections.first(), &variables_map)?;
 
         let derived;
         let query_arguments = if let Some(query_arguments) = self.arguments.get(&query_def.name) {
@@ -781,6 +771,29 @@ impl QueryMatcher {
         variables: Option<&serde_json::Value>,
     ) -> HashMap<String, serde_json::Value> {
         Self::variables_to_map(variables)
+    }
+
+    /// The arguments `root` writes, each resolved against `variables`: the map a root
+    /// field's arguments are read from.
+    ///
+    /// Only the arguments the document writes are present. A variable is read only where an
+    /// argument names it, so a request variable that shares an argument's name, and is
+    /// not referenced there, binds nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve_inline_arg`](Self::resolve_inline_arg).
+    pub(crate) fn root_arguments(
+        root: Option<&FieldSelection>,
+        variables: &HashMap<String, serde_json::Value>,
+    ) -> Result<HashMap<String, serde_json::Value>> {
+        let mut arguments = HashMap::new();
+        for arg in root.map_or(&[][..], |root| root.arguments.as_slice()) {
+            if let Some(val) = Self::resolve_inline_arg(arg, variables)? {
+                arguments.insert(arg.name.clone(), val);
+            }
+        }
+        Ok(arguments)
     }
 
     /// Resolve an inline GraphQL argument to a JSON value.

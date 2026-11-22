@@ -177,18 +177,46 @@ proptest! {
         prop_assert_eq!(matched.parsed_query.root_field.as_str(), root_ref);
     }
 
-    /// Invariant: `QueryMatch.arguments` reflects the variables JSON object
-    /// passed in. Every top-level key in the input variables must appear in
-    /// `arguments` with the same value. This guards against silently dropping
-    /// a variable on the path from JSON → `QueryMatch`.
+    /// Invariant: a variable the operation does not declare never reaches
+    /// `QueryMatch.arguments`, whatever it is named: a root field's arguments are
+    /// the ones its document writes.
     #[test]
-    fn prop_match_query_preserves_variables(
+    fn prop_match_query_binds_no_undeclared_variable(
         keys in prop::collection::vec("[a-z][a-zA-Z0-9_]{1,10}", 0..6),
         values in prop::collection::vec(prop_oneof![
             any::<i64>().prop_map(serde_json::Value::from),
             "[a-zA-Z0-9 ]{0,30}".prop_map(serde_json::Value::from),
             Just(serde_json::Value::Bool(true)),
             Just(serde_json::Value::Null),
+        ], 0..6),
+    ) {
+        let mut map = serde_json::Map::new();
+        for (k, v) in keys.iter().zip(values.iter()) {
+            map.insert(k.clone(), v.clone());
+        }
+        let variables = serde_json::Value::Object(map);
+
+        let matched = build_matcher()
+            .match_query("{ users { id } }", Some(&variables))
+            .expect("static query must match");
+        prop_assert!(
+            matched.arguments.is_empty(),
+            "an undeclared variable was bound: {:?}",
+            matched.arguments
+        );
+    }
+
+    /// Invariant: each variable the document declares and writes as a root argument
+    /// reaches `QueryMatch.arguments` under that argument, with its value. This
+    /// guards against silently dropping a variable on the path from JSON →
+    /// `QueryMatch`.
+    #[test]
+    fn prop_match_query_preserves_written_variables(
+        keys in prop::collection::vec("[a-z][a-zA-Z0-9_]{1,10}", 0..6),
+        values in prop::collection::vec(prop_oneof![
+            any::<i64>().prop_map(serde_json::Value::from),
+            "[a-zA-Z0-9 ]{0,30}".prop_map(serde_json::Value::from),
+            Just(serde_json::Value::Bool(true)),
         ], 0..6),
     ) {
         // Pair keys with values up to the shorter length; dedup by key.
@@ -198,22 +226,27 @@ proptest! {
         }
         let variables = serde_json::Value::Object(map.clone());
 
-        let matcher = build_matcher();
-        let query = "{ users { id } }".to_string();
-        let matched = matcher
+        // `users` declares each key as an argument, so writing it is not refused
+        // as an unknown argument (§ 5.4.1).
+        let mut schema = build_test_schema();
+        let users = schema.queries.iter_mut().find(|q| q.name == "users").unwrap();
+        users.arguments = map
+            .keys()
+            .map(|k| fraiseql_core::schema::ArgumentDefinition::optional(
+                k.clone(),
+                fraiseql_core::schema::FieldType::Json,
+            ))
+            .collect();
+        let query = crate::documents::writing_each_variable(&schema, "{ users { id } }", &variables);
+        let matched = QueryMatcher::new(schema)
             .match_query(&query, Some(&variables))
-            .expect("static query must match");
+            .expect("a declared, written query must match");
 
         for (k, v) in &map {
-            prop_assert!(
-                matched.arguments.contains_key(k),
-                "Variable '{}' missing from QueryMatch.arguments",
-                k
-            );
             prop_assert_eq!(
                 matched.arguments.get(k),
                 Some(v),
-                "Variable '{}' value mismatched in QueryMatch.arguments",
+                "Variable '{}' missing or changed in QueryMatch.arguments",
                 k
             );
         }

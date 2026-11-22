@@ -88,6 +88,17 @@ impl std::fmt::Display for DocumentError {
     }
 }
 
+/// `source`'s syntax tree, refused at its first syntax error: the workspace's one GraphQL
+/// parse, read by [`parse`] and by [`page_streamed_root`], which rewrites the text it spans.
+fn syntax_tree(source: &str, at: &Locator<'_>) -> Result<apollo_parser::SyntaxTree, DocumentError> {
+    #[allow(clippy::disallowed_types)] // Reason: the workspace's one GraphQL parse site
+    let tree = apollo_parser::Parser::new(source).recursion_limit(RECURSION_LIMIT).parse();
+    if let Some(error) = tree.errors().next() {
+        return Err(at.error(error.index(), &readable(error.message())));
+    }
+    Ok(tree)
+}
+
 /// Read `source` as an executable document.
 ///
 /// # Errors
@@ -98,12 +109,8 @@ impl std::fmt::Display for DocumentError {
 /// value nesting deeper than [`value_json::MAX_DEPTH`]), or of a node the parser left
 /// incomplete.
 pub fn parse(source: &str) -> Result<Document, DocumentError> {
-    #[allow(clippy::disallowed_types)] // Reason: the workspace's one GraphQL parse site
-    let tree = apollo_parser::Parser::new(source).recursion_limit(RECURSION_LIMIT).parse();
     let at = Locator::new(source);
-    if let Some(error) = tree.errors().next() {
-        return Err(at.error(error.index(), &readable(error.message())));
-    }
+    let tree = syntax_tree(source, &at)?;
     let mut document = Document {
         operations: Vec::new(),
         fragments:  Fragments::default(),
@@ -136,6 +143,167 @@ pub fn parse(source: &str) -> Result<Document, DocumentError> {
         }
     }
     Ok(document)
+}
+
+/// `source` with its streamed root field paged by two variables the operation declares:
+/// `$limit: Int` and `$offset: Int`, written as that field's `limit` and `offset`.
+///
+/// A root field's arguments are the ones its document writes (§ 6.4.1), so a delivery that
+/// pages a root field batch by batch states its paging in the document, once, and binds
+/// each batch's bounds as those two variables. An inline `limit` or `offset` the field
+/// already writes is replaced: the caller has read it as the delivery's own bounds. A
+/// variable only the replaced arguments referenced is no longer declared, as a variable the
+/// operation does not use may not be (§ 5.8.4).
+///
+/// The field is the root selection of the operation `operation_name` names (the only one
+/// when `None`) whose response key is `response_key` and which carries `@stream`.
+///
+/// # Errors
+///
+/// [`DocumentError`] when `source` does not parse, when no operation or no such root field
+/// is found, or when the operation already declares a `$limit` or `$offset`.
+pub fn page_streamed_root(
+    source: &str,
+    operation_name: Option<&str>,
+    response_key: &str,
+) -> Result<String, DocumentError> {
+    let at = Locator::new(source);
+    let tree = syntax_tree(source, &at)?;
+    let named = |op: &cst::OperationDefinition| op.name().map(|n| n.text().to_string());
+    let mut operations = tree.document().definitions().filter_map(|d| match d {
+        cst::Definition::OperationDefinition(op) => Some(op),
+        _ => None,
+    });
+    let op = match operation_name {
+        Some(name) => operations.find(|op| named(op).as_deref() == Some(name)),
+        None => operations.next().filter(|_| operations.next().is_none()),
+    }
+    .ok_or_else(|| DocumentError("no single operation to page".to_string()))?;
+
+    let declared = op
+        .variable_definitions()
+        .into_iter()
+        .flat_map(|defs| defs.variable_definitions())
+        .filter_map(|def| def.variable().and_then(|v| v.name()).map(|n| n.text().to_string()));
+    for name in declared {
+        if name == "limit" || name == "offset" {
+            return Err(at.error(offset(op.syntax()), &format!("`${name}` is already declared")));
+        }
+    }
+
+    let field = op
+        .selection_set()
+        .into_iter()
+        .flat_map(|set| set.selections())
+        .filter_map(|selection| match selection {
+            cst::Selection::Field(field) => Some(field),
+            _ => None,
+        })
+        .find(|field| {
+            let key = field
+                .alias()
+                .and_then(|a| a.name())
+                .or_else(|| field.name())
+                .map(|n| n.text().to_string());
+            let streams = field
+                .directives()
+                .into_iter()
+                .flat_map(|d| d.directives())
+                .any(|d| d.name().is_some_and(|n| n.text() == "stream"));
+            key.as_deref() == Some(response_key) && streams
+        })
+        .ok_or_else(|| DocumentError(format!("no streamed root field `{response_key}`")))?;
+
+    // Edits as (byte range, replacement), applied from the end of the document backwards so
+    // each range still addresses the source as written.
+    let mut edits: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+    let end = |node: &apollo_parser::SyntaxNode| usize::from(node.text_range().end());
+    let field_name = field
+        .name()
+        .ok_or_else(|| at.error(offset(field.syntax()), "incomplete field"))?;
+    let variables_in = |node: &apollo_parser::SyntaxNode| -> Vec<(String, usize)> {
+        node.descendants()
+            .filter_map(cst::Variable::cast)
+            .filter_map(|v| v.name().map(|n| (n.text().to_string(), offset(v.syntax()))))
+            .collect()
+    };
+    let range_of = |node: &apollo_parser::SyntaxNode| {
+        let range = node.text_range();
+        usize::from(range.start())..usize::from(range.end())
+    };
+    let mut removed: Vec<std::ops::Range<usize>> = Vec::new();
+    if let Some(arguments) = field.arguments() {
+        for argument in arguments.arguments() {
+            if argument.name().is_some_and(|n| matches!(n.text().as_str(), "limit" | "offset")) {
+                removed.push(range_of(argument.syntax()));
+                edits.push((range_of(argument.syntax()), ""));
+            }
+        }
+        let close = arguments
+            .r_paren_token()
+            .ok_or_else(|| at.error(offset(arguments.syntax()), "incomplete arguments"))?;
+        let at_close = usize::from(close.text_range().start());
+        edits.push((at_close..at_close, " limit: $limit, offset: $offset"));
+    } else {
+        let after = end(field_name.syntax());
+        edits.push((after..after, "(limit: $limit, offset: $offset)"));
+    }
+    // The variables the operation still references once the replaced arguments are gone: in
+    // its selection set and directives, and in the document's fragments, which it may spread.
+    let replaced: Vec<String> = removed
+        .iter()
+        .flat_map(|range| {
+            variables_in(op.syntax()).into_iter().filter(move |(_, at)| range.contains(at))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let mut referenced: Vec<String> = Vec::new();
+    for node in op
+        .selection_set()
+        .map(|set| set.syntax().clone())
+        .into_iter()
+        .chain(op.directives().map(|d| d.syntax().clone()))
+        .chain(tree.document().definitions().filter_map(|d| match d {
+            cst::Definition::FragmentDefinition(f) => Some(f.syntax().clone()),
+            _ => None,
+        }))
+    {
+        referenced.extend(
+            variables_in(&node)
+                .into_iter()
+                .filter(|(_, at)| !removed.iter().any(|range| range.contains(at)))
+                .map(|(name, _)| name),
+        );
+    }
+    for definition in op.variable_definitions().into_iter().flat_map(|d| d.variable_definitions()) {
+        let name = definition.variable().and_then(|v| v.name()).map(|n| n.text().to_string());
+        if name.is_some_and(|name| replaced.contains(&name) && !referenced.contains(&name)) {
+            edits.push((range_of(definition.syntax()), ""));
+        }
+    }
+    if let Some(definitions) = op.variable_definitions() {
+        let close = definitions
+            .r_paren_token()
+            .ok_or_else(|| at.error(offset(definitions.syntax()), "incomplete variables"))?;
+        let at_close = usize::from(close.text_range().start());
+        edits.push((at_close..at_close, " $limit: Int, $offset: Int"));
+    } else if let Some(name) = op.name() {
+        let after = end(name.syntax());
+        edits.push((after..after, "($limit: Int, $offset: Int)"));
+    } else if let Some(kind) = op.operation_type() {
+        let after = end(kind.syntax());
+        edits.push((after..after, "($limit: Int, $offset: Int)"));
+    } else {
+        let start = offset(op.syntax());
+        edits.push((start..start, "query($limit: Int, $offset: Int) "));
+    }
+
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut paged = source.to_string();
+    for (range, text) in edits {
+        paged.replace_range(range, text);
+    }
+    Ok(paged)
 }
 
 /// A parser message in the characters an author writes: the parser names a missing token by

@@ -12,6 +12,9 @@
 //! sharing the container, and substitutes that schema into the real migration
 //! text so the actual shipped SQL is exercised.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 mod common;
 
 use std::sync::Arc;
@@ -262,7 +265,11 @@ async fn changelog_e2e_full_stack() {
     let upsert_vars = |pk: i64| json!({ "transport_name": "sidecar-1", "last_pk": pk });
 
     executor
-        .execute_with_security(UPSERT_DOC, Some(&upsert_vars(42)), &writer)
+        .execute_with_security(
+            &documents::writing_each_variable(executor.schema(), UPSERT_DOC, &upsert_vars(42)),
+            Some(&upsert_vars(42)),
+            &writer,
+        )
         .await
         .unwrap();
     let read = executor
@@ -277,7 +284,11 @@ async fn changelog_e2e_full_stack() {
     assert_eq!(read_data["transport_checkpoint"]["last_pk"].as_i64(), Some(42));
 
     executor
-        .execute_with_security(UPSERT_DOC, Some(&upsert_vars(100)), &writer)
+        .execute_with_security(
+            &documents::writing_each_variable(executor.schema(), UPSERT_DOC, &upsert_vars(100)),
+            Some(&upsert_vars(100)),
+            &writer,
+        )
         .await
         .unwrap();
     let read2 = executor
@@ -298,8 +309,13 @@ async fn changelog_e2e_full_stack() {
     assert!(derr.contains("not found in schema"), "read denied without role, got: {derr}");
 
     // ── RBAC: writer role required for the upsert mutation ──
-    let write_denied =
-        executor.execute_with_security(UPSERT_DOC, Some(&upsert_vars(7)), &reader).await;
+    let write_denied = executor
+        .execute_with_security(
+            &documents::writing_each_variable(executor.schema(), UPSERT_DOC, &upsert_vars(7)),
+            Some(&upsert_vars(7)),
+            &reader,
+        )
+        .await;
     let werr = write_denied.unwrap_err().to_string();
     assert!(
         werr.contains("not found in schema"),
@@ -351,7 +367,11 @@ async fn changelog_polls_see_new_rows_through_the_result_cache() {
     let checkpoint = "{ transport_checkpoint(transport_name: \"sidecar-1\") { last_pk } }";
     executor
         .execute_with_security(
-            UPSERT_DOC,
+            &documents::writing_each_variable(
+                executor.schema(),
+                UPSERT_DOC,
+                &json!({ "transport_name": "sidecar-1", "last_pk": 3 }),
+            ),
             Some(&json!({ "transport_name": "sidecar-1", "last_pk": 3 })),
             &writer,
         )

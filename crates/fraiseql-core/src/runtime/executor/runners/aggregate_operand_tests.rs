@@ -237,11 +237,7 @@ async fn a_filter_carried_by_a_variable_is_held_to_the_same_rule() {
     assert_refused(&aggregate, &json!({"w": {"day_eq": "tomorrow"}}), "where.day_eq", "Date").await;
     assert_refused(&aggregate, &json!({"h": {"count_gt": "abc"}}), "having.count_gt", "Int").await;
     assert_eq!(refusal(&aggregate, &json!({"w": {"day_eq": "2026-07-01"}})).await, None);
-    // A variable named like the argument, the request's own spelling.
-    let bare = format!("{{ {AGGREGATE} {{ count }} }}");
-    let request = json!({"groupBy": {"label": true}, "aggregates": [{"count": true}],
-                         "where": {"n_in": [1, "abc"]}});
-    assert_refused(&bare, &request, "where.n_in[1]", "Int").await;
+    assert_refused(&aggregate, &json!({"w": {"n_in": [1, "abc"]}}), "where.n_in[1]", "Int").await;
 }
 
 /// The embedder entries take a request with no document; it is held to the same rule.

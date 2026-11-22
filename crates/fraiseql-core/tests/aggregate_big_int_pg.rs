@@ -208,8 +208,9 @@ async fn a_big_int_key_and_sum_filter_by_the_exact_integer() {
     }
     let response = executor
         .execute(
-            "{ big_int_sale_aggregate { account } }",
-            Some(&json!({"groupBy": {"account": true}, "where": {"account_eq": ODD}})),
+            "query ($w: BigIntSaleAggregateWhere) { big_int_sale_aggregate(groupBy: {account: \
+             true}, where: $w) { account } }",
+            Some(&json!({"w": {"account_eq": ODD}})),
         )
         .await
         .unwrap();

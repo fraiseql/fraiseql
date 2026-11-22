@@ -23,6 +23,9 @@
 //! The mutation function returns the RAW entity (`snake_case` keys, not the view
 //! row) so the Rust projection is actually exercised.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 mod common;
 
 use std::sync::Arc;
@@ -197,7 +200,13 @@ async fn aliased_query_shape_matches_aliased_mutation_shape() {
     // both paths reflect the same persisted state and are directly comparable.
     let mut_vars = json!({ "id": id, "name": "Acme Updated" });
     let mut_doc = format!("mutation {{ updateThing {selection} }}");
-    let mut_res = executor.execute(&mut_doc, Some(&mut_vars)).await.unwrap();
+    let mut_res = executor
+        .execute(
+            &documents::writing_each_variable(executor.schema(), &mut_doc, &mut_vars),
+            Some(&mut_vars),
+        )
+        .await
+        .unwrap();
     let mut_thing = mut_res.get("data").and_then(|d| d.get("updateThing")).cloned().unwrap();
 
     let query_doc = format!("{{ thing(id: \"{id}\") {selection} }}");

@@ -24,6 +24,9 @@
 //! projection is actually exercised: if the function pre-projected via the view,
 //! Rust would have nothing to do and the bug would be invisible.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 mod common;
 
 use std::sync::Arc;
@@ -203,7 +206,13 @@ async fn mutation_success_shape_matches_query_shape() {
     // Shape B — mutation success (projected in Rust from the RAW snake_case entity).
     let mut_vars = json!({ "id": id, "name": "Acme Updated" });
     let mut_doc = format!("mutation {{ updateThing {selection} }}");
-    let mut_res = executor.execute(&mut_doc, Some(&mut_vars)).await.unwrap();
+    let mut_res = executor
+        .execute(
+            &documents::writing_each_variable(executor.schema(), &mut_doc, &mut_vars),
+            Some(&mut_vars),
+        )
+        .await
+        .unwrap();
     let mut_thing = mut_res.get("data").and_then(|d| d.get("updateThing")).cloned().unwrap();
 
     assert_eq!(

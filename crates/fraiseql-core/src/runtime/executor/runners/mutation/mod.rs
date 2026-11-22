@@ -836,8 +836,7 @@ impl MutationRunner {
         variables: Option<&serde_json::Value>,
         selections: WriteSelections<'_>,
     ) -> Result<serde_json::Value> {
-        // The typed API supplies the input via `variables`; it has no inline-literal
-        // root arguments to resolve.
+        // The typed API supplies the input via `variables`, its argument object.
         execute_mutation_impl(
             &self.ctx,
             mutation_name,
@@ -845,7 +844,7 @@ impl MutationRunner {
             variables,
             None,
             selections,
-            &[],
+            WriteArguments::Payload,
         )
         .await
         .map(|execution| execution.data)
@@ -1427,6 +1426,28 @@ async fn constraint_entry(
     Some(entry)
 }
 
+/// Where a write's arguments come from.
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) enum WriteArguments<'a> {
+    /// A transport that holds structured arguments (the typed API, REST, gRPC, a batch
+    /// item): the `variables` object is the argument object, bound by name.
+    Payload,
+    /// A GraphQL document's root field: its arguments are the ones the document writes
+    /// on it, each `$var` read through the request's variables. A request variable is
+    /// never an argument by sharing its name.
+    Document(&'a [crate::graphql::GraphQLArgument]),
+}
+
+impl<'a> WriteArguments<'a> {
+    /// The arguments written on the root field: none for a payload.
+    const fn written(self) -> &'a [crate::graphql::GraphQLArgument] {
+        match self {
+            Self::Payload => &[],
+            Self::Document(written) => written,
+        }
+    }
+}
+
 pub(in super::super) async fn execute_mutation_impl(
     ctx: &Arc<ExecutorContext>,
     mutation_name: &str,
@@ -1434,7 +1455,7 @@ pub(in super::super) async fn execute_mutation_impl(
     variables: Option<&serde_json::Value>,
     security_ctx: Option<&SecurityContext>,
     selections: WriteSelections<'_>,
-    inline_arguments: &[crate::graphql::GraphQLArgument],
+    arguments: WriteArguments<'_>,
 ) -> Result<MutationExecution> {
     // 0. May this executor write at all? First, before every other gate.
     //
@@ -1458,7 +1479,7 @@ pub(in super::super) async fn execute_mutation_impl(
         variables,
         security_ctx,
         selections,
-        inline_arguments,
+        arguments,
     )
     .await?;
     let parts = prepared.parts();
@@ -1539,7 +1560,7 @@ async fn prepare_write<'a>(
     variables: Option<&serde_json::Value>,
     security_ctx: Option<&'a SecurityContext>,
     selections: WriteSelections<'_>,
-    inline_arguments: &[crate::graphql::GraphQLArgument],
+    arguments: WriteArguments<'_>,
 ) -> Result<PreparedWrite<'a>> {
     let selections = selections.as_slice();
 
@@ -1690,7 +1711,7 @@ async fn prepare_write<'a>(
     crate::runtime::validate_argument_names(
         &format!("Mutation.{}", ctx.schema.display_name(&mutation_def.name)),
         &mutation_def.arguments.iter().map(|arg| arg.name.clone()).collect::<Vec<_>>(),
-        inline_arguments,
+        arguments.written(),
         ctx.config.suggestions,
     )?;
 
@@ -1732,36 +1753,36 @@ async fn prepare_write<'a>(
     //    input type's field list.  This keeps the SQL function signature flat while letting
     //    the GraphQL API use the standard input object pattern.
     //
-    //    Merge the root field's inline arguments (e.g. `createMachine(input: { ... })`)
-    //    into the variables view first, so an inline-literal input — including one whose
-    //    fields reference nested `$var`s — is visible below. This mirrors the query path
-    //    (QueryMatcher merges inline args; whole-arg request variables take precedence).
-    //    `merged_variables` owns the value the shadowed `variables` borrows for the rest
-    //    of the function; it is `Some` only when an inline arg added a new key.
-    let merged_variables: Option<serde_json::Value> = if inline_arguments.is_empty() {
-        None
-    } else {
-        let var_map = crate::runtime::matcher::QueryMatcher::extract_arguments(variables);
-        let mut obj = match variables {
-            Some(serde_json::Value::Object(m)) => m.clone(),
-            _ => serde_json::Map::new(),
-        };
-        let mut added = false;
-        for arg in inline_arguments {
-            if !obj.contains_key(&arg.name) {
+    //    A document's root field binds the arguments it writes (e.g.
+    //    `createMachine(input: { ... })`), each `$var` read through the request's variables,
+    //    nested ones included (GraphQL § 6.4.1 `CoerceArgumentValues`). A request variable is
+    //    never an argument by sharing its name: what is written is what the document says.
+    //    A payload transport's `variables` is its argument object already.
+    //    `document_arguments` owns the value the shadowed `variables` borrows for the rest
+    //    of the function, `None` when the document writes none (the shape a payload with no
+    //    arguments has); `request_variables` stays the request's, for `@skip`/`@include`.
+    let request_variables = variables;
+    let document_arguments: Option<serde_json::Value> = match arguments {
+        WriteArguments::Payload => None,
+        WriteArguments::Document(written) => {
+            let var_map = crate::runtime::matcher::QueryMatcher::extract_arguments(variables);
+            let mut obj = serde_json::Map::new();
+            for arg in written {
                 // A malformed stored argument is refused, not skipped: skipping
                 // it would run the mutation with a silently missing input (#719).
                 if let Some(val) =
                     crate::runtime::matcher::QueryMatcher::resolve_inline_arg(arg, &var_map)?
                 {
                     obj.insert(arg.name.clone(), val);
-                    added = true;
                 }
             }
-        }
-        added.then_some(serde_json::Value::Object(obj))
+            (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
+        },
     };
-    let variables = merged_variables.as_ref().or(variables);
+    let variables = match arguments {
+        WriteArguments::Payload => variables,
+        WriteArguments::Document(_) => document_arguments.as_ref(),
+    };
 
     // 3a. `before:mutation` enforcement (#1327). Here, and not in the HTTP handler,
     //     because `before:mutation` is enforcement and the handler could only run it
@@ -1772,9 +1793,9 @@ async fn prepare_write<'a>(
     //     `Mutation { roots }`), on every transport, immediately before the write.
     //
     //     Placed after every static gate so an unauthorized caller never reaches
-    //     app-authored rule code, and after the inline-argument merge above so the
+    //     app-authored rule code, and after the arguments are resolved above so the
     //     gate sees the arguments the write will bind from — literals included —
-    //     rather than only the request's `variables` map. Keyed on `mutation_name`,
+    //     rather than the request's `variables` map. Keyed on `mutation_name`,
     //     never `response_key`: two roots calling the same mutation differ only by
     //     alias, so keying on the alias would run one chain twice and skip the other.
     //
@@ -1814,10 +1835,15 @@ async fn prepare_write<'a>(
     )?;
     let variables = defaulted.as_ref().or(variables);
 
-    // The same map, in the shape the field authorizer resolves against: a policy
-    // that matches on a gated field's argument must see the value the client sent,
-    // not the `{"$var": …}` reference marker (#903).
-    let authz_variables = crate::runtime::matcher::QueryMatcher::extract_arguments(variables);
+    // The map the field authorizer resolves a gated payload field's own arguments against:
+    // a policy that matches on one must see the value the client sent, not the `{"$var": …}`
+    // reference marker (#903). A document's payload references the request's variables; a
+    // payload transport's, its argument object.
+    let authz_variables =
+        crate::runtime::matcher::QueryMatcher::extract_arguments(match arguments {
+            WriteArguments::Payload => variables,
+            WriteArguments::Document(_) => request_variables,
+        });
 
     // #1513: a localized value is coerced to the locale map its function receives, and
     // refused if it is not one, before any statement. Every transport's arguments meet here.
@@ -2069,7 +2095,13 @@ async fn prepare_write<'a>(
     // fragment definitions are available.)
     // Through the shared routine, so a selection of one response key written twice
     // merges here as on the query path (§ 6.3.2).
-    let variables_map = crate::graphql::selection_set::variables_map(variables);
+    // A document's selection set references the request's variables; a payload
+    // transport's, its argument object.
+    let selection_variables = match arguments {
+        WriteArguments::Payload => variables,
+        WriteArguments::Document(_) => request_variables,
+    };
+    let variables_map = crate::graphql::selection_set::variables_map(selection_variables);
     let filtered_selections = crate::graphql::selection_set::filter(selections, &variables_map)?;
     let selections: &[FieldSelection] = &filtered_selections;
 
@@ -2082,7 +2114,7 @@ async fn prepare_write<'a>(
     let payload_gates = PayloadGates::classify(
         ctx,
         security_ctx,
-        variables,
+        selection_variables,
         &mutation_def.return_type,
         mutation_def.cascade,
         selections,
@@ -2710,7 +2742,7 @@ pub(in super::super) async fn execute_mutation_batch_impl(
             Some(item),
             security_ctx,
             selections,
-            &[],
+            WriteArguments::Payload,
         )
         .await
         .map_err(|e| e.in_batch_item(index, count))?;

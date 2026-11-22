@@ -11,6 +11,9 @@
 //! visibility) are covered by `fraiseql-db`'s `changelog_outbox_test`; this test
 //! is specifically about the runner → adapter wiring.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 mod common;
 
 use std::sync::Arc;
@@ -157,7 +160,17 @@ async fn executor_writes_one_outbox_row_per_mutation() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
 
     let vars = json!({ "id": id, "name": "Acme Updated" });
-    let res = executor.execute("mutation { updateThing { id } }", Some(&vars)).await.unwrap();
+    let res = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         res.get("data").and_then(|d| d.get("updateThing")).and_then(|t| t.get("id")),
         Some(&json!(id)),
@@ -228,7 +241,15 @@ async fn executor_stamps_tenant_id_from_the_security_context() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -262,7 +283,15 @@ async fn executor_stamps_actor_type_and_acting_for_from_the_security_context() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -300,7 +329,15 @@ async fn executor_stamps_trace_id_from_the_security_context() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -330,7 +367,17 @@ async fn executor_stamps_schema_version_from_the_compiled_schema() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let expected = executor.schema().content_hash();
     let vars = json!({ "id": id, "name": "Acme Updated" });
-    executor.execute("mutation { updateThing { id } }", Some(&vars)).await.unwrap();
+    executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await
+        .unwrap();
 
     let rows = adapter
         .execute_raw_query("SELECT schema_version FROM core.tb_entity_change_log")
@@ -366,7 +413,15 @@ async fn executor_stamps_trace_context_from_the_security_context() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -395,7 +450,15 @@ async fn non_uuid_tenant_leaves_tenant_id_null_without_aborting() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .expect("mutation succeeds despite a non-UUID tenant id");
 
@@ -422,7 +485,17 @@ async fn per_mutation_opt_out_writes_no_outbox_row() {
     // passes None, so the function still runs but no outbox row is written.
     let executor = Executor::new(schema_with(Some(false)), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
-    let res = executor.execute("mutation { updateThing { id } }", Some(&vars)).await.unwrap();
+    let res = executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         res.get("data").and_then(|d| d.get("updateThing")).and_then(|t| t.get("id")),
         Some(&json!(id)),
@@ -446,7 +519,17 @@ async fn global_opt_out_writes_no_outbox_row() {
     };
     let executor = Executor::with_config(schema(), Arc::clone(&adapter), config);
     let vars = json!({ "id": id, "name": "Acme Updated" });
-    executor.execute("mutation { updateThing { id } }", Some(&vars)).await.unwrap();
+    executor
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         count_outbox_rows(&adapter).await,
         0,
@@ -468,7 +551,15 @@ async fn executor_stamps_transport_into_extra_metadata() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -506,7 +597,15 @@ async fn transport_key_is_absent_when_no_transport_declared() {
     let executor = Executor::new(schema(), Arc::clone(&adapter));
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
-        .execute_with_security("mutation { updateThing { id } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &documents::writing_each_variable(
+                executor.schema(),
+                "mutation { updateThing { id } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 

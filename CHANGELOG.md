@@ -18,6 +18,25 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A root field's arguments resolve only from the document and the variables it
+  declares.** A GraphQL request's root field (a query, an aggregate or window root, a
+  mutation) was bound from the request's whole `variables` object, with the arguments the
+  document writes added only where no variable had the same name. A variable named like an
+  argument was bound in that argument's place, whether or not the operation declared it or
+  wrote it on the field, and on a persisted query or a trusted document as on a raw one. Each
+  argument is now the one the document writes, each `$var` read through the request's
+  variables, with the variable's declared default when the request omits it (GraphQL
+  § 6.4.1). A variable the operation does not declare binds nothing and is otherwise ignored,
+  as the specification allows. A client that sent a value as a variable to reach an argument
+  its document does not write must now declare the variable and write it on the field:
+  `notes(where: $where)`, with `$where` declared. So must one that sent an aggregate or
+  window request whole as variables (`where`, `groupBy`, `aggregates`, `orderBy`), which
+  now reads nothing of them. A document that references a variable it does not declare is
+  refused, as before (§ 5.8.3). REST, MCP and gRPC, which carry structured
+  arguments rather than a document, bind them as before. A root `@stream` over SSE now
+  writes its batches' paging into the document it executes, as two variables that document
+  declares; the delivery is unchanged.
+
 - **A token must carry `aud` when an audience is configured.** The OIDC validator requires
   the `aud` claim on every token, for every trusted issuer, with an issuer configured or
   without one, and `aud` must name a configured audience; a list naming this service

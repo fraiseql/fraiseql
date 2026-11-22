@@ -113,7 +113,14 @@ async fn aggregate_query_with_rls_includes_tenant_filter_in_sql() {
     let ctx = tenant_security_context("tenant-abc");
     let vars = serde_json::json!({ "aggregates": [{"count": true}] });
     let _result = executor
-        .execute_with_security("{ sales_aggregate { count } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &crate::runtime::executor::test_support::writing_each_variable(
+                "{ sales_aggregate { count } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -135,7 +142,14 @@ async fn aggregate_query_admin_bypasses_rls() {
     let ctx = admin_security_context();
     let vars = serde_json::json!({ "aggregates": [{"count": true}] });
     let _result = executor
-        .execute_with_security("{ sales_aggregate { count } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &crate::runtime::executor::test_support::writing_each_variable(
+                "{ sales_aggregate { count } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -157,7 +171,14 @@ async fn aggregate_query_no_rls_policy_returns_unfiltered() {
     let ctx = tenant_security_context("tenant-abc");
     let vars = serde_json::json!({ "aggregates": [{"count": true}] });
     let _result = executor
-        .execute_with_security("{ sales_aggregate { count } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &crate::runtime::executor::test_support::writing_each_variable(
+                "{ sales_aggregate { count } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -186,7 +207,14 @@ async fn aggregate_rls_composes_with_user_where() {
         "where": {"tenant_id_eq": "tenant-abc"}
     });
     let _result = executor
-        .execute_with_security("{ sales_aggregate { count } }", Some(&vars), &ctx)
+        .execute_with_security(
+            &crate::runtime::executor::test_support::writing_each_variable(
+                "{ sales_aggregate { count } }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -220,7 +248,14 @@ async fn window_query_with_rls_includes_tenant_filter_in_sql() {
         }]
     });
     let _result = executor
-        .execute_with_security("{ sales_window }", Some(&vars), &ctx)
+        .execute_with_security(
+            &crate::runtime::executor::test_support::writing_each_variable(
+                "{ sales_window }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -249,7 +284,14 @@ async fn window_query_admin_bypasses_rls() {
         }]
     });
     let _result = executor
-        .execute_with_security("{ sales_window }", Some(&vars), &ctx)
+        .execute_with_security(
+            &crate::runtime::executor::test_support::writing_each_variable(
+                "{ sales_window }",
+                &vars,
+            ),
+            Some(&vars),
+            &ctx,
+        )
         .await
         .unwrap();
 
@@ -348,7 +390,11 @@ mod gated_fact_tables {
     ) -> (crate::error::Result<serde_json::Value>, Option<String>) {
         let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
         let res = Executor::new(schema, adapter.clone())
-            .execute_with_security(root, Some(vars), ctx)
+            .execute_with_security(
+                &crate::runtime::executor::test_support::writing_each_variable(root, vars),
+                Some(vars),
+                ctx,
+            )
             .await;
         (res, adapter.captured_aggregate_sql())
     }
@@ -802,7 +848,15 @@ mod anonymous_under_a_row_policy {
     async fn an_anonymous_aggregate_is_refused() {
         let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
         let vars = serde_json::json!({"aggregates": [{"count": true}]});
-        let res = executor(&adapter).execute("{ sales_aggregate { count } }", Some(&vars)).await;
+        let res = executor(&adapter)
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ sales_aggregate { count } }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await;
         assert!(res.is_err(), "no principal, no policy to evaluate: {res:?}");
         let sql = adapter.captured_aggregate_sql();
         assert!(sql.is_none(), "every tenant's rows were read: {sql:?}");
@@ -815,7 +869,15 @@ mod anonymous_under_a_row_policy {
             "select": [{"type": "measure", "name": "revenue", "alias": "revenue"}],
             "windows": []
         });
-        let res = executor(&adapter).execute("{ sales_window }", Some(&vars)).await;
+        let res = executor(&adapter)
+            .execute(
+                &crate::runtime::executor::test_support::writing_each_variable(
+                    "{ sales_window }",
+                    &vars,
+                ),
+                Some(&vars),
+            )
+            .await;
         assert!(res.is_err(), "no principal, no policy to evaluate: {res:?}");
         let sql = adapter.captured_aggregate_sql();
         assert!(sql.is_none(), "every tenant's rows were read: {sql:?}");
@@ -1289,14 +1351,17 @@ mod fact_table_roots {
                 serde_json::json!({}),
             ),
             (
-                format!("{{ sales_aggregate({COUNT}) {{ count }} }}"),
-                serde_json::json!({"table": "tf_sales"}),
+                format!("query($t: String) {{ sales_aggregate(table: $t, {COUNT}) {{ count }} }}"),
+                serde_json::json!({"t": "tf_sales"}),
             ),
             (
                 format!(r#"{{ sales_window(table: "tf_sales", {RANK}) }}"#),
                 serde_json::json!({}),
             ),
-            (format!("{{ sales_window({RANK}) }}"), serde_json::json!({"table": "tf_sales"})),
+            (
+                format!("query($t: String) {{ sales_window(table: $t, {RANK}) }}"),
+                serde_json::json!({"t": "tf_sales"}),
+            ),
         ] {
             let (res, sql) = run(&document, &vars).await;
             let message = validation_message(&res);

@@ -374,13 +374,13 @@ fn aggregate_body() -> Value {
 
 /// [`aggregate_body`] over the root `{root}_aggregate`.
 fn aggregate_body_over(root: &str) -> Value {
-    json!({
+    crate::common::documents::writing_each_variable(&json!({
         "query": format!("{{ {root}_aggregate {{ tenant_id count }} }}"),
         "variables": {
             "groupBy":    {"tenant_id": true},
             "aggregates": [{"count": true}]
         }
-    })
+    }))
 }
 
 /// Every row's `tenant_id`, numbered.
@@ -390,13 +390,13 @@ fn window_body() -> Value {
 
 /// [`window_body`] over the root `{root}_window`.
 fn window_body_over(root: &str) -> Value {
-    json!({
+    crate::common::documents::writing_each_variable(&json!({
         "query": format!("{{ {root}_window }}"),
         "variables": {
             "select":  [{"type": "filter", "name": "tenant_id", "alias": "tenant_id"}],
             "windows": [{"function": {"type": "row_number"}, "alias": "rank"}]
         }
-    })
+    }))
 }
 
 /// Assert `response` carries none of `foreign`'s rows, and that the root was refused.

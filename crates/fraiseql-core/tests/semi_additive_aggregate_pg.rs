@@ -23,6 +23,9 @@
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** creates and drops its own `tf_sa_*` relations.
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use fraiseql_core::{
@@ -191,7 +194,13 @@ async fn aggregate(
     request: &Value,
 ) -> Result<Vec<Value>, String> {
     let document = format!("{{ {} {{ {} }} }}", root(table), selection(request));
-    let response = executor.execute(&document, Some(request)).await.map_err(|e| e.to_string())?;
+    let response = executor
+        .execute(
+            &documents::writing_each_variable(executor.schema(), &document, request),
+            Some(request),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(response["data"][root(table)]
         .as_array()
         .unwrap_or_else(|| panic!("{response}"))
@@ -372,7 +381,14 @@ async fn a_timestamp_column_steps_by_second_minute_and_hour() {
             "orderBy": [{ "field": &key, "direction": "ASC" }],
         });
         let response = meter
-            .execute(&format!("{{ sa_meter_aggregate {{ {key} reading_sum }} }}"), Some(&request))
+            .execute(
+                &documents::writing_each_variable(
+                    meter.schema(),
+                    &format!("{{ sa_meter_aggregate {{ {key} reading_sum }} }}"),
+                    &request,
+                ),
+                Some(&request),
+            )
             .await
             .unwrap();
         let groups = response["data"]["sa_meter_aggregate"].as_array().unwrap().clone();
@@ -660,7 +676,14 @@ async fn a_window_aggregate_over_a_semi_additive_measure_is_refused() {
         async move {
             let root = format!("{}_window", table.strip_prefix("tf_").unwrap());
             executor
-                .execute(&format!("{{ {root} }}"), Some(&request))
+                .execute(
+                    &documents::writing_each_variable(
+                        executor.schema(),
+                        &format!("{{ {root} }}"),
+                        &request,
+                    ),
+                    Some(&request),
+                )
                 .await
                 .map_err(|e| e.to_string())
         }

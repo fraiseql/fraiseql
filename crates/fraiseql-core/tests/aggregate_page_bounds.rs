@@ -120,6 +120,21 @@ impl Kind {
         }
     }
 
+    /// The document for `table`, writing `inline` and each of `variables` as the root's
+    /// argument of that name, each declared: a root field's arguments are the ones its
+    /// document writes.
+    fn writing(self, table: &str, inline: &str, variables: &Value) -> String {
+        let names: Vec<&String> = variables.as_object().unwrap().keys().collect();
+        let declared: Vec<String> = names.iter().map(|n| format!("${n}: JSON")).collect();
+        let written: Vec<String> = names.iter().map(|n| format!("{n}: ${n}")).collect();
+        let arguments = [inline.to_string(), written.join(", ")].join(" ");
+        format!(
+            "query({}) {}",
+            declared.join(", "),
+            self.document(table, &format!("({arguments})"))
+        )
+    }
+
     /// The request, ordered by region, with `bounds` merged in.
     fn variables(self, bounds: &Value) -> Value {
         let mut request = match self {
@@ -148,7 +163,7 @@ async fn run(
     bounds: &Value,
 ) -> Result<Value, String> {
     executor
-        .execute(&kind.document(table, ""), Some(&kind.variables(bounds)))
+        .execute(&kind.writing(table, "", &kind.variables(bounds)), Some(&kind.variables(bounds)))
         .await
         .map_err(|e| e.to_string())
 }
@@ -247,7 +262,10 @@ async fn an_inline_limit_on_the_root_bounds_the_page() {
     };
     for kind in Kind::BOTH {
         let served = executor
-            .execute(&kind.document(SALE, "(limit: 1)"), Some(&kind.variables(&json!({}))))
+            .execute(
+                &kind.writing(SALE, "limit: 1", &kind.variables(&json!({}))),
+                Some(&kind.variables(&json!({}))),
+            )
             .await
             .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
         assert_eq!(regions(&served, kind, SALE).len(), 1, "{kind:?}: {served}");

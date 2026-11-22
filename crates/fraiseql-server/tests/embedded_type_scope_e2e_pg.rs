@@ -17,6 +17,9 @@
 #![cfg(feature = "federation")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::{collections::HashMap, sync::Arc};
 
 use fraiseql_core::{
@@ -595,6 +598,15 @@ async fn a_subscription_serves_another_tenants_embedded_document_as_null() {
 
 // ── Aggregates and windows ────────────────────────────────────────────────────────────
 
+/// `document`, its root writing each of `vars` as the argument of that name, declared: a
+/// root field's arguments are the ones its document writes.
+fn written(document: &str, vars: &Value) -> String {
+    documents::writing_each_variable(&json!({ "query": document, "variables": vars }))["query"]
+        .as_str()
+        .expect("a query")
+        .to_string()
+}
+
 /// A group key is a value, not a row: there is no row to filter, so grouping by an embedded
 /// scoped document is refused.
 #[tokio::test]
@@ -603,7 +615,7 @@ async fn an_aggregate_cannot_group_by_an_embedded_scoped_document() {
     let vars = json!({ "groupBy": { "shipment": true }, "aggregates": [{ "count": true }] });
     let out = executor
         .execute_with_security(
-            &format!("{{ {} {{ shipment count }} }}", aggregate_root()),
+            &written(&format!("{{ {} {{ shipment count }} }}", aggregate_root()), &vars),
             Some(&vars),
             &tenant_a(),
         )
@@ -619,7 +631,11 @@ async fn a_window_cannot_select_an_embedded_scoped_document() {
         "windows": [{ "function": { "type": "row_number" }, "alias": "n" }]
     });
     let out = executor
-        .execute_with_security(&format!("{{ {} }}", window_root()), Some(&vars), &tenant_a())
+        .execute_with_security(
+            &written(&format!("{{ {} }}", window_root()), &vars),
+            Some(&vars),
+            &tenant_a(),
+        )
         .await;
     assert!(matches!(out, Err(FraiseQLError::Authorization { .. })), "{out:?}");
 }
@@ -631,7 +647,7 @@ async fn an_aggregate_cannot_group_by_a_key_inside_an_embedded_scoped_document()
     let vars = json!({ "groupBy": { "lbl": true }, "aggregates": [{ "count": true }] });
     let out = executor
         .execute_with_security(
-            &format!("{{ {} {{ lbl count }} }}", aggregate_root()),
+            &written(&format!("{{ {} {{ lbl count }} }}", aggregate_root()), &vars),
             Some(&vars),
             &tenant_a(),
         )
@@ -647,7 +663,11 @@ async fn a_window_cannot_select_a_key_inside_an_embedded_scoped_document() {
         "windows": [{ "function": { "type": "row_number" }, "alias": "n" }]
     });
     let out = executor
-        .execute_with_security(&format!("{{ {} }}", window_root()), Some(&vars), &tenant_a())
+        .execute_with_security(
+            &written(&format!("{{ {} }}", window_root()), &vars),
+            Some(&vars),
+            &tenant_a(),
+        )
         .await;
     assert!(matches!(out, Err(FraiseQLError::Authorization { .. })), "{out:?}");
 }
@@ -659,7 +679,7 @@ async fn control_an_aggregate_over_the_fact_table_is_served() {
     let vars = json!({ "aggregates": [{ "count": true }] });
     let out = executor
         .execute_with_security(
-            &format!("{{ {} {{ count }} }}", aggregate_root()),
+            &written(&format!("{{ {} {{ count }} }}", aggregate_root()), &vars),
             Some(&vars),
             &tenant_a(),
         )

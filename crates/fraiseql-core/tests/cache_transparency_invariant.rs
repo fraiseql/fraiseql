@@ -24,6 +24,9 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
 #![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: house SKIP pattern
 
+#[path = "common/documents.rs"]
+mod documents;
+
 use std::sync::Arc;
 
 use fraiseql_core::{
@@ -394,19 +397,39 @@ async fn replay(url: &str, ops: &[Op], cache_enabled: bool) -> Vec<Vec<(String, 
                 } else {
                     "mutation { createItemAnon { id } }"
                 };
-                executor.execute(doc, Some(&vars)).await.expect("create must succeed");
+                executor
+                    .execute(
+                        &documents::writing_each_variable(executor.schema(), doc, &vars),
+                        Some(&vars),
+                    )
+                    .await
+                    .expect("create must succeed");
             },
             Op::Update { id, role } => {
                 let vars = serde_json::json!({"p_id": id, "p_role": role});
                 executor
-                    .execute("mutation { updateItem { id } }", Some(&vars))
+                    .execute(
+                        &documents::writing_each_variable(
+                            executor.schema(),
+                            "mutation { updateItem { id } }",
+                            &vars,
+                        ),
+                        Some(&vars),
+                    )
                     .await
                     .expect("update must succeed");
             },
             Op::Delete { id } => {
                 let vars = serde_json::json!({"p_id": id});
                 executor
-                    .execute("mutation { deleteItem { id } }", Some(&vars))
+                    .execute(
+                        &documents::writing_each_variable(
+                            executor.schema(),
+                            "mutation { deleteItem { id } }",
+                            &vars,
+                        ),
+                        Some(&vars),
+                    )
                     .await
                     .expect("delete must succeed");
             },
