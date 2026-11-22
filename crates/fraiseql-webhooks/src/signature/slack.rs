@@ -88,12 +88,12 @@ impl SignatureVerifier for SlackVerifier {
         // SECURITY: Reject replayed requests by checking timestamp freshness.
         check_timestamp_freshness(system_now_secs(), timestamp, self.tolerance_secs)?;
 
-        // Signed payload: v0:<timestamp>:<body>
-        let signed_payload = format!("v0:{}:{}", timestamp, String::from_utf8_lossy(payload));
-
+        // The signed content is `v0:{timestamp}:{body}`, over the body's bytes as sent: a body
+        // is arbitrary bytes and that is what the sender signed.
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
             .map_err(|e| SignatureError::KeyMaterial(e.to_string()))?;
-        mac.update(signed_payload.as_bytes());
+        mac.update(format!("v0:{timestamp}:").as_bytes());
+        mac.update(payload);
 
         let expected = hex::encode(mac.finalize().into_bytes());
 

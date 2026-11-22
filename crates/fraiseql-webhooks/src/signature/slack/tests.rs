@@ -27,10 +27,11 @@ fn check(
     verifier.verify(&InboundRequest::new(&headers, payload, None), secret)
 }
 
+/// Slack's signature covers the body's bytes as sent, not a text reading of them.
 fn make_signature(timestamp: &str, payload: &[u8], secret: &str) -> String {
-    let signed = format!("v0:{}:{}", timestamp, String::from_utf8_lossy(payload));
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
+    mac.update(format!("v0:{timestamp}:").as_bytes());
+    mac.update(payload);
     format!("v0={}", hex::encode(mac.finalize().into_bytes()))
 }
 
@@ -92,4 +93,30 @@ fn test_expired_timestamp_rejected() {
 
     let result = check(&verifier, payload, &sig, secret, Some(&old_ts));
     assert!(matches!(result, Err(SignatureError::TimestampExpired)));
+}
+
+#[test]
+fn a_body_that_is_not_utf8_verifies_when_signed_as_sent() {
+    let verifier = SlackVerifier::new();
+    let secret = "8f742231b10e8888abcd99yyyzzz85a5";
+    let ts = fresh_timestamp();
+    let payload = b"token=\xff\xfe";
+    let sig = make_signature(&ts, payload, secret);
+
+    assert!(matches!(check(&verifier, payload, &sig, secret, Some(&ts)), Ok(Verified::Body)));
+}
+
+#[test]
+fn a_body_differing_from_the_signed_one_only_in_ill_formed_utf8_is_refused() {
+    // Read as text with replacement, `"\u{FFFD}"` and the single byte 0xFF are the same
+    // string; as bytes, which is what was signed, they are different bodies.
+    let verifier = SlackVerifier::new();
+    let secret = "8f742231b10e8888abcd99yyyzzz85a5";
+    let ts = fresh_timestamp();
+    let sig = make_signature(&ts, "{\"a\":\"\u{FFFD}\"}".as_bytes(), secret);
+
+    assert!(matches!(
+        check(&verifier, b"{\"a\":\"\xff\"}", &sig, secret, Some(&ts)),
+        Err(SignatureError::Mismatch)
+    ));
 }

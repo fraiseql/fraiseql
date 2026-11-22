@@ -587,10 +587,8 @@ impl JwtJwksVerifier {
             );
             SignatureError::Mismatch
         })?;
-        // Over the RAW bytes, base64. Digesting re-serialized JSON would compute a
-        // digest of bytes the sender did not send — the same defect
-        // `StandardWebhooksVerifier` documents about signing over
-        // `from_utf8_lossy`.
+        // Over the RAW bytes, base64. Digesting re-serialized JSON, or a text reading
+        // of the body, would compute a digest of bytes the sender did not send.
         let expected = BASE64.encode(Sha256::digest(request.body()));
         // Constant-time is not required — both sides are derived from material the
         // sender supplied, and the digest is not a secret — but the comparison is
