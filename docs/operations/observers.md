@@ -173,7 +173,10 @@ header value for `headers_env`, as a signing secret for `signing_secret_env`) an
 with the `url` that observer sends it to. A variable declared beside a `url_env`
 destination is refused here, since the admin API takes only a literal `url`. Any other is
 refused with `400`, naming the key, the variable and the request's own `url`. It still accepts a literal value under `headers`
-and `signing_secret`, which its responses mask.
+and `signing_secret`, which its responses mask. An organisation's token lists and reads the
+global observers too, every declared one among them, with their `url` and Slack
+`webhook_url` masked: a destination URL can carry a credential. Its own observers, and
+every observer read with an operator token, show their URLs.
 
 The runtime applies the same rule when it loads `core.tb_observer`, at start and at each
 reload: the declared set is read from the schema-managed rows. A stored observer whose

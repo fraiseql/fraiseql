@@ -257,6 +257,35 @@ impl Observer {
         redact_action_secrets(&mut self.actions);
         self
     }
+
+    /// The copy of this observer a read by `scope` returns: secrets redacted, and, for an
+    /// organisation reading a global observer, its destination URLs too.
+    ///
+    /// An organisation sees the global observers, which include every one the schema
+    /// declares, but did not write them: where one delivers is the deployment's, and a
+    /// destination URL can carry a credential (a Slack webhook URL is one).
+    #[must_use]
+    pub fn shown_to(self, scope: ObserverScope) -> Self {
+        let mut shown = self.with_redacted_secrets();
+        if matches!(scope, ObserverScope::Organisation(_)) && shown.fk_customer_org.is_none() {
+            redact_destinations(&mut shown.actions);
+        }
+        shown
+    }
+}
+
+/// Mask every action's literal destination URL (`url`, Slack `webhook_url`) in place.
+fn redact_destinations(actions: &mut serde_json::Value) {
+    for entry in actions.as_array_mut().into_iter().flatten() {
+        let Some(obj) = entry.as_object_mut() else {
+            continue;
+        };
+        for key in ["url", "webhook_url"] {
+            if let Some(url) = obj.get_mut(key).filter(|url| !url.is_null()) {
+                *url = serde_json::Value::String(REDACTED_PLACEHOLDER.to_string());
+            }
+        }
+    }
 }
 
 /// The `actions` of a request, each read by [`ActionConfig::from_authored`]: the admin

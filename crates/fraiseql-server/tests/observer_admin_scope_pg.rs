@@ -1059,3 +1059,63 @@ mod actions_the_runtime_would_not_run {
         assert!(message.contains(&format!("Order {order} placed")), "{message}");
     }
 }
+
+async fn insert_with_actions(pool: &PgPool, name: &str, org: Option<i64>, actions: Value) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO core.tb_observer (name, entity_type, event_type, actions, fk_customer_org)
+         VALUES ($1, 'Order', 'INSERT', $2, $3)
+         RETURNING id",
+    )
+    .bind(name)
+    .bind(actions)
+    .bind(org)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// An organisation sees the global observers, which include every one the schema declares,
+/// but not where they deliver: a destination URL can carry a credential (a Slack webhook
+/// URL is one). Its own observers keep their URLs, and the operator sees every URL.
+#[tokio::test]
+async fn an_organisation_does_not_see_where_a_global_observer_delivers() {
+    let (pool, _svc) = setup_pg().await;
+    let global = insert_with_actions(
+        &pool,
+        "global-hook",
+        None,
+        json!([{"type": "webhook", "url": "https://partner.example.test/hooks/T0KEN-1"},
+               {"type": "slack", "webhook_url": "https://hooks.slack.example.test/services/S3CRET"}]),
+    )
+    .await;
+    insert_with_actions(
+        &pool,
+        "own-hook",
+        Some(ORG_A),
+        json!([{"type": "webhook", "url": "https://org-a.example.test/own"}]),
+    )
+    .await;
+
+    for uri in [
+        "/api/observers".to_string(),
+        format!("/api/observers/{global}"),
+    ] {
+        let (status, body) = call(&pool, Caller::Org(ORG_A), Method::GET, &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let text = body.to_string();
+        for hidden in [
+            "T0KEN-1",
+            "S3CRET",
+            "partner.example.test",
+            "hooks.slack.example.test",
+        ] {
+            assert!(!text.contains(hidden), "{uri} shows {hidden} to an organisation: {text}");
+        }
+    }
+    let (_, own) = call(&pool, Caller::Org(ORG_A), Method::GET, "/api/observers", None).await;
+    assert!(own.to_string().contains("https://org-a.example.test/own"), "{own}");
+    let (_, operator) =
+        call(&pool, Caller::Operator, Method::GET, &format!("/api/observers/{global}"), None).await;
+    let operator = operator.to_string();
+    assert!(operator.contains("T0KEN-1") && operator.contains("S3CRET"), "{operator}");
+}

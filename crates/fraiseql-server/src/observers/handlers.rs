@@ -305,7 +305,7 @@ pub async fn list_observers(
         Ok((observers, total_count)) => {
             // R8: never echo webhook secrets (actions[].headers) in a response body.
             let observers: Vec<_> =
-                observers.into_iter().map(super::Observer::with_redacted_secrets).collect();
+                observers.into_iter().map(|observer| observer.shown_to(scope)).collect();
             let response =
                 PaginatedResponse::new(observers, query.page, query.page_size, total_count);
             (StatusCode::OK, Json(response)).into_response()
@@ -323,9 +323,7 @@ pub async fn get_observer(
     Path(id): Path<Uuid>,
 ) -> Response {
     match state.repository.get_by_id(id, scope).await {
-        Ok(Some(observer)) => {
-            (StatusCode::OK, Json(observer.with_redacted_secrets())).into_response()
-        },
+        Ok(Some(observer)) => (StatusCode::OK, Json(observer.shown_to(scope))).into_response(),
         Ok(None) => observer_not_found(),
         Err(e) => repository_error("get observer", &e),
     }
