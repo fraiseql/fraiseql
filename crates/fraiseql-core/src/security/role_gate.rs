@@ -92,6 +92,12 @@ pub(crate) fn visible_schema_where(
         .derived
         .fact_rows
         .retain(|row| !hidden_rows.contains(&row.name.as_str()));
+    // The operation indexes hold positions into the lists just filtered.
+    if visible.queries.len() < schema.queries.len()
+        || visible.mutations.len() < schema.mutations.len()
+    {
+        visible.index_operations();
+    }
     if visible.queries.len() < schema.queries.len()
         || visible.mutations.len() < schema.mutations.len()
         || !hidden.is_empty()

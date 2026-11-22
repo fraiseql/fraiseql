@@ -474,3 +474,44 @@ async fn mcp_call_tool_allows_unauthenticated_when_not_required() {
         result.content,
     );
 }
+
+/// An MCP write's value of another type than its argument's is refused before the write
+/// runs, naming the argument and its type; a value of the type is not.
+#[tokio::test]
+async fn mcp_e2e_tool_call_mutation_value_is_held_to_its_declaration() {
+    let mut mutation = TestMutationBuilder::new("recordPage", "User").build();
+    mutation.arguments.push(ArgumentDefinition::new("page", FieldType::Int));
+    let schema = TestSchemaBuilder::new()
+        .with_type(
+            TestTypeBuilder::new("User", "v_user")
+                .with_simple_field("id", FieldType::Id)
+                .build(),
+        )
+        .with_mutation(mutation)
+        .build();
+    let executor = Executor::new(schema.clone(), Arc::new(FailingAdapter::new()));
+    let call = |page: serde_json::Value| {
+        let args = json!({ "page": page });
+        let schema = schema.clone();
+        let executor = &executor;
+        async move {
+            let result = executor::call_tool(
+                "recordPage",
+                args.as_object(),
+                &call_ctx(&schema, executor, &open_mcp_config(), None),
+            )
+            .await;
+            format!("{:?}", result.content)
+        }
+    };
+
+    let refused = call(json!("1")).await;
+    assert!(
+        refused.contains("Validation error")
+            && refused.contains("`page`")
+            && refused.contains("`Int`"),
+        "a String page is not refused by its argument: {refused}"
+    );
+    let accepted = call(json!(1)).await;
+    assert!(!accepted.contains("`page` has type"), "an Int page is refused: {accepted}");
+}

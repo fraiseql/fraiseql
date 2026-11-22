@@ -21,8 +21,9 @@ pub(in crate::runtime::executor) type Classification = (
     DocumentVariables,
 );
 
-/// The executed operation's variable definitions and the variables it references: what
-/// GraphQL § 5.8.2 and § 5.8.4 are checked from on every request.
+/// The executed operation's variable definitions, the variables it references and the
+/// positions it uses them at: what GraphQL § 5.8.2, § 5.8.4, § 5.8.5 and § 6.1.2 are checked
+/// from on every request.
 ///
 /// § 5.8.2 resolves a declared type against the schema the *caller* may see, and
 /// a classification is shared by every caller of the document, so the rule cannot be part
@@ -35,14 +36,11 @@ pub(in crate::runtime::executor) struct DocumentVariables {
     definitions:    Vec<crate::graphql::types::VariableDefinition>,
     defined:        Vec<String>,
     referenced:     Vec<String>,
+    /// Every position the operation uses a variable at (§ 5.8.5).
+    usages:         Vec<crate::runtime::VariableUsage>,
 }
 
 impl DocumentVariables {
-    /// The executed operation's name, if it has one.
-    pub(in crate::runtime::executor) fn operation_name(&self) -> Option<&str> {
-        self.operation_name.as_deref()
-    }
-
     /// The executed operation's variable definitions.
     pub(in crate::runtime::executor) fn definitions(
         &self,
@@ -114,7 +112,10 @@ pub(in crate::runtime::executor) struct CompletionTarget {
 
 impl Executor {
     /// Check `variables` for this request: every declared type is one `caller` may see
-    /// (GraphQL § 5.8.2), then every defined variable is used (§ 5.8.4).
+    /// (GraphQL § 5.8.2), every defined variable is used (§ 5.8.4), and every position a
+    /// variable is used at can take its declared type (§ 5.8.5), in the schema `caller`
+    /// may see: a usage under a root or a type it is not shown is left to that root's own
+    /// refusal.
     ///
     /// # Errors
     ///
@@ -132,7 +133,43 @@ impl Executor {
             &variables.definitions,
             self.ctx.config.suggestions,
         )?;
-        validate_variables_used(operation_name, &variables.defined, &variables.referenced)
+        validate_variables_used(operation_name, &variables.defined, &variables.referenced)?;
+        if variables.usages.is_empty() {
+            return Ok(());
+        }
+        let full = &self.ctx.schema;
+        let view = self.ctx.introspection.caller_schema(full, caller);
+        crate::runtime::validate_variable_usages(
+            view.as_deref().unwrap_or(full),
+            &variables.usages,
+            &variables.definitions,
+        )
+    }
+
+    /// Check each value `variables` supplies against the type the operation declares for it,
+    /// and that a non-null variable without a default is supplied (GraphQL § 6.1.2), enums
+    /// included. Run on the request's own variables, before the declared defaults are merged.
+    ///
+    /// Once per operation, whatever it is: a query of one root or several, an aggregate or
+    /// window root, the relay `node`, a mutation.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::Validation`](crate::error::FraiseQLError::Validation) naming the
+    /// first variable whose value is not of its declared type.
+    pub(in crate::runtime::executor) fn check_variable_values(
+        &self,
+        document: &DocumentVariables,
+        variables: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        let operation_name = document.operation_name.as_deref();
+        crate::runtime::validate_variable_values(operation_name, &document.definitions, variables)?;
+        crate::runtime::validate_enum_variable_values(
+            &self.ctx.schema,
+            operation_name,
+            &document.definitions,
+            variables,
+        )
     }
 
     /// [`check_variables`](Self::check_variables) for a surface that runs as no caller and
@@ -154,7 +191,12 @@ impl Executor {
             &variables.definitions,
             self.ctx.config.suggestions,
         )?;
-        validate_variables_used(operation_name, &variables.defined, &variables.referenced)
+        validate_variables_used(operation_name, &variables.defined, &variables.referenced)?;
+        crate::runtime::validate_variable_usages(
+            &self.ctx.schema,
+            &variables.usages,
+            &variables.definitions,
+        )
     }
 
     /// Classify a GraphQL query into its operation type for routing.
@@ -274,7 +316,8 @@ impl Executor {
                 selections: crate::graphql::selection_set::CollectedFields::new(selections),
             })
         });
-        let variables = Self::document_variables(&parsed, self.ctx.config.suggestions)?;
+        let variables =
+            Self::document_variables(&parsed, self.max_query_depth(), self.ctx.config.suggestions)?;
         let (query_type, parsed) = self.classify_parsed(parsed)?;
         Ok((query_type, parsed.map(std::sync::Arc::new), defaults, completion, variables))
     }
@@ -293,19 +336,34 @@ impl Executor {
     /// root of a multi-root query into a synthetic single-root string that carries no
     /// variable *definitions* while faithfully re-emitting `$name` references, so a check
     /// there would reject every multi-root query that uses a variable.
+    ///
+    /// The usages are collected from the root selections with their spreads expanded. A
+    /// document whose spreads cannot be expanded is refused by the routing that expands
+    /// them; its usages are then read from the selections as written.
     fn document_variables(
         parsed: &crate::graphql::ParsedQuery,
+        max_depth: u32,
         suggestions: bool,
     ) -> Result<DocumentVariables> {
         let operation_name = parsed.operation_name.as_deref();
         let defined: Vec<String> = parsed.variables.iter().map(|v| v.name.clone()).collect();
         let referenced = collect_variable_references(parsed)?;
         validate_variable_uses(operation_name, &defined, &referenced, suggestions)?;
+        let operation = crate::runtime::RootOperation::of(&parsed.operation_type);
+        let usages = match crate::graphql::selection_set::resolve(
+            &parsed.selections,
+            &parsed.fragments,
+            max_depth,
+        ) {
+            Ok(roots) => crate::runtime::collect_variable_usages(operation, &roots)?,
+            Err(_) => crate::runtime::collect_variable_usages(operation, &parsed.selections)?,
+        };
         Ok(DocumentVariables {
             operation_name: parsed.operation_name.clone(),
             definitions: parsed.variables.clone(),
             defined,
             referenced,
+            usages,
         })
     }
 
@@ -410,7 +468,6 @@ impl Executor {
         // *Every* root is carried, not just the first: the spec requires all of a
         // mutation's root fields to execute, serially, in document order (#759).
         if parsed.operation_type == "mutation" {
-            self.check_mutation_variable_usages(&parsed.selections, &parsed.variables)?;
             let roots = parsed
                 .selections
                 .iter()

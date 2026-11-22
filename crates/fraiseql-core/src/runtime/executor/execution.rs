@@ -362,6 +362,30 @@ impl Executor {
         projected.as_ref().clone()
     }
 
+    /// Hold the values `variables` supplies to the declarations of `query`'s operation
+    /// (GraphQL § 6.1.2), exactly as the dispatch does before it runs anything.
+    ///
+    /// For a transport that reads a request's values itself before handing the request to
+    /// the executor, such as a streamed read's plan, so it never reads a value the dispatch
+    /// would refuse. `caller` is the view the document is classified in, as the dispatch
+    /// classifies it.
+    ///
+    /// # Errors
+    ///
+    /// The document's own refusal (a parse error, an undefined variable, an unknown
+    /// operation), or [`FraiseQLError::Validation`] naming the first variable whose value is
+    /// not of its declared type.
+    pub fn check_document_variables(
+        &self,
+        query: &str,
+        operation_name: Option<&str>,
+        variables: Option<&serde_json::Value>,
+        caller: Option<&SecurityContext>,
+    ) -> Result<()> {
+        let entry = self.classify_cached(query, operation_name, caller)?;
+        self.check_variable_values(&entry.classification.4, variables)
+    }
+
     /// Classify a document, memoising the verdict in the parse cache.
     ///
     /// The one place a document is turned into a [`QueryType`]. Both
@@ -597,6 +621,9 @@ impl Executor {
         // GraphQL § 5.8.2 and § 5.8.4, per request: a declared type resolves against the
         // schema this caller may see, which the shared classification cannot know.
         self.check_variables(document_variables, security_context)?;
+        // § 6.1.2: each supplied value is of its declared type, once per operation and for
+        // every operation type, on the variables as the request sent them.
+        self.check_variable_values(document_variables, variables)?;
 
         // GraphQL § 6.4.1 (#1504): a variable the request omits takes its declared
         // default, before anything reads the variables — GATE-1, the authorizer and
@@ -647,32 +674,6 @@ impl Executor {
                     source:  None,
                 })?;
                 if pipeline::is_multi_root(parsed) {
-                    // § 6.1.2 for the one shape `QueryMatcher` structurally
-                    // cannot check: `field_selection_to_query` re-serialises
-                    // each root into a synthetic single-root document that
-                    // re-emits `$name` references but carries no variable
-                    // *definitions*, so the matcher's copy of this check sees
-                    // an empty declaration list and passes. Not in
-                    // `classify_query_with_parse` with its siblings: that
-                    // function's verdict is memoised in the parse cache, which
-                    // is keyed on the document and not on the variables, so a
-                    // value-dependent check there would answer the first
-                    // request's question for every later one (#1197).
-                    crate::runtime::validate_variable_values(
-                        parsed.operation_name.as_deref(),
-                        &parsed.variables,
-                        variables,
-                    )?;
-                    // #1362, for the same shape and the same reason: the matcher's
-                    // copy of the enum check also sees an empty declaration list on a
-                    // re-serialised root, so a multi-root document's variables would
-                    // reach SQL with an enum nobody adjudicated.
-                    crate::runtime::validate_enum_variable_values(
-                        &self.ctx.schema,
-                        parsed.operation_name.as_deref(),
-                        &parsed.variables,
-                        variables,
-                    )?;
                     let mut pr = self.execute_parallel(parsed, variables, security_context).await?;
                     resolved = std::mem::take(&mut pr.resolved);
                     Ok(pr.into_response())
@@ -756,7 +757,11 @@ impl Executor {
                 self.execute_introspection(parsed, variables, security_context)
             },
             QueryType::Mutation { roots } => {
-                self.check_mutation_variable_values(roots, document_variables, variables)?;
+                self.check_mutation_variable_positions(
+                    roots,
+                    document_variables,
+                    security_context,
+                )?;
                 let (response, answered) =
                     self.execute_mutation_roots(roots, variables, security_context).await?;
                 resolved = answered;

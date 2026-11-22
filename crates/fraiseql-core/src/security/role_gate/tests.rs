@@ -66,3 +66,28 @@ fn the_operation_kind_reaches_the_message() {
     };
     assert_eq!(message, "Query 'secrets' not found in schema");
 }
+
+/// A caller's view finds each operation it keeps by name: the indexes are rebuilt over the
+/// filtered lists, so a hidden operation listed before a visible one shifts nothing.
+#[test]
+fn a_view_finds_the_operations_it_keeps_by_name() {
+    use crate::schema::{CompiledSchema, MutationDefinition, QueryDefinition};
+
+    let mut schema = CompiledSchema::new();
+    let mut hidden = QueryDefinition::new("audit", "Item");
+    hidden.requires_role = Some("admin".to_string());
+    schema.queries.push(hidden);
+    schema.queries.push(QueryDefinition::new("items", "Item"));
+    let mut hidden = MutationDefinition::new("purge", "Item");
+    hidden.requires_role = Some("admin".to_string());
+    schema.mutations.push(hidden);
+    schema.mutations.push(MutationDefinition::new("save", "Item"));
+    schema.build_indexes();
+
+    let viewer = ctx_with(&["viewer"], &[]);
+    let view = super::visible_schema(&schema, Some(&viewer));
+    assert_eq!(view.find_query("items").map(|q| q.name.as_str()), Some("items"));
+    assert!(view.find_query("audit").is_none());
+    assert_eq!(view.find_mutation("save").map(|m| m.name.as_str()), Some("save"));
+    assert!(view.find_mutation("purge").is_none());
+}

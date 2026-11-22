@@ -591,8 +591,9 @@ impl QueryMatcher {
             //     `accepted_argument_names` is what encodes each one.
             //
             //     5d. #1197: and the *value* written against each of those names must
-            //     have that name's type (GraphQL § 5.6.1, § 5.8.5), as must every
-            //     supplied variable against its own declaration (§ 6.1.2). The same
+            //     have that name's type (GraphQL § 5.6.1). A variable used there is held
+            //     to its declaration (§ 5.8.5), and a supplied value to its own (§ 6.1.2),
+            //     by the dispatch, once per operation, for every operation type. The same
             //     failure mode one level down: `limit: "2"` was read with `as_u64()`,
             //     answered `None`, and `None` is indistinguishable from "the client
             //     did not paginate" — so a request for two rows returned the table.
@@ -618,7 +619,6 @@ impl QueryMatcher {
                     &field_label,
                     &arguments.published,
                     &root.arguments,
-                    &parsed.variables,
                 )?;
                 super::validate_variable_positions(
                     &self.schema,
@@ -642,18 +642,6 @@ impl QueryMatcher {
             }
             Ok(())
         })?;
-        argument_value_validation::validate_variable_values(
-            parsed.operation_name.as_deref(),
-            &parsed.variables,
-            variables,
-        )?;
-        argument_value_validation::validate_enum_variable_values(
-            &self.schema,
-            parsed.operation_name.as_deref(),
-            &parsed.variables,
-            variables,
-        )?;
-
         // 5f. #1513: a localized field's `locale:` names an allowed locale, checked here
         //     before any statement and rewritten to that tag for the projectors.
         //     Without a `locale:` argument the pass rewrites nothing and its verdict

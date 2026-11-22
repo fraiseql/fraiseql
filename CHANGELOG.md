@@ -18,6 +18,28 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A variable is held to its declaration wherever the document uses it, on every
+  operation (#1876).** GraphQL § 5.8.5 (a variable is declared at a type its position can
+  take) was checked where a root argument is the variable itself, on a query of one root, a
+  mutation and a subscription. It was not checked inside the input objects and lists a
+  document writes at an argument, a `where` operand included, nor on each root of a query
+  of several, an aggregate or window root, a relay connection's arguments, `node(id:)` or a
+  localized field's `locale:`. So a document declaring a variable at a type such a position
+  cannot take was served when the value it carried fitted. § 5.8.5 now runs once per
+  operation, before anything executes, in the schema the caller may see, and covers those
+  positions and the built-in directives' arguments (`@skip`/`@include(if:)`,
+  `@stream(if:, initialCount:)`, `@defer(if:, label:)`); § 6.1.2 (a supplied value is of
+  its declared type) runs at the same point for every operation type. A refusal names the
+  variable, its declared type, the position and the position's type. What changes for a
+  client: such a document is refused even when the value it carries fits. The leniency a
+  root argument had is kept (a `String` variable at a `UUID` or `DateTime` position, an
+  `Int` at a `Float`, `Decimal` or `ID`). Not adjudicated: a variable declared as a list or
+  used at a list position; a custom directive's arguments; an argument of a selected field
+  other than `locale:`, which publishes no type. REST, gRPC and MCP writes keep the
+  argument value checks they had. A mutation's nullability check (a variable whose type
+  admits a null where its argument's does not) now runs in the schema the caller may see,
+  as every other check of what a document writes does: a mutation the caller is not shown
+  is answered as one the schema does not define, whatever its variables declare.
 - **A root field's arguments resolve only from the document and the variables it
   declares.** A GraphQL request's root field (a query, an aggregate or window root, a
   mutation) was bound from the request's whole `variables` object, with the arguments the

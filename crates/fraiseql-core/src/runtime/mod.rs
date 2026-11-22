@@ -81,6 +81,9 @@ mod session_headers;
 pub mod subscription;
 /// Variable-definition validation for the executed operation (GraphQL § 5.8.3).
 mod variable_position;
+mod variable_usage;
+#[cfg(test)]
+mod variable_usage_tests;
 mod variable_validation;
 pub mod window;
 mod window_parser;
@@ -187,6 +190,9 @@ pub use subscription::{
 };
 pub use variable_position::{
     published_argument_type, type_name_argument, validate_variable_positions,
+};
+pub use variable_usage::{
+    RootOperation, VariableUsage, collect_variable_usages, validate_variable_usages,
 };
 pub use variable_validation::{
     collect_variable_references, validate_variable_types, validate_variable_uses,

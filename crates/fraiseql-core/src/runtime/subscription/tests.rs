@@ -1850,3 +1850,42 @@ mod unplanned_projection {
         );
     }
 }
+
+/// § 5.8.5 at a subscription: a variable is declared at a type its position can take, at the
+/// argument and at an item of a list written there.
+#[test]
+fn a_subscriptions_variable_is_held_to_its_position() {
+    use crate::schema::{ArgumentDefinition, FieldType};
+
+    let manager = manager_for(
+        SubscriptionDefinition::new("OrdersUpdated", "Order")
+            .with_topic("order_updated")
+            .with_argument(ArgumentDefinition::optional("rank", FieldType::Int))
+            .with_argument(ArgumentDefinition::optional("ranks", FieldType::list(FieldType::Int))),
+    );
+    let arguments = |document: &str| {
+        let parsed = crate::graphql::parse_query(document).unwrap();
+        manager.subscription_arguments(&parsed, Some(&serde_json::json!({"r": 2})))
+    };
+
+    for (document, position) in [
+        (
+            "subscription($r: String) { OrdersUpdated(rank: $r) { id } }",
+            "for argument `rank`",
+        ),
+        (
+            "subscription($r: String) { OrdersUpdated(ranks: [1, $r]) { id } }",
+            "at `ranks[1]`",
+        ),
+    ] {
+        let refused = arguments(document);
+        assert!(
+            matches!(&refused, Err(crate::error::FraiseQLError::Validation { message, .. })
+                if message.contains("Variable `$r` is declared as `String` but is used")
+                    && message.contains(position)),
+            "{document}: {refused:?}"
+        );
+    }
+    // `ranks` publishes its items non-null, so the variable that fits one is `Int!`.
+    assert!(arguments("subscription($r: Int!) { OrdersUpdated(ranks: [1, $r]) { id } }").is_ok());
+}

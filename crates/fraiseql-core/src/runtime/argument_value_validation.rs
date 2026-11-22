@@ -103,7 +103,7 @@ use crate::{
 /// it with any JSON shape and a disagreement would not be evidence of a client
 /// mistake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scalar {
+pub(super) enum Scalar {
     Int,
     BigInt,
     Float,
@@ -121,7 +121,7 @@ enum Scalar {
 impl Scalar {
     /// The scalar an argument's compiled type adjudicates as, or `None` for
     /// everything this module leaves alone.
-    const fn from_field_type(field_type: &FieldType) -> Option<Self> {
+    pub(super) const fn from_field_type(field_type: &FieldType) -> Option<Self> {
         match field_type {
             FieldType::Int => Some(Self::Int),
             FieldType::BigInt => Some(Self::BigInt),
@@ -143,7 +143,7 @@ impl Scalar {
     ///
     /// A name outside this set is a project's own scalar, an enum or an input
     /// object, and is not adjudicated — see the module header.
-    fn from_type_name(name: &str) -> Option<Self> {
+    pub(super) fn from_type_name(name: &str) -> Option<Self> {
         match name {
             "Int" => Some(Self::Int),
             "BigInt" => Some(Self::BigInt),
@@ -162,7 +162,7 @@ impl Scalar {
     }
 
     /// The name this scalar publishes, for error messages.
-    const fn name(self) -> &'static str {
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Int => "Int",
             Self::BigInt => "BigInt",
@@ -301,7 +301,7 @@ impl Scalar {
     /// custom scalar, not making the mistake this rule exists to catch. What is
     /// refused is a declaration whose value space cannot supply the location's
     /// — `String!` at `Int`, which is exactly how the unbounded page arrived.
-    fn usable_at(self, location: Self) -> bool {
+    pub(super) fn usable_at(self, location: Self) -> bool {
         if self == location {
             return true;
         }
@@ -355,8 +355,10 @@ fn json_shape(value: &Value) -> &'static str {
 }
 
 /// Check the value written at each of `provided` against the type `declared`
-/// gives that argument (§ 5.6.1), and the declared type of each variable used
-/// there against the same (§ 5.8.5).
+/// gives that argument (§ 5.6.1).
+///
+/// A variable used there is § 5.8.5's, adjudicated against the schema the caller may see by
+/// [`validate_variable_usages`](crate::runtime::validate_variable_usages).
 ///
 /// `field_label` names the field the way a client reads a schema —
 /// `Query.orders` — and `declared` is the field's published argument list
@@ -375,7 +377,6 @@ pub fn validate_argument_values(
     field_label: &str,
     declared: &[ArgumentDefinition],
     provided: &[GraphQLArgument],
-    variable_defs: &[VariableDefinition],
 ) -> Result<()> {
     for arg in provided {
         let Some(def) = declared.iter().find(|d| d.name == arg.name) else {
@@ -394,9 +395,10 @@ pub fn validate_argument_values(
 
         let value = value_json::decode(&arg.value_json)?;
 
-        if let Some(var_name) = value_json::variable_name(&value) {
-            check_variable_usage(field_label, &arg.name, location, var_name, variable_defs)?;
-        } else if let Some(reason) = location.rejection(&value) {
+        if value_json::variable_name(&value).is_some() {
+            continue;
+        }
+        if let Some(reason) = location.rejection(&value) {
             return Err(FraiseQLError::Validation {
                 message: format!(
                     "Argument `{}` on {field_label} has type `{}`, but the document wrote {reason}",
@@ -408,41 +410,6 @@ pub fn validate_argument_values(
         }
     }
     Ok(())
-}
-
-/// § 5.8.5 for one argument: the variable used there must be declared at a type
-/// whose values the argument can accept.
-fn check_variable_usage(
-    field_label: &str,
-    arg_name: &str,
-    location: Scalar,
-    var_name: &str,
-    variable_defs: &[VariableDefinition],
-) -> Result<()> {
-    // An undeclared reference is § 5.8.3's error, raised before this runs.
-    let Some(def) = variable_defs.iter().find(|v| v.name == var_name) else {
-        return Ok(());
-    };
-    // A list-typed variable at a scalar argument is a shape question, and § 3.11
-    // lets a single value stand for a list, so the wrapper is not adjudicated.
-    if def.var_type.list {
-        return Ok(());
-    }
-    let Some(declared) = Scalar::from_type_name(&def.var_type.name) else {
-        return Ok(());
-    };
-    if declared.usable_at(location) {
-        return Ok(());
-    }
-    Err(FraiseQLError::Validation {
-        message: format!(
-            "Variable `${var_name}` is declared as `{}` but is used for argument `{arg_name}` on \
-             {field_label}, which has type `{}`",
-            def.var_type.name,
-            location.name()
-        ),
-        path:    Some(arg_name.to_string()),
-    })
 }
 
 /// Check each supplied variable against the type its operation declares, and

@@ -2361,6 +2361,9 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// `#![cfg(feature = "functions-runtime-deno")]`: without the feature the binary is
 		// empty and reports "0 passed".
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test function_tenant_dispatch_e2e_pg -- --test-threads=1",
+		// #1876: a write's variables are held to their declarations over HTTP and through a
+		// function's bridge. One booted server with a V8 isolate → serial.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test variable_usage_e2e_pg -- --test-threads=1",
 		// #1628: an after:mutation / after:capture dispatch the server was retrying when it
 		// was killed runs again after a restart, with its token, exactly once more. Each test
 		// re-executes this binary as its server process (one V8 isolate each) → serial.

@@ -60,12 +60,7 @@ pub fn subscription_arguments(
     // A value of the wrong type compares unequal with every event: refuse it, as a query
     // field's is, rather than establish a subscription that matches nothing.
     let field_label = format!("Subscription.{}", root.name);
-    crate::runtime::validate_argument_values(
-        &field_label,
-        &definition.arguments,
-        &root.arguments,
-        &document.variables,
-    )?;
+    crate::runtime::validate_argument_values(&field_label, &definition.arguments, &root.arguments)?;
     crate::runtime::validate_variable_positions(
         schema,
         &field_label,
@@ -73,6 +68,13 @@ pub fn subscription_arguments(
         &root.arguments,
         &document.variables,
     )?;
+    // § 5.8.5: each position a variable is used at, the argument's or one inside it, can take
+    // the variable's declared type.
+    let usages = crate::runtime::collect_variable_usages(
+        crate::runtime::RootOperation::Subscription,
+        std::slice::from_ref(root),
+    )?;
+    crate::runtime::validate_variable_usages(schema, &usages, &document.variables)?;
     crate::runtime::validate_variable_values(
         document.operation_name.as_deref(),
         &document.variables,

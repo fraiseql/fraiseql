@@ -24,6 +24,7 @@ impl Executor {
         // so the document must be unambiguous (GraphQL § 6.1).
         let (query_type, .., document_variables) = self.classify_query_with_parse(query, None)?;
         self.check_variables_against_the_whole_schema(&document_variables)?;
+        self.check_variable_values(&document_variables, variables)?;
 
         match query_type {
             QueryType::Regular => {
@@ -43,6 +44,11 @@ impl Executor {
                 })
             },
             QueryType::Mutation { ref roots } => {
+                super::mutation_variables::mutation_variable_positions(
+                    &self.ctx.schema,
+                    roots,
+                    &document_variables,
+                )?;
                 // EXPLAIN reports the first root. A multi-root mutation executes
                 // every one of them serially (#759); a single-statement plan
                 // cannot describe that, and inventing a merged one would be a

@@ -780,6 +780,14 @@ fn plan_stream(
         ));
     }
 
+    // The plan reads the request's values (`limit`, `initialCount`) before any batch runs:
+    // hold them to their declarations first (§ 6.1.2), as the executor would, so the plan
+    // never reads a value the batches would be refused for.
+    let executor = state.executor.load();
+    executor
+        .check_document_variables(query, operation_name, variables, caller)
+        .map_err(|e| bad_request(&format!("@stream planning failed: {e}")))?;
+
     // The batches run through the executor, which gives an omitted variable its
     // declared default (§ 6.4.1, #1504); the plan must read the same values, or a
     // defaulted `limit` would bound every batch and not the plan's budget.
@@ -792,7 +800,6 @@ fn plan_stream(
     // The executor's own matcher resolves fragments, @skip/@include and variables,
     // so the plan is built against the same effective document the batches will
     // execute.
-    let executor = state.executor.load();
     executor
         .check_fragment_conditions(&parsed, caller)
         .map_err(|e| bad_request(&format!("@stream planning failed: {e}")))?;

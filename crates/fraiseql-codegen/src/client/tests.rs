@@ -671,9 +671,13 @@ fn validate_fact_root_document(
         &format!("Query.{}", root.name),
         &root.arguments,
         &field.arguments,
-        &parsed.variables,
     )
     .map_err(|e| e.to_string())?;
+    let usages =
+        runtime::collect_variable_usages(runtime::RootOperation::Query, &parsed.selections)
+            .map_err(|e| e.to_string())?;
+    runtime::validate_variable_usages(schema, &usages, &parsed.variables)
+        .map_err(|e| e.to_string())?;
     if let Some(row) = &root.row_type {
         graphql::validate_selection_set(schema, row, &field.nested_fields)
             .map_err(|e| e.to_string())?;

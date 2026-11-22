@@ -487,6 +487,42 @@ mod http_cache {
         assert_eq!(sent.cache_control(), "no-store");
     }
 
+    /// A root `@stream`'s plan reads the request's values before any batch runs, so they
+    /// are held to their declarations first: a value of another type is refused by its
+    /// variable, and nothing is read.
+    #[tokio::test]
+    async fn a_streams_plan_holds_its_variables_to_their_declarations() {
+        let (router, adapter) = router_with(
+            |_| {},
+            |mut state| {
+                state.graphql_incremental_enabled = true;
+                state
+            },
+        );
+        let body = json!({
+            "query": "query ($n: Int) { users @stream(initialCount: $n) { id } }",
+            "variables": { "n": "x" },
+        });
+        let sent = send(
+            &router,
+            "POST",
+            "/graphql",
+            Some(body),
+            &[("accept", "text/event-stream")],
+            None,
+        )
+        .await;
+        let text = sent.body.to_string();
+        assert!(
+            text.contains(
+                "@stream planning failed: Validation error: Variable `$n` is declared `Int` but \
+                 was supplied a String value"
+            ),
+            "{text}"
+        );
+        assert_eq!(adapter.query_count(), 0, "a refused stream read nothing");
+    }
+
     /// A session variable read from a header can change what an anonymous caller is
     /// answered, so the response is the caller's own, and `Vary` names the header.
     #[tokio::test]

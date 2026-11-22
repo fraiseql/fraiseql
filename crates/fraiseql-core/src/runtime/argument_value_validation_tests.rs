@@ -56,13 +56,13 @@ fn message(result: Result<()>) -> String {
 #[test]
 fn an_int_literal_is_accepted_at_an_int_argument() {
     let args = [literal("limit", "int", "2")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.things", &limit_arg(), &args).is_ok());
 }
 
 #[test]
 fn a_string_literal_is_refused_at_an_int_argument() {
     let args = [literal("limit", "string", "\"2\"")];
-    let msg = message(validate_argument_values("Query.things", &limit_arg(), &args, &[]));
+    let msg = message(validate_argument_values("Query.things", &limit_arg(), &args));
     assert!(msg.contains("limit"), "message was: {msg}");
     assert!(msg.contains("Int"), "message was: {msg}");
     assert!(msg.contains("String"), "message was: {msg}");
@@ -71,25 +71,25 @@ fn a_string_literal_is_refused_at_an_int_argument() {
 #[test]
 fn a_float_literal_is_refused_at_an_int_argument() {
     let args = [literal("limit", "float", "2.5")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_err());
+    assert!(validate_argument_values("Query.things", &limit_arg(), &args).is_err());
 }
 
 #[test]
 fn a_boolean_literal_is_refused_at_an_int_argument() {
     let args = [literal("limit", "boolean", "true")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_err());
+    assert!(validate_argument_values("Query.things", &limit_arg(), &args).is_err());
 }
 
 #[test]
 fn an_int_literal_past_the_32_bit_range_is_refused() {
     let args = [literal("limit", "int", "99999999999999")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_err());
+    assert!(validate_argument_values("Query.things", &limit_arg(), &args).is_err());
 }
 
 #[test]
 fn an_explicit_null_is_accepted_because_nullability_is_not_adjudicated_here() {
     let args = [literal("limit", "null", "null")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.things", &limit_arg(), &args).is_ok());
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn an_argument_the_field_does_not_declare_is_left_to_the_name_rule() {
     // `first` is accepted by name on a relay query but carries no published
     // type, so it is not adjudicated here.
     let args = [literal("first", "string", "\"2\"")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.things", &limit_arg(), &args).is_ok());
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_json_argument_accepts_every_shape() {
     for (kind, body) in [("string", "\"x\""), ("int", "1"), ("object", "{\"a\":1}")] {
         let args = [literal("where", kind, body)];
         assert!(
-            validate_argument_values("Query.things", &declared, &args, &[]).is_ok(),
+            validate_argument_values("Query.things", &declared, &args).is_ok(),
             "JSON argument refused a {kind} value"
         );
     }
@@ -116,7 +116,7 @@ fn a_json_argument_accepts_every_shape() {
 fn an_enum_literal_is_not_adjudicated_as_a_scalar() {
     let declared = vec![ArgumentDefinition::optional("status", FieldType::String)];
     let args = [literal("status", "enum", "\"PENDING\"")];
-    assert!(validate_argument_values("Query.things", &declared, &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.things", &declared, &args).is_ok());
 }
 
 #[test]
@@ -127,56 +127,14 @@ fn a_string_literal_is_accepted_at_a_uuid_argument() {
         "string",
         "\"11110000-0000-0000-0000-000000000001\"",
     )];
-    assert!(validate_argument_values("Query.thing", &declared, &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.thing", &declared, &args).is_ok());
 }
 
 #[test]
 fn an_int_literal_is_refused_at_a_uuid_argument() {
     let declared = vec![ArgumentDefinition::new("id", FieldType::Uuid)];
     let args = [literal("id", "int", "1")];
-    assert!(validate_argument_values("Query.thing", &declared, &args, &[]).is_err());
-}
-
-// ---------------------------------------------------------------- § 5.8.5
-
-#[test]
-fn an_int_declared_variable_is_usable_at_an_int_argument() {
-    let vars = [var("n", "Int", false)];
-    let args = [var_use("limit", "n")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &vars).is_ok());
-}
-
-#[test]
-fn a_string_declared_variable_is_refused_at_an_int_argument() {
-    let vars = [var("n", "String", false)];
-    let args = [var_use("limit", "n")];
-    let msg = message(validate_argument_values("Query.things", &limit_arg(), &args, &vars));
-    assert!(msg.contains("$n"), "message was: {msg}");
-    assert!(msg.contains("String"), "message was: {msg}");
-    assert!(msg.contains("Int"), "message was: {msg}");
-}
-
-#[test]
-fn a_string_declared_variable_is_allowed_at_a_uuid_argument() {
-    // A code generator that maps a custom scalar to String is not the mistake
-    // this rule exists to catch.
-    let declared = vec![ArgumentDefinition::new("id", FieldType::Uuid)];
-    let vars = [var("id", "String", false)];
-    let args = [var_use("id", "id")];
-    assert!(validate_argument_values("Query.thing", &declared, &args, &vars).is_ok());
-}
-
-#[test]
-fn a_variable_declared_at_a_type_the_schema_does_not_publish_is_not_adjudicated() {
-    let vars = [var("n", "SomeProjectScalar", false)];
-    let args = [var_use("limit", "n")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &vars).is_ok());
-}
-
-#[test]
-fn an_undeclared_variable_reference_is_left_to_the_5_8_3_rule() {
-    let args = [var_use("limit", "nowhere")];
-    assert!(validate_argument_values("Query.things", &limit_arg(), &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.thing", &declared, &args).is_err());
 }
 
 // ---------------------------------------------------------------- § 6.1.2
@@ -246,7 +204,7 @@ fn a_variable_of_a_project_scalar_is_not_adjudicated() {
 #[test]
 fn an_out_of_range_int_says_so_rather_than_int_where_int_was_expected() {
     let args = [literal("limit", "int", "99999999999999")];
-    let msg = message(validate_argument_values("Query.things", &limit_arg(), &args, &[]));
+    let msg = message(validate_argument_values("Query.things", &limit_arg(), &args));
     assert!(msg.contains("32-bit"), "message was: {msg}");
     assert!(!msg.contains("a Int value"), "message was: {msg}");
 }
@@ -527,17 +485,14 @@ fn a_localized_input_field_is_left_to_its_own_pass() {
 fn a_string_that_is_not_a_uuid_is_refused_at_a_uuid_argument() {
     let declared = vec![ArgumentDefinition::optional("id", FieldType::Uuid)];
     let args = [literal("id", "string", "\"x\"")];
-    let err = message(validate_argument_values("Query.thing", &declared, &args, &[]));
+    let err = message(validate_argument_values("Query.thing", &declared, &args));
     assert!(err.contains("not a UUID"), "{err}");
     let ok = [literal(
         "id",
         "string",
         "\"3f2504e0-4f89-11d3-9a0c-0305e82c3301\"",
     )];
-    assert!(
-        validate_argument_values("Query.thing", &declared, &ok, &[]).is_ok(),
-        "a UUID passes"
-    );
+    assert!(validate_argument_values("Query.thing", &declared, &ok).is_ok(), "a UUID passes");
 }
 
 /// #1610: in a document literal, a nested `{"$var": …}` is a variable reference, left to the
@@ -685,7 +640,7 @@ fn a_decimal_takes_a_string_or_an_exact_integer() {
 fn a_decimal_argument_and_variable_take_the_same_values() {
     let declared = vec![ArgumentDefinition::new("min", FieldType::Decimal)];
     let literal_at = |text: &str, kind: &str| {
-        validate_argument_values("Query.orders", &declared, &[literal("min", kind, text)], &[])
+        validate_argument_values("Query.orders", &declared, &[literal("min", kind, text)])
     };
     assert!(literal_at("10", "int").is_ok());
     assert!(literal_at(r#""10.25""#, "string").is_ok());
@@ -700,27 +655,14 @@ fn a_decimal_argument_and_variable_take_the_same_values() {
     assert!(supplied("10.25").is_err());
 }
 
-#[test]
-fn a_float_declared_variable_is_refused_at_a_decimal_argument() {
-    let declared = vec![ArgumentDefinition::new("min", FieldType::Decimal)];
-    let vars = [var("min", "Float", false)];
-    let msg = message(validate_argument_values(
-        "Query.orders",
-        &declared,
-        &[var_use("min", "min")],
-        &vars,
-    ));
-    assert!(msg.contains("$min") && msg.contains("Float"), "{msg}");
-}
-
 /// #1929: a `LocalDateTime` argument is a string, as a `DateTime` one is.
 #[test]
 fn a_local_date_time_argument_takes_a_string_and_refuses_a_number() {
     let at = vec![ArgumentDefinition::optional("at", FieldType::LocalDateTime)];
     let accepted = [literal("at", "string", "\"2026-07-01T12:00:00\"")];
-    assert!(validate_argument_values("Query.things", &at, &accepted, &[]).is_ok());
+    assert!(validate_argument_values("Query.things", &at, &accepted).is_ok());
     let refused = [literal("at", "int", "20260701")];
-    let msg = message(validate_argument_values("Query.things", &at, &refused, &[]));
+    let msg = message(validate_argument_values("Query.things", &at, &refused));
     assert!(msg.contains("LocalDateTime"), "message was: {msg}");
 }
 
@@ -737,11 +679,11 @@ fn a_local_date_time_argument_refuses_an_offset_and_a_non_matching_string() {
         "\"2026-07-01T12:00:60\"",
     ] {
         let args = [literal("at", "string", written)];
-        let msg = message(validate_argument_values("Query.things", &at, &args, &[]));
+        let msg = message(validate_argument_values("Query.things", &at, &args));
         assert!(msg.contains("at") && msg.contains("LocalDateTime"), "{written}: {msg}");
     }
     let args = [literal("at", "string", "\"2026-07-01T12:00:00.5\"")];
-    assert!(validate_argument_values("Query.things", &at, &args, &[]).is_ok());
+    assert!(validate_argument_values("Query.things", &at, &args).is_ok());
 
     let vars = [var("when", "LocalDateTime", true)];
     let values = json!({"when": "2026-07-01T12:00:00+02:00"});
@@ -802,11 +744,11 @@ fn a_temporal_argument_refuses_a_value_outside_its_format() {
         let at = vec![ArgumentDefinition::optional("at", field_type)];
         for value in accepted {
             let args = [literal("at", "string", &format!("\"{value}\""))];
-            assert!(validate_argument_values("Query.things", &at, &args, &[]).is_ok(), "{value}");
+            assert!(validate_argument_values("Query.things", &at, &args).is_ok(), "{value}");
         }
         for value in refused {
             let args = [literal("at", "string", &format!("\"{value}\""))];
-            let msg = message(validate_argument_values("Query.things", &at, &args, &[]));
+            let msg = message(validate_argument_values("Query.things", &at, &args));
             assert!(msg.contains("at") && msg.contains(type_name), "{value}: {msg}");
 
             let vars = [var("when", type_name, true)];
@@ -908,7 +850,7 @@ fn a_big_int_argument_and_variable_take_the_same_values() {
         FieldType::parse("BigInt"),
     )];
     let literal_at = |text: &str, kind: &str| {
-        validate_argument_values("Query.ledgers", &declared, &[literal("atLeast", kind, text)], &[])
+        validate_argument_values("Query.ledgers", &declared, &[literal("atLeast", kind, text)])
     };
     assert!(literal_at("9007199254740993", "int").is_ok());
     assert!(literal_at(r#""9007199254740993""#, "string").is_ok());
@@ -927,27 +869,4 @@ fn a_big_int_argument_and_variable_take_the_same_values() {
     assert!(supplied("9007199254740993").is_ok());
     assert!(supplied(r#""x""#).is_err());
     assert!(supplied("1.5").is_err());
-}
-
-/// A client's `Int` and `String` variables can supply a `BigInt`, which holds every `Int`
-/// and is written as a string; a `Float` cannot, its digits already rounded.
-#[test]
-fn an_int_or_string_variable_is_usable_at_a_big_int_argument_and_a_float_is_not() {
-    let declared = vec![ArgumentDefinition::new(
-        "atLeast",
-        FieldType::parse("BigInt"),
-    )];
-    let used_as = |type_name: &str| {
-        validate_argument_values(
-            "Query.ledgers",
-            &declared,
-            &[var_use("atLeast", "v")],
-            &[var("v", type_name, false)],
-        )
-    };
-    assert!(used_as("Int").is_ok());
-    assert!(used_as("String").is_ok());
-    assert!(used_as("BigInt").is_ok());
-    let msg = message(used_as("Float"));
-    assert!(msg.contains("$v") && msg.contains("Float"), "{msg}");
 }
