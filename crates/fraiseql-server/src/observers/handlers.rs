@@ -647,7 +647,8 @@ pub async fn get_runtime_health(
         "observer_count": health.observer_count,
         "last_checkpoint": health.last_checkpoint,
         "events_processed": health.events_processed,
-        "errors": health.errors
+        "errors": health.errors,
+        "skipped": health.skipped
     });
 
     (status, Json(health_json)).into_response()

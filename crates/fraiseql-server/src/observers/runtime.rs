@@ -337,6 +337,49 @@ impl ObserverRuntimeConfig {
     }
 }
 
+/// A stored observer the runtime does not load, and why: an action reads a variable no
+/// observer the schema declares reads for the same use. Names the variable, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SkippedObserver {
+    /// The observer's name.
+    pub observer: String,
+    /// The action's position in the observer's `actions`, from 0.
+    pub action:   usize,
+    /// The key naming the variable (`headers_env.<header>` for a header).
+    pub key:      String,
+    /// The variable's name.
+    pub variable: String,
+}
+
+/// What a load of `tb_observer` yields: the observers to run, the logging index, and the
+/// stored observers skipped.
+type Loaded = (
+    HashMap<String, ObserverDefinition>,
+    HashMap<(String, String), Vec<i64>>,
+    Vec<SkippedObserver>,
+);
+
+/// The first variable `definition`'s actions read that `declared` does not declare for
+/// that use, as the skipped observer `name`.
+fn undeclared_read(
+    name: &str,
+    definition: &ObserverDefinition,
+    declared: &super::declared_env::DeclaredUses,
+) -> Option<SkippedObserver> {
+    definition.actions.iter().enumerate().find_map(|(action, config)| {
+        declared
+            .undeclared_in(config)
+            .into_iter()
+            .next()
+            .map(|(key, variable)| SkippedObserver {
+                observer: name.to_string(),
+                action,
+                key,
+                variable,
+            })
+    })
+}
+
 /// Runtime health status
 #[derive(Debug, Clone)]
 pub struct RuntimeHealth {
@@ -354,6 +397,9 @@ pub struct RuntimeHealth {
 
     /// Total errors encountered
     pub errors: u64,
+
+    /// Stored observers the last load skipped.
+    pub skipped: Vec<SkippedObserver>,
 }
 
 /// Observer runtime that manages the execution loop
@@ -376,6 +422,8 @@ pub struct ObserverRuntime {
     events_processed:    Arc<std::sync::atomic::AtomicU64>,
     errors:              Arc<std::sync::atomic::AtomicU64>,
     observer_count:      Arc<std::sync::atomic::AtomicUsize>,
+    /// Stored observers the last load skipped, republished with each load.
+    skipped:             Arc<ArcSwap<Vec<SkippedObserver>>>,
     last_checkpoint:     Arc<std::sync::atomic::AtomicI64>,
     /// Hot-swappable components for reload
     matcher:             Arc<RwLock<Option<EventMatcher>>>,
@@ -439,6 +487,7 @@ impl ObserverRuntime {
             events_processed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             errors: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             observer_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            skipped: Arc::new(ArcSwap::from_pointee(Vec::new())),
             last_checkpoint: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             matcher: Arc::new(RwLock::new(None)),
             executor: Arc::new(RwLock::new(None)),
@@ -463,14 +512,9 @@ impl ObserverRuntime {
     }
 
     /// Load observers from the database and convert to `ObserverDefinitions`.
-    /// Returns (definitions, `entity_type_index`) tuple.
+    /// Returns the definitions, the `entity_type_index` and the skipped observers.
     /// `entity_type_index` maps (`entity_type`, `event_type`) -> `observer_id` for logging.
-    async fn load_observers(
-        repository: &ObserverRepository,
-    ) -> Result<
-        (HashMap<String, ObserverDefinition>, HashMap<(String, String), Vec<i64>>),
-        ServerError,
-    > {
+    async fn load_observers(repository: &ObserverRepository) -> Result<Loaded, ServerError> {
         let mut conn = repository
             .pool()
             .acquire()
@@ -479,14 +523,24 @@ impl ObserverRuntime {
         Self::load_observers_on(&mut conn).await
     }
 
-    /// [`load_observers`](Self::load_observers) on `conn`: inside a transaction, the rows
-    /// it has written.
-    async fn load_observers_on(
-        conn: &mut sqlx::PgConnection,
+    /// Load `tb_observer` as a start does, whatever the transport: publish the count and
+    /// the skipped observers, and return the observers and the logging index.
+    async fn load_at_start(
+        &self,
     ) -> Result<
         (HashMap<String, ObserverDefinition>, HashMap<(String, String), Vec<i64>>),
         ServerError,
     > {
+        let (observers, entity_type_index, skipped) =
+            Self::load_observers(&self.repository).await?;
+        self.observer_count.store(observers.len(), Ordering::SeqCst);
+        self.skipped.store(Arc::new(skipped));
+        Ok((observers, entity_type_index))
+    }
+
+    /// [`load_observers`](Self::load_observers) on `conn`: inside a transaction, the rows
+    /// it has written.
+    async fn load_observers_on(conn: &mut sqlx::PgConnection) -> Result<Loaded, ServerError> {
         // Load all enabled observers
         let query = crate::observers::ListObserversQuery {
             page:            1,
@@ -502,10 +556,37 @@ impl ObserverRuntime {
 
         let mut definitions = HashMap::new();
         let mut entity_type_index: HashMap<(String, String), Vec<i64>> = HashMap::new();
+        let mut skipped: Vec<SkippedObserver> = Vec::new();
+        // The declared set is the schema-managed rows': the admin API cannot write one.
+        let declared = super::declared_env::DeclaredUses::of(
+            observers
+                .iter()
+                .filter(|observer| observer.managed_by.is_some())
+                .filter_map(|observer| {
+                    serde_json::from_value::<Vec<ObserverActionConfig>>(observer.actions.clone())
+                        .ok()
+                })
+                .flatten(),
+        );
 
         for observer in observers {
             match Self::convert_observer(&observer) {
                 Ok(definition) => {
+                    // A row the admin API stored before it checked variable names may read
+                    // one the deployment does not declare for observers: it is not run. A
+                    // schema-managed row declares its own reads, so it always loads.
+                    if let Some(refused) = undeclared_read(&observer.name, &definition, &declared) {
+                        warn!(
+                            observer = %refused.observer,
+                            action = refused.action,
+                            key = %refused.key,
+                            variable = %refused.variable,
+                            "Observer not loaded: an action reads a variable no observer the \
+                             schema declares reads this way"
+                        );
+                        skipped.push(refused);
+                        continue;
+                    }
                     // Index by (entity_type, event_type) for reverse lookup during logging
                     let entity_type =
                         observer.entity_type.clone().unwrap_or_else(|| "*".to_string());
@@ -532,7 +613,7 @@ impl ObserverRuntime {
         } else {
             info!("Loaded {} observers from core.tb_observer", definitions.len());
         }
-        Ok((definitions, entity_type_index))
+        Ok((definitions, entity_type_index, skipped))
     }
 
     /// Convert database Observer to `ObserverDefinition`.
@@ -637,8 +718,7 @@ impl ObserverRuntime {
         info!("Starting observer runtime (PostgreSQL LISTEN/NOTIFY transport)...");
 
         // Load initial observers with entity_type index for logging
-        let (observers, entity_type_index) = Self::load_observers(&self.repository).await?;
-        self.observer_count.store(observers.len(), Ordering::SeqCst);
+        let (observers, entity_type_index) = self.load_at_start().await?;
 
         // #985: the mount decision reads the loaded action set, and
         // `EventMatcher::build` consumes it.
@@ -1129,8 +1209,7 @@ impl ObserverRuntime {
         };
 
         // Load initial observers + build matcher/executor (same as the PG path).
-        let (observers, entity_type_index) = Self::load_observers(&self.repository).await?;
-        self.observer_count.store(observers.len(), Ordering::SeqCst);
+        let (observers, entity_type_index) = self.load_at_start().await?;
         let matcher = EventMatcher::build(observers).map_err(|e| {
             ServerError::ConfigError(format!("Failed to build event matcher: {}", e))
         })?;
@@ -1407,6 +1486,7 @@ impl ObserverRuntime {
             last_checkpoint:  Some(self.last_checkpoint.load(Ordering::SeqCst)),
             events_processed: self.events_processed.load(Ordering::SeqCst),
             errors:           self.errors.load(Ordering::SeqCst),
+            skipped:          self.skipped.load().as_ref().clone(),
         }
     }
 
@@ -1438,8 +1518,8 @@ impl ObserverRuntime {
         let db = |e: sqlx::Error| ServerError::Database(e.to_string());
         let mut tx = self.config.pool.begin().await.map_err(db)?;
         let outcome = ObserverRepository::reconcile_declared_in(&mut tx, owner, declared).await?;
-        let (observers, index) = Self::load_observers_on(&mut tx).await?;
-        let prepared = self.reloader().prepare(observers, index)?;
+        let (observers, index, skipped) = Self::load_observers_on(&mut tx).await?;
+        let prepared = self.reloader().prepare(observers, index, skipped)?;
         tx.commit().await.map_err(db)?;
         Ok((outcome, prepared))
     }
@@ -1455,6 +1535,7 @@ impl ObserverRuntime {
             executor: self.executor.clone(),
             entity_type_index: self.entity_type_index.clone(),
             observer_count: self.observer_count.clone(),
+            skipped: self.skipped.clone(),
             #[cfg(feature = "observers-cache")]
             cache_invalidator: self.cache_invalidator.clone(),
         }
@@ -1472,6 +1553,7 @@ struct ObserverReloader {
     executor:          Arc<RwLock<Option<Arc<ObserverExecutor>>>>,
     entity_type_index: Arc<ArcSwap<HashMap<(String, String), Vec<i64>>>>,
     observer_count:    Arc<std::sync::atomic::AtomicUsize>,
+    skipped:           Arc<ArcSwap<Vec<SkippedObserver>>>,
     #[cfg(feature = "observers-cache")]
     cache_invalidator: Option<Arc<fraiseql_observers::RedisCacheInvalidator>>,
 }
@@ -1482,9 +1564,9 @@ impl ObserverReloader {
         debug!("Reloading observers from database");
 
         // Load observers from database
-        let (observers, new_entity_type_index) =
+        let (observers, new_entity_type_index, skipped) =
             ObserverRuntime::load_observers(&self.repository).await?;
-        let prepared = self.prepare(observers, new_entity_type_index)?;
+        let prepared = self.prepare(observers, new_entity_type_index, skipped)?;
         let count = prepared.count;
         prepared.install().await;
         Ok(count)
@@ -1495,6 +1577,7 @@ impl ObserverReloader {
         &self,
         observers: HashMap<String, ObserverDefinition>,
         new_entity_type_index: HashMap<(String, String), Vec<i64>>,
+        skipped: Vec<SkippedObserver>,
     ) -> Result<PreparedObservers, ServerError> {
         let count = observers.len();
 
@@ -1531,6 +1614,8 @@ impl ObserverReloader {
             executor_slot: self.executor.clone(),
             index_slot: self.entity_type_index.clone(),
             count_slot: self.observer_count.clone(),
+            skipped,
+            skipped_slot: self.skipped.clone(),
         })
     }
 }
@@ -1547,6 +1632,8 @@ pub struct PreparedObservers {
     executor_slot:     Arc<RwLock<Option<Arc<ObserverExecutor>>>>,
     index_slot:        Arc<ArcSwap<HashMap<(String, String), Vec<i64>>>>,
     count_slot:        Arc<std::sync::atomic::AtomicUsize>,
+    skipped:           Vec<SkippedObserver>,
+    skipped_slot:      Arc<ArcSwap<Vec<SkippedObserver>>>,
 }
 
 impl PreparedObservers {
@@ -1574,6 +1661,7 @@ impl PreparedObservers {
 
         // Update count
         self.count_slot.store(self.count, Ordering::SeqCst);
+        self.skipped_slot.store(Arc::new(self.skipped));
     }
 }
 

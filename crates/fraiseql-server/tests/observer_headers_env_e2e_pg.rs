@@ -37,7 +37,8 @@ use fraiseql_core::{db::postgres::PostgresAdapter, runtime::Executor, schema::Co
 use fraiseql_server::{
     middleware::{AuthUser, TenantClaim},
     observers::{
-        ObserverRepository, ObserverState, observer_routes,
+        ObserverRepository, ObserverState, RuntimeHealthState, observer_routes,
+        observer_runtime_routes,
         runtime::{ObserverRuntime, ObserverRuntimeConfig},
     },
 };
@@ -265,6 +266,12 @@ async fn an_observer_created_through_the_admin_api_keeps_headers_env_and_deliver
         &json!({"type": "webhook", "url": "https://hooks.example.test/declared",
                 "headers_env": {"Authorization": var}}),
     );
+    // As boot does, the declaring observer is stored: the runtime reads the declared set
+    // from the schema-managed rows when it loads.
+    ObserverRepository::new(pool.clone())
+        .reconcile_declared(&format!("declaring-{test_id}"), &declaring.observers)
+        .await
+        .expect("the declared observer is stored");
     let api = admin_api(&pool, adapter, declaring);
 
     let (status, created) = post(
@@ -470,4 +477,202 @@ async fn the_admin_api_refuses_an_update_to_a_variable_no_declared_observer_read
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains(&var), "the refusal names the variable: {body}");
     assert!(!stored_actions(&pool, &name).await.contains(&var), "the update is not stored");
+}
+
+/// Insert an observer row the way an earlier release's admin API stored it: global, not
+/// managed by a schema.
+async fn insert_stored_row(pool: &PgPool, name: &str, entity: &str, action: &Value) {
+    sqlx::query(
+        "INSERT INTO core.tb_observer (name, entity_type, event_type, actions) \
+         VALUES ($1, $2, 'INSERT', $3)",
+    )
+    .bind(name)
+    .bind(entity)
+    .bind(json!([action]))
+    .execute(pool)
+    .await
+    .expect("the stored row is inserted");
+}
+
+/// A row stored before the admin API checked variable names still names one no declared
+/// observer reads. At load it is skipped, and the runtime's health names it, the key and
+/// the variable. A control observer on the same entity shows the change was processed.
+#[tokio::test]
+async fn a_stored_row_reading_a_variable_no_declared_observer_reads_is_skipped_at_load() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let skipped_target = MockWebhookServer::start().await;
+    skipped_target.mock_success().await;
+    let control = MockWebhookServer::start().await;
+    control.mock_success().await;
+    let entity = format!("Order{test_id}");
+    let var = variable(&format!("stored_{test_id}"));
+    let value = "process-only-value-c4d8";
+    let stored = format!("stored-{test_id}");
+
+    insert_stored_row(
+        &pool,
+        &stored,
+        &entity,
+        &json!({"type": "webhook", "url": skipped_target.webhook_url(), "headers_env": {"X-From-Env": var}}),
+    )
+    .await;
+    insert_stored_row(
+        &pool,
+        &format!("control-{test_id}"),
+        &entity,
+        &json!({"type": "webhook", "url": control.webhook_url()}),
+    )
+    .await;
+
+    let skipped = temp_env::async_with_vars([(var.as_str(), Some(value))], async {
+        let mut runtime = start_runtime(&pool).await;
+        change(&pool, &entity).await;
+        wait_for_webhook(&control, 1, Duration::from_secs(10)).await;
+        let skipped = serde_json::to_string(&runtime.health().skipped).unwrap();
+        runtime.stop().await.expect("the runtime stops");
+        skipped
+    })
+    .await;
+
+    assert_eq!(skipped_target.server.received_requests().await.unwrap_or_default().len(), 0);
+    for named in [stored.as_str(), "headers_env.X-From-Env", var.as_str()] {
+        assert!(skipped.contains(named), "the health names {named}: {skipped}");
+    }
+    assert!(!skipped.contains(value), "the health holds no value: {skipped}");
+}
+
+/// The declared set at load is the schema-managed rows': a stored row reading a variable
+/// one of them reads the same way loads and delivers.
+#[tokio::test]
+async fn a_stored_row_reading_a_variable_a_declared_observer_reads_loads() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let receiver = MockWebhookServer::start().await;
+    receiver.mock_success().await;
+    let entity = format!("Order{test_id}");
+    let var = variable(&format!("declared_{test_id}"));
+
+    let declaring = compile_declaring(
+        &format!("Declared{test_id}"),
+        &json!({"type": "webhook", "url": "https://hooks.example.test/declared",
+                "headers_env": {"Authorization": var}}),
+    );
+    ObserverRepository::new(pool.clone())
+        .reconcile_declared(&format!("declaring-{test_id}"), &declaring.observers)
+        .await
+        .expect("the declared observer is stored");
+    insert_stored_row(
+        &pool,
+        &format!("stored-{test_id}"),
+        &entity,
+        &json!({"type": "webhook", "url": receiver.webhook_url(),
+                "headers_env": {"Authorization": var}}),
+    )
+    .await;
+
+    temp_env::async_with_vars([(var.as_str(), Some(TOKEN))], async {
+        let mut runtime = start_runtime(&pool).await;
+        change(&pool, &entity).await;
+        wait_for_webhook(&receiver, 1, Duration::from_secs(10)).await;
+        runtime.stop().await.expect("the runtime stops");
+    })
+    .await;
+
+    assert_eq!(authorizations(&receiver).await, [Some(TOKEN.to_owned())]);
+}
+
+/// A reload reads the rows again, and the operator's runtime health shows what it skipped.
+#[tokio::test]
+async fn a_reload_skips_a_stored_row_reading_an_undeclared_variable_and_health_names_it() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let runtime = Arc::new(tokio::sync::RwLock::new(start_runtime(&pool).await));
+    let operator = AuthUser(fraiseql_core::security::AuthenticatedUser {
+        user_id:      fraiseql_core::types::UserId::new("admin-user"),
+        scopes:       vec!["fraiseql:admin".to_owned()],
+        expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+            + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+        email:        None,
+        display_name: None,
+        extra_claims: HashMap::new(),
+        provenance:   fraiseql_core::security::Provenance::BearerToken,
+    });
+    let api = Router::new()
+        .nest(
+            "/api/observers",
+            observer_runtime_routes(RuntimeHealthState {
+                runtime: Arc::clone(&runtime),
+            }),
+        )
+        .layer(axum::Extension(operator))
+        .layer(axum::Extension(TenantClaim(Arc::from("tenant_id"))));
+    let stored = format!("reloaded-{test_id}");
+    let var = variable(&format!("reloaded_{test_id}"));
+    insert_stored_row(
+        &pool,
+        &stored,
+        &format!("Order{test_id}"),
+        &json!({"type": "webhook", "url": "https://hooks.example.test/r",
+                "signing_secret_env": var}),
+    )
+    .await;
+
+    let call = |method: Method, uri: &str| {
+        Request::builder().method(method).uri(uri).body(Body::empty()).unwrap()
+    };
+    let reloaded = api.clone().oneshot(call(Method::POST, "/api/observers/runtime/reload")).await;
+    assert_eq!(reloaded.unwrap().status(), StatusCode::OK);
+    let health = api.clone().oneshot(call(Method::GET, "/api/observers/runtime/health")).await;
+    let bytes = axum::body::to_bytes(health.unwrap().into_body(), 1 << 20).await.unwrap();
+    let health: Value = serde_json::from_slice(&bytes).unwrap();
+    runtime.write().await.stop().await.expect("the runtime stops");
+
+    let named = health["skipped"]
+        .as_array()
+        .expect("the health lists the skipped observers")
+        .iter()
+        .find(|s| s["observer"] == stored.as_str());
+    assert!(named.is_some(), "the health names {stored}: {health}");
+    let named = named.unwrap();
+    assert_eq!(named["key"], "signing_secret_env", "{health}");
+    assert_eq!(named["variable"], var.as_str(), "{health}");
+}
+
+/// A schema reload writes the declared rows and builds the observers from the table in one
+/// transaction; what it installs carries the skipped observers to the health.
+#[tokio::test]
+async fn a_schema_reload_skips_a_stored_row_reading_an_undeclared_variable() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let stored = format!("schema-reload-{test_id}");
+    let var = variable(&format!("schema_reload_{test_id}"));
+    insert_stored_row(
+        &pool,
+        &stored,
+        &format!("Order{test_id}"),
+        &json!({"type": "webhook", "url": "https://hooks.example.test/s",
+                "headers_env": {"X-From-Env": var}}),
+    )
+    .await;
+    let runtime = ObserverRuntime::new(ObserverRuntimeConfig::new(pool.clone()));
+
+    let (_, prepared) = runtime
+        .reconcile_and_prepare(&format!("reload-{test_id}"), &[])
+        .await
+        .expect("the schema reload prepares");
+    prepared.install().await;
+
+    let skipped = runtime.health().skipped;
+    let named = skipped.iter().find(|s| s.observer == stored);
+    assert!(named.is_some(), "the health names {stored}: {skipped:?}");
+    let named = named.unwrap();
+    assert_eq!(
+        (named.key.as_str(), named.variable.as_str()),
+        ("headers_env.X-From-Env", var.as_str())
+    );
 }

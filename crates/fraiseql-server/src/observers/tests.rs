@@ -367,6 +367,7 @@ mod runtime_tests {
             last_checkpoint:  None,
             events_processed: 0,
             errors:           0,
+            skipped:          Vec::new(),
         };
         assert!(!health.running);
         assert_eq!(health.observer_count, 0);

@@ -107,28 +107,62 @@ fn read_as(key: &str) -> &str {
     }
 }
 
-/// The `(key, variable)` pairs `action` reads at delivery that no observer in `declared`
-/// reads for the same use, in the order dispatch reads them.
+/// The `(use, variable)` pairs a set of declared actions reads at delivery.
 ///
-/// The declared observers are the schema's: what the deployment set aside for observers to
-/// read. A variable is matched with its use, so one a declared action signs with is not
-/// thereby a header value.
+/// The declared actions are the schema's: what the deployment set aside for observers to
+/// read. At create and update they are the compiled schema's observers; at load, the
+/// schema-managed rows of `tb_observer`, which the admin API cannot write.
+#[derive(Debug, Default)]
+pub struct DeclaredUses(std::collections::HashSet<(String, String)>);
+
+impl DeclaredUses {
+    /// The uses `actions` make of their variables.
+    pub fn of(actions: impl IntoIterator<Item = ActionConfig>) -> Self {
+        Self(
+            actions
+                .into_iter()
+                .flat_map(|action| variables_read_at_delivery(&action))
+                .map(|(key, variable)| (read_as(&key).to_string(), variable))
+                .collect(),
+        )
+    }
+
+    /// The uses the compiled schema's observers make. An action that does not parse
+    /// declares nothing.
+    #[must_use]
+    pub fn of_declared(declared: &[ObserverDefinition]) -> Self {
+        Self::of(
+            declared
+                .iter()
+                .flat_map(|observer| &observer.actions)
+                .filter_map(|action| serde_json::from_value::<ActionConfig>(action.clone()).ok()),
+        )
+    }
+
+    /// The `(key, variable)` pairs `action` reads at delivery for a use none of these
+    /// declares, in the order dispatch reads them.
+    ///
+    /// A variable is matched with its use, so one a declared action signs with is not
+    /// thereby a header value.
+    #[must_use]
+    pub fn undeclared_in(&self, action: &ActionConfig) -> Vec<(String, String)> {
+        variables_read_at_delivery(action)
+            .into_iter()
+            .filter(|(key, variable)| {
+                !self.0.contains(&(read_as(key).to_string(), variable.clone()))
+            })
+            .collect()
+    }
+}
+
+/// The `(key, variable)` pairs `action` reads at delivery that no observer in `declared`
+/// reads for the same use.
 #[must_use]
 pub fn undeclared_variables(
     action: &ActionConfig,
     declared: &[ObserverDefinition],
 ) -> Vec<(String, String)> {
-    let declared: std::collections::HashSet<(String, String)> = declared
-        .iter()
-        .flat_map(|observer| &observer.actions)
-        .filter_map(|action| serde_json::from_value::<ActionConfig>(action.clone()).ok())
-        .flat_map(|action| variables_read_at_delivery(&action))
-        .map(|(key, variable)| (read_as(&key).to_string(), variable))
-        .collect();
-    variables_read_at_delivery(action)
-        .into_iter()
-        .filter(|(key, variable)| !declared.contains(&(read_as(key).to_string(), variable.clone())))
-        .collect()
+    DeclaredUses::of_declared(declared).undeclared_in(action)
 }
 
 fn is_set(variable: &str) -> bool {

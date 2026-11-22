@@ -173,6 +173,12 @@ header value for `headers_env`, as a signing secret for `signing_secret_env`. An
 refused with `400`, naming the variable. It still accepts a literal value under `headers`
 and `signing_secret`, which its responses mask.
 
+The runtime applies the same rule when it loads `core.tb_observer`, at start and at each
+reload: the declared set is read from the schema-managed rows. A stored observer whose
+action reads any other variable is not loaded. The server logs a `WARN` naming the
+observer, the action, the key and the variable, never a value, and
+`GET /api/observers/runtime/health` lists it under `skipped`.
+
 **What the boot writes.** A declared observer is a global row (`fk_customer_org` null)
 whose `managed_by` is `schema:<[project] name>`, for example `schema:billing`:
 

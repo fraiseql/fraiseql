@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **An observer row reading an undeclared variable is not loaded.** A row stored through
+  the admin API whose action reads a variable no schema-declared observer reads for the
+  same use is skipped at start, at each reload and at each schema reload, with a warning
+  naming the observer, the action, the key and the variable.
+  `GET /api/observers/runtime/health` lists it under `skipped`.
+
 - **The observer admin API takes only a variable a declared observer reads.** A webhook
   action created or updated through `/api/observers` that names, in `headers_env` or
   `signing_secret_env`, a variable no observer of the compiled schema reads for the same
