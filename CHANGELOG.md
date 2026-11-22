@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **The observer admin API takes only a variable a declared observer reads.** A webhook
+  action created or updated through `/api/observers` that names, in `headers_env` or
+  `signing_secret_env`, a variable no observer of the compiled schema reads for the same
+  use is answered with 400, naming the key and the variable. A deployment that relied on
+  it declares the observer in the schema.
+
 - **A connection URL is written with its password masked.** Log lines, error messages,
   the configuration's `Debug` output and the CLI's `introspect facts`, `validate facts`
   and `setup --dry-run` output render a database, Redis, NATS, OTLP, Vault, ClickHouse,

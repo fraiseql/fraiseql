@@ -66,6 +66,37 @@ pub(super) fn reject_unfillable_templates(
     })
 }
 
+/// Refuse an action that reads a variable no observer the schema declares reads for the
+/// same use.
+///
+/// The admin API names an action's destination, so the variables it reads there are
+/// limited to the ones the deployment declares for observers: otherwise a caller could
+/// send any value of the server's environment, or a signature under it, to an address of
+/// its choosing. The refusal names the variable, never a value.
+pub(super) fn reject_undeclared_variables(
+    schema: &CompiledSchema,
+    actions: &[ActionConfig],
+) -> Option<Response> {
+    actions.iter().enumerate().find_map(|(index, action)| {
+        let (key, variable) = super::declared_env::undeclared_variables(action, &schema.observers)
+            .into_iter()
+            .next()?;
+        Some(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "actions[{index}]: `{key}` names `{variable}`, which no observer the \
+                         schema declares reads this way: an action created here may read only \
+                         a variable the deployment declares for observers"
+                    )
+                })),
+            )
+                .into_response(),
+        )
+    })
+}
+
 /// What to log of an observer the admin API accepts: each webhook `body_template`
 /// placeholder a captured row of the entity cannot fill
 /// ([`CompiledSchema::captured_row_warning`], the text the compiler prints for a declared
@@ -343,6 +374,9 @@ pub async fn create_observer(
     ) {
         return resp;
     }
+    if let Some(resp) = reject_undeclared_variables(executor.schema(), &request.actions) {
+        return resp;
+    }
     for message in condition_warnings {
         tracing::warn!(entity_type = request.entity_type.as_deref(), "{message}");
     }
@@ -385,6 +419,12 @@ pub async fn update_observer(
         return resp;
     }
     // Reject action types the runtime cannot dispatch (#612 item 10).
+    if let Some(actions) = &request.actions {
+        let executor = state.executor.load();
+        if let Some(resp) = reject_undeclared_variables(executor.schema(), actions) {
+            return resp;
+        }
+    }
     if let Some(resp) = check_updated_observer(&state, id, &request, scope).await {
         return resp;
     }

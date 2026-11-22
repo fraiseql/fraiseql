@@ -203,11 +203,10 @@ async fn a_variable_that_is_not_set_dead_letters_the_event_and_sends_nothing() {
     );
 }
 
-/// The observer admin API, mounted over the real routers with the operator principal the
-/// admin bearer gate would have admitted.
-fn admin_api(pool: &PgPool, adapter: Arc<PostgresAdapter>) -> Router {
-    let executor =
-        Arc::new(ArcSwap::from_pointee(Executor::read_only(CompiledSchema::new(), adapter)));
+/// The observer admin API over `schema`, mounted over the real routers with the operator
+/// principal the admin bearer gate would have admitted.
+fn admin_api(pool: &PgPool, adapter: Arc<PostgresAdapter>, schema: CompiledSchema) -> Router {
+    let executor = Arc::new(ArcSwap::from_pointee(Executor::read_only(schema, adapter)));
     let operator = AuthUser(fraiseql_core::security::AuthenticatedUser {
         user_id:      fraiseql_core::types::UserId::new("admin-user"),
         scopes:       vec!["fraiseql:admin".to_owned()],
@@ -254,12 +253,19 @@ async fn an_observer_created_through_the_admin_api_keeps_headers_env_and_deliver
     setup_observer_schema(&pool).await.unwrap();
     let adapter =
         Arc::new(PostgresAdapter::new(&fraiseql_test_support::database_url()).await.unwrap());
-    let api = admin_api(&pool, adapter);
     let receiver = MockWebhookServer::start().await;
     receiver.mock_success().await;
     let entity = format!("Order{test_id}");
     let name = format!("admin-hook-{test_id}");
     let var = variable(&test_id);
+    // The deployment declares the variable for observers: a declared observer, on another
+    // entity and another receiver, reads it as a header value.
+    let declaring = compile_declaring(
+        &format!("Declared{test_id}"),
+        &json!({"type": "webhook", "url": "https://hooks.example.test/declared",
+                "headers_env": {"Authorization": var}}),
+    );
+    let api = admin_api(&pool, adapter, declaring);
 
     let (status, created) = post(
         &api,
@@ -299,7 +305,7 @@ async fn the_admin_api_refuses_a_header_named_in_both_headers_and_headers_env() 
     setup_observer_schema(&pool).await.unwrap();
     let adapter =
         Arc::new(PostgresAdapter::new(&fraiseql_test_support::database_url()).await.unwrap());
-    let api = admin_api(&pool, adapter);
+    let api = admin_api(&pool, adapter, CompiledSchema::new());
 
     let (status, refused) = post(
         &api,
@@ -319,4 +325,149 @@ async fn the_admin_api_refuses_a_header_named_in_both_headers_and_headers_env() 
     // The header, not merely an unknown key: `headers_env` must be read and the clash found.
     assert!(message.to_ascii_lowercase().contains("x-trace"), "names the header: {message}");
     assert!(message.contains("headers_env"), "the refusal names headers_env: {message}");
+}
+
+/// Create `action`, sent to the receiver, through the admin API on a fresh entity; when
+/// the API stores it, run the runtime with `var` holding `value` until one change is
+/// delivered. Returns the create's
+/// status and body, and every request the receiver got.
+#[allow(clippy::future_not_send)] // Reason: `temp_env`'s guard is held across the delivery; the
+// helper is awaited on its test's own runtime, never spawned.
+async fn create_and_deliver(
+    mut action: Value,
+    var: &str,
+    value: &str,
+) -> (StatusCode, Value, Vec<wiremock::Request>) {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let adapter =
+        Arc::new(PostgresAdapter::new(&fraiseql_test_support::database_url()).await.unwrap());
+    let api = admin_api(&pool, adapter, CompiledSchema::new());
+    let receiver = MockWebhookServer::start().await;
+    receiver.mock_success().await;
+    let entity = format!("Order{test_id}");
+    action["url"] = json!(receiver.webhook_url());
+
+    let (status, body) = post(
+        &api,
+        &json!({
+            "name": format!("undeclared-{test_id}"),
+            "entity_type": entity,
+            "event_type": "INSERT",
+            "actions": [action],
+        }),
+    )
+    .await;
+    if status == StatusCode::CREATED {
+        temp_env::async_with_vars([(var, Some(value))], async {
+            let mut runtime = start_runtime(&pool).await;
+            change(&pool, &entity).await;
+            wait_for_webhook(&receiver, 1, Duration::from_secs(10)).await;
+            runtime.stop().await.expect("the runtime stops");
+        })
+        .await;
+    }
+    let received = receiver.server.received_requests().await.unwrap_or_default();
+    (status, body, received)
+}
+
+/// A variable no observer the schema declares reads is a value of the server's process,
+/// not one the deployment set aside for observers. The admin API names the destination,
+/// so it must not also name what is sent there.
+#[tokio::test]
+async fn the_admin_api_refuses_a_header_from_a_variable_no_declared_observer_reads() {
+    let var = variable(&format!("undeclared_{}", Uuid::new_v4().simple()));
+    let value = "process-only-value-5e2a";
+    let (status, body, received) = create_and_deliver(
+        json!({"type": "webhook", "headers_env": {"X-From-Env": var}}),
+        &var,
+        value,
+    )
+    .await;
+
+    let carried: Vec<_> = received
+        .iter()
+        .filter_map(|r| {
+            r.headers.get("x-from-env").and_then(|v| v.to_str().ok()).map(str::to_owned)
+        })
+        .collect();
+    assert!(
+        !carried.iter().any(|v| v == value),
+        "the receiver got the variable's value: {carried:?}"
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains(&var), "the refusal names the variable: {body}");
+}
+
+/// The same for the signing secret: the receiver gets an HMAC under the variable's value
+/// over a body it knows, which lets it test guesses of that value offline.
+#[tokio::test]
+async fn the_admin_api_refuses_a_signing_secret_from_a_variable_no_declared_observer_reads() {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let var = variable(&format!("undeclared_{}", Uuid::new_v4().simple()));
+    let value = "process-only-secret-7b31";
+    let (status, body, received) =
+        create_and_deliver(json!({"type": "webhook", "signing_secret_env": var}), &var, value)
+            .await;
+
+    let signed_under_value = received.iter().any(|request| {
+        let Some(header) =
+            request.headers.get("x-fraiseql-signature-256").and_then(|v| v.to_str().ok())
+        else {
+            return false;
+        };
+        let Some((t, v1)) = header.strip_prefix("t=").and_then(|rest| rest.split_once(",v1="))
+        else {
+            return false;
+        };
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(value.as_bytes()).unwrap();
+        mac.update(format!("{t}.").as_bytes());
+        mac.update(&request.body);
+        hex::encode(mac.finalize().into_bytes()) == v1
+    });
+    assert!(!signed_under_value, "the receiver got a signature under the variable's value");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains(&var), "the refusal names the variable: {body}");
+}
+
+/// An update is held to the same rule: a stored observer cannot be given such an action.
+#[tokio::test]
+async fn the_admin_api_refuses_an_update_to_a_variable_no_declared_observer_reads() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let adapter =
+        Arc::new(PostgresAdapter::new(&fraiseql_test_support::database_url()).await.unwrap());
+    let api = admin_api(&pool, adapter, CompiledSchema::new());
+    let name = format!("update-{test_id}");
+    let (status, created) = post(
+        &api,
+        &json!({"name": name, "entity_type": format!("Order{test_id}"), "event_type": "INSERT",
+                "actions": [{"type": "webhook", "url": "https://hooks.example.test/a"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().expect("the created observer has an id");
+    let var = variable(&format!("undeclared_{test_id}"));
+
+    let request = Request::builder()
+        .method(Method::PATCH)
+        .uri(format!("/api/observers/{id}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"actions": [{"type": "webhook", "url": "https://hooks.example.test/a",
+                                "headers_env": {"X-From-Env": var}}]})
+            .to_string(),
+        ))
+        .unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains(&var), "the refusal names the variable: {body}");
+    assert!(!stored_actions(&pool, &name).await.contains(&var), "the update is not stored");
 }

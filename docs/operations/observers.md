@@ -167,8 +167,11 @@ A changed value takes effect when the server restarts.
 An observer created through the admin API is not checked at boot: a stored row never
 stops the server. A variable it names that is not set, or is empty, when a webhook is
 delivered fails that delivery: nothing is sent, and the event is dead-lettered. The admin
-API accepts `headers_env` too, and shows the variable names in its responses; it still
-accepts a literal value under `headers`, which its responses mask.
+API accepts `headers_env` and `signing_secret_env` too, and shows the variable names in its
+responses, but only a variable an observer the schema declares reads the same way: as a
+header value for `headers_env`, as a signing secret for `signing_secret_env`. Any other is
+refused with `400`, naming the variable. It still accepts a literal value under `headers`
+and `signing_secret`, which its responses mask.
 
 **What the boot writes.** A declared observer is a global row (`fk_customer_org` null)
 whose `managed_by` is `schema:<[project] name>`, for example `schema:billing`:

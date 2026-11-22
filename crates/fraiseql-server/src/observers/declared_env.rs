@@ -97,6 +97,40 @@ fn variables_read_at_delivery(action: &ActionConfig) -> Vec<(String, String)> {
     read
 }
 
+/// What a key reads its variable as: `headers_env.<header>` is a header value whatever the
+/// header, and every other key is its own use.
+fn read_as(key: &str) -> &str {
+    if key.starts_with("headers_env.") {
+        "headers_env"
+    } else {
+        key
+    }
+}
+
+/// The `(key, variable)` pairs `action` reads at delivery that no observer in `declared`
+/// reads for the same use, in the order dispatch reads them.
+///
+/// The declared observers are the schema's: what the deployment set aside for observers to
+/// read. A variable is matched with its use, so one a declared action signs with is not
+/// thereby a header value.
+#[must_use]
+pub fn undeclared_variables(
+    action: &ActionConfig,
+    declared: &[ObserverDefinition],
+) -> Vec<(String, String)> {
+    let declared: std::collections::HashSet<(String, String)> = declared
+        .iter()
+        .flat_map(|observer| &observer.actions)
+        .filter_map(|action| serde_json::from_value::<ActionConfig>(action.clone()).ok())
+        .flat_map(|action| variables_read_at_delivery(&action))
+        .map(|(key, variable)| (read_as(&key).to_string(), variable))
+        .collect();
+    variables_read_at_delivery(action)
+        .into_iter()
+        .filter(|(key, variable)| !declared.contains(&(read_as(key).to_string(), variable.clone())))
+        .collect()
+}
+
 fn is_set(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| !value.is_empty())
 }
@@ -137,3 +171,6 @@ pub fn check_declared_variables(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
