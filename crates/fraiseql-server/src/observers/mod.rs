@@ -259,11 +259,13 @@ impl Observer {
     }
 
     /// The copy of this observer a read by `scope` returns: secrets redacted, and, for an
-    /// organisation reading a global observer, its destination URLs too.
+    /// organisation reading a global observer, everything but how each action behaves.
     ///
     /// An organisation sees the global observers, which include every one the schema
-    /// declares, but did not write them: where one delivers is the deployment's, and a
-    /// destination URL can carry a credential (a Slack webhook URL is one).
+    /// declares, but did not write them: where one delivers is the deployment's. A
+    /// destination URL can carry a credential (a Slack webhook URL is one), a recipient is
+    /// personal data, and the names of environment variables map out the operator's
+    /// secrets. What is shown is listed, so a key a later action type adds is masked.
     #[must_use]
     pub fn shown_to(self, scope: ObserverScope) -> Self {
         let mut shown = self.with_redacted_secrets();
@@ -274,15 +276,31 @@ impl Observer {
     }
 }
 
-/// Mask every action's literal destination URL (`url`, Slack `webhook_url`) in place.
+/// The keys of a global observer's action an organisation sees: how the action behaves.
+/// Every other key, a destination or a recipient, an environment variable's name, or one
+/// a later action type adds, is masked.
+pub(super) const SHOWN_TO_AN_ORGANISATION: &[&str] = &[
+    "type",
+    "method",
+    "headers",
+    "body_template",
+    "message_template",
+    "subject",
+    "subject_template",
+    "level",
+    "key_pattern",
+    "action",
+];
+
+/// Mask, in place, every key of every action that is not [`SHOWN_TO_AN_ORGANISATION`].
 fn redact_destinations(actions: &mut serde_json::Value) {
     for entry in actions.as_array_mut().into_iter().flatten() {
         let Some(obj) = entry.as_object_mut() else {
             continue;
         };
-        for key in ["url", "webhook_url"] {
-            if let Some(url) = obj.get_mut(key).filter(|url| !url.is_null()) {
-                *url = serde_json::Value::String(REDACTED_PLACEHOLDER.to_string());
+        for (key, value) in obj.iter_mut() {
+            if !SHOWN_TO_AN_ORGANISATION.contains(&key.as_str()) {
+                *value = serde_json::Value::String(REDACTED_PLACEHOLDER.to_string());
             }
         }
     }

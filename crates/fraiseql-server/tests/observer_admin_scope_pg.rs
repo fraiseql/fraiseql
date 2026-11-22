@@ -1075,8 +1075,9 @@ async fn insert_with_actions(pool: &PgPool, name: &str, org: Option<i64>, action
 }
 
 /// An organisation sees the global observers, which include every one the schema declares,
-/// but not where they deliver: a destination URL can carry a credential (a Slack webhook
-/// URL is one). Its own observers keep their URLs, and the operator sees every URL.
+/// but not where they deliver: no URL (a Slack webhook URL is a credential), no recipient,
+/// and no name of the operator's environment. Its own observers keep their URLs, and the
+/// operator sees every destination.
 #[tokio::test]
 async fn an_organisation_does_not_see_where_a_global_observer_delivers() {
     let (pool, _svc) = setup_pg().await;
@@ -1085,7 +1086,13 @@ async fn an_organisation_does_not_see_where_a_global_observer_delivers() {
         "global-hook",
         None,
         json!([{"type": "webhook", "url": "https://partner.example.test/hooks/T0KEN-1"},
-               {"type": "slack", "webhook_url": "https://hooks.slack.example.test/services/S3CRET"}]),
+               {"type": "slack", "webhook_url": "https://hooks.slack.example.test/services/S3CRET"},
+               {"type": "webhook", "url_env": "PARTNER_HOOK_URL",
+                "headers_env": {"Authorization": "PARTNER_HOOK_TOKEN"},
+                "signing_secret_env": "PARTNER_SIGNING_KEY"},
+               {"type": "slack", "webhook_url_env": "OPS_SLACK_URL", "channel": "#ops-private"},
+               {"type": "email", "to": "jane.doe@partner.example.test", "subject": "New order",
+                "body_template": "Order", "reply_to": "billing@partner.example.test"}]),
     )
     .await;
     insert_with_actions(
@@ -1108,6 +1115,13 @@ async fn an_organisation_does_not_see_where_a_global_observer_delivers() {
             "S3CRET",
             "partner.example.test",
             "hooks.slack.example.test",
+            "PARTNER_HOOK_URL",
+            "PARTNER_HOOK_TOKEN",
+            "PARTNER_SIGNING_KEY",
+            "OPS_SLACK_URL",
+            "ops-private",
+            "jane.doe",
+            "billing@",
         ] {
             assert!(!text.contains(hidden), "{uri} shows {hidden} to an organisation: {text}");
         }
@@ -1117,5 +1131,12 @@ async fn an_organisation_does_not_see_where_a_global_observer_delivers() {
     let (_, operator) =
         call(&pool, Caller::Operator, Method::GET, &format!("/api/observers/{global}"), None).await;
     let operator = operator.to_string();
-    assert!(operator.contains("T0KEN-1") && operator.contains("S3CRET"), "{operator}");
+    for shown in [
+        "T0KEN-1",
+        "S3CRET",
+        "PARTNER_HOOK_TOKEN",
+        "jane.doe@partner.example.test",
+    ] {
+        assert!(operator.contains(shown), "the operator sees {shown}: {operator}");
+    }
 }

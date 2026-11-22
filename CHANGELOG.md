@@ -18,10 +18,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
-- **An organisation reads a global observer's actions with their destination URLs masked.**
+- **An organisation reads a global observer's actions with only their behaviour shown.**
   For an organisation-scoped token, `GET /api/observers` and `GET /api/observers/{id}`
-  return a global observer's webhook `url` and Slack `webhook_url` as `"[REDACTED]"`.
-  An organisation's own observers, and an operator's reads, are unchanged.
+  return a global observer's actions with their type, method, header names, templates,
+  subject, log level and cache key; every other key, among them `url`, `webhook_url`,
+  an email's recipient and reply address, a Slack channel, a database function and the
+  environment variable names, is `"[REDACTED]"`. An organisation's own observers, and
+  an operator's reads, are unchanged.
 
 - **A declared variable is taken by the observer admin API only beside its declared
   destination.** A variable in `headers_env` or `signing_secret_env` is declared for the

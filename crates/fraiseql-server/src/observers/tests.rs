@@ -997,3 +997,171 @@ mod update_request_wire {
         }
     }
 }
+
+/// An organisation reads the global observers, every declared one among them, and sees how
+/// each action behaves, never where it delivers.
+mod organisation_view {
+    #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+
+    use std::collections::HashMap;
+
+    use fraiseql_observers::ActionConfig;
+    use fraiseql_time::Timestamp;
+
+    use super::super::{Observer, ObserverScope, SHOWN_TO_AN_ORGANISATION};
+
+    /// The keys of an action that say where it delivers, or name the operator's
+    /// environment: an organisation sees none of their values.
+    const NOT_SHOWN: &[&str] = &[
+        "url",
+        "url_env",
+        "headers_env",
+        "signing_secret",
+        "signing_secret_env",
+        "webhook_url",
+        "webhook_url_env",
+        "channel",
+        "to",
+        "to_template",
+        "reply_to",
+        "function_name",
+        "params",
+    ];
+
+    /// Every action type, each key set. A struct literal names every field, so a field
+    /// added to an action type does not compile here until it is set, and then classified.
+    fn every_action() -> Vec<ActionConfig> {
+        vec![
+            ActionConfig::Webhook {
+                url:                Some("https://v-url.example.test/".into()),
+                url_env:            Some("V_URL_ENV".into()),
+                method:             Some("PUT".into()),
+                headers:            HashMap::from([("X-Name".into(), "v-header".into())]),
+                headers_env:        HashMap::from([("X-Token".into(), "V_HEADERS_ENV".into())]),
+                body_template:      Some("v-body".into()),
+                signing_secret:     Some("v-signing-secret".into()),
+                signing_secret_env: Some("V_SIGNING_SECRET_ENV".into()),
+            },
+            ActionConfig::Slack {
+                webhook_url:      Some("https://v-webhook-url.example.test/".into()),
+                webhook_url_env:  Some("V_WEBHOOK_URL_ENV".into()),
+                channel:          Some("#v-channel".into()),
+                message_template: Some("v-message".into()),
+            },
+            ActionConfig::Email {
+                to:               Some("v-to@example.test".into()),
+                to_template:      Some("v-to-template@example.test".into()),
+                subject:          Some("v-subject".into()),
+                subject_template: Some("v-subject-template".into()),
+                body_template:    Some("v-email-body".into()),
+                reply_to:         Some("v-reply-to@example.test".into()),
+            },
+            ActionConfig::Cache {
+                key_pattern: "v-key".into(),
+                action:      "invalidate".into(),
+            },
+            ActionConfig::Database {
+                function_name: "v_function".into(),
+                params:        Some(serde_json::json!({"v-param": "v-param-value"})),
+            },
+            ActionConfig::Log {
+                level:            "warn".into(),
+                message_template: "v-log".into(),
+            },
+        ]
+    }
+
+    /// The action types the runtime reads, as serde names them when it refuses another.
+    fn action_types() -> Vec<String> {
+        let refused = serde_json::from_value::<ActionConfig>(serde_json::json!({"type": "-"}))
+            .unwrap_err()
+            .to_string();
+        let expected = refused.split("expected one of").nth(1).unwrap();
+        expected.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    fn global(actions: serde_json::Value) -> Observer {
+        Observer {
+            pk_observer: 1,
+            id: uuid::Uuid::nil(),
+            name: "declared".to_string(),
+            description: None,
+            entity_type: None,
+            event_type: None,
+            condition_expression: None,
+            actions,
+            enabled: true,
+            priority: 100,
+            retry_config: serde_json::json!({}),
+            timeout_ms: 30_000,
+            fk_customer_org: None,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+            created_by: None,
+            updated_by: None,
+            deleted_at: None,
+            managed_by: Some("schema:project".to_string()),
+        }
+    }
+
+    #[test]
+    fn every_action_type_is_walked() {
+        let walked: Vec<&str> = every_action().iter().map(ActionConfig::action_type).collect();
+        let types = action_types();
+        assert!(types.len() >= 6, "serde names the action types: {types:?}");
+        assert_eq!(walked, types, "a new action type is walked here, every key set");
+    }
+
+    #[test]
+    fn every_key_of_every_action_type_is_classified() {
+        for action in every_action() {
+            let written = serde_json::to_value(&action).unwrap();
+            for key in written.as_object().unwrap().keys() {
+                assert!(
+                    SHOWN_TO_AN_ORGANISATION.contains(&key.as_str())
+                        ^ NOT_SHOWN.contains(&key.as_str()),
+                    "`{key}` of a `{}` action is classified once: shown, or not",
+                    action.action_type()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_organisation_sees_how_a_global_action_behaves_and_not_where_it_delivers() {
+        for action in every_action() {
+            let written = serde_json::to_value(&action).unwrap();
+            let shown = global(serde_json::json!([written]))
+                .shown_to(ObserverScope::Organisation(1))
+                .actions[0]
+                .clone();
+            for (key, value) in written.as_object().unwrap() {
+                if NOT_SHOWN.contains(&key.as_str()) {
+                    assert_eq!(shown[key], "[REDACTED]", "`{key}` of {written}: {shown}");
+                } else if key != "headers" {
+                    assert_eq!(&shown[key], value, "`{key}` of {written} is shown: {shown}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_operator_and_the_owning_organisation_see_where_it_delivers() {
+        for action in every_action() {
+            let written = serde_json::to_value(&action).unwrap();
+            let mut own = global(serde_json::json!([written]));
+            own.fk_customer_org = Some(1);
+            for (scope, observer) in [
+                (ObserverScope::Operator, global(serde_json::json!([written.clone()]))),
+                (ObserverScope::Organisation(1), own),
+            ] {
+                let shown = observer.shown_to(scope).actions[0].clone();
+                for key in ["url", "url_env", "webhook_url", "to", "function_name"] {
+                    if written.get(key).is_some() {
+                        assert_eq!(shown[key], written[key], "`{key}`: {shown}");
+                    }
+                }
+            }
+        }
+    }
+}
