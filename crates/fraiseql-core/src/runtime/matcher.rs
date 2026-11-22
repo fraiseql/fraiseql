@@ -325,6 +325,32 @@ impl QueryMatcher {
         self.definitions.get(&found.name).map(Arc::clone)
     }
 
+    /// The refusal of a root field `name` names no query `caller` may run: "not found",
+    /// with the closest names among the queries `caller` may run when suggestions are on.
+    fn unknown_root(&self, name: &str, caller: Option<&SecurityContext>) -> FraiseQLError {
+        let display_names: Vec<String> = self
+            .schema
+            .queries
+            .iter()
+            .filter(|q| caller_holds(q.requires_role.as_deref(), caller))
+            .map(|q| self.schema.display_name(&q.name))
+            .collect();
+        let candidate_refs: Vec<&str> = display_names.iter().map(String::as_str).collect();
+        let suggestion = suggestions_for(self.suggestions, name, &candidate_refs);
+        let message = match suggestion.as_slice() {
+            [s] => format!("Query '{name}' not found in schema. Did you mean '{s}'?"),
+            [a, b] => format!("Query '{name}' not found in schema. Did you mean '{a}' or '{b}'?"),
+            [a, b, c, ..] => {
+                format!("Query '{name}' not found in schema. Did you mean '{a}', '{b}', or '{c}'?")
+            },
+            _ => format!("Query '{name}' not found in schema"),
+        };
+        FraiseQLError::Validation {
+            message,
+            path: None,
+        }
+    }
+
     /// The same matcher, refusing a selection nested deeper than `max_depth`.
     #[must_use]
     pub const fn with_max_depth(mut self, max_depth: u32) -> Self {
@@ -406,13 +432,14 @@ impl QueryMatcher {
         variables: Option<&serde_json::Value>,
         operation_name: Option<&str>,
     ) -> Result<QueryMatch> {
-        self.match_query_for(query, variables, operation_name, None)
+        self.match_query_as(query, variables, operation_name, Viewer::Unscoped)
     }
 
     /// [`match_query_with_operation_name`](Self::match_query_with_operation_name) for
-    /// `caller`: an unknown root field is answered with the names of the queries `caller`
-    /// may run, so a `requires_role` query refused to it as absent is not suggested
-    /// either. `None` is an anonymous caller, never "every query".
+    /// `caller`: a `requires_role` query `caller` may not run is refused as an unknown root
+    /// field is, before anything written on it is checked, and an unknown root field is
+    /// answered with the names of the queries `caller` may run. `None` is an anonymous
+    /// caller, never "every query".
     ///
     /// # Errors
     ///
@@ -423,6 +450,16 @@ impl QueryMatcher {
         variables: Option<&serde_json::Value>,
         operation_name: Option<&str>,
         caller: Option<&SecurityContext>,
+    ) -> Result<QueryMatch> {
+        self.match_query_as(query, variables, operation_name, Viewer::Caller(caller))
+    }
+
+    fn match_query_as(
+        &self,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        operation_name: Option<&str>,
+        viewer: Viewer<'_>,
     ) -> Result<QueryMatch> {
         // 1. Parse GraphQL query using proper parser
         let parsed = parse_query_with_operation_name(query, operation_name)
@@ -455,7 +492,7 @@ impl QueryMatcher {
             &self.schema,
         );
         let selections = selection_set::CollectedFields::new(written_selections);
-        self.match_resolved_for(Arc::new(parsed), &selections, variables, caller)
+        self.match_resolved_as(Arc::new(parsed), &selections, variables, viewer)
     }
 
     /// [`match_query_with_operation_name`](Self::match_query_with_operation_name) for an
@@ -478,11 +515,12 @@ impl QueryMatcher {
         selections: &selection_set::CollectedFields,
         variables: Option<&serde_json::Value>,
     ) -> Result<QueryMatch> {
-        self.match_resolved_for(parsed, selections, variables, None)
+        self.match_resolved_as(parsed, selections, variables, Viewer::Unscoped)
     }
 
-    /// [`match_resolved`](Self::match_resolved) for `caller`, which decides the names an
-    /// unknown root field is answered with, as in [`match_query_for`](Self::match_query_for).
+    /// [`match_resolved`](Self::match_resolved) for `caller`, which decides the roots it
+    /// may name and the names an unknown root field is answered with, as in
+    /// [`match_query_for`](Self::match_query_for).
     ///
     /// # Errors
     ///
@@ -494,6 +532,16 @@ impl QueryMatcher {
         variables: Option<&serde_json::Value>,
         caller: Option<&SecurityContext>,
     ) -> Result<QueryMatch> {
+        self.match_resolved_as(parsed, selections, variables, Viewer::Caller(caller))
+    }
+
+    fn match_resolved_as(
+        &self,
+        parsed: Arc<ParsedQuery>,
+        selections: &selection_set::CollectedFields,
+        variables: Option<&serde_json::Value>,
+        viewer: Viewer<'_>,
+    ) -> Result<QueryMatch> {
         // 2. Build the variables map once, for `@skip`/`@include` evaluation and for the `$var`
         //    references in the root field's arguments.
         let variables_map = Self::variables_to_map(variables);
@@ -504,37 +552,13 @@ impl QueryMatcher {
         let collected = selections.collect(&variables_map)?;
         let mut final_selections = Arc::clone(collected.fields());
 
-        // 5. Find matching query definition using root field
-        let query_def = self.definition(&parsed.root_field).ok_or_else(|| {
-            let display_names: Vec<String> = self
-                .schema
-                .queries
-                .iter()
-                .filter(|q| caller_holds(q.requires_role.as_deref(), caller))
-                .map(|q| self.schema.display_name(&q.name))
-                .collect();
-            let candidate_refs: Vec<&str> = display_names.iter().map(String::as_str).collect();
-            let suggestion = suggestions_for(self.suggestions, &parsed.root_field, &candidate_refs);
-            let message = match suggestion.as_slice() {
-                [s] => format!(
-                    "Query '{}' not found in schema. Did you mean '{s}'?",
-                    parsed.root_field
-                ),
-                [a, b] => format!(
-                    "Query '{}' not found in schema. Did you mean '{a}' or '{b}'?",
-                    parsed.root_field
-                ),
-                [a, b, c, ..] => format!(
-                    "Query '{}' not found in schema. Did you mean '{a}', '{b}', or '{c}'?",
-                    parsed.root_field
-                ),
-                _ => format!("Query '{}' not found in schema", parsed.root_field),
-            };
-            FraiseQLError::Validation {
-                message,
-                path: None,
-            }
-        })?;
+        // 5. Find matching query definition using root field. A root the caller may not run is
+        //    refused here, as one the schema does not define is, so nothing written on it (5b-5f)
+        //    is checked against a schema the caller is not shown.
+        let query_def = self
+            .definition(&parsed.root_field)
+            .filter(|q| viewer.may_run(q))
+            .ok_or_else(|| self.unknown_root(&parsed.root_field, viewer.caller()))?;
 
         // 5b. #939: the selected fields must exist on the type being queried
         //     (GraphQL § 5.3.1). An undeclared name used to be lowered into the
@@ -834,6 +858,34 @@ thread_local! {
 #[must_use]
 pub fn document_checks_on_this_thread() -> usize {
     DOCUMENT_CHECKS_ON_THIS_THREAD.with(std::cell::Cell::get)
+}
+
+/// Whose schema a match resolves its root against.
+#[derive(Clone, Copy)]
+enum Viewer<'a> {
+    /// Every query, as the schema defines it: an operator's view (planning, the explain
+    /// surface). Names an unknown root is answered with are an anonymous caller's.
+    Unscoped,
+    /// The queries this caller may run; `None` is an anonymous caller.
+    Caller(Option<&'a SecurityContext>),
+}
+
+impl<'a> Viewer<'a> {
+    /// Whether this viewer may name `query` as a root.
+    fn may_run(self, query: &QueryDefinition) -> bool {
+        match self {
+            Self::Unscoped => true,
+            Self::Caller(caller) => caller_holds(query.requires_role.as_deref(), caller),
+        }
+    }
+
+    /// The caller an unknown root's suggestions are drawn for.
+    const fn caller(self) -> Option<&'a SecurityContext> {
+        match self {
+            Self::Unscoped => None,
+            Self::Caller(caller) => caller,
+        }
+    }
 }
 
 // Re-exported so `crate::runtime::suggest_similar` keeps its call sites while the one

@@ -799,13 +799,13 @@ fn plan_stream(
 
     // The executor's own matcher resolves fragments, @skip/@include and variables,
     // so the plan is built against the same effective document the batches will
-    // execute.
+    // execute, as the caller they run as: a root it may not run is refused as unknown.
     executor
         .check_fragment_conditions(&parsed, caller)
         .map_err(|e| bad_request(&format!("@stream planning failed: {e}")))?;
     let matched = executor
         .matcher()
-        .match_query(query, variables)
+        .match_query_for(query, variables, operation_name, caller)
         .map_err(|e| bad_request(&format!("@stream planning failed: {e}")))?;
 
     if matched.fields.len() != 1 {

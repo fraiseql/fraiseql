@@ -487,6 +487,54 @@ mod http_cache {
         assert_eq!(sent.cache_control(), "no-store");
     }
 
+    /// A root `@stream`'s plan matches the document as the caller its batches run as: a
+    /// root the caller may not run is refused as one the schema does not define, whatever
+    /// the document writes on it, and nothing is read.
+    #[tokio::test]
+    async fn a_streams_plan_refuses_a_root_the_caller_cannot_see_as_unknown() {
+        let (router, adapter) = router_with(
+            |schema| {
+                let users = schema.queries.iter_mut().find(|q| q.name == "users").unwrap();
+                users.requires_role = Some("admin".to_string());
+            },
+            |mut state| {
+                state.graphql_incremental_enabled = true;
+                state
+            },
+        );
+        let mut answers = Vec::new();
+        for root in ["users", "userz"] {
+            let body = json!({ "query": format!("{{ {root}(limt: 1) @stream {{ nope }} }}") });
+            let sent = send(
+                &router,
+                "POST",
+                "/graphql",
+                Some(body),
+                &[("accept", "text/event-stream")],
+                None,
+            )
+            .await;
+            answers.push(sent.body.to_string().replace(root, "ROOT"));
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert!(answers[0].contains("Query 'ROOT' not found in schema"), "{}", answers[0]);
+        // The caller holding the role is answered about what it wrote.
+        let mut admin = principal();
+        admin.0.extra_claims.insert("roles".to_string(), json!(["admin"]));
+        let sent = send(
+            &router,
+            "POST",
+            "/graphql",
+            Some(json!({ "query": "{ users(limt: 1) @stream { id } }" })),
+            &[("accept", "text/event-stream")],
+            Some(admin),
+        )
+        .await;
+        let text = sent.body.to_string();
+        assert!(text.contains("Unknown argument 'limt'"), "{text}");
+        assert_eq!(adapter.query_count(), 0, "a refused stream read nothing");
+    }
+
     /// A root `@stream`'s plan reads the request's values before any batch runs, so they
     /// are held to their declarations first: a value of another type is refused by its
     /// variable, and nothing is read.

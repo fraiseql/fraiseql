@@ -2655,6 +2655,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A root the caller cannot see is refused as unknown before its arguments are checked
+  (#1876).** A `requires_role` query was answered "not found" to a caller without the role
+  only after what the document wrote on it (its argument names, the literal at each, an enum
+  member, the fields selected) had been checked against its definition, so the answer
+  described the root. It is now refused first, exactly as a root the schema does not define
+  is, with any suggestion drawn from the queries the caller may run: on a query of one root
+  or several, and on a root `@stream`'s plan. A caller holding the role is answered as
+  before, and so is the operator's explain surface. Mutations and aggregate roots were
+  already refused first.
+
 - **A design audit category with more issues than its score holds scores 0, not 100
   (#2662).** Each category of `POST /api/v1/design/*` scores 100 less a fixed penalty per
   issue (10 federation, 8 cost, 6 cache, 12 authorization, 10 compilation). Past 100 points
