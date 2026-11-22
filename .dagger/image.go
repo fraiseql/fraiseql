@@ -115,7 +115,7 @@ func (m *FraiseqlCi) Images(
 	// tools/check-image-context.sh is what keeps it honest: add a COPY for a path
 	// dropped here and the gate fails, rather than the build silently running
 	// against a context missing it.
-	// +ignore=["**", "!Dockerfile", "!Cargo.toml", "!Cargo.lock", "!crates/**", "!deploy/**", "!examples/**", "!tutorial/**", "target", "**/target", ".git"]
+	// +ignore=["**", "!Dockerfile", "!Cargo.toml", "!Cargo.lock", "!crates/**", "!deploy/**", "!examples/**", "!tutorial/**", "!vendor/**", "target", "**/target", ".git"]
 	source *dagger.Directory,
 ) (string, error) {
 	var report strings.Builder
@@ -184,7 +184,7 @@ func (m *FraiseqlCi) Image(
 	// tools/check-image-context.sh is what keeps it honest: add a COPY for a path
 	// dropped here and the gate fails, rather than the build silently running
 	// against a context missing it.
-	// +ignore=["**", "!Dockerfile", "!Cargo.toml", "!Cargo.lock", "!crates/**", "!deploy/**", "!examples/**", "!tutorial/**", "target", "**/target", ".git"]
+	// +ignore=["**", "!Dockerfile", "!Cargo.toml", "!Cargo.lock", "!crates/**", "!deploy/**", "!examples/**", "!tutorial/**", "!vendor/**", "target", "**/target", ".git"]
 	source *dagger.Directory,
 	// The variant to build: one of the names in docker-build.yml's matrix.
 	variant string,
@@ -248,7 +248,7 @@ func (m *FraiseqlCi) ImageTarball(
 	// tools/check-image-context.sh is what keeps it honest: add a COPY for a path
 	// dropped here and the gate fails, rather than the build silently running
 	// against a context missing it.
-	// +ignore=["**", "!Dockerfile", "!Cargo.toml", "!Cargo.lock", "!crates/**", "!deploy/**", "!examples/**", "!tutorial/**", "target", "**/target", ".git"]
+	// +ignore=["**", "!Dockerfile", "!Cargo.toml", "!Cargo.lock", "!crates/**", "!deploy/**", "!examples/**", "!tutorial/**", "!vendor/**", "target", "**/target", ".git"]
 	source *dagger.Directory,
 	// The variant to export: one of the names in docker-build.yml's matrix.
 	// +optional

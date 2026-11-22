@@ -25,12 +25,14 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # assert_tree <name> <expected-exit> <members-toml-body> <dockerfile-body> [dockerignore]
+#             [manifest-tail]
 assert_tree() {
     local name="$1" want_exit="$2" members="$3" dockerfile="$4" dockerignore="${5:-}"
+    local tail="${6:-}"
     TESTS_RUN=$((TESTS_RUN + 1))
     local dir="$WORK/$name"
     mkdir -p "$dir"
-    printf '[workspace]\nmembers = [\n%s\n]\n' "$members" >"$dir/Cargo.toml"
+    printf '[workspace]\nmembers = [\n%s\n]\n%s\n' "$members" "$tail" >"$dir/Cargo.toml"
     printf '%s\n' "$dockerfile" >"$dir/Dockerfile"
     [ -n "$dockerignore" ] && printf '%s\n' "$dockerignore" >"$dir/.dockerignore"
 
@@ -127,6 +129,34 @@ assert_tree "chown-flag-is-not-a-source" 0 \
 '  "examples/b"' \
 'FROM rust:1.94.1-slim AS builder
 COPY --chown=1000:1000 examples ./examples'
+
+# ── A [patch] path source is resolved before any build, like a member ──────────
+PATCHED='[patch.crates-io]
+samael = { path = "vendor/samael" }'
+
+assert_tree "uncopied-patch-path-is-rejected" 1 \
+'  "crates/a"' \
+'FROM rust:1.94.1-slim AS builder
+COPY crates ./crates' '' "$PATCHED"
+
+assert_tree "copied-patch-path-passes" 0 \
+'  "crates/a"' \
+'FROM rust:1.94.1-slim AS builder
+COPY crates ./crates
+COPY vendor ./vendor' '' "$PATCHED"
+
+assert_tree "patch-path-excluded-by-dockerignore-is-rejected" 1 \
+'  "crates/a"' \
+'FROM rust:1.94.1-slim AS builder
+COPY crates ./crates
+COPY vendor ./vendor' 'vendor/' "$PATCHED"
+
+# A `path` key in another table is not a patch source.
+assert_tree "a-path-outside-patch-is-not-a-patch-source" 0 \
+'  "crates/a"' \
+'FROM rust:1.94.1-slim AS builder
+COPY crates ./crates' '' '[workspace.dependencies]
+local = { path = "elsewhere/local" }'
 
 # ── Vacuous-scan guards ─────────────────────────────────────────────────────────
 assert_tree "no-members-parsed-is-a-failure" 1 '' \

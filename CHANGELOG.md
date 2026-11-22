@@ -3966,6 +3966,15 @@ disagreed, and the promise was the part that was wrong.
   which moves to `fraiseql_guard::ddl` so every crate that owns a script can take the same
   key.
 
+- **A SAML sign-in frees the XML it reduces to the signed element.** samael 0.0.22 kept
+  part of every response it reduced allocated: the document root it replaced when the
+  assertion alone was signed, each unsigned node it removed, and, with libxml 0.3.3, a
+  namespace list per element it moved. Measured as heap in use, about 2.7 KB per sign-in
+  with libxml 0.3.3 and about 8 KB with 0.3.21 or later. The workspace now builds samael
+  from `vendor/samael`, which pins libxml 0.3.21 and frees each of them; its README lists
+  the changes and when to delete the copy. A build that takes `fraiseql-auth` from
+  crates.io resolves samael from crates.io instead.
+
 - **`fraiseql run` reads the server's environment variables as `fraiseql-server` does
   (#2048).** A server setting given a value that is not valid UTF-8 refuses to start, as
   fraiseql-server already does; `fraiseql run` read it as unset. The variables are read
