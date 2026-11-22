@@ -168,9 +168,11 @@ An observer created through the admin API is not checked at boot: a stored row n
 stops the server. A variable it names that is not set, or is empty, when a webhook is
 delivered fails that delivery: nothing is sent, and the event is dead-lettered. The admin
 API accepts `headers_env` and `signing_secret_env` too, and shows the variable names in its
-responses, but only a variable an observer the schema declares reads the same way: as a
-header value for `headers_env`, as a signing secret for `signing_secret_env`. Any other is
-refused with `400`, naming the variable. It still accepts a literal value under `headers`
+responses, but only a variable an observer the schema declares reads the same way (as a
+header value for `headers_env`, as a signing secret for `signing_secret_env`) and only
+with the `url` that observer sends it to. A variable declared beside a `url_env`
+destination is refused here, since the admin API takes only a literal `url`. Any other is
+refused with `400`, naming the key, the variable and the request's own `url`. It still accepts a literal value under `headers`
 and `signing_secret`, which its responses mask.
 
 The runtime applies the same rule when it loads `core.tb_observer`, at start and at each

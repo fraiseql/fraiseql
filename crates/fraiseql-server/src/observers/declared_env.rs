@@ -107,13 +107,36 @@ fn read_as(key: &str) -> &str {
     }
 }
 
-/// The `(use, variable)` pairs a set of declared actions reads at delivery.
+/// Where an action delivers: its literal URL, or the variable naming it. A literal is
+/// used in place of the variable, as dispatch does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Destination {
+    Url(String),
+    UrlEnv(String),
+}
+
+fn destination(action: &ActionConfig) -> Option<Destination> {
+    let (url, url_env) = match action {
+        ActionConfig::Webhook { url, url_env, .. } => (url, url_env),
+        ActionConfig::Slack {
+            webhook_url,
+            webhook_url_env,
+            ..
+        } => (webhook_url, webhook_url_env),
+        _ => return None,
+    };
+    url.clone()
+        .map(Destination::Url)
+        .or_else(|| url_env.clone().map(Destination::UrlEnv))
+}
+
+/// The `(use, variable, destination)` triples a set of declared actions reads at delivery.
 ///
 /// The declared actions are the schema's: what the deployment set aside for observers to
 /// read. At create and update they are the compiled schema's observers; at load, the
 /// schema-managed rows of `tb_observer`, which the admin API cannot write.
 #[derive(Debug, Default)]
-pub struct DeclaredUses(std::collections::HashSet<(String, String)>);
+pub struct DeclaredUses(std::collections::HashSet<(String, String, Destination)>);
 
 impl DeclaredUses {
     /// The uses `actions` make of their variables.
@@ -121,8 +144,12 @@ impl DeclaredUses {
         Self(
             actions
                 .into_iter()
-                .flat_map(|action| variables_read_at_delivery(&action))
-                .map(|(key, variable)| (read_as(&key).to_string(), variable))
+                .filter_map(|action| destination(&action).map(|to| (action, to)))
+                .flat_map(|(action, to)| {
+                    variables_read_at_delivery(&action).into_iter().map(move |(key, variable)| {
+                        (read_as(&key).to_string(), variable, to.clone())
+                    })
+                })
                 .collect(),
         )
     }
@@ -139,24 +166,29 @@ impl DeclaredUses {
         )
     }
 
-    /// The `(key, variable)` pairs `action` reads at delivery for a use none of these
-    /// declares, in the order dispatch reads them.
+    /// The `(key, variable)` pairs `action` reads at delivery that none of these reads for
+    /// the same use and the same destination, in the order dispatch reads them.
     ///
     /// A variable is matched with its use, so one a declared action signs with is not
-    /// thereby a header value.
+    /// thereby a header value; and with its destination, so a value goes only where the
+    /// declaring observer sends it. A destination named by a variable matches only that
+    /// variable: an action with a literal URL never matches one.
     #[must_use]
     pub fn undeclared_in(&self, action: &ActionConfig) -> Vec<(String, String)> {
+        let to = destination(action);
         variables_read_at_delivery(action)
             .into_iter()
             .filter(|(key, variable)| {
-                !self.0.contains(&(read_as(key).to_string(), variable.clone()))
+                !to.as_ref().is_some_and(|to| {
+                    self.0.contains(&(read_as(key).to_string(), variable.clone(), to.clone()))
+                })
             })
             .collect()
     }
 }
 
 /// The `(key, variable)` pairs `action` reads at delivery that no observer in `declared`
-/// reads for the same use.
+/// reads for the same use and destination.
 #[must_use]
 pub fn undeclared_variables(
     action: &ActionConfig,

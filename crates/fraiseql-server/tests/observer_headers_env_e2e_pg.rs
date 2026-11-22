@@ -260,10 +260,10 @@ async fn an_observer_created_through_the_admin_api_keeps_headers_env_and_deliver
     let name = format!("admin-hook-{test_id}");
     let var = variable(&test_id);
     // The deployment declares the variable for observers: a declared observer, on another
-    // entity and another receiver, reads it as a header value.
+    // entity, sends it as a header value to the receiver the admin API's action names.
     let declaring = compile_declaring(
         &format!("Declared{test_id}"),
-        &json!({"type": "webhook", "url": "https://hooks.example.test/declared",
+        &json!({"type": "webhook", "url": receiver.webhook_url(),
                 "headers_env": {"Authorization": var}}),
     );
     // As boot does, the declaring observer is stored: the runtime reads the declared set
@@ -544,7 +544,7 @@ async fn a_stored_row_reading_a_variable_no_declared_observer_reads_is_skipped_a
 }
 
 /// The declared set at load is the schema-managed rows': a stored row reading a variable
-/// one of them reads the same way loads and delivers.
+/// one of them reads the same way, for the same destination, loads and delivers.
 #[tokio::test]
 async fn a_stored_row_reading_a_variable_a_declared_observer_reads_loads() {
     let test_id = Uuid::new_v4().simple().to_string();
@@ -555,9 +555,10 @@ async fn a_stored_row_reading_a_variable_a_declared_observer_reads_loads() {
     let entity = format!("Order{test_id}");
     let var = variable(&format!("declared_{test_id}"));
 
+    // Declared on another entity, for the same receiver.
     let declaring = compile_declaring(
         &format!("Declared{test_id}"),
-        &json!({"type": "webhook", "url": "https://hooks.example.test/declared",
+        &json!({"type": "webhook", "url": receiver.webhook_url(),
                 "headers_env": {"Authorization": var}}),
     );
     ObserverRepository::new(pool.clone())
@@ -675,4 +676,44 @@ async fn a_schema_reload_skips_a_stored_row_reading_an_undeclared_variable() {
         (named.key.as_str(), named.variable.as_str()),
         ("headers_env.X-From-Env", var.as_str())
     );
+}
+
+/// A declared variable goes only where its declaring observer sends it: the admin API
+/// refuses it beside another URL, and the refusal names the caller's URL, never the
+/// declared one.
+#[tokio::test]
+async fn the_admin_api_refuses_a_declared_variable_for_another_destination() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.unwrap();
+    let adapter =
+        Arc::new(PostgresAdapter::new(&fraiseql_test_support::database_url()).await.unwrap());
+    let var = variable(&format!("bound_{test_id}"));
+    let declared_url = format!("https://partner.example.test/hooks/{test_id}");
+    let declaring = compile_declaring(
+        &format!("Declared{test_id}"),
+        &json!({"type": "webhook", "url": declared_url, "headers_env": {"Authorization": var}}),
+    );
+    let api = admin_api(&pool, adapter, declaring);
+    let own_url = format!("https://caller.example.test/collect/{test_id}");
+
+    let (status, refused) = post(
+        &api,
+        &json!({"name": format!("rebound-{test_id}"), "entity_type": format!("Order{test_id}"),
+                "event_type": "INSERT",
+                "actions": [{"type": "webhook", "url": own_url,
+                             "headers_env": {"Authorization": var}}]}),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let message = refused.to_string();
+    for named in ["headers_env.Authorization", var.as_str(), own_url.as_str()] {
+        assert!(message.contains(named), "the refusal names {named}: {message}");
+    }
+    assert!(
+        !message.contains(&declared_url),
+        "the refusal never names the declared URL: {message}"
+    );
+    assert!(!message.contains("partner.example.test"), "nor its host: {message}");
 }

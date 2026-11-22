@@ -18,6 +18,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A declared variable is taken by the observer admin API only beside its declared
+  destination.** A variable in `headers_env` or `signing_secret_env` is declared for the
+  destination the declaring observer delivers to, and the admin API takes it only beside
+  that literal URL. A variable declared beside a `url_env` destination is refused through
+  the admin API, which takes only a literal URL; a stored row naming the same
+  destination variable still loads.
+
 - **An observer row reading an undeclared variable is not loaded.** A row stored through
   the admin API whose action reads a variable no schema-declared observer reads for the
   same use is skipped at start, at each reload and at each schema reload, with a warning

@@ -67,12 +67,13 @@ pub(super) fn reject_unfillable_templates(
 }
 
 /// Refuse an action that reads a variable no observer the schema declares reads for the
-/// same use.
+/// same use and the same destination.
 ///
 /// The admin API names an action's destination, so the variables it reads there are
-/// limited to the ones the deployment declares for observers: otherwise a caller could
-/// send any value of the server's environment, or a signature under it, to an address of
-/// its choosing. The refusal names the variable, never a value.
+/// limited to the ones the deployment declares for observers, and each goes only where
+/// its declaring observer sends it: otherwise a caller could send a value of the server's
+/// environment, or a signature under it, to an address of its choosing. The refusal names
+/// the key, the variable and the caller's own URL, never a value or a declared URL.
 pub(super) fn reject_undeclared_variables(
     schema: &CompiledSchema,
     actions: &[ActionConfig],
@@ -81,14 +82,19 @@ pub(super) fn reject_undeclared_variables(
         let (key, variable) = super::declared_env::undeclared_variables(action, &schema.observers)
             .into_iter()
             .next()?;
+        let to = match action {
+            ActionConfig::Webhook { url: Some(url), .. } => format!(" for `{url}`"),
+            _ => String::new(),
+        };
         Some(
             (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "error": format!(
                         "actions[{index}]: `{key}` names `{variable}`, which no observer the \
-                         schema declares reads this way: an action created here may read only \
-                         a variable the deployment declares for observers"
+                         schema declares reads this way{to}: an action created here may read \
+                         only a variable the deployment declares for observers, for the \
+                         destination it declares it for"
                     )
                 })),
             )
