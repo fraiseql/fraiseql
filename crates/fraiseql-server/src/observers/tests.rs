@@ -1138,7 +1138,15 @@ mod organisation_view {
             for (key, value) in written.as_object().unwrap() {
                 if NOT_SHOWN.contains(&key.as_str()) {
                     assert_eq!(shown[key], "[REDACTED]", "`{key}` of {written}: {shown}");
-                } else if key != "headers" {
+                } else if key == "headers" {
+                    // Its names are shown; its values are secrets, masked for everyone.
+                    let names: Vec<_> = value.as_object().unwrap().keys().collect();
+                    let shown_names: Vec<_> = shown[key].as_object().unwrap().keys().collect();
+                    assert_eq!(shown_names, names, "header names are shown: {shown}");
+                    for name in names {
+                        assert_eq!(shown[key][name], "[REDACTED]", "header `{name}`: {shown}");
+                    }
+                } else {
                     assert_eq!(&shown[key], value, "`{key}` of {written} is shown: {shown}");
                 }
             }
