@@ -2986,6 +2986,13 @@ disagreed, and the promise was the part that was wrong.
   running schema stays in place. `fraiseql_core::runtime::Executor` gains
   `applies_session_variables()`, asked of its adapter.
 
+- **A field the caller cannot select cannot be filtered on.** A `where` condition that
+  walks through a field into another type is held to the rule selecting that field is held
+  to: the type's role, and the role and actor types of the type's own read query. A filter
+  through `User.ledger`, where `Ledger`'s read query requires a role, was served to a caller
+  refused `{ users { ledger { total } } }`; it is now refused as that selection is, as an
+  authorization error.
+
 - **A mutation document's variables are held to their declarations, as a query's are
   (#1876).** A variable declared at a type its argument cannot take is refused
   (§ 5.8.5), as is a value not of its variable's declared type, or a non-null variable
