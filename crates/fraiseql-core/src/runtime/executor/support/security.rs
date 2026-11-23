@@ -370,9 +370,9 @@ pub(in super::super) fn refuse_unreadable_reference(
 /// Walks the parsed clause. Each condition's path runs through relation and object fields
 /// to the field it compares, and every field on the way is a reference: filtering by
 /// `orders.margin` asks about each order's margin, and about which users have orders at
-/// all. A step into a type whose own `requires_role` the caller lacks is refused likewise —
-/// the filter reads that type. Native-column conditions come from arguments the schema
-/// author declared, not from the client's filter, and are not walked.
+/// all. A step into a type is held to the rule selecting it is held to: a field the caller
+/// cannot select cannot be filtered on. Native-column conditions come from arguments the
+/// schema author declared, not from the client's filter, and are not walked.
 ///
 /// # Errors
 ///
@@ -428,18 +428,20 @@ fn refuse_unreadable_path(
         else {
             return Ok(());
         };
-        if let Some(role) = schema.find_type(child).and_then(|t| t.requires_role.as_deref()) {
-            if !security_context.is_some_and(|ctx| ctx.roles.iter().any(|r| r == role)) {
-                return Err(FraiseQLError::Authorization {
-                    message:  format!(
-                        "Access denied: '{current}.{}' cannot be used to filter by: it reads \
-                         '{child}', whose read requires a role the request does not hold",
-                        field.name
-                    ),
-                    action:   Some("read".to_string()),
-                    resource: Some(child.to_string()),
-                });
-            }
+        // The rule a nested level's selection is held to: the type's role, its own read's
+        // role and its read's actor types.
+        if let Some(why) =
+            super::super::runners::query_nested::type_read_refusal(schema, child, security_context)
+        {
+            return Err(FraiseQLError::Authorization {
+                message:  format!(
+                    "Access denied: '{current}.{}' cannot be used to filter by: it reads \
+                     '{child}', {why}",
+                    field.name
+                ),
+                action:   Some("read".to_string()),
+                resource: Some(child.to_string()),
+            });
         }
         current = child.to_string();
     }

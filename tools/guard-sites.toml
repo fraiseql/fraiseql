@@ -2846,8 +2846,8 @@ shard = "core-lib-gates"
 id = "role-actor.filter-path.role"
 file = "crates/fraiseql-core/src/runtime/executor/support/security.rs"
 function = "refuse_unreadable_path"
-anchor = "if !security_context.is_some_and(|ctx| ctx.roles.iter().any(|r| r == role)) {"
-mutant = "if false {"
+anchor = "super::super::runners::query_nested::type_read_refusal(schema, child, security_context)"
+mutant = "None::<&str>"
 killers = ["a_filter_into_a_type_whose_role_the_caller_lacks_is_refused"]
 shard = "core-lib-gates"
 
