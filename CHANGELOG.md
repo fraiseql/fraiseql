@@ -4685,6 +4685,11 @@ disagreed, and the promise was the part that was wrong.
     `@stream` response before every batch. A subject the resolver no longer admits stops
     being served within `cache_ttl_secs` plus one re-check (see
     `docs/architecture/enriched-identity-rls.md`).
+- **The schema export serves only the published schema.** `GET /api/v1/schema.json`
+  serves the types, enums, input types, interfaces, unions, queries, mutations,
+  subscriptions and directives the caller may see, and their SDL, not the compiled schema's
+  configuration sections. `/admin/v1/schema` still serves the whole compiled schema to the
+  admin token.
 
 ## [2.19.1] - 2026-11-14
 
