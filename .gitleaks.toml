@@ -139,6 +139,25 @@ id = "generic-api-key"
     '''(^|/)docs/.*\.md$''',
   ]
 
+  # An oracle baseline records each disagreement as one string, "<hash> <labels>",
+  # where the hash is the first 16 hex digits of a SHA-256 over the request that
+  # produced it: `"0c84da63f4e90812 err-locations,err-toplevel-keys:code"`. The
+  # labels of the entry above ("key-order", "...->UNAUTH") supply the rule's
+  # keyword, so the next entry's hash reads as a key. It is a digest of a test
+  # request, recomputed on every oracle run, and authorises nothing.
+  #
+  # Pinned to that shape: the reported secret must be exactly the 16 hex digits
+  # that open a quoted string at the start of a line and are followed by a space.
+  # Anything else in a baseline still fires. `condition = "AND"` is load-bearing:
+  # gitleaks 8.28.0 joins `paths` and `regexes` with OR by default, which would
+  # exempt the whole file from this rule.
+  [[rules.allowlists]]
+  description = "Oracle baseline entries: a request hash, then its labels"
+  condition = "AND"
+  regexTarget = "match"
+  regexes = ['''\n\s*"[0-9a-f]{16} $''']
+  paths = ['''(^|/)tools/oracle/[^/]+/baseline\.json$''']
+
 # ── curl-auth-header ──────────────────────────────────────────────────────────
 [[rules]]
 id = "curl-auth-header"

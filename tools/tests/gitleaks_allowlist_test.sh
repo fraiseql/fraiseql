@@ -138,6 +138,28 @@ expect clean K0 "crates/demo/tests/capabilities/x/fixture.toml" 'FRAISEQL_HS256_
 expect leak  K1 "crates/demo/tests/capabilities/x/fixture.toml" "FRAISEQL_HS256_SECRET = \"$RANDOM_32\""
 
 echo
+echo "── oracle baseline entries are exempt by shape AND path, not by either ──"
+# Two consecutive entries as run.sh writes them: the first one's label holds the
+# generic rule's keyword, so the second one's hash is reported without the
+# exemption (B3 proves that it is). The hashes are split so this file stays quiet.
+HASH1="0c6df7a7""82dd3249"
+HASH2="0c84da63""f4e90812"
+ENTRIES="[
+  \"$HASH1 key-order\",
+  \"$HASH2 err-locations,err-toplevel-keys:code\"
+]"
+expect clean B0 "tools/oracle/graphql-js/baseline.json" "$ENTRIES"
+expect clean B1 "tools/oracle/transports/baseline.json" "$ENTRIES"
+# The exemption names one rule: an AWS key inside a baseline still fires.
+expect leak  B2 "tools/oracle/graphql-js/baseline.json" "${ENTRIES%]}  \"$AKIA\"
+]"
+# The same entries anywhere else are reported: the path half of the AND holds.
+expect leak  B3 "tools/oracle/graphql-js/cases.json" "$ENTRIES"
+# A generic key inside a baseline that is not entry-shaped is reported: the
+# regex half of the AND holds, and the default OR would have dropped it.
+expect leak  B4 "tools/oracle/graphql-js/baseline.json" "{ \"api_key\": \"$RANDOM_32\" }"
+
+echo
 echo "── the artifact-tree exemption is a directory, not a name ──"
 expect clean J0 "target/debug/deps/libpkcs8-abc.rmeta"        "$PEM"
 expect clean J1 "sdks/official/fraiseql-php/vendor/dep/x.php" "\$k = \"$AKIA\";"
