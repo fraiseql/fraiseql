@@ -13,6 +13,8 @@ regression is caught by executing documents, not by reading code.
   on the mutation root).
 - **A seeded random corpus** (`lib/fuzz.js`): 4000 documents for each of the seeds 11
   and 12. About 15% are mutated to break one validation rule each (`mut:<rule>` tags).
+  Every tenth document that declares a variable and is not mutated also gets a sibling
+  with one declaration dropped (`mut:dropVarDef`, § 5.8.3), about 290 per seed.
   The generator is a pure function of its seed, so every machine gets the same documents.
 - **An introspection diff**: the full introspection query against both servers, one line
   per differing schema key, type or directive.

@@ -1,7 +1,8 @@
 "use strict";
 // Seeded random document generator over the fixture schema.
 //
-// `generate(n, seed, mutations)` returns `n` cases `{ name, query, variables, tags }`.
+// `generate(n, seed, mutations)` returns `n` cases `{ name, query, variables, tags }`,
+// plus the dropVarDef siblings described below.
 // Documents are valid by construction; about 15% are then mutated into (usually)
 // invalid ones, tagged `mut:<name>`. The generator is a pure function of
 // (n, seed, mutations): the same inputs give the same documents on every machine,
@@ -10,6 +11,11 @@
 // `mutations` is an ordered list of `{ name, apply(query) => query }`. The slot a
 // case draws is chosen by index, so replacing one entry keeps every other case
 // identical.
+//
+// One more mutation runs outside the slots. Every tenth document that declares a
+// variable and drew no slot gets a sibling, `fuzz:<seed>:<i>:dropVarDef`, with one
+// declaration dropped (`mut:dropVarDef`). It is chosen by index and draws nothing
+// from the generator, so every other document stays as it was, and nothing is lost.
 
 const POST_IDS = [
   "00000001-1111-4000-8000-000000000000",
@@ -41,6 +47,16 @@ const MUTATIONS = [
   // § 5.4.1 argument names.
   { name: "unknownArg", apply: (q) => q.replace(/\b(title|name)\b(?! *:)/, (_, f) => `${f}(x: 1)`) },
 ];
+
+// § 5.8.3 all variable uses defined: the `which`-th declaration is dropped and its
+// uses are kept. The declarations hold no comma, so a comma ends each one.
+function dropVarDef(query, which) {
+  return query.replace(/^query Q\(([^)]*)\)/, (_, defs) => {
+    const kept = defs.split(", ");
+    kept.splice(which % kept.length, 1);
+    return kept.length ? `query Q(${kept.join(", ")})` : "query Q";
+  });
+}
 
 function generate(count, seed, mutations = MUTATIONS) {
   // xorshift32: small, portable, and identical across node versions.
@@ -223,8 +239,16 @@ function generate(count, seed, mutations = MUTATIONS) {
       tags.add(`mut:${m.name}`);
       query = m.apply(query);
     }
-    return { name: `fuzz:${seed}:${i}`, query, variables: vars, tags: [...tags] };
-  });
+    const doc = { name: `fuzz:${seed}:${i}`, query, variables: vars, tags: [...tags] };
+    if (!varDefs.length || i % 10 !== 0 || [...tags].some((t) => t.startsWith("mut:"))) return [doc];
+    const sibling = {
+      name: `${doc.name}:dropVarDef`,
+      query: dropVarDef(query, i / 10),
+      variables: vars,
+      tags: [...tags, "mut:dropVarDef"],
+    };
+    return [doc, sibling];
+  }).flat();
 }
 
-module.exports = { generate, MUTATIONS };
+module.exports = { generate, MUTATIONS, dropVarDef };
