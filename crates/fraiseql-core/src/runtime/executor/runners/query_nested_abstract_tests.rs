@@ -271,7 +271,7 @@ fn select(name: &str, nested_fields: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name: name.to_string(),
         alias: None,
-        arguments: Vec::new(),
+        arguments: crate::graphql::Arguments::default(),
         nested_fields,
         directives: Vec::new(),
     }

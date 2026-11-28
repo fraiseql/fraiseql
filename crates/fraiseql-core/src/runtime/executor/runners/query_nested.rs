@@ -1395,7 +1395,7 @@ pub(in super::super) fn whole_object(
             Ok(FieldSelection {
                 name: field.name.to_string(),
                 alias: None,
-                arguments: Vec::new(),
+                arguments: crate::graphql::Arguments::default(),
                 nested_fields,
                 directives: Vec::new(),
             })

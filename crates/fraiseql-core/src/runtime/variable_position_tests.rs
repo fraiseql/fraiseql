@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// The document's one root's arguments and its variable definitions.
-fn usage(document: &str) -> (Vec<GraphQLArgument>, Vec<VariableDefinition>) {
+fn usage(document: &str) -> (crate::graphql::Arguments, Vec<VariableDefinition>) {
     let parsed = parse_query(document).unwrap();
     (parsed.selections[0].arguments.clone(), parsed.variables)
 }

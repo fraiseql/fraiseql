@@ -931,7 +931,7 @@ fn resolve_directive_arg(
     name: &str,
     variables: &HashMap<String, Value>,
 ) -> Result<Option<Value>, String> {
-    let Some(arg) = directive.arguments.iter().find(|a| a.name == name) else {
+    let Some(arg) = directive.arguments.get(name) else {
         return Ok(None);
     };
     let decoded = value_json::decode(&arg.value_json)

@@ -90,7 +90,7 @@ use serde_json::Value;
 use crate::{
     error::{FraiseQLError, Result},
     graphql::{
-        types::{GraphQLArgument, VariableDefinition},
+        types::{Arguments, VariableDefinition},
         value_json,
     },
     schema::{ArgumentDefinition, CompiledSchema, EnumDefinition, FieldType},
@@ -376,7 +376,7 @@ fn json_shape(value: &Value) -> &'static str {
 pub fn validate_argument_values(
     field_label: &str,
     declared: &[ArgumentDefinition],
-    provided: &[GraphQLArgument],
+    provided: &Arguments,
 ) -> Result<()> {
     for arg in provided {
         let Some(def) = declared.iter().find(|d| d.name == arg.name) else {
@@ -625,7 +625,7 @@ pub fn validate_enum_argument_literals(
     schema: &CompiledSchema,
     field_label: &str,
     declared: &[ArgumentDefinition],
-    provided: &[GraphQLArgument],
+    provided: &Arguments,
 ) -> Result<()> {
     for arg in provided {
         let Some(def) = declared.iter().find(|d| d.name == arg.name) else {

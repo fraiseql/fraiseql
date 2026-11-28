@@ -1084,7 +1084,7 @@ mod pg_type_cast_tests {
         FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }
@@ -1094,7 +1094,7 @@ mod pg_type_cast_tests {
         FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: nested,
             directives:    vec![],
         }

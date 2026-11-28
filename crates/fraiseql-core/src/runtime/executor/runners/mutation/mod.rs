@@ -1435,14 +1435,14 @@ pub(in super::super) enum WriteArguments<'a> {
     /// A GraphQL document's root field: its arguments are the ones the document writes
     /// on it, each `$var` read through the request's variables. A request variable is
     /// never an argument by sharing its name.
-    Document(&'a [crate::graphql::GraphQLArgument]),
+    Document(&'a crate::graphql::Arguments),
 }
 
 impl<'a> WriteArguments<'a> {
     /// The arguments written on the root field: none for a payload.
-    const fn written(self) -> &'a [crate::graphql::GraphQLArgument] {
+    fn written(self) -> &'a crate::graphql::Arguments {
         match self {
-            Self::Payload => &[],
+            Self::Payload => crate::graphql::Arguments::none(),
             Self::Document(written) => written,
         }
     }

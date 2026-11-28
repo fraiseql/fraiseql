@@ -1509,7 +1509,7 @@ mod document_projection_tests {
         FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     Vec::new(),
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: Vec::new(),
             directives:    Vec::new(),
         }

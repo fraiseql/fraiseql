@@ -11,7 +11,7 @@ fn encode(literal: &str) -> String {
     let document = format!("{{ f(a: {literal}) {{ id }} }}");
     let parsed =
         crate::graphql::parse_query(&document).unwrap_or_else(|e| panic!("{literal}: {e}"));
-    parsed.selections[0].arguments[0].value_json.clone()
+    parsed.selections[0].arguments.iter().next().unwrap().value_json.clone()
 }
 
 /// `s` as a GraphQL string literal (GraphQL and JSON agree on string syntax).

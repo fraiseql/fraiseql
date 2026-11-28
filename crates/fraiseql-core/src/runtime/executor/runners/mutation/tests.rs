@@ -1347,7 +1347,7 @@ mod mutation {
         let sel = |name: &str, nested_fields: Vec<FieldSelection>| FieldSelection {
             name: name.to_string(),
             alias: None,
-            arguments: vec![],
+            arguments: crate::graphql::Arguments::default(),
             nested_fields,
             directives: vec![],
         };
@@ -1362,7 +1362,7 @@ mod mutation {
             response_key: "createUser".to_string(),
             name:         "createUser".to_string(),
             selections:   selections[0].nested_fields.clone(),
-            arguments:    vec![],
+            arguments:    crate::graphql::Arguments::default(),
         };
         let mut resolved = crate::runtime::completion::ResolvedTypes::default();
         executor.record_answered(&mut resolved, &root, answered);
@@ -4395,14 +4395,15 @@ mod field_authz {
             directives: vec![],
         };
         let selections = vec![
-            field("id", vec![]),
+            field("id", crate::graphql::Arguments::default()),
             field(
                 "email",
-                vec![GraphQLArgument {
+                crate::graphql::Arguments::try_from(vec![GraphQLArgument {
                     name:       "format".to_string(),
                     value_type: "string".to_string(),
                     value_json: "{not json".to_string(),
-                }],
+                }])
+                .unwrap(),
             ),
         ];
 
@@ -4556,14 +4557,15 @@ mod field_authz {
             directives: vec![],
         };
         let selections = vec![
-            field("id", vec![]),
+            field("id", crate::graphql::Arguments::default()),
             field(
                 "email",
-                vec![GraphQLArgument {
+                crate::graphql::Arguments::try_from(vec![GraphQLArgument {
                     name:       "format".to_string(),
                     value_type: "string".to_string(),
                     value_json: "{not json".to_string(),
-                }],
+                }])
+                .unwrap(),
             ),
         ];
         let adapter = Arc::new(GatedEntityAdapter::default());
@@ -8101,7 +8103,7 @@ mod write_selections {
         let set = vec![FieldSelection {
             name:          "id".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }];

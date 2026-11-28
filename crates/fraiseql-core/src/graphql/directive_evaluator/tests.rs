@@ -15,7 +15,7 @@ mod directive_evaluator_tests {
         FieldSelection {
             name: name.to_string(),
             alias: None,
-            arguments: vec![],
+            arguments: crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives,
         }
@@ -24,11 +24,12 @@ mod directive_evaluator_tests {
     fn make_directive(name: &str, if_value: &str) -> Directive {
         Directive {
             name:      name.to_string(),
-            arguments: vec![GraphQLArgument {
+            arguments: crate::graphql::Arguments::try_from(vec![GraphQLArgument {
                 name:       "if".to_string(),
                 value_type: "boolean".to_string(),
                 value_json: if_value.to_string(),
-            }],
+            }])
+            .unwrap(),
         }
     }
 
@@ -152,7 +153,7 @@ mod directive_evaluator_tests {
         let selections = vec![FieldSelection {
             name:          "user".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![
                 make_field("id", vec![]),
                 make_field("secret", vec![make_directive("skip", "true")]),
@@ -209,48 +210,5 @@ mod directive_evaluator_tests {
     #[test]
     fn test_directive_result_default() {
         assert_eq!(DirectiveResult::default(), DirectiveResult::Include);
-    }
-
-    #[test]
-    fn test_parse_directive_args() {
-        let directive = Directive {
-            name:      "test".to_string(),
-            arguments: vec![
-                GraphQLArgument {
-                    name:       "limit".to_string(),
-                    value_type: "Int".to_string(),
-                    value_json: "10".to_string(),
-                },
-                GraphQLArgument {
-                    name:       "name".to_string(),
-                    value_type: "String".to_string(),
-                    value_json: "\"hello\"".to_string(),
-                },
-            ],
-        };
-
-        let variables = HashMap::new();
-        let args = DirectiveEvaluator::parse_directive_args(&directive, &variables).unwrap();
-
-        assert_eq!(args.get("limit"), Some(&JsonValue::Number(10.into())));
-        assert_eq!(args.get("name"), Some(&JsonValue::String("hello".to_string())));
-    }
-
-    #[test]
-    fn test_parse_directive_args_with_variable() {
-        let directive = Directive {
-            name:      "test".to_string(),
-            arguments: vec![GraphQLArgument {
-                name:       "limit".to_string(),
-                value_type: "Int".to_string(),
-                value_json: r#"{"$var":"myLimit"}"#.to_string(),
-            }],
-        };
-
-        let mut variables = HashMap::new();
-        variables.insert("myLimit".to_string(), JsonValue::Number(25.into()));
-
-        let args = DirectiveEvaluator::parse_directive_args(&directive, &variables).unwrap();
-        assert_eq!(args.get("limit"), Some(&JsonValue::Number(25.into())));
     }
 }

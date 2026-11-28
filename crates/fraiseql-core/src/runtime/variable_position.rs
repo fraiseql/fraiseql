@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::{
     error::{FraiseQLError, Result},
     graphql::{
-        types::{GraphQLArgument, VariableDefinition},
+        types::{Arguments, VariableDefinition},
         value_json,
     },
     schema::{
@@ -48,7 +48,7 @@ pub fn validate_variable_positions(
     schema: &CompiledSchema,
     field_label: &str,
     declared: &[ArgumentDefinition],
-    provided: &[GraphQLArgument],
+    provided: &Arguments,
     variable_defs: &[VariableDefinition],
 ) -> Result<()> {
     if variable_defs.is_empty() {

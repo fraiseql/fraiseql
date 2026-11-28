@@ -128,7 +128,7 @@ fn directive_arg(
     name: &str,
     variables: &HashMap<String, Value>,
 ) -> Option<Value> {
-    let arg = directive.arguments.iter().find(|a| a.name == name)?;
+    let arg = directive.arguments.get(name)?;
     let decoded = value_json::decode(&arg.value_json).ok()?;
     Some(value_json::resolve_variables(decoded, variables))
 }

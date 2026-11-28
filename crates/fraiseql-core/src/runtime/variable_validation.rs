@@ -85,7 +85,7 @@ use std::collections::HashSet;
 use crate::{
     error::{FraiseQLError, Result},
     graphql::{
-        types::{Directive, FieldSelection, FragmentDefinition, GraphQLArgument, ParsedQuery},
+        types::{Arguments, Directive, FieldSelection, FragmentDefinition, ParsedQuery},
         value_json,
     },
 };
@@ -475,7 +475,7 @@ fn collect_from_directives(directives: &[Directive], acc: &mut References) -> Re
     Ok(())
 }
 
-fn collect_from_arguments(arguments: &[GraphQLArgument], acc: &mut References) -> Result<()> {
+fn collect_from_arguments(arguments: &Arguments, acc: &mut References) -> Result<()> {
     for arg in arguments {
         let value = value_json::decode(&arg.value_json)?;
         collect_from_value(&value, acc, 0);

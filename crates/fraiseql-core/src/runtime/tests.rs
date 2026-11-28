@@ -2687,19 +2687,19 @@ mod planner_tests {
             selections:       vec![FieldSelection {
                 name:          "users".to_string(),
                 alias:         None,
-                arguments:     vec![],
+                arguments:     crate::graphql::Arguments::default(),
                 nested_fields: vec![
                     FieldSelection {
                         name:          "id".to_string(),
                         alias:         None,
-                        arguments:     vec![],
+                        arguments:     crate::graphql::Arguments::default(),
                         nested_fields: vec![],
                         directives:    vec![],
                     },
                     FieldSelection {
                         name:          "name".to_string(),
                         alias:         None,
-                        arguments:     vec![],
+                        arguments:     crate::graphql::Arguments::default(),
                         nested_fields: vec![],
                         directives:    vec![],
                     },
@@ -2790,7 +2790,7 @@ mod planner_tests {
         selections[0].nested_fields.push(FieldSelection {
             name:          "__typename".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         });
@@ -3555,7 +3555,7 @@ mod projection_tests {
         let leaf = |name: &str| FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         };
@@ -3616,7 +3616,7 @@ mod projection_tests {
         FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: nested,
             directives:    vec![],
         }

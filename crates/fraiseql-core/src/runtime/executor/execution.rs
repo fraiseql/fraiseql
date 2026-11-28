@@ -1014,11 +1014,7 @@ fn introspection_type_name(
         message: format!("`__type` takes a `name: String!` argument, and {why}"),
         path:    Some(root.response_key().to_string()),
     };
-    let arg = root
-        .arguments
-        .iter()
-        .find(|a| a.name == "name")
-        .ok_or_else(|| refuse("none was given"))?;
+    let arg = root.arguments.get("name").ok_or_else(|| refuse("none was given"))?;
     let literal = value_json::decode(&arg.value_json)?;
     // The dispatch has already given an omitted variable its default (§ 6.4.1).
     let value = match value_json::variable_name(&literal) {

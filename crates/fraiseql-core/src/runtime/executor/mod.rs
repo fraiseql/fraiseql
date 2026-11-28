@@ -334,7 +334,7 @@ pub(in crate::runtime::executor) struct MutationRoot {
     /// The root field's inline arguments (e.g. `createMachine(input: { … })`) so
     /// the runner can resolve inline-literal inputs — including nested `$var`
     /// references — that do not appear in the request `variables` map.
-    pub arguments:    Vec<crate::graphql::GraphQLArgument>,
+    pub arguments:    crate::graphql::Arguments,
 }
 
 /// Resolve a GraphQL operation type string to its root type name.

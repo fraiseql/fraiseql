@@ -162,6 +162,14 @@ disagreed, and the promise was the part that was wrong.
   position: a field at any depth or in any fragment, and a directive on a field, a
   fragment, the operation or a variable definition.
 
+- **`FieldSelection::arguments` and `Directive::arguments` are an `Arguments`.** In
+  `fraiseql_core::graphql` they were a `Vec<GraphQLArgument>`; an `Arguments` holds each
+  name once. Build one with `Arguments::try_from(vec![…])`, which answers
+  `DuplicateArgument` for a repeated name, or `Arguments::default()` for none, and read it
+  with `get(name)` or with `iter()`, in the order the arguments were written.
+  Deserializing refuses a repeated name the same way.
+  `DirectiveEvaluator::parse_directive_args` is removed.
+
 - **Arrow Flight's GraphQL action refuses what `/graphql` refuses.** It now asks the
   introspection policy and the service SDL switch, and the request limits: depth,
   complexity, alias count and a variables payload that is not an object. A document
