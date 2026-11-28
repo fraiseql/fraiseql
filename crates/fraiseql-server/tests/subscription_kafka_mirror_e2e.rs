@@ -24,7 +24,7 @@ use fraiseql_core::{
         SubscriptionManager,
         subscription::{SubscriptionEvent, SubscriptionOperation},
     },
-    schema::{CompiledSchema, SubscriptionDefinition},
+    schema::{CompiledSchema, FieldDefinition, FieldType, SubscriptionDefinition, TypeDefinition},
 };
 use fraiseql_kafka::rdkafka::{
     ClientConfig, Message,
@@ -112,14 +112,35 @@ async fn a_configured_mirror_publishes_what_subscribers_receive() {
     .expect("a present section must produce a mirror");
 
     let mut schema = CompiledSchema::new();
+    let mut order = TypeDefinition::new("Order", "v_order");
+    order.fields = vec![
+        FieldDefinition::new("id", FieldType::Id),
+        FieldDefinition::nullable("total", FieldType::Int),
+    ];
+    schema.types.push(order);
     schema.subscriptions.push(SubscriptionDefinition::new("orderCreated", "Order"));
+    schema.build_indexes();
+    // The row as the subscriber reads it: what the mirror is served.
+    let executor = fraiseql_core::runtime::Executor::new(
+        schema.clone(),
+        Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new().with_response(
+            "v_order",
+            vec![fraiseql_core::db::types::JsonbValue::new(
+                serde_json::json!({"id": "ord_e2e_1", "total": 42}),
+            )],
+        )),
+    );
+    let document =
+        fraiseql_core::graphql::parse_query("subscription { orderCreated { id total } }")
+            .expect("the subscription parses");
+    let plan = executor.plan_subscription(&document, None, None).expect("planned");
     let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
 
     // A live subscription, because the manager broadcasts one payload per *matching*
     // one. Without this the mirror has nothing to mirror — which is itself the
     // difference between this transport and `[cdc_outbound]`.
     manager
-        .subscribe("orderCreated", Value::Null, Value::Null, "conn-1")
+        .subscribe_planned(Arc::new(plan), Value::Null, Value::Null, "conn-1", vec![])
         .expect("subscribe");
 
     let mut tasks = tokio::task::JoinSet::new();

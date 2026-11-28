@@ -56,11 +56,6 @@ fn with_order_type(mut schema: CompiledSchema) -> CompiledSchema {
     schema
 }
 
-/// Spawn an axum server with just the `/ws` subscription endpoint and return
-/// its `ws://` URL.
-/// A state whose subscriptions are planned (ruling AA 4) by an executor over `schema` — the
-/// schema the manager serves. The executor reads nothing here: plans are applied to the
-/// published after-images.
 /// The row a subscriber's read of `order_42` returns from `v_order`.
 fn stored_order() -> fraiseql_core::db::types::JsonbValue {
     fraiseql_core::db::types::JsonbValue::new(
@@ -68,6 +63,8 @@ fn stored_order() -> fraiseql_core::db::types::JsonbValue {
     )
 }
 
+/// A state whose subscriptions are planned (ruling AA 4) by an executor over `schema` — the
+/// schema the manager serves — each subscriber reading [`stored_order`].
 fn planned_state(manager: Arc<SubscriptionManager>, schema: CompiledSchema) -> SubscriptionState {
     planned_state_over(
         manager,
@@ -88,6 +85,23 @@ fn planned_state_over(
         .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))))
 }
 
+/// [`planned_state`] for `orderCreated`, each subscriber reading `order_42` as the events
+/// these tests publish write it: `pending`.
+fn reading_pending_order(manager: Arc<SubscriptionManager>) -> SubscriptionState {
+    planned_state_over(
+        manager,
+        with_order_type(schema_with_subscription("orderCreated", "Order")),
+        fraiseql_test_utils::failing_adapter::FailingAdapter::new().with_response(
+            "v_order",
+            vec![fraiseql_core::db::types::JsonbValue::new(
+                json!({"id": "order_42", "status": "pending"}),
+            )],
+        ),
+    )
+}
+
+/// Spawn an axum server with just the `/ws` subscription endpoint and return
+/// its `ws://` URL.
 async fn spawn_ws_server(state: SubscriptionState) -> String {
     let app = axum::Router::new()
         .route("/ws", axum::routing::get(subscription_handler))
@@ -189,7 +203,7 @@ async fn connect_ws(
 async fn ws_e2e_subscribe_and_receive_next_frame() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone());
+    let state = reading_pending_order(manager.clone());
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -256,7 +270,7 @@ async fn ws_e2e_subscribe_and_receive_next_frame() {
 async fn ws_e2e_aliased_root_field_delivers_under_the_alias() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone());
+    let state = reading_pending_order(manager.clone());
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -322,7 +336,7 @@ async fn ws_e2e_next_frame_carries_change_spine_envelope() {
 
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone());
+    let state = reading_pending_order(manager.clone());
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -389,7 +403,7 @@ async fn ws_e2e_change_spine_names_no_principal_but_the_subscriber() {
 
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let url = spawn_ws_server(SubscriptionState::new(manager.clone())).await;
+    let url = spawn_ws_server(reading_pending_order(manager.clone())).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
 
     send_json(&mut sink, json!({"type": "connection_init"})).await;
@@ -486,6 +500,12 @@ async fn ws_e2e_subscribe_unknown_returns_error() {
     let error_frame = recv_json(&mut stream).await;
     assert_eq!(error_frame["type"], "error", "expected error frame, got {error_frame}");
     assert_eq!(error_frame["id"], "op_bad");
+    assert!(
+        error_frame
+            .to_string()
+            .contains("Subscription 'nonExistent' not found in schema"),
+        "refused as undefined: {error_frame}"
+    );
 }
 
 /// The `error` frame `/ws` answers the subscription `query` with, from a manager whose
@@ -557,7 +577,7 @@ async fn ws_e2e_a_refusal_hints_only_when_suggestions_are_on() {
 async fn ws_e2e_complete_unsubscribes() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone());
+    let state = reading_pending_order(manager.clone());
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -715,7 +735,7 @@ async fn ws_e2e_authorizer_outage_rejects_as_unavailable_not_forbidden() {
 async fn ws_e2e_authorizer_allow_permits_subscription() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone()).with_authorizer(Some(Arc::new(AllowAll)));
+    let state = reading_pending_order(manager.clone()).with_authorizer(Some(Arc::new(AllowAll)));
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -1252,6 +1272,10 @@ async fn ws_ae1_a_subscription_this_server_does_not_define_is_refused() {
             .await;
     let frame = answer.expect("the subscribe must be answered, not forwarded");
     assert_eq!(frame["type"], "error", "{frame}");
+    assert!(
+        frame.to_string().contains("Subscription 'postCreated' not found in schema"),
+        "refused as undefined: {frame}"
+    );
 }
 
 /// A subscription is planned as a read of its type: selecting a `Reject` field the subscriber may
@@ -1365,25 +1389,39 @@ async fn ws_an_inline_tenant_argument_still_answers_the_tenant_check() {
 #[tokio::test]
 async fn ws_ae1_a_routed_subscription_still_answers_the_row_policy() {
     let mut schema = CompiledSchema::new();
-    schema
-        .types
-        .push(TypeDefinition::new("Order", "v_order").with_subscription_policy(
-            fraiseql_core::schema::SubscriptionPolicy {
-                owner_path:     "$.owner_id".to_string(),
-                identity_field: "user_id".to_string(),
-                bypass_roles:   vec![],
-            },
-        ));
+    let mut order = TypeDefinition::new("Order", "v_order").with_subscription_policy(
+        fraiseql_core::schema::SubscriptionPolicy {
+            owner_path:     "$.owner_id".to_string(),
+            identity_field: "user_id".to_string(),
+            bypass_roles:   vec![],
+        },
+    );
+    order.fields = vec![
+        fraiseql_core::schema::FieldDefinition::new("id", fraiseql_core::schema::FieldType::Id),
+        fraiseql_core::schema::FieldDefinition::nullable(
+            "owner_id",
+            fraiseql_core::schema::FieldType::String,
+        ),
+    ];
+    schema.types.push(order);
     schema.subscriptions.push(SubscriptionDefinition::new("orderCreated", "Order"));
+    schema.build_indexes();
     let policies =
         Arc::new(fraiseql_server::routes::subscriptions::build_subscription_policies(&schema));
-    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
-    let state = SubscriptionState::new(manager).with_subscription_policies(policies);
+    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
+    let state = planned_state(manager, schema).with_subscription_policies(policies);
     let answer =
         answer_to_subscribe(state, &[], "subscription { orderCreated { id } }", json!({})).await;
     let frame = answer.expect("the row policy must refuse the subscribe");
     assert_eq!(frame["type"], "error", "{frame}");
     assert_eq!(frame["payload"][0]["extensions"]["code"], "SUBSCRIPTION_REFUSED", "{frame}");
+    assert!(
+        frame["payload"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("enriched identity field `user_id` is unresolvable"),
+        "refused by the row policy, not for another cause: {frame}"
+    );
 }
 
 /// A subscriber's read of the changed row that fails ends the operation with an error frame:

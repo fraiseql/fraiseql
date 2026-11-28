@@ -60,7 +60,6 @@ members = [
   "examples/complex-queries",
   "examples/error-handling",
   "examples/performance",
-  "examples/subscriptions",
 ]
 resolver = "2"
 

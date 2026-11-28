@@ -25,7 +25,7 @@ and exits 0 on a half-loaded schema.
 
 ## Rust examples
 
-Six runnable crates, in the order they are worth reading. Each is a workspace member,
+Five runnable crates, in the order they are worth reading. Each is a workspace member,
 so `cargo run` works from inside it; each also has a `run.sh` that compiles the
 schema it reads first, because `schema.compiled.json` is a build artifact and is
 gitignored.
@@ -36,7 +36,6 @@ gitignored.
 | [`error-handling/`](error-handling) | yes | the three places a query can fail, including the one that raises nothing |
 | [`complex-queries/`](complex-queries) | yes | nesting, variables, filtering, ordering, two root fields in one operation |
 | [`performance/`](performance) | yes | repeated timings of a narrow and a wide selection over the same rows |
-| [`subscriptions/`](subscriptions) | no | the subscription manager end to end in one process |
 | [`authentication/`](authentication) | no | mint a token, validate it, and five tokens that must be rejected |
 
 ```bash
@@ -45,9 +44,8 @@ cd examples/basic-query
 ```
 
 `basic-query`, `error-handling` and `performance` read `examples/basic`;
-`complex-queries` reads `examples/ecommerce`; `subscriptions` reads
-`examples/streaming`. Load that example's `sql/setup.sql` first — each README says
-which.
+`complex-queries` reads `examples/ecommerce`. Load that example's `sql/setup.sql`
+first — each README says which.
 
 ---
 

@@ -196,8 +196,8 @@ pub struct SubscriptionState {
     /// The executor serving now: it plans each local subscription from the client's
     /// selection and the connection's principal (ruling AA 4), and resolves § 5.8.2
     /// against the schema that principal may see. `None` in a harness that mounts no
-    /// executor: subscriptions are then registered unplanned, and § 5.8.2 reads
-    /// `live_schema`.
+    /// executor: a subscription is then refused, as one its plan refuses is, and § 5.8.2
+    /// reads `live_schema`.
     pub live_executor: Option<LiveExecutor>,
     /// What the connection's `SecurityContext` resolves against at subscribe time (only
     /// for policy-declaring subscriptions): the enriched-identity resolver (#539), so the
@@ -1215,10 +1215,9 @@ struct ActiveOperation {
     /// The root field's alias when the client wrote one, else its name. Every
     /// `next` frame for this operation is keyed by it.
     response_key:      String,
-    /// The document and variables a planned operation was planned from, so a policy
-    /// reload can plan it again against the executor then serving (ruling AC 7). `None`
-    /// for an operation registered unplanned.
-    planned_from:      Option<(ParsedQuery, serde_json::Value)>,
+    /// The document and variables the operation was planned from, so a policy reload can
+    /// plan it again against the executor then serving (ruling AC 7).
+    planned_from:      (ParsedQuery, serde_json::Value),
 }
 
 /// Wait for the next policy-reload signal (#611). Returns `true` when the
@@ -1271,7 +1270,7 @@ async fn rederive_operations_after_policy_reload(
     // A tenant's operations are planned again against the tenant's executor serving now;
     // a tenant suspended or removed since ends them, as a refused plan does.
     let tenant_executor = tenant_executor(state, tenant);
-    let ops: Vec<(String, SubscriptionId, String, Option<(ParsedQuery, serde_json::Value)>)> =
+    let ops: Vec<(String, SubscriptionId, String, (ParsedQuery, serde_json::Value))> =
         active_operations
             .iter()
             .map(|(op_id, op)| {
@@ -1295,13 +1294,13 @@ async fn rederive_operations_after_policy_reload(
         };
         let replanned = match (planned_from, planner) {
             (_, Err(reason)) => Some(Err(reason)),
-            (Some((document, variables)), Ok(Some(executor))) => {
+            ((document, variables), Ok(Some(executor))) => {
                 match executor.plan_subscription(&document, Some(&variables), principal) {
                     Ok(plan) => Some(Ok(Arc::new(plan))),
                     Err(refusal) => Some(Err(refusal.to_string())),
                 }
             },
-            _ => None,
+            (_, Ok(None)) => None,
         };
         let scoped_by = tenant_executor.as_ref().ok().and_then(Option::as_deref);
         let derived = match replanned {
@@ -1642,42 +1641,53 @@ async fn handle_client_message(
             let planner = tenant_executor
                 .clone()
                 .or_else(|| state.live_executor.as_ref().map(|live| live()));
-            let plan = match planner {
-                Some(executor) => {
-                    // #1513: planned in the subscriber's locale, which the plan keeps for
-                    // every event it serves.
-                    let request_locale = crate::request_scope::resolve(
-                        executor.schema(),
-                        Some(locale.headers),
-                        Some(&crate::request_scope::json_argument(locale.init_payload)),
-                        principal,
+            // A harness that mounts no executor has nothing to plan with, and nothing is
+            // served unplanned: refused as a plan refuses.
+            let Some(executor) = planner else {
+                WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
+                let error = ServerMessage::error(
+                    &op_id,
+                    vec![GraphQLError::with_code(
+                        "No executor is mounted to plan this subscription",
+                        "SUBSCRIPTION_REFUSED",
+                    )],
+                );
+                if let Err(e) = send_server_message(codec, sender, error).await {
+                    debug!(connection_id = %connection_id, error = %e, "Could not send subscription plan refusal to client");
+                }
+                return Ok(());
+            };
+            // Planned in the subscriber's locale, which the plan keeps for every event it
+            // serves.
+            let request_locale = crate::request_scope::resolve(
+                executor.schema(),
+                Some(locale.headers),
+                Some(&crate::request_scope::json_argument(locale.init_payload)),
+                principal,
+            );
+            let plan = match fraiseql_core::runtime::with_request_locale_sync(
+                request_locale,
+                || executor.plan_subscription(&parsed, Some(&variables_value), principal),
+            ) {
+                Ok(plan) => Arc::new(plan),
+                Err(err) => {
+                    WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
+                    let code =
+                        if matches!(err, fraiseql_core::error::FraiseQLError::Authorization { .. })
+                        {
+                            "FORBIDDEN"
+                        } else {
+                            "SUBSCRIPTION_REFUSED"
+                        };
+                    let error = ServerMessage::error(
+                        &op_id,
+                        vec![GraphQLError::with_code(err.to_string(), code)],
                     );
-                    match fraiseql_core::runtime::with_request_locale_sync(request_locale, || {
-                        executor.plan_subscription(&parsed, Some(&variables_value), principal)
-                    }) {
-                        Ok(plan) => Some(Arc::new(plan)),
-                        Err(err) => {
-                            WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
-                            let code = if matches!(
-                                err,
-                                fraiseql_core::error::FraiseQLError::Authorization { .. }
-                            ) {
-                                "FORBIDDEN"
-                            } else {
-                                "SUBSCRIPTION_REFUSED"
-                            };
-                            let error = ServerMessage::error(
-                                &op_id,
-                                vec![GraphQLError::with_code(err.to_string(), code)],
-                            );
-                            if let Err(e) = send_server_message(codec, sender, error).await {
-                                debug!(connection_id = %connection_id, error = %e, "Could not send subscription plan refusal to client");
-                            }
-                            return Ok(());
-                        },
+                    if let Err(e) = send_server_message(codec, sender, error).await {
+                        debug!(connection_id = %connection_id, error = %e, "Could not send subscription plan refusal to client");
                     }
+                    return Ok(());
                 },
-                _ => None,
             };
 
             if let Err(reason) = state
@@ -1766,23 +1776,14 @@ async fn handle_client_message(
             // Subscribe locally (field is owned by this subgraph). The server-owned
             // `rls_conditions` (#596) are enforced on every delivered event (AND
             // semantics) and cannot be overridden by client-supplied variables/filters.
-            let planned_from = plan.as_ref().map(|_| (parsed.clone(), variables_value.clone()));
-            let registered = match plan {
-                Some(plan) => state.manager.subscribe_planned(
-                    plan,
-                    context,
-                    arguments,
-                    connection_id,
-                    rls_conditions,
-                ),
-                None => state.manager.subscribe_with_rls(
-                    &subscription_name,
-                    context,
-                    arguments,
-                    connection_id,
-                    rls_conditions,
-                ),
-            };
+            let planned_from = (parsed.clone(), variables_value.clone());
+            let registered = state.manager.subscribe_planned(
+                plan,
+                context,
+                arguments,
+                connection_id,
+                rls_conditions,
+            );
             match registered {
                 Ok(sub_id) => {
                     active_operations.insert(

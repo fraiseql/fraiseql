@@ -109,70 +109,18 @@ impl SubscriptionManager {
         self.event_sender.subscribe()
     }
 
-    /// Subscribe to a subscription type.
-    ///
-    /// # Arguments
-    ///
-    /// * `subscription_name` - Name of the subscription type
-    /// * `user_context` - User authentication/authorization context
-    /// * `variables` - Runtime variables from client
-    /// * `connection_id` - Client connection identifier
-    ///
-    /// # Errors
-    ///
-    /// Returns error if subscription not found or user not authorized.
-    pub fn subscribe(
-        &self,
-        subscription_name: &str,
-        user_context: serde_json::Value,
-        variables: serde_json::Value,
-        connection_id: &str,
-    ) -> Result<SubscriptionId, SubscriptionError> {
-        self.subscribe_with_rls(
-            subscription_name,
-            user_context,
-            variables,
-            connection_id,
-            Vec::new(),
-        )
-    }
-
-    /// Subscribe with pre-evaluated RLS conditions for event-level filtering.
-    ///
-    /// The caller should evaluate the RLS policy at subscribe time and pass
-    /// the resulting conditions (via [`extract_rls_conditions`](super::extract_rls_conditions)).
-    /// During event delivery, each condition is checked against the event data:
-    /// the event is only delivered if **every** condition matches.
-    ///
-    /// # Errors
-    ///
-    /// Returns error if subscription not found or connection limit exceeded.
-    pub fn subscribe_with_rls(
-        &self,
-        subscription_name: &str,
-        user_context: serde_json::Value,
-        variables: serde_json::Value,
-        connection_id: &str,
-        rls_conditions: Vec<(String, serde_json::Value)>,
-    ) -> Result<SubscriptionId, SubscriptionError> {
-        self.register(
-            subscription_name,
-            user_context,
-            variables,
-            connection_id,
-            rls_conditions,
-            None,
-        )
-    }
-
     /// Subscribe a subscriber whose events are served through `plan` (ruling AA 4): the
     /// executor planned it at subscribe time from the client's selection and principal
     /// ([`Executor::plan_subscription`](crate::runtime::Executor::plan_subscription)). An event
     /// the plan suppresses is not delivered, and nothing tells the subscriber it existed.
     ///
+    /// `rls_conditions` are the server-owned row-visibility conditions the caller evaluated
+    /// at subscribe time (via [`extract_rls_conditions`](super::extract_rls_conditions)):
+    /// a row is delivered only if **every** condition matches the subscriber's read of it.
+    ///
     /// # Errors
     ///
-    /// As [`subscribe_with_rls`](Self::subscribe_with_rls).
+    /// Returns error if subscription not found or connection limit exceeded.
     pub fn subscribe_planned(
         &self,
         plan: Arc<crate::runtime::SubscriptionPlan>,
@@ -182,7 +130,7 @@ impl SubscriptionManager {
         rls_conditions: Vec<(String, serde_json::Value)>,
     ) -> Result<SubscriptionId, SubscriptionError> {
         let name = plan.subscription_name().to_string();
-        self.register(&name, user_context, variables, connection_id, rls_conditions, Some(plan))
+        self.register(&name, user_context, variables, connection_id, rls_conditions, plan)
     }
 
     fn register(
@@ -192,7 +140,7 @@ impl SubscriptionManager {
         variables: serde_json::Value,
         connection_id: &str,
         rls_conditions: Vec<(String, serde_json::Value)>,
-        plan: Option<Arc<crate::runtime::SubscriptionPlan>>,
+        plan: Arc<crate::runtime::SubscriptionPlan>,
     ) -> Result<SubscriptionId, SubscriptionError> {
         // Find subscription definition
         let mut definition = self
@@ -224,32 +172,16 @@ impl SubscriptionManager {
         // the compiled schema was edited by hand.
         Self::check_filter_arguments(&definition)?;
 
-        // Ruling AC 6: a type with a read gate is delivered only through a plan, which the
-        // executor builds from the subscriber's selection and principal. Without one, the
-        // manager would serve every field of every after-image.
-        if plan.is_none() {
-            if let Some(gate) = self.read_gate(&definition.return_type) {
-                return Err(SubscriptionError::Forbidden(format!(
-                    "Subscription '{subscription_name}' delivers '{}', which {gate}: it is \
-                     delivered only through a plan built from the subscriber's selection \
-                     and principal (`Executor::plan_subscription`)",
-                    definition.return_type
-                )));
-            }
-        }
-
         // Create active subscription with RLS conditions
-        let mut active = ActiveSubscription::new(
+        let active = ActiveSubscription::new(
             subscription_name,
             definition,
             user_context,
             variables,
             connection_id,
+            plan,
         )
         .with_rls_conditions(rls_conditions);
-        if let Some(plan) = plan {
-            active = active.with_plan(plan);
-        }
 
         let id = active.id;
 
@@ -288,35 +220,6 @@ impl SubscriptionManager {
     ///
     /// Returns [`SubscriptionError::UnresolvableFilter`] naming every unresolvable
     /// reference and the arguments the subscription does declare.
-    /// The first read gate a document of `type_name` can meet, at any level: a type's
-    /// `requires_role`, a `requires_scope` field, an `authorize` field.
-    fn read_gate(&self, type_name: &str) -> Option<String> {
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![type_name.to_string()];
-        while let Some(current) = pending.pop() {
-            if !seen.insert(current.clone()) {
-                continue;
-            }
-            let Some(type_def) = self.schema.find_type(&current) else {
-                continue;
-            };
-            if type_def.requires_role.is_some() {
-                return Some(format!("reaches '{current}', whose read requires a role"));
-            }
-            for field in &type_def.fields {
-                if field.requires_scope.is_some() || field.authorize {
-                    return Some(format!("reaches the gated field '{current}.{}'", field.name));
-                }
-                if let Some(child) =
-                    field.field_type.inner_type().unwrap_or(&field.field_type).type_name()
-                {
-                    pending.push(child.to_string());
-                }
-            }
-        }
-        None
-    }
-
     fn check_filter_arguments(
         definition: &crate::schema::SubscriptionDefinition,
     ) -> Result<(), SubscriptionError> {
@@ -454,7 +357,7 @@ impl SubscriptionManager {
             .subscriptions
             .get_mut(&id)
             .ok_or_else(|| SubscriptionError::NotActive(id.to_string()))?;
-        subscription.plan = Some(plan);
+        subscription.plan = plan;
         Ok(())
     }
 
@@ -530,43 +433,22 @@ impl SubscriptionManager {
             if !self.matches_route(&event, &subscription) {
                 continue;
             }
-            // A planned subscription is served from its subscriber's own read of the row,
-            // on the subscriber's task ([`serve`](Self::serve)): what goes out here is the
-            // change, without the write's document, which was evaluated in the writing
-            // session and is never served.
-            if subscription.plan.is_some() {
-                matched += 1;
-                let mut pending = event.clone();
-                pending.data = serde_json::Value::Null;
-                pending.old_data = None;
-                let _ = self.event_sender.send(SubscriptionPayload {
-                    subscription_id:   subscription.id,
-                    subscription_name: subscription.subscription_name.clone(),
-                    event:             pending,
-                    data:              serde_json::Value::Null,
-                    pending:           true,
-                });
-                continue;
-            }
-            if !self.matches_document(&subscription, &event.data) {
-                continue;
-            }
+            // A subscription is served from its subscriber's own read of the row, on the
+            // subscriber's task ([`serve`](Self::serve)): what goes out here is the change,
+            // without the write's document, which was evaluated in the writing session and
+            // is never served.
             matched += 1;
-            let mut delivered = event.clone();
-            delivered.sequence_number = subscription.delivered.fetch_add(1, Ordering::SeqCst) + 1;
-            delivered.change_spine = delivered.change_spine.as_ref().and_then(|envelope| {
-                envelope.for_subscriber(None, subscription.tenant_id.as_deref())
-            });
-            let payload = SubscriptionPayload {
+            let mut pending = event.clone();
+            pending.data = serde_json::Value::Null;
+            pending.old_data = None;
+            // Send to broadcast channel (may fail if no receivers, that's ok)
+            let _ = self.event_sender.send(SubscriptionPayload {
                 subscription_id:   subscription.id,
                 subscription_name: subscription.subscription_name.clone(),
-                data:              self.project_event_data(&event, &subscription),
-                event:             delivered,
-                pending:           false,
-            };
-
-            // Send to broadcast channel (may fail if no receivers, that's ok)
-            let _ = self.event_sender.send(payload);
+                event:             pending,
+                data:              serde_json::Value::Null,
+                pending:           true,
+            });
         }
 
         if matched > 0 {
@@ -640,9 +522,7 @@ impl SubscriptionManager {
         else {
             return Ok(None);
         };
-        let Some(plan) = subscription.plan.clone() else {
-            return Ok(None);
-        };
+        let plan = Arc::clone(&subscription.plan);
         let event = payload.event;
         let change = crate::runtime::Change {
             event_id:  &event.event_id,
@@ -819,9 +699,8 @@ impl SubscriptionManager {
     }
 
     /// The value a filter compares at `path` of an event's `data` (#1525): a localized
-    /// field's label in the subscriber's locale (the locale its plan was made in; the default
-    /// locale for one with no plan), never the stored locale map, which no filter value
-    /// equals.
+    /// field's label in the subscriber's locale (the locale its plan was made in), never the
+    /// stored locale map, which no filter value equals.
     fn filter_value<'a>(
         &self,
         subscription: &ActiveSubscription,
@@ -841,82 +720,12 @@ impl SubscriptionManager {
         if !localized {
             return Some(std::borrow::Cow::Borrowed(value));
         }
-        let locale = subscription.plan.as_ref().and_then(|p| p.locale().map(str::to_string));
+        let locale = subscription.plan.locale().map(str::to_string);
         let chain = crate::runtime::with_request_locale_sync(locale, || {
             crate::runtime::localization_chain(&self.schema)
         })
         .unwrap_or_default();
         Some(std::borrow::Cow::Owned(crate::runtime::localize(value, &chain)))
-    }
-
-    /// Project event data to the subscription's compile-time `fields`.
-    ///
-    /// A field the return type declares is read from the key the stored image holds it
-    /// under (`review_status` for `reviewStatus`) and delivered under its name. A field a
-    /// captured image lacks is warned of, once per subscription and field (#2123): this
-    /// path has no error channel.
-    fn project_event_data(
-        &self,
-        event: &SubscriptionEvent,
-        subscription: &ActiveSubscription,
-    ) -> serde_json::Value {
-        // If no fields specified, return full event data
-        if subscription.definition.fields.is_empty() {
-            return event.data.clone();
-        }
-        let entity = self.schema.find_type(&subscription.definition.return_type);
-
-        let mut projected = serde_json::Map::new();
-        for field in &subscription.definition.fields {
-            // A JSON pointer reads the image as written.
-            let value = if field.starts_with('/') {
-                get_json_pointer_value(&event.data, field)
-            } else {
-                match entity.and_then(|e| e.find_field(field)) {
-                    Some(declared) => {
-                        let (stored, published) =
-                            crate::runtime::stored_key_candidates(declared.name.as_str());
-                        event
-                            .data
-                            .get(&stored)
-                            .or_else(|| published.and_then(|key| event.data.get(&key)))
-                    },
-                    None => event.data.get(field),
-                }
-            };
-            match value {
-                Some(v) => {
-                    projected.insert(field.trim_start_matches('/').to_string(), v.clone());
-                },
-                None if event.captured => self.warn_captured_lack(subscription, field),
-                None => {},
-            }
-        }
-        serde_json::Value::Object(projected)
-    }
-
-    /// Warn, once per subscription and field, that a captured image lacked `field`.
-    fn warn_captured_lack(&self, subscription: &ActiveSubscription, field: &str) {
-        let first = subscription
-            .lacks_warned
-            .lock()
-            .is_ok_and(|mut warned| warned.insert(field.to_string()));
-        if !first {
-            return;
-        }
-        let entity = self.schema.find_type(&subscription.definition.return_type);
-        let message = match entity.and_then(|e| e.find_field(field).map(|f| (e, f))) {
-            Some((entity, declared)) => self.schema.captured_event_lacks(entity, declared),
-            None => format!(
-                "`{field}` is not in this event. It reports a write made outside a mutation, \
-                 and the captured image holds no `{field}`."
-            ),
-        };
-        tracing::warn!(
-            subscription_id = %subscription.id,
-            subscription = %subscription.subscription_name,
-            "{message}"
-        );
     }
 }
 

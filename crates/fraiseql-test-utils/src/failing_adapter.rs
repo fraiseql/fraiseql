@@ -127,6 +127,8 @@ pub struct FailingAdapter {
     text_scalar_keys:   Arc<Mutex<Option<Vec<(Vec<u8>, fraiseql_core::db::traits::ScalarKind)>>>>,
     /// Projection reads never finish.
     stalls_reads:       bool,
+    /// A projected read whose filter names one `id` answers only the canned rows holding it.
+    answers_by_id:      bool,
 }
 
 impl FailingAdapter {
@@ -145,7 +147,16 @@ impl FailingAdapter {
             text_reads:         None,
             text_scalar_keys:   Arc::new(Mutex::new(None)),
             stalls_reads:       false,
+            answers_by_id:      false,
         }
+    }
+
+    /// Answer a projected read whose filter names one `id` with the canned rows holding that
+    /// `id` only: a store of rows read one by one, as a subscriber reads an event's row.
+    #[must_use]
+    pub const fn answering_by_id(mut self) -> Self {
+        self.answers_by_id = true;
+        self
     }
 
     /// Make a streamed row read fail after delivering `rows` rows, the way a driver
@@ -400,6 +411,19 @@ impl FailingAdapter {
     }
 }
 
+/// The `id` a filter names, alone or in a conjunction.
+fn named_id(clause: &WhereClause) -> Option<&serde_json::Value> {
+    match clause {
+        WhereClause::Field {
+            path,
+            operator: fraiseql_core::db::WhereOperator::Eq,
+            value,
+        } if path.len() == 1 && path[0] == "id" => Some(value),
+        WhereClause::And(clauses) => clauses.iter().find_map(named_id),
+        _ => None,
+    }
+}
+
 impl Default for FailingAdapter {
     fn default() -> Self {
         Self::new()
@@ -427,7 +451,7 @@ impl DatabaseAdapter for FailingAdapter {
         &self,
         view: &str,
         _projection: Option<&SqlProjectionHint>,
-        _where_clause: Option<&WhereClause>,
+        where_clause: Option<&WhereClause>,
         _limit: Option<u32>,
         _offset: Option<u32>,
         _order_by: Option<&[OrderByClause]>,
@@ -436,7 +460,11 @@ impl DatabaseAdapter for FailingAdapter {
             std::future::pending::<()>().await;
         }
         self.check_failure(view)?;
-        Ok(self.get_response(view))
+        let rows = self.get_response(view);
+        match where_clause.and_then(named_id).filter(|_| self.answers_by_id) {
+            Some(id) => Ok(rows.into_iter().filter(|row| row.as_value()["id"] == *id).collect()),
+            None => Ok(rows),
+        }
     }
 
     async fn execute_with_projection_raw_with_session(

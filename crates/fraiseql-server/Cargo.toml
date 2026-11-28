@@ -564,6 +564,12 @@ required-features = ["auth"]
 name = "enrichment_roles_e2e_pg"
 required-features = ["rest", "auth"]
 
+# Its `/ws` harness identifies the principal as the server does, through the `auth`-only
+# `identity::IdentityResolver`, `with_identity_resolver` and `with_identity`.
+[[test]]
+name = "service_account_conformance_test"
+required-features = ["auth"]
+
 # Runs the `fraiseql-server` binary, which is only built with `cli`.
 [[test]]
 name = "boot_log_credentials"

@@ -18,6 +18,17 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Every subscription is planned: `SubscriptionManager::subscribe` and
+  `subscribe_with_rls` are removed.** An embedder registers a subscriber with
+  `subscribe_planned`, passing the plan `Executor::plan_subscription` builds from the
+  client's selection and principal, and `ActiveSubscription::new` takes that plan. A
+  subscription registered without one was delivered the change-log document projected to
+  the definition's compile-time `fields`; that delivery, and the refusal of such a
+  subscription to a type with a read gate, are removed with it. A `/ws` mounted with no
+  executor (`SubscriptionState::with_live_executor` unset), which the server never does,
+  refuses a subscription with `SUBSCRIPTION_REFUSED` before its lifecycle hook runs. The
+  `examples/subscriptions` crate, which demonstrated the removed entry, is removed.
+
 - **A fact table's JSONB dimensions are readable only at declared paths.** `groupBy`, a
   window's `select`, `partitionBy`, `orderBy` and function `field`, and `where` on aggregate
   and window queries resolve a dimension name through `dimensions.paths`, read it at the

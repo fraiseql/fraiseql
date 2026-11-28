@@ -1,8 +1,7 @@
 //! A subscription's compile-time `fields` are checked against its return type (#2123).
 //!
-//! A subscription served without a plan delivers each listed field from the event's image,
-//! and one served through a plan accepts only a selection the list holds. A name no field of
-//! the type has is in no event, so the compile refuses it. A field the type embeds is in a
+//! A subscription's plan accepts only a selection the list holds. A name no field of the
+//! type has could never be selected, so the compile refuses it. A field the type embeds is in a
 //! mutation's event and not in a captured row, so on a type with a table captured as its
 //! row the compile warns.
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable

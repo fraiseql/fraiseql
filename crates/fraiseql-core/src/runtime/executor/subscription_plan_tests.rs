@@ -413,32 +413,6 @@ fn a_root_policy_the_after_image_cannot_answer_refuses_the_plan() {
     assert!(matches!(res, Err(FraiseQLError::Authorization { .. })), "{res:?}");
 }
 
-// ── AC 6: the manager delivers a gated type only through a plan ──
-
-#[test]
-fn an_unplanned_subscription_to_a_gated_type_is_refused() {
-    use crate::runtime::subscription::SubscriptionManager;
-    let manager = SubscriptionManager::new(Arc::new(schema()));
-    let res = manager.subscribe("orderCreated", json!({}), json!({}), "c1");
-    assert!(res.is_err(), "`Order` has scoped and authorize fields: {res:?}");
-}
-
-// Control: an ungated type still subscribes without a plan.
-#[test]
-fn an_unplanned_subscription_to_an_ungated_type_is_accepted() {
-    use crate::runtime::subscription::SubscriptionManager;
-    let mut schema = CompiledSchema::new();
-    schema.types.push(TypeDefinition {
-        fields: vec![FieldDefinition::new("id", FieldType::Id)],
-        ..TypeDefinition::new("Ping", "v_ping")
-    });
-    schema.subscriptions.push(SubscriptionDefinition::new("pinged", "Ping"));
-    schema.build_indexes();
-    SubscriptionManager::new(Arc::new(schema))
-        .subscribe("pinged", json!({}), json!({}), "c1")
-        .expect("nothing to gate");
-}
-
 /// A policy over `Order` rows whose predicate and declared keys a test chooses.
 struct ChosenPolicy {
     clause: crate::db::WhereClause,
@@ -522,52 +496,11 @@ fn a_root_policy_is_planned_only_in_the_shape_a_document_can_answer() {
     }
 }
 
-// The gate the unplanned entries refuse is found at any level, and a type's role is one.
-#[test]
-fn an_unplanned_subscription_reaching_a_role_or_a_nested_gate_is_refused() {
-    use crate::runtime::subscription::SubscriptionManager;
-    let ungated = |name: &str, fields| TypeDefinition {
-        fields,
-        ..TypeDefinition::new(name, "v_x")
-    };
-    let mut role_gated = CompiledSchema::new();
-    role_gated.types.push(TypeDefinition {
-        requires_role: Some("finance".to_string()),
-        ..ungated("Ping", vec![FieldDefinition::new("id", FieldType::Id)])
-    });
-    role_gated.subscriptions.push(SubscriptionDefinition::new("pinged", "Ping"));
-    role_gated.build_indexes();
-    let mut nested = CompiledSchema::new();
-    nested.types.push(ungated(
-        "Ping",
-        vec![FieldDefinition::nullable(
-            "order",
-            FieldType::Object("Order".to_string()),
-        )],
-    ));
-    nested.types.push(schema().types.remove(0));
-    nested.subscriptions.push(SubscriptionDefinition::new("pinged", "Ping"));
-    nested.security = Some(SecurityConfig::default());
-    nested.build_indexes();
-    for (why, schema) in [
-        ("a role-gated type", role_gated),
-        ("a nested scoped field", nested),
-    ] {
-        let res = SubscriptionManager::new(Arc::new(schema)).subscribe(
-            "pinged",
-            json!({}),
-            json!({}),
-            "c1",
-        );
-        assert!(res.is_err(), "{why}: {res:?}");
-    }
-}
-
 // ── AC 7: every push seam carries only what the plan served ──
 
 // The broadcast payload is what every seam consumes — `/ws` sends its `data`, the Kafka
-// mirror and the webhook adapter serialise its `event`. For a planned subscription the
-// event must carry the served document, and no before-image (which no plan covers).
+// mirror and the webhook adapter serialise its `event`. The event must carry the served
+// document, and no before-image (which no plan covers).
 #[tokio::test]
 async fn a_planned_payload_carries_only_the_served_document() {
     use crate::runtime::subscription::{
