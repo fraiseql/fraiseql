@@ -37,7 +37,7 @@ pub enum FragmentError {
 /// # Example
 ///
 /// ```
-/// use fraiseql_core::graphql::{FragmentResolver, FragmentDefinition, FieldSelection};
+/// use fraiseql_core::graphql::{Arguments, FragmentResolver, FragmentDefinition, FieldSelection};
 ///
 /// let fragment = FragmentDefinition {
 ///     name: "UserFields".to_string(),
@@ -46,7 +46,7 @@ pub enum FragmentError {
 ///         FieldSelection {
 ///             name: "id".to_string(),
 ///             alias: None,
-///             arguments: vec![],
+///             arguments: Arguments::default(),
 ///             nested_fields: vec![],
 ///             directives: vec![],
 ///         },
@@ -155,7 +155,7 @@ impl FragmentResolver {
                 result.push(FieldSelection {
                     name:          format!("...on {}", fragment.type_condition),
                     alias:         None,
-                    arguments:     Vec::new(),
+                    arguments:     crate::graphql::Arguments::default(),
                     nested_fields: resolved,
                     directives:    selection.directives.clone(),
                 });

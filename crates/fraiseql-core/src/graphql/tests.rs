@@ -19,7 +19,7 @@ mod fragment_resolver_tests {
         FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: nested,
             directives:    vec![],
         }
@@ -42,7 +42,7 @@ mod fragment_resolver_tests {
         let selections = vec![FieldSelection {
             name:          "...UserFields".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }];
@@ -63,12 +63,12 @@ mod fragment_resolver_tests {
         let fragment = make_fragment("UserFields", vec![make_field("id", vec![])]);
         let skip = crate::graphql::Directive {
             name:      "skip".to_string(),
-            arguments: vec![],
+            arguments: crate::graphql::Arguments::default(),
         };
         let selections = vec![FieldSelection {
             name:          "...UserFields".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![skip],
         }];
@@ -84,7 +84,7 @@ mod fragment_resolver_tests {
         let selections = vec![FieldSelection {
             name:          "...NonexistentFragment".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }];
@@ -107,7 +107,7 @@ mod fragment_resolver_tests {
                 FieldSelection {
                     name:          "...FragmentA".to_string(),
                     alias:         None,
-                    arguments:     vec![],
+                    arguments:     crate::graphql::Arguments::default(),
                     nested_fields: vec![],
                     directives:    vec![],
                 },
@@ -119,7 +119,7 @@ mod fragment_resolver_tests {
         let selections = vec![FieldSelection {
             name:          "...FragmentB".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }];
@@ -147,7 +147,7 @@ mod fragment_resolver_tests {
                 FieldSelection {
                     name:          format!("...Fragment{}", i + 1),
                     alias:         None,
-                    arguments:     vec![],
+                    arguments:     crate::graphql::Arguments::default(),
                     nested_fields: vec![],
                     directives:    vec![],
                 }
@@ -166,7 +166,7 @@ mod fragment_resolver_tests {
         let selections = vec![FieldSelection {
             name:          "...Fragment0".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }];
@@ -186,7 +186,7 @@ mod fragment_resolver_tests {
             selections:       vec![FieldSelection {
                 name:          "...FragmentB".to_string(),
                 alias:         None,
-                arguments:     vec![],
+                arguments:     crate::graphql::Arguments::default(),
                 nested_fields: vec![],
                 directives:    vec![],
             }],
@@ -199,7 +199,7 @@ mod fragment_resolver_tests {
             selections:       vec![FieldSelection {
                 name:          "...FragmentA".to_string(),
                 alias:         None,
-                arguments:     vec![],
+                arguments:     crate::graphql::Arguments::default(),
                 nested_fields: vec![],
                 directives:    vec![],
             }],
@@ -209,7 +209,7 @@ mod fragment_resolver_tests {
         let selections = vec![FieldSelection {
             name:          "...FragmentA".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }];
@@ -256,8 +256,8 @@ mod parser_tests {
 
         let first_field = &parsed.selections[0];
         assert_eq!(first_field.arguments.len(), 2);
-        assert_eq!(first_field.arguments[0].name, "where");
-        assert_eq!(first_field.arguments[1].name, "limit");
+        assert_eq!(first_field.arguments.iter().next().unwrap().name, "where");
+        assert_eq!(first_field.arguments.iter().nth(1).unwrap().name, "limit");
     }
 
     #[test]
@@ -298,13 +298,13 @@ mod parser_tests {
         let first_field = &parsed.selections[0];
         assert_eq!(first_field.arguments.len(), 2);
 
-        assert_eq!(first_field.arguments[0].name, "limit");
-        assert_eq!(first_field.arguments[0].value_type, "int");
-        assert_eq!(first_field.arguments[0].value_json, "42");
+        assert_eq!(first_field.arguments.iter().next().unwrap().name, "limit");
+        assert_eq!(first_field.arguments.iter().next().unwrap().value_type, "int");
+        assert_eq!(first_field.arguments.iter().next().unwrap().value_json, "42");
 
-        assert_eq!(first_field.arguments[1].name, "offset");
-        assert_eq!(first_field.arguments[1].value_type, "int");
-        assert_eq!(first_field.arguments[1].value_json, "100");
+        assert_eq!(first_field.arguments.iter().nth(1).unwrap().name, "offset");
+        assert_eq!(first_field.arguments.iter().nth(1).unwrap().value_type, "int");
+        assert_eq!(first_field.arguments.iter().nth(1).unwrap().value_json, "100");
     }
 
     #[test]
@@ -414,7 +414,7 @@ mod parser_tests {
     /// The stored `value_json` of `literal`, written as an argument, or why it was refused.
     fn encoded(literal: &str) -> Result<String, String> {
         parse_query(&format!("{{ f(a: {literal}) {{ id }} }}"))
-            .map(|parsed| parsed.selections[0].arguments[0].value_json.clone())
+            .map(|parsed| parsed.selections[0].arguments.iter().next().unwrap().value_json.clone())
             .map_err(|e| e.to_string())
     }
 
@@ -519,7 +519,7 @@ mod types_tests {
         let field_no_alias = FieldSelection {
             name:          "author".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         };
@@ -528,7 +528,7 @@ mod types_tests {
         let field_with_alias = FieldSelection {
             name:          "author".to_string(),
             alias:         Some("writer".to_string()),
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         };
@@ -1261,7 +1261,7 @@ mod parser_robustness {
     /// The value of the root field's first argument, as its JSON.
     fn first_argument(document: &str) -> String {
         let parsed = parse_query(document).unwrap_or_else(|e| panic!("{document:?}: {e}"));
-        parsed.selections[0].arguments[0].value_json.clone()
+        parsed.selections[0].arguments.iter().next().unwrap().value_json.clone()
     }
 
     #[test]

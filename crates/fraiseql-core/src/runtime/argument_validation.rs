@@ -33,7 +33,7 @@
 
 use crate::{
     error::{FraiseQLError, Result},
-    graphql::types::GraphQLArgument,
+    graphql::types::Arguments,
 };
 
 /// Check that every argument in `provided` is one of `accepted`.
@@ -53,7 +53,7 @@ use crate::{
 pub fn validate_argument_names(
     field_label: &str,
     accepted: &[String],
-    provided: &[GraphQLArgument],
+    provided: &Arguments,
     suggestions: bool,
 ) -> Result<()> {
     for arg in provided {

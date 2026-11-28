@@ -336,7 +336,7 @@ async fn the_typed_write_entry_is_observed_too() {
     let typename = [FieldSelection {
         name:          "__typename".to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     fraiseql_core::graphql::Arguments::default(),
         nested_fields: vec![],
         directives:    vec![],
     }];

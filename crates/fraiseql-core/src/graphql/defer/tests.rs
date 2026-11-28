@@ -17,7 +17,7 @@ fn field(name: &str) -> FieldSelection {
     FieldSelection {
         name:          name.to_owned(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: vec![],
         directives:    vec![],
     }
@@ -34,14 +34,16 @@ fn with_children(name: &str, children: Vec<FieldSelection>) -> FieldSelection {
 fn defer(args: Vec<(&str, &str, &str)>) -> Directive {
     Directive {
         name:      "defer".to_owned(),
-        arguments: args
-            .into_iter()
-            .map(|(name, value_type, value_json)| GraphQLArgument {
-                name:       name.to_owned(),
-                value_type: value_type.to_owned(),
-                value_json: value_json.to_owned(),
-            })
-            .collect(),
+        arguments: crate::graphql::Arguments::try_from(
+            args.into_iter()
+                .map(|(name, value_type, value_json)| GraphQLArgument {
+                    name:       name.to_owned(),
+                    value_type: value_type.to_owned(),
+                    value_json: value_json.to_owned(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
     }
 }
 

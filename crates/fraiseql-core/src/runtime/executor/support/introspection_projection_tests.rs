@@ -8,7 +8,7 @@ fn sel(name: &str, nested: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: nested,
         directives:    vec![],
     }

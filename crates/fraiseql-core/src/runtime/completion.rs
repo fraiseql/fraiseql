@@ -131,7 +131,7 @@ impl EmbeddedLevel {
         let field = |name: &str| FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     Vec::new(),
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: Vec::new(),
             directives:    Vec::new(),
         };
@@ -390,7 +390,7 @@ impl OutputTypes {
         let sel = FieldSelection {
             name:          root_key.to_string(),
             alias:         None,
-            arguments:     Vec::new(),
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: selections.to_vec(),
             directives:    Vec::new(),
         };

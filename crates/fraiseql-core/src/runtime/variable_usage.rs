@@ -144,15 +144,9 @@ fn collect_nested(
     for field in fields {
         collect_directives(field, usages)?;
         path.push(field.name.clone());
-        let locale: Vec<GraphQLArgument> = field
-            .arguments
-            .iter()
-            .filter(|a| a.name == crate::runtime::LOCALE_ARGUMENT)
-            .cloned()
-            .collect();
-        if !locale.is_empty() {
+        if let Some(locale) = field.arguments.get(crate::runtime::LOCALE_ARGUMENT) {
             let site = Site::Nested(operation, root.to_string(), path.clone());
-            collect_arguments(&site, &locale, usages)?;
+            collect_arguments(&site, [locale], usages)?;
         }
         collect_nested(operation, root, &field.nested_fields, path, usages)?;
         path.pop();
@@ -167,9 +161,9 @@ fn collect_directives(field: &FieldSelection, usages: &mut Vec<VariableUsage>) -
     Ok(())
 }
 
-fn collect_arguments(
+fn collect_arguments<'a>(
     site: &Site,
-    arguments: &[GraphQLArgument],
+    arguments: impl IntoIterator<Item = &'a GraphQLArgument>,
     usages: &mut Vec<VariableUsage>,
 ) -> Result<()> {
     for argument in arguments {

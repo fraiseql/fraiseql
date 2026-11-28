@@ -403,7 +403,7 @@ fn the_predicate_the_compiler_accepts_matches_the_entity_the_engine_reads() {
     let selection = fraiseql_core::graphql::FieldSelection {
         name:          "reviewStatus".to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     fraiseql_core::graphql::Arguments::default(),
         nested_fields: vec![],
         directives:    vec![],
     };

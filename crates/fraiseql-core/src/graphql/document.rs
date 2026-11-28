@@ -18,7 +18,8 @@ use apollo_parser::cst::{self, CstNode as _};
 
 use crate::graphql::{
     types::{
-        Directive, FieldSelection, FragmentDefinition, Fragments, GraphQLArgument, GraphQLType,
+        Arguments, Directive, FieldSelection, FragmentDefinition, Fragments, GraphQLArgument,
+        GraphQLType,
     },
     value_json::{self, LiteralError},
 };
@@ -537,7 +538,7 @@ impl Reader<'_, '_> {
                     )?
                 ),
                 alias:         None,
-                arguments:     Vec::new(),
+                arguments:     Arguments::default(),
                 nested_fields: Vec::new(),
                 directives:    self.directives(spread.directives())?,
             },
@@ -553,7 +554,7 @@ impl Reader<'_, '_> {
                         .map_or_default(|n| n.text().to_string())
                 ),
                 alias:         None,
-                arguments:     Vec::new(),
+                arguments:     Arguments::default(),
                 nested_fields: self.selection_set(inline.selection_set())?,
                 directives:    self.directives(inline.directives())?,
             },
@@ -566,20 +567,12 @@ impl Reader<'_, '_> {
         &self,
         arguments: Option<cst::Arguments>,
         owner: &str,
-    ) -> Result<Vec<GraphQLArgument>, DocumentError> {
+    ) -> Result<Arguments, DocumentError> {
         let mut read: Vec<GraphQLArgument> = Vec::new();
-        let mut names = std::collections::HashSet::new();
+        let mut offsets = Vec::new();
         for argument in arguments.into_iter().flat_map(|args| args.arguments()) {
             let name = self.name(argument.name(), argument.syntax(), "argument")?;
-            if !names.insert(name.clone()) {
-                return Err(self.at.error(
-                    offset(argument.syntax()),
-                    &format!(
-                        "`{owner}` names the argument `{name}` twice; the arguments of a field \
-                         or a directive have unique names (GraphQL § 5.4.2)"
-                    ),
-                ));
-            }
+            offsets.push(offset(argument.syntax()));
             let value = argument
                 .value()
                 .ok_or_else(|| self.incomplete(argument.syntax(), "argument value"))?;
@@ -589,7 +582,16 @@ impl Reader<'_, '_> {
                 value_json: self.literal(&value)?,
             });
         }
-        Ok(read)
+        Arguments::try_from(read).map_err(|repeat| {
+            self.at.error(
+                offsets[repeat.index],
+                &format!(
+                    "`{owner}` names the argument `{}` twice; the arguments of a field or a \
+                     directive have unique names (GraphQL § 5.4.2)",
+                    repeat.name
+                ),
+            )
+        })
     }
 
     fn directives(

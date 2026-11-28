@@ -280,7 +280,7 @@ impl Executor {
     /// let fields = vec![FieldSelection {
     ///     name:          "id".to_string(),
     ///     alias:         None,
-    ///     arguments:     vec![],
+    ///     arguments:     fraiseql_core::graphql::Arguments::default(),
     ///     nested_fields: vec![],
     ///     directives:    vec![],
     /// }];
@@ -299,7 +299,7 @@ impl Executor {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         selections: &[FieldSelection],
-        inline_arguments: &[crate::graphql::GraphQLArgument],
+        inline_arguments: &crate::graphql::Arguments,
     ) -> Result<runners::mutation::MutationExecution> {
         // The capability question is asked at step 0 of `execute_mutation_impl`, which
         // every path below reaches — including the § 5.3.3 refusal underneath, which is a
@@ -439,7 +439,7 @@ pub fn any_write_selections() -> WriteSelections<'static> {
         vec![FieldSelection {
             name:          "__typename".to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }]
@@ -479,7 +479,7 @@ pub fn mutation_return_selections(
         FieldSelection {
             name:          name.to_string(),
             alias:         None,
-            arguments:     vec![],
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: vec![],
             directives:    vec![],
         }

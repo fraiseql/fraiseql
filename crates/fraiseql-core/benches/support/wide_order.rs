@@ -35,11 +35,11 @@ pub fn schema(width: usize) -> CompiledSchema {
     CompiledSchema::from_json(&text, false).expect("the measurement schema loads")
 }
 
-pub const fn selection(name: String, nested_fields: Vec<FieldSelection>) -> FieldSelection {
+pub fn selection(name: String, nested_fields: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name,
         alias: None,
-        arguments: Vec::new(),
+        arguments: fraiseql_core::graphql::Arguments::default(),
         nested_fields,
         directives: Vec::new(),
     }

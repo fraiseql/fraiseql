@@ -18,22 +18,25 @@ use crate::graphql::{
 /// # Example
 ///
 /// ```
-/// use fraiseql_core::graphql::{DirectiveEvaluator, FieldSelection, Directive, GraphQLArgument};
+/// use fraiseql_core::graphql::{
+///     Arguments, DirectiveEvaluator, FieldSelection, Directive, GraphQLArgument,
+/// };
 /// use std::collections::HashMap;
 /// use serde_json::json;
 ///
 /// let field = FieldSelection {
 ///     name: "email".to_string(),
 ///     alias: None,
-///     arguments: vec![],
+///     arguments: Arguments::default(),
 ///     nested_fields: vec![],
 ///     directives: vec![Directive {
 ///         name: "skip".to_string(),
-///         arguments: vec![GraphQLArgument {
+///         arguments: Arguments::try_from(vec![GraphQLArgument {
 ///             name: "if".to_string(),
 ///             value_type: "boolean".to_string(),
 ///             value_json: "true".to_string(),
-///         }],
+///         }])
+///         .unwrap(),
 ///     }],
 /// };
 ///
@@ -111,8 +114,7 @@ impl DirectiveEvaluator {
     ) -> Result<bool, DirectiveError> {
         let if_arg = directive
             .arguments
-            .iter()
-            .find(|a| a.name == "if")
+            .get("if")
             .ok_or(DirectiveError::MissingDirectiveArgument("if".to_string()))?;
 
         Self::resolve_boolean_condition(&if_arg.value_json, variables)
@@ -132,8 +134,7 @@ impl DirectiveEvaluator {
     ) -> Result<bool, DirectiveError> {
         let if_arg = directive
             .arguments
-            .iter()
-            .find(|a| a.name == "if")
+            .get("if")
             .ok_or(DirectiveError::MissingDirectiveArgument("if".to_string()))?;
 
         Self::resolve_boolean_condition(&if_arg.value_json, variables)
@@ -192,42 +193,5 @@ impl DirectiveEvaluator {
         }
 
         Ok(result)
-    }
-
-    /// Parse directive arguments into a `HashMap`.
-    ///
-    /// Converts the directive argument list into a map with resolved values.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DirectiveError` if any argument value cannot be resolved.
-    pub fn parse_directive_args(
-        directive: &Directive,
-        variables: &HashMap<String, JsonValue>,
-    ) -> Result<HashMap<String, JsonValue>, DirectiveError> {
-        let mut args = HashMap::new();
-
-        for arg in &directive.arguments {
-            let value = Self::resolve_argument_value(&arg.value_json, variables)?;
-            args.insert(arg.name.clone(), value);
-        }
-
-        Ok(args)
-    }
-
-    /// Resolve an argument value, handling variable references.
-    fn resolve_argument_value(
-        value_json: &str,
-        variables: &HashMap<String, JsonValue>,
-    ) -> Result<JsonValue, DirectiveError> {
-        let parsed =
-            value_json::decode(value_json).map_err(|_| DirectiveError::InvalidDirectiveArgument)?;
-        if let Some(var_name) = value_json::variable_name(&parsed) {
-            return variables
-                .get(var_name)
-                .cloned()
-                .ok_or_else(|| DirectiveError::UndefinedVariable(var_name.to_string()));
-        }
-        Ok(value_json::resolve_variables(parsed, variables))
     }
 }

@@ -141,8 +141,8 @@ pub use parser::{
 pub use selection_set::SelectionError;
 pub use selection_validation::{validate_leaf_field_selections, validate_selection_set};
 pub use types::{
-    Directive, FieldSelection, FragmentDefinition, GraphQLArgument, GraphQLType, ParsedQuery,
-    VariableDefinition,
+    Arguments, Directive, DuplicateArgument, FieldSelection, FragmentDefinition, GraphQLArgument,
+    GraphQLType, ParsedQuery, VariableDefinition,
 };
 
 // ============================================================================
@@ -160,3 +160,5 @@ mod fragment_uniqueness_tests;
 
 #[cfg(test)]
 mod argument_uniqueness_tests;
+#[cfg(test)]
+mod arguments_tests;

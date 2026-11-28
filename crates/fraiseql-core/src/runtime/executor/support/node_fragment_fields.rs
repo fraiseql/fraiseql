@@ -94,7 +94,7 @@ fn typed_at<'a>(
                 FieldSelection {
                     name:          format!("...on {}", fragment.type_condition),
                     alias:         None,
-                    arguments:     Vec::new(),
+                    arguments:     crate::graphql::Arguments::default(),
                     nested_fields: nested,
                     directives:    selection.directives.clone(),
                 }

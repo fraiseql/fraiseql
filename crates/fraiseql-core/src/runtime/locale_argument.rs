@@ -90,23 +90,23 @@ fn resolve_at(
         let Some(field) = type_def.find_field(&sel.name) else {
             continue;
         };
-        if let Some(at) = sel.arguments.iter().position(|a| a.name == LOCALE_ARGUMENT) {
+        if let Some(written) = sel.arguments.get(LOCALE_ARGUMENT) {
             if !field.localized {
                 return Err(refusal(format!(
                     "Unknown argument '{LOCALE_ARGUMENT}' on {label}: it is defined on localized \
                      fields only"
                 )));
             }
-            match canonical_tag(schema, &label, &sel.arguments[at], variables)? {
+            match canonical_tag(schema, &label, written, variables)? {
                 Some(tag) => {
-                    sel.arguments[at] = GraphQLArgument {
+                    sel.arguments.replace(GraphQLArgument {
                         name:       LOCALE_ARGUMENT.to_string(),
                         value_type: "string".to_string(),
                         value_json: serde_json::Value::String(tag).to_string(),
-                    };
+                    });
                 },
                 None => {
-                    sel.arguments.remove(at);
+                    sel.arguments.remove(LOCALE_ARGUMENT);
                 },
             }
         }
@@ -125,7 +125,7 @@ fn resolve_at(
 /// its sub-selection names only `LocalizedString`'s fields. A gated base field gates it too,
 /// under its own name, at every classifier (`schema::gated_field`, #1523).
 fn check_translations(label: &str, sel: &FieldSelection) -> Result<()> {
-    if let Some(argument) = sel.arguments.first() {
+    if let Some(argument) = sel.arguments.iter().next() {
         return Err(refusal(format!("Unknown argument '{}' on {label}", argument.name)));
     }
     for sub in &sel.nested_fields {
@@ -206,8 +206,7 @@ pub fn selection_chain_in(
 fn argued_chain(schema: &CompiledSchema, selection: &FieldSelection) -> Option<Vec<String>> {
     selection
         .arguments
-        .iter()
-        .find(|a| a.name == LOCALE_ARGUMENT)
+        .get(LOCALE_ARGUMENT)
         .and_then(|a| crate::graphql::value_json::decode(&a.value_json).ok())
         .and_then(|value| value.as_str().map(str::to_string))
         .and_then(|tag| schema.locale.as_ref()?.chain(&tag).map(<[String]>::to_vec))

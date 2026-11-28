@@ -26,7 +26,7 @@ fn field(name: &str, alias: Option<&str>, nested: Vec<FieldSelection>) -> FieldS
     FieldSelection {
         name:          name.to_string(),
         alias:         alias.map(str::to_string),
-        arguments:     Vec::new(),
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: nested,
         directives:    Vec::new(),
     }

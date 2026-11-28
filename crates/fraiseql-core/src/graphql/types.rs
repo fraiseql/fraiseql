@@ -105,8 +105,8 @@ pub struct FieldSelection {
     /// Alias if provided (e.g., `device: equipment`)
     pub alias: Option<String>,
 
-    /// Arguments like `where: {...}, limit: 10`
-    pub arguments: Vec<GraphQLArgument>,
+    /// Arguments like `where: {...}, limit: 10`, each name once.
+    pub arguments: Arguments,
 
     /// Recursive nested field selections
     pub nested_fields: Vec<FieldSelection>,
@@ -153,8 +153,8 @@ pub struct Directive {
     /// Directive name (e.g., "skip", "include")
     pub name: String,
 
-    /// Directive arguments
-    pub arguments: Vec<GraphQLArgument>,
+    /// Directive arguments, each name once.
+    pub arguments: Arguments,
 }
 
 /// GraphQL argument (e.g., `where: {...}`).
@@ -173,6 +173,112 @@ pub struct GraphQLArgument {
 impl PartialEq for GraphQLArgument {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name && self.value_json == other.value_json
+    }
+}
+
+/// The arguments written on one field or one directive, each name once (GraphQL § 5.4.2).
+///
+/// Every reader of a field's or a directive's arguments looks one up by name, so two
+/// occurrences of a name would leave each reader to choose one. The only ways to build a
+/// value refuse a repeated name: `TryFrom<Vec<GraphQLArgument>>`, and deserializing, which
+/// goes through it. A reader asks for an argument by name ([`Arguments::get`]) or walks the
+/// unique entries in the order they were written ([`Arguments::iter`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<GraphQLArgument>", into = "Vec<GraphQLArgument>")]
+pub struct Arguments(Vec<GraphQLArgument>);
+
+/// An argument name given a second time to one field or one directive.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the argument `{name}` is given twice; the arguments of a field or a directive have unique \
+     names (GraphQL § 5.4.2)"
+)]
+pub struct DuplicateArgument {
+    /// The repeated name.
+    pub name:  String,
+    /// Where the second occurrence is in the list it was built from.
+    pub index: usize,
+}
+
+impl Arguments {
+    /// No arguments, for a reader that has no field to read them from.
+    #[must_use]
+    pub fn none() -> &'static Self {
+        static NONE: Arguments = Arguments(Vec::new());
+        &NONE
+    }
+
+    /// The argument named `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&GraphQLArgument> {
+        self.0.iter().find(|argument| argument.name == name)
+    }
+
+    /// The arguments in the order they were written.
+    pub fn iter(&self) -> std::slice::Iter<'_, GraphQLArgument> {
+        self.0.iter()
+    }
+
+    /// How many arguments there are.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Put `argument` in place of the argument of its name, where it was written. Returns
+    /// whether there was one.
+    pub(crate) fn replace(&mut self, argument: GraphQLArgument) -> bool {
+        match self.0.iter_mut().find(|held| held.name == argument.name) {
+            Some(held) => {
+                *held = argument;
+                true
+            },
+            None => false,
+        }
+    }
+
+    /// Remove the argument named `name`, and return it.
+    pub(crate) fn remove(&mut self, name: &str) -> Option<GraphQLArgument> {
+        let at = self.0.iter().position(|held| held.name == name)?;
+        Some(self.0.remove(at))
+    }
+}
+
+impl<'a> IntoIterator for &'a Arguments {
+    type IntoIter = std::slice::Iter<'a, GraphQLArgument>;
+    type Item = &'a GraphQLArgument;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl TryFrom<Vec<GraphQLArgument>> for Arguments {
+    type Error = DuplicateArgument;
+
+    fn try_from(arguments: Vec<GraphQLArgument>) -> Result<Self, Self::Error> {
+        let mut names = HashSet::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            if !names.insert(argument.name.as_str()) {
+                return Err(DuplicateArgument {
+                    name: argument.name.clone(),
+                    index,
+                });
+            }
+        }
+        Ok(Self(arguments))
+    }
+}
+
+impl From<Arguments> for Vec<GraphQLArgument> {
+    fn from(arguments: Arguments) -> Self {
+        arguments.0
     }
 }
 

@@ -167,7 +167,7 @@ fn field(name: &str) -> crate::graphql::FieldSelection {
     crate::graphql::FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: vec![],
         directives:    vec![],
     }
@@ -185,7 +185,7 @@ fn gated_field_inside_inline_fragment_is_detected() {
     let fragment = crate::graphql::FieldSelection {
         name:          "...on User".to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: vec![field("id"), field("ssn")],
         directives:    vec![],
     };
@@ -212,11 +212,12 @@ fn gated_field_inside_inline_fragment_is_detected() {
 /// produces, since clients pass arguments as variables rather than inlining them.
 fn gated_field_with_variable_argument() -> Vec<crate::graphql::FieldSelection> {
     let mut ssn = field("ssn");
-    ssn.arguments = vec![crate::graphql::GraphQLArgument {
+    ssn.arguments = crate::graphql::Arguments::try_from(vec![crate::graphql::GraphQLArgument {
         name:       "mask".to_string(),
         value_type: "variable".to_string(),
         value_json: crate::graphql::value_json::variable_ref("level").to_string(),
-    }];
+    }])
+    .unwrap();
     vec![field("id"), ssn]
 }
 
@@ -266,11 +267,12 @@ fn an_omitted_variable_reaches_the_authorizer_as_null_not_as_a_marker() {
 fn an_inline_argument_is_unaffected_by_resolution() {
     let schema = schema_with_gated_ssn();
     let mut ssn = field("ssn");
-    ssn.arguments = vec![crate::graphql::GraphQLArgument {
+    ssn.arguments = crate::graphql::Arguments::try_from(vec![crate::graphql::GraphQLArgument {
         name:       "mask".to_string(),
         value_type: "string".to_string(),
         value_json: json!("full").to_string(),
-    }];
+    }])
+    .unwrap();
 
     let gated = super::collect_top_level_gated_fields(
         &schema,
@@ -327,7 +329,7 @@ fn select(name: &str, nested: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     Vec::new(),
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: nested,
         directives:    Vec::new(),
     }

@@ -24,7 +24,7 @@ fn sel(name: &str, nested: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: nested,
         directives:    vec![],
     }
@@ -238,7 +238,7 @@ fn an_aggregate_row_projects_an_int_by_the_same_rule() {
     let n = FieldSelection {
         name:          "n".to_string(),
         alias:         None,
-        arguments:     Vec::new(),
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: Vec::new(),
         directives:    Vec::new(),
     };

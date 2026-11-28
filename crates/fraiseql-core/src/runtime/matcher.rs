@@ -144,14 +144,14 @@ impl QueryMatch {
         let leaf = |name: &String| FieldSelection {
             name:          name.clone(),
             alias:         None,
-            arguments:     Vec::new(),
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: Vec::new(),
             directives:    Vec::new(),
         };
         let selections = vec![FieldSelection {
             name:          query_def.name.clone(),
             alias:         None,
-            arguments:     Vec::new(),
+            arguments:     crate::graphql::Arguments::default(),
             nested_fields: fields.iter().map(leaf).collect(),
             directives:    Vec::new(),
         }];
@@ -800,7 +800,7 @@ impl QueryMatcher {
         variables: &HashMap<String, serde_json::Value>,
     ) -> Result<HashMap<String, serde_json::Value>> {
         let mut arguments = HashMap::new();
-        for arg in root.map_or(&[][..], |root| root.arguments.as_slice()) {
+        for arg in root.map_or(crate::graphql::Arguments::none(), |root| &root.arguments) {
             if let Some(val) = Self::resolve_inline_arg(arg, variables)? {
                 arguments.insert(arg.name.clone(), val);
             }

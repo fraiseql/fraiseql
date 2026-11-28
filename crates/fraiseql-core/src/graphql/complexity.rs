@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::graphql::{
     document::{Document, Operation},
-    types::{FieldSelection, FragmentDefinition, GraphQLArgument},
+    types::{Arguments, FieldSelection, FragmentDefinition},
 };
 
 /// A parsed GraphQL document, shared by every stage that reads one request.
@@ -799,7 +799,7 @@ impl<'a> DocumentAnalyzer<'a> {
 
     /// The pagination multiplier of a field's arguments, noting whether a variable
     /// decided it.
-    fn limit_multiplier(&mut self, arguments: &'a [GraphQLArgument]) -> usize {
+    fn limit_multiplier(&mut self, arguments: &'a Arguments) -> usize {
         let (multiplier, from_a_variable) =
             extract_limit_multiplier(arguments, self.variables, &self.defaults);
         self.read_a_variable |= from_a_variable;
@@ -1047,7 +1047,7 @@ const PAGINATION_MULTIPLIER_CEILING: usize = 100;
 
 /// The pagination multiplier of a field's arguments, and whether a variable decided it.
 fn extract_limit_multiplier(
-    arguments: &[GraphQLArgument],
+    arguments: &Arguments,
     variables: Option<&serde_json::Map<String, serde_json::Value>>,
     defaults: &HashMap<&str, i64>,
 ) -> (usize, bool) {

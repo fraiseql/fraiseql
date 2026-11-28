@@ -9,7 +9,7 @@ fn sel(name: &str) -> FieldSelection {
     FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     crate::graphql::Arguments::default(),
         nested_fields: vec![],
         directives:    vec![],
     }

@@ -20,7 +20,7 @@ fn sel(name: &str) -> FieldSelection {
     FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     fraiseql_core::graphql::Arguments::default(),
         nested_fields: vec![],
         directives:    vec![],
     }
@@ -31,7 +31,7 @@ fn sel_nested(name: &str, children: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name:          name.to_string(),
         alias:         None,
-        arguments:     vec![],
+        arguments:     fraiseql_core::graphql::Arguments::default(),
         nested_fields: children,
         directives:    vec![],
     }

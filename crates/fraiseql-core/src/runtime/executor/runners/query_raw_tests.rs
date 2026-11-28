@@ -40,7 +40,7 @@ fn select(name: &str, nested_fields: Vec<FieldSelection>) -> FieldSelection {
     FieldSelection {
         name: name.to_string(),
         alias: None,
-        arguments: Vec::new(),
+        arguments: crate::graphql::Arguments::default(),
         nested_fields,
         directives: Vec::new(),
     }
@@ -226,11 +226,12 @@ fn a_selection_the_projection_would_merge_or_read_with_arguments_is_refused() {
     ];
     assert_eq!(admitted(&twice), None, "two fields under one response key");
     let with_argument = FieldSelection {
-        arguments: vec![GraphQLArgument {
+        arguments: crate::graphql::Arguments::try_from(vec![GraphQLArgument {
             name:       "locale".to_string(),
             value_type: "string".to_string(),
             value_json: "\"fr\"".to_string(),
-        }],
+        }])
+        .unwrap(),
         ..leaf("name")
     };
     assert_eq!(admitted(&[with_argument]), None, "a field with arguments");
