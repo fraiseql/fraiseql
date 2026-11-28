@@ -700,8 +700,20 @@ mod url_credentials {
         let mut config = ObserverRuntimeConfig::new(pool);
         config.transport.transport = TransportKind::Nats;
         config.transport.nats.url = format!("tls://bus:{SECRET}@127.0.0.1:4222");
-        // The transport is built before anything touches the database.
-        let err = ObserverRuntime::new(config).start_transport_stream().await.unwrap_err();
+        // The transport is built before anything touches the database. The refusal is the
+        // loopback one, so build with the insecure opt-in and the posture markers cleared,
+        // under the lock: a sibling that sets the opt-in would otherwise switch it off.
+        let err = Box::pin(temp_env::async_with_vars(
+            [
+                ("FRAISEQL_OBSERVERS_ALLOW_INSECURE", None::<&str>),
+                ("FRAISEQL_ENV", None),
+                ("FRAISEQL_PROFILE", None),
+                ("KUBERNETES_SERVICE_HOST", None),
+            ],
+            ObserverRuntime::new(config).start_transport_stream(),
+        ))
+        .await
+        .unwrap_err();
         let text = err.to_string();
         assert!(text.contains("observer NATS transport failed"), "another refusal fired: {text}");
         assert!(!text.contains(SECRET), "the boot refusal wrote the NATS password: {text}");

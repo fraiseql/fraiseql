@@ -558,8 +558,14 @@ async fn vault_approle_validates_address_before_sending_credentials() {
         .mount(&mock)
         .await;
 
-    // mock.uri() is loopback (127.0.0.1) → blocked by validate_vault_addr.
-    let result = VaultBackend::with_approle(mock.uri().as_str(), "role-id", "secret-id").await;
+    // mock.uri() is loopback (127.0.0.1) → blocked by validate_vault_addr, with the guard
+    // engaged: a sibling that sets the insecure opt-in would otherwise switch it off.
+    let result = with_guard_engaged_async(VaultBackend::with_approle(
+        mock.uri().as_str(),
+        "role-id",
+        "secret-id",
+    ))
+    .await;
     assert!(result.is_err(), "with_approle must reject a loopback address (H15): {result:?}");
     // Mock drop verifies expect(0): no credential POST was sent.
 }
@@ -607,17 +613,24 @@ fn vault_backend_has_rotation_locks_field() {
 /// `tools/check-guard-test-lock.py` is the gate.
 fn with_guard_engaged<T>(f: impl FnOnce() -> T + std::panic::UnwindSafe) -> T {
     let mut out = None;
-    temp_env::with_vars(
-        [
-            ("FRAISEQL_VAULT_ALLOW_INSECURE", None::<&str>),
-            ("FRAISEQL_ENV", None),
-            ("FRAISEQL_PROFILE", None),
-            ("KUBERNETES_SERVICE_HOST", None),
-        ],
-        || out = Some(f()),
-    );
+    temp_env::with_vars(GUARD_ENGAGED, || out = Some(f()));
     out.expect("temp_env ran the closure")
 }
+
+/// [`with_guard_engaged`] for a test that awaits: the lock is held, and the guard engaged,
+/// for the whole future.
+#[allow(clippy::future_not_send)] // Reason: `temp_env`'s lock guard is not `Send`.
+async fn with_guard_engaged_async<F: std::future::Future>(f: F) -> F::Output {
+    temp_env::async_with_vars(GUARD_ENGAGED, f).await
+}
+
+/// The insecure opt-in and the posture markers, cleared.
+const GUARD_ENGAGED: [(&str, Option<&str>); 4] = [
+    ("FRAISEQL_VAULT_ALLOW_INSECURE", None),
+    ("FRAISEQL_ENV", None),
+    ("FRAISEQL_PROFILE", None),
+    ("KUBERNETES_SERVICE_HOST", None),
+];
 
 #[test]
 fn vault_addr_refuses_every_blocked_corpus_entry() {

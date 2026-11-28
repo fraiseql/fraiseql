@@ -99,6 +99,18 @@ async fn test_domain_resolving_to_private_ip_is_rejected() {
     );
 }
 
+/// Every proxy variable a client builder reads, cleared.
+const PROXY_VARS_CLEARED: [(&str, Option<&str>); 8] = [
+    ("HTTP_PROXY", None),
+    ("http_proxy", None),
+    ("HTTPS_PROXY", None),
+    ("https_proxy", None),
+    ("ALL_PROXY", None),
+    ("all_proxy", None),
+    ("NO_PROXY", None),
+    ("no_proxy", None),
+];
+
 #[tokio::test]
 async fn test_built_client_disables_redirects() {
     use wiremock::{
@@ -118,12 +130,16 @@ async fn test_built_client_disables_redirects() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap();
+    // The builder reads the proxy variables, which a sibling sets: build under the lock with
+    // them cleared, or the request could go to that sibling's proxy instead.
+    let client = temp_env::with_vars(PROXY_VARS_CLEARED, || {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap()
+    });
 
     let resp = client.get(format!("{}/start", server.uri())).send().await.unwrap();
     assert_eq!(

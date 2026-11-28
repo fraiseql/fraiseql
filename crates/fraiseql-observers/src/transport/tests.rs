@@ -139,7 +139,7 @@ mod in_memory_tests {
 #[cfg(feature = "nats")]
 mod nats_tests {
     use super::super::nats::*;
-    use crate::ssrf::validate_nats_url;
+    use crate::{ssrf::validate_nats_url, ssrf_test_env::with_ssrf_env_cleared};
 
     #[test]
     fn test_nats_config_default() {
@@ -159,16 +159,22 @@ mod nats_tests {
     // Unit tests for NatsTransport require a running NATS server and are therefore
     // deferred to integration tests.
 
+    // The address refusals: over tls://, so the plaintext refusal cannot answer for them,
+    // and with the insecure opt-in pinned off, which a sibling can otherwise switch on.
     #[test]
     fn validate_nats_url_rejects_loopback() {
-        let result = validate_nats_url("nats://127.0.0.1:4222");
-        assert!(result.is_err(), "loopback NATS URL must be rejected");
+        with_ssrf_env_cleared(|| {
+            let result = validate_nats_url("tls://127.0.0.1:4222");
+            assert!(result.is_err(), "loopback NATS URL must be rejected");
+        });
     }
 
     #[test]
     fn validate_nats_url_rejects_private_ip() {
-        let result = validate_nats_url("nats://10.0.0.1:4222");
-        assert!(result.is_err(), "private-IP NATS URL must be rejected");
+        with_ssrf_env_cleared(|| {
+            let result = validate_nats_url("tls://10.0.0.1:4222");
+            assert!(result.is_err(), "private-IP NATS URL must be rejected");
+        });
     }
 
     #[test]
