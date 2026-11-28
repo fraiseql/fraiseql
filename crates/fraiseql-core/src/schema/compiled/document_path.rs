@@ -94,12 +94,11 @@ impl CompiledSchema {
     /// Check a subscription's compile-time `fields` against its return type: the warnings
     /// to print, one per field a captured row of the type lacks.
     ///
-    /// A listed field is delivered under its published name, read from the key the stored
-    /// image holds it under. A name no field has is in no event. A field the type embeds is
-    /// in a mutation's event and not in a captured row of a table with no
-    /// `[subscriptions.capture]` entry, so it is warned of; with no `fields`, the
-    /// subscription delivers every field, and each embedded one is. A JSON pointer reads the
-    /// image as written and is not checked.
+    /// A listed field is one a subscriber's selection may name, under its published name. A
+    /// name no field has could never be selected. A field the type embeds is in a mutation's
+    /// event and not in a captured row of a table with no `[subscriptions.capture]` entry, so
+    /// it is warned of; with no `fields`, a selection may name every field, and each embedded
+    /// one is. A JSON pointer is not checked.
     ///
     /// # Errors
     ///

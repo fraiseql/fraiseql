@@ -72,20 +72,6 @@ fn test_subscription_manager_with_capacity() {
     drop(receiver); // Should not panic
 }
 
-/// Test 3: Subscribe to a subscription type
-#[test]
-fn test_subscribe_to_subscription_type() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
-
-    // Try to subscribe - this will fail because schema has no subscriptions
-    // This is expected to demonstrate the test structure
-    let result = manager.subscribe("OrderCreated", json!({}), json!({}), "conn_123");
-
-    // Should fail: subscription not found
-    assert!(result.is_err(), "expected Err for unknown subscription type, got: {result:?}");
-}
-
 /// Test 4: Get subscription returns None for non-existent subscription
 #[test]
 fn test_get_subscription_returns_none() {
@@ -353,18 +339,6 @@ fn test_listener_error_handling() {
     sender
         .try_reserve()
         .unwrap_or_else(|e| panic!("expected Ok from try_reserve: {e}"));
-}
-
-/// Test 17: Handle subscription manager errors
-#[test]
-fn test_subscription_manager_errors() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
-
-    // Subscribe to non-existent subscription
-    let result = manager.subscribe("NonExistent", json!({}), json!({}), "conn_1");
-
-    assert!(result.is_err(), "expected Err for non-existent subscription, got: {result:?}");
 }
 
 // ============================================================================

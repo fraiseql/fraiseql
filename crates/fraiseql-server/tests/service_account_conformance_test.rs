@@ -30,6 +30,7 @@ use fraiseql_server::{
         ServiceAccountAuthenticator, ServiceAccountConfig, service_account_middleware,
     },
 };
+use fraiseql_test_utils::failing_adapter::FailingAdapter;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -50,17 +51,22 @@ const SECRET: &str = "s3cr3t-reconciler";
 
 /// A schema whose `Order` entity is scoped by `owner_id == fraiseql.enriched.user_id`.
 fn policy_schema() -> CompiledSchema {
+    use fraiseql_core::schema::{FieldDefinition, FieldType};
     let mut schema = CompiledSchema::new();
-    schema
-        .types
-        .push(TypeDefinition::new("Order", "v_order").with_subscription_policy(
-            SubscriptionPolicy {
-                owner_path:     "$.owner_id".to_string(),
-                identity_field: "user_id".to_string(),
-                bypass_roles:   vec![],
-            },
-        ));
+    let mut order =
+        TypeDefinition::new("Order", "v_order").with_subscription_policy(SubscriptionPolicy {
+            owner_path:     "$.owner_id".to_string(),
+            identity_field: "user_id".to_string(),
+            bypass_roles:   vec![],
+        });
+    order.fields = vec![
+        FieldDefinition::new("id", FieldType::Id),
+        FieldDefinition::nullable("owner_id", FieldType::String),
+        FieldDefinition::nullable("status", FieldType::String),
+    ];
+    schema.types.push(order);
     schema.subscriptions.push(SubscriptionDefinition::new("orderCreated", "Order"));
+    schema.build_indexes();
     schema
 }
 
@@ -80,12 +86,39 @@ fn sa_authenticator() -> Arc<ServiceAccountAuthenticator> {
     ServiceAccountAuthenticator::from_config(&config, |_| Some(SECRET.to_string())).unwrap()
 }
 
+/// `/ws` as the server mounts it: the application identifies each connection's principal,
+/// its executor plans each subscription, and a subscriber's read of an order returns it
+/// from [`orders`], by `id`.
 fn state() -> (Arc<SubscriptionManager>, SubscriptionState) {
     let schema = policy_schema();
     let policies = Arc::new(build_subscription_policies(&schema));
-    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
+    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
+    let store = FailingAdapter::new().answering_by_id().with_response(
+        "v_order",
+        orders().into_iter().map(fraiseql_core::db::types::JsonbValue::new).collect(),
+    );
+    let executor = Arc::new(fraiseql_core::runtime::Executor::new(schema, Arc::new(store)));
+    // The upgrade identifies its principal as the server's does: through the application,
+    // which resolves it, as every deployment whose schema reads an enriched field must. The
+    // service account's `static_enriched` fields stand in for the resolve, so the
+    // resolver's pool is never connected.
+    let resolver = fraiseql_server::identity::IdentityResolver::postgres(
+        serde_json::from_value(json!({
+            "enabled": true,
+            "query": "SELECT org_id FROM actor WHERE sub = $sub",
+            "map": {"org_id": "org_id"},
+        }))
+        .unwrap(),
+        sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+        "tenant_id",
+    );
+    let app = fraiseql_server::routes::graphql::AppState::new(Arc::clone(&executor))
+        .with_identity_resolver(Arc::new(resolver));
     let state = SubscriptionState::new(manager.clone())
+        .with_identity(app.identity.clone())
+        .with_app(app)
         .with_subscription_policies(policies)
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))))
         .with_service_account_authenticator(Some(sa_authenticator()));
     (manager, state)
 }
@@ -142,13 +175,19 @@ async fn recv(ws: &mut WsStream) -> serde_json::Value {
     }
 }
 
-fn order_owned_by(owner: &str) -> SubscriptionEvent {
-    SubscriptionEvent::new(
-        "Order",
-        "ord_1",
-        SubscriptionOperation::Create,
-        json!({ "id": "ord_1", "owner_id": owner, "status": "new" }),
-    )
+/// The orders the store holds: `ord_theirs`, owned by another principal, and `ord_ours`,
+/// owned by the service account.
+fn orders() -> Vec<serde_json::Value> {
+    vec![
+        json!({ "id": "ord_theirs", "owner_id": "someone-else", "status": "new" }),
+        json!({ "id": "ord_ours", "owner_id": "svc-reconciler", "status": "new" }),
+    ]
+}
+
+/// The creation of order `id`.
+fn created(id: &str) -> SubscriptionEvent {
+    let row = orders().into_iter().find(|row| row["id"] == id).unwrap();
+    SubscriptionEvent::new("Order", id, SubscriptionOperation::Create, row)
 }
 
 /// The service principal authenticates, subscribes to the policy-scoped entity, and
@@ -179,18 +218,16 @@ async fn service_account_reads_via_a_policy_scoped_subscription() {
         tokio::task::yield_now().await;
     }
 
-    // A row owned by ANOTHER principal must NOT be delivered to the service account.
-    assert_eq!(
-        manager.publish_event(order_owned_by("someone-else")),
-        0,
-        "the service account must not receive another owner's row"
-    );
-
-    // A row the service account owns IS delivered.
-    assert_eq!(manager.publish_event(order_owned_by("svc-reconciler")), 1);
+    // A row owned by ANOTHER principal must NOT be delivered to the service account, and
+    // a row it owns IS: the first frame it receives, after both, is its own.
+    manager.publish_event(created("ord_theirs"));
+    manager.publish_event(created("ord_ours"));
     let frame = recv(&mut stream).await;
     assert_eq!(frame["type"], "next");
-    assert_eq!(frame["payload"]["data"]["orderCreated"]["id"], "ord_1");
+    assert_eq!(
+        frame["payload"]["data"]["orderCreated"]["id"], "ord_ours",
+        "the service account must not receive another owner's row"
+    );
 
     sink.close().await.ok();
 }

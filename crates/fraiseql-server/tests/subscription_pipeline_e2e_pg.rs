@@ -66,42 +66,28 @@ impl Pipeline {
         Self::start_with(pool, SubscriptionDefinition::new(subscription, entity_type)).await
     }
 
+    /// The pipeline serving `definition` over a type `{ id status }` read from the change
+    /// log's row view.
     async fn start_with(pool: &sqlx::PgPool, definition: SubscriptionDefinition) -> Self {
-        Self::start_over(pool, definition, false).await
-    }
-
-    /// As [`start_with`](Self::start_with); `planned` also mounts an executor over the
-    /// schema, so each subscription is planned (ruling AA 4) as it is on a server that
-    /// serves a type with fields.
-    async fn start_over(
-        pool: &sqlx::PgPool,
-        definition: SubscriptionDefinition,
-        planned: bool,
-    ) -> Self {
         let mut schema = CompiledSchema::new();
-        if planned {
-            let mut order = fraiseql_core::schema::TypeDefinition::new(
-                definition.return_type.as_str(),
-                CHANGE_LOG_IMAGE_VIEW,
-            );
-            order.fields = vec![
-                fraiseql_core::schema::FieldDefinition::new(
-                    "id",
-                    fraiseql_core::schema::FieldType::Id,
-                ),
-                fraiseql_core::schema::FieldDefinition::nullable(
-                    "status",
-                    fraiseql_core::schema::FieldType::String,
-                ),
-            ];
-            schema.types.push(order);
-        }
+        let mut order = fraiseql_core::schema::TypeDefinition::new(
+            definition.return_type.as_str(),
+            CHANGE_LOG_IMAGE_VIEW,
+        );
+        order.fields = vec![
+            fraiseql_core::schema::FieldDefinition::new("id", fraiseql_core::schema::FieldType::Id),
+            fraiseql_core::schema::FieldDefinition::nullable(
+                "status",
+                fraiseql_core::schema::FieldType::String,
+            ),
+        ];
+        schema.types.push(order);
         schema.subscriptions.push(definition);
-        Self::start_on(pool, schema, planned).await
+        Box::pin(Self::start_on(pool, schema)).await
     }
 
-    /// The pipeline over `schema`; `planned` mounts an executor over it.
-    async fn start_on(pool: &sqlx::PgPool, mut schema: CompiledSchema, planned: bool) -> Self {
+    /// The pipeline over `schema`, with an executor over it planning each subscription.
+    async fn start_on(pool: &sqlx::PgPool, mut schema: CompiledSchema) -> Self {
         schema.build_indexes();
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
 
@@ -111,7 +97,7 @@ impl Pipeline {
         let sender = bridge.sender();
 
         // The executor over the schema: the change log's documents are read as it types them,
-        // as `Server` reads them (#1763), and a planned subscription is planned by it.
+        // as `Server` reads them, and each subscription is planned by it.
         // Over the database: a subscriber reads each event's row from the type's view.
         ensure_change_log_image_view(pool).await.expect("the row view is created");
         let adapter = fraiseql_core::db::postgres::PostgresAdapter::new(
@@ -129,10 +115,8 @@ impl Pipeline {
         let bridge_handle = bridge.spawn();
 
         // Production `/ws` handler over the same manager.
-        let mut state = SubscriptionState::new(Arc::clone(&manager));
-        if planned {
-            state = state.with_live_executor(Some(Arc::new(move || Arc::clone(&executor))));
-        }
+        let state = SubscriptionState::new(Arc::clone(&manager))
+            .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))));
         let app = axum::Router::new()
             .route("/ws", axum::routing::get(subscription_handler))
             .with_state(state);
@@ -359,63 +343,59 @@ async fn change_log_burst_beyond_bridge_capacity_is_delivered_completely() {
 // not applied, and the subscription silently matched every event.
 
 /// #1763: a `Decimal` in the change log reaches a subscriber as the string of its stored
-/// digits, planned or not: `1.50` keeps its scale, a 22-digit value every digit, and a null
+/// digits: `1.50` keeps its scale, a 22-digit value every digit, and a null
 /// stays null. A `Float` field is a number as before.
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn a_subscriber_receives_each_decimal_as_its_stored_digits() {
     use fraiseql_core::schema::{FieldDefinition, FieldType, TypeDefinition};
 
-    for planned in [false, true] {
-        let test_id = Uuid::new_v4().simple().to_string();
-        let pool = create_test_pool().await;
-        setup_observer_schema(&pool).await.expect("schema setup");
-        let entity_type = format!("Order_{test_id}");
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
 
-        let mut schema = CompiledSchema::new();
-        let mut order = TypeDefinition::new(entity_type.as_str(), CHANGE_LOG_IMAGE_VIEW);
-        order.fields = vec![
-            FieldDefinition::new("id", FieldType::Id),
-            FieldDefinition::nullable("amount", FieldType::Decimal),
-            FieldDefinition::nullable("balance", FieldType::Decimal),
-            FieldDefinition::nullable("discount", FieldType::Decimal),
-            FieldDefinition::nullable("weight", FieldType::Float),
-        ];
-        schema.types.push(order);
-        schema
-            .subscriptions
-            .push(SubscriptionDefinition::new("orderChanged", &entity_type));
-        let pipeline = Pipeline::start_on(&pool, schema, planned).await;
-        let (_sink, mut stream) = subscribe(
-            &pipeline,
-            "subscription { orderChanged { id amount balance discount weight } }",
-        )
-        .await;
+    let mut schema = CompiledSchema::new();
+    let mut order = TypeDefinition::new(entity_type.as_str(), CHANGE_LOG_IMAGE_VIEW);
+    order.fields = vec![
+        FieldDefinition::new("id", FieldType::Id),
+        FieldDefinition::nullable("amount", FieldType::Decimal),
+        FieldDefinition::nullable("balance", FieldType::Decimal),
+        FieldDefinition::nullable("discount", FieldType::Decimal),
+        FieldDefinition::nullable("weight", FieldType::Float),
+    ];
+    schema.types.push(order);
+    schema
+        .subscriptions
+        .push(SubscriptionDefinition::new("orderChanged", &entity_type));
+    let pipeline = Pipeline::start_on(&pool, schema).await;
+    let (_sink, mut stream) =
+        subscribe(&pipeline, "subscription { orderChanged { id amount balance discount weight } }")
+            .await;
 
-        let id = Uuid::new_v4().to_string();
-        insert_change_log_text(
-            &pool,
-            "INSERT",
-            &entity_type,
-            &id,
-            &format!(
-                r#"{{"id": "{id}", "amount": 1.50, "balance": 12345678901234567890.12, "discount": null, "weight": 2.5}}"#
-            ),
-        )
-        .await
-        .expect("insert change log row");
-        let frame = recv_next(&mut stream, std::time::Duration::from_secs(10)).await;
-        pipeline.stop().await;
-        cleanup_test_data(&pool, &test_id).await.ok();
+    let id = Uuid::new_v4().to_string();
+    insert_change_log_text(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &id,
+        &format!(
+            r#"{{"id": "{id}", "amount": 1.50, "balance": 12345678901234567890.12, "discount": null, "weight": 2.5}}"#
+        ),
+    )
+    .await
+    .expect("insert change log row");
+    let frame = recv_next(&mut stream, std::time::Duration::from_secs(10)).await;
+    pipeline.stop().await;
+    cleanup_test_data(&pool, &test_id).await.ok();
 
-        let data = &frame["payload"]["data"]["orderChanged"];
-        assert_eq!(
-            data,
-            &json!({"id": id, "amount": "1.50", "balance": "12345678901234567890.12",
-                    "discount": null, "weight": 2.5}),
-            "planned: {planned}; frame: {frame}"
-        );
-    }
+    let data = &frame["payload"]["data"]["orderChanged"];
+    assert_eq!(
+        data,
+        &json!({"id": id, "amount": "1.50", "balance": "12345678901234567890.12",
+                "discount": null, "weight": 2.5}),
+        "{frame}"
+    );
 }
 
 fn status_subscription(entity_type: &str) -> SubscriptionDefinition {
@@ -459,20 +439,14 @@ async fn first_delivered_id(stream: &mut WsStream) -> String {
 }
 
 /// A subscription filtered by `query` (and `variables`) for `shipped` must deliver the
-/// shipped row first, the pending row never: unplanned, and planned by an executor.
+/// shipped row first, the pending row never.
 async fn assert_filtered_to_shipped(query: &str, variables: serde_json::Value) {
-    for planned in [false, true] {
-        assert_filtered_to_shipped_as(query, &variables, planned).await;
-    }
-}
-
-async fn assert_filtered_to_shipped_as(query: &str, variables: &serde_json::Value, planned: bool) {
     let test_id = Uuid::new_v4().simple().to_string();
     let pool = create_test_pool().await;
     setup_observer_schema(&pool).await.expect("schema setup");
     let entity_type = format!("Order_{test_id}");
-    let pipeline = Pipeline::start_over(&pool, status_subscription(&entity_type), planned).await;
-    let (_sink, mut stream) = subscribe_with(&pipeline, query, variables).await;
+    let pipeline = Pipeline::start_with(&pool, status_subscription(&entity_type)).await;
+    let (_sink, mut stream) = subscribe_with(&pipeline, query, &variables).await;
 
     let (_pending, shipped) = write_pending_then_shipped(&pool, &entity_type).await;
     let delivered = first_delivered_id(&mut stream).await;
@@ -481,7 +455,7 @@ async fn assert_filtered_to_shipped_as(query: &str, variables: &serde_json::Valu
     cleanup_test_data(&pool, &test_id).await.ok();
     assert_eq!(
         delivered, shipped,
-        "{query} with {variables} (planned: {planned}): the pending row was delivered, so \
+        "{query} with {variables}: the pending row was delivered, so \
          the filter was ignored"
     );
 }
@@ -643,7 +617,7 @@ async fn a_subscription_payload_is_localized_in_the_subscribers_locale() {
         )
         .unwrap(),
     );
-    let pipeline = Pipeline::start_on(&pool, schema, true).await;
+    let pipeline = Pipeline::start_on(&pool, schema).await;
     let (_sink, mut stream) = handshake_with(
         &pipeline,
         &json!({"locale": "fr-FR"}),
@@ -893,7 +867,7 @@ async fn a_captured_row_lacking_a_selected_field_reports_it_on_the_event() {
         tables:      vec![table.clone()],
         pre_image:   false,
     });
-    let pipeline = Pipeline::start_on(&pool, schema, true).await;
+    let pipeline = Pipeline::start_on(&pool, schema).await;
     let (_sink, mut stream) =
         subscribe(&pipeline, "subscription { orderChanged { id customer { name } } }").await;
 
@@ -936,8 +910,7 @@ async fn a_captured_row_lacking_a_selected_field_reports_it_on_the_event() {
 }
 
 /// An inline fragment with no type condition selects on the subscription's type: its
-/// fields are delivered as if written out, under the fragment's directives. Planned, as a
-/// server serving a type with fields plans it: unplanned, the row is delivered whole.
+/// fields are delivered as if written out, under the fragment's directives.
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn an_untyped_inline_fragment_is_delivered_as_its_fields_written_out() {
@@ -959,7 +932,7 @@ async fn an_untyped_inline_fragment_is_delivered_as_its_fields_written_out() {
     schema
         .subscriptions
         .push(SubscriptionDefinition::new("orderChanged", &entity_type));
-    let pipeline = Pipeline::start_on(&pool, schema, true).await;
+    let pipeline = Pipeline::start_on(&pool, schema).await;
     let (_sink, mut stream) = subscribe(
         &pipeline,
         "subscription { orderChanged { id ... { status } ... @skip(if: true) { amount } } }",

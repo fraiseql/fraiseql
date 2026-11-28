@@ -48,19 +48,26 @@ type WsStream = futures::stream::SplitStream<
 /// A single-tenant schema whose `Order` entity declares an owner row policy, plus a
 /// `Ping` entity with none.
 fn policy_schema() -> CompiledSchema {
+    use fraiseql_core::schema::{FieldDefinition, FieldType};
     let mut schema = CompiledSchema::new();
-    schema
-        .types
-        .push(TypeDefinition::new("Order", "v_order").with_subscription_policy(
-            SubscriptionPolicy {
-                owner_path:     "$.owner_id".to_string(),
-                identity_field: "user_id".to_string(),
-                bypass_roles:   vec![],
-            },
-        ));
-    schema.types.push(TypeDefinition::new("Ping", "v_ping"));
+    let mut order =
+        TypeDefinition::new("Order", "v_order").with_subscription_policy(SubscriptionPolicy {
+            owner_path:     "$.owner_id".to_string(),
+            identity_field: "user_id".to_string(),
+            bypass_roles:   vec![],
+        });
+    order.fields = vec![
+        FieldDefinition::new("id", FieldType::Id),
+        FieldDefinition::nullable("owner_id", FieldType::String),
+        FieldDefinition::nullable("status", FieldType::String),
+    ];
+    schema.types.push(order);
+    let mut ping = TypeDefinition::new("Ping", "v_ping");
+    ping.fields = vec![FieldDefinition::new("id", FieldType::Id)];
+    schema.types.push(ping);
     schema.subscriptions.push(SubscriptionDefinition::new("orderCreated", "Order"));
     schema.subscriptions.push(SubscriptionDefinition::new("pinged", "Ping"));
+    schema.build_indexes();
     schema
 }
 
@@ -116,12 +123,24 @@ async fn recv_json(ws: &mut WsStream) -> serde_json::Value {
     }
 }
 
+/// `/ws` serving [`policy_schema`] as the server does: its executor plans each subscription.
 fn policy_state() -> (Arc<SubscriptionManager>, SubscriptionState) {
     let schema = policy_schema();
     let policies = Arc::new(build_subscription_policies(&schema));
-    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
-    let state = SubscriptionState::new(manager.clone()).with_subscription_policies(policies);
+    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
+    let executor = Arc::new(fraiseql_core::runtime::Executor::new(
+        schema,
+        Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+    ));
+    let state = SubscriptionState::new(manager.clone())
+        .with_subscription_policies(policies)
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))));
     (manager, state)
+}
+
+/// The reason a refusal frame gives, which names what refused it.
+fn refusal_reason(frame: &serde_json::Value) -> String {
+    frame["payload"][0]["message"].as_str().unwrap_or_default().to_string()
 }
 
 /// A policy-declaring subscription with an unresolvable identity (anonymous) is refused
@@ -148,6 +167,10 @@ async fn ws_596_policy_scoped_subscription_refused_for_unresolvable_identity() {
     let frame = recv_json(&mut stream).await;
     assert_eq!(frame["type"], "error", "unresolvable identity must refuse, got {frame}");
     assert_eq!(frame["id"], "op_scoped");
+    assert!(
+        refusal_reason(&frame).contains("enriched identity field"),
+        "the policy refused: {frame}"
+    );
 
     // Fail-closed: the subscription must NOT register — it can never deliver a row.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -183,6 +206,10 @@ async fn ws_596_legacy_graphql_ws_cannot_bypass_policy() {
     let frame = recv_json(&mut stream).await;
     assert_eq!(frame["type"], "error", "legacy graphql-ws must also refuse, got {frame}");
     assert_eq!(frame["id"], "op_legacy");
+    assert!(
+        refusal_reason(&frame).contains("enriched identity field"),
+        "the policy refused: {frame}"
+    );
 
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(
@@ -228,42 +255,73 @@ async fn ws_596_unpolicied_subscription_still_registers() {
 /// the enriched identity; that derivation is unit-tested separately.)
 mod manager_mechanism {
     use fraiseql_core::{
-        runtime::subscription::{SubscriptionEvent, SubscriptionOperation},
-        schema::{CompiledSchema, SubscriptionDefinition},
+        runtime::{
+            SubscriberReads,
+            subscription::{SubscriptionEvent, SubscriptionOperation},
+        },
+        schema::{
+            CompiledSchema, FieldDefinition, FieldType, SubscriptionDefinition, TypeDefinition,
+        },
     };
 
     use super::{Arc, SubscriptionManager};
 
-    #[test]
-    fn owner_condition_filters_a_foreign_owners_row_even_with_forged_variables() {
-        let schema = Arc::new(CompiledSchema {
+    /// Whether A's subscription is delivered an update of `ord_42`, which A's read returns
+    /// owned by `owner`. A subscribes; the server derives `owner_id = A`. The client also
+    /// sends a variable naming owner B — it cannot widen visibility (server condition
+    /// ANDs).
+    async fn a_is_delivered_a_row_owned_by(owner: &str) -> bool {
+        let mut order = TypeDefinition::new("Order", "v_order");
+        order.fields = vec![
+            FieldDefinition::new("id", FieldType::Id),
+            FieldDefinition::nullable("owner_id", FieldType::String),
+            FieldDefinition::nullable("status", FieldType::String),
+        ];
+        let mut schema = CompiledSchema {
+            types: vec![order],
             subscriptions: vec![SubscriptionDefinition::new("orderUpdated", "Order")],
             ..Default::default()
-        });
-        let manager = SubscriptionManager::new(schema);
-
-        // A subscribes; the server derives `owner_id = A`. The client also forges a
-        // variable naming owner B — it cannot widen visibility (server condition ANDs).
+        };
+        schema.build_indexes();
+        let row = serde_json::json!({ "id": "ord_42", "owner_id": owner, "status": "approved" });
+        let executor = fraiseql_core::runtime::Executor::new(
+            schema.clone(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new().with_response(
+                "v_order",
+                vec![fraiseql_core::db::types::JsonbValue::new(row.clone())],
+            )),
+        );
+        let document =
+            fraiseql_core::graphql::parse_query("subscription { orderUpdated { id } }").unwrap();
+        let plan = executor.plan_subscription(&document, None, None).unwrap();
+        let manager = SubscriptionManager::new(Arc::new(schema));
+        let mut rx = manager.receiver();
         manager
-            .subscribe_with_rls(
-                "orderUpdated",
+            .subscribe_planned(
+                Arc::new(plan),
                 serde_json::json!({}),
-                serde_json::json!({ "owner_id": "B" }), // forged client variable
+                serde_json::json!({ "owner_id": "B" }), // a client-asserted variable
                 "conn-A",
                 vec![("owner_id".to_string(), serde_json::json!("A"))],
             )
             .unwrap();
 
-        let b_row = SubscriptionEvent::new(
+        manager.publish_event(SubscriptionEvent::new(
             "Order",
             "ord_42",
             SubscriptionOperation::Update,
-            serde_json::json!({ "id": "ord_42", "owner_id": "B", "status": "approved" }),
-        );
-        assert_eq!(
-            manager.publish_event(b_row),
-            0,
+            row,
+        ));
+        let routed = rx.try_recv().expect("routed to A");
+        manager.serve(routed, &mut SubscriberReads::default()).await.unwrap().is_some()
+    }
+
+    #[tokio::test]
+    async fn owner_condition_filters_a_foreign_owners_row_even_with_forged_variables() {
+        assert!(
+            !a_is_delivered_a_row_owned_by("B").await,
             "the server-owned owner condition filters B's row from A's stream"
         );
+        assert!(a_is_delivered_a_row_owned_by("A").await, "and delivers A's own");
     }
 }

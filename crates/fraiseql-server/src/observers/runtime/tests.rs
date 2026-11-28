@@ -388,7 +388,9 @@ mod bridge_backpressure {
 
     use fraiseql_core::{
         runtime::subscription::{SubscriptionManager, SubscriptionOperation},
-        schema::{CompiledSchema, SubscriptionDefinition},
+        schema::{
+            CompiledSchema, FieldDefinition, FieldType, SubscriptionDefinition, TypeDefinition,
+        },
     };
 
     use super::super::forward_to_bridge;
@@ -403,10 +405,27 @@ mod bridge_backpressure {
         const BURST: usize = 200;
 
         let mut schema = CompiledSchema::new();
+        let mut order = TypeDefinition::new("Order", "v_order");
+        order.fields = vec![FieldDefinition::new("id", FieldType::Id)];
+        schema.types.push(order);
         schema.subscriptions.push(SubscriptionDefinition::new("orderChanged", "Order"));
+        schema.build_indexes();
+        let executor = fraiseql_core::runtime::Executor::new(
+            schema.clone(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        );
+        let document = fraiseql_core::graphql::parse_query("subscription { orderChanged { id } }")
+            .expect("the subscription parses");
+        let plan = executor.plan_subscription(&document, None, None).expect("planned");
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
         manager
-            .subscribe("orderChanged", serde_json::json!({}), serde_json::json!({}), "conn-1")
+            .subscribe_planned(
+                Arc::new(plan),
+                serde_json::json!({}),
+                serde_json::json!({}),
+                "conn-1",
+                vec![],
+            )
             .expect("subscribe");
         let mut rx = manager.receiver();
 

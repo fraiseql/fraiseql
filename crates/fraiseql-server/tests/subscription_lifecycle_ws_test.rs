@@ -170,6 +170,31 @@ async fn init_and_subscribe(
     }
 }
 
+/// What plans each subscription as the server does: an executor over the `orderChanged`
+/// schema, whose read of a changed row returns the order with that `id` among `ids`, as
+/// [`order_event`] writes it.
+fn planner<S: AsRef<str>>(
+    ids: &[S],
+) -> Option<fraiseql_server::routes::subscriptions::LiveExecutor> {
+    let rows = ids
+        .iter()
+        .map(|id| {
+            fraiseql_core::db::types::JsonbValue::new(
+                json!({"id": id.as_ref(), "status": "pending"}),
+            )
+        })
+        .collect();
+    let executor = Arc::new(fraiseql_core::runtime::Executor::new(
+        with_order_type(schema_with_subscription("orderChanged", "Order")),
+        Arc::new(
+            fraiseql_test_utils::failing_adapter::FailingAdapter::new()
+                .answering_by_id()
+                .with_response("v_order", rows),
+        ),
+    ));
+    Some(Arc::new(move || Arc::clone(&executor)))
+}
+
 fn order_event(id: &str) -> SubscriptionEvent {
     SubscriptionEvent::new(
         "Order",
@@ -195,7 +220,8 @@ fn order_event(id: &str) -> SubscriptionEvent {
 async fn lagged_subscriber_gets_explicit_gap_notification() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::with_capacity(schema, 4));
-    let state = SubscriptionState::new(manager.clone());
+    let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(planner(&(0..50).map(|i| format!("order_{i}")).collect::<Vec<_>>()));
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -295,7 +321,8 @@ fn user_expiring_in(
 async fn expired_token_stops_event_delivery_and_closes_4401() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone());
+    let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(planner(&["order_after_expiry"]));
 
     let url = spawn_ws_server_with_principal(
         state,
@@ -362,6 +389,7 @@ async fn idle_expired_stream_is_closed_by_the_periodic_recheck() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
     let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(planner::<&str>(&[]))
         .with_auth_recheck_interval(std::time::Duration::from_millis(100));
 
     let url = spawn_ws_server_with_principal(
@@ -414,6 +442,7 @@ async fn revoked_token_terminates_live_subscription_with_4401() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
     let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(planner::<&str>(&[]))
         .with_revocation_manager(Some(Arc::clone(&revocation)))
         .with_auth_recheck_interval(std::time::Duration::from_millis(100));
 
@@ -521,6 +550,7 @@ async fn hot_reload_tightened_policy_terminates_existing_anonymous_subscription(
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
     let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(planner(&["order_before"]))
         .with_live_subscription_policies(Some(live))
         .with_policy_reload(Some(reload_rx));
 
@@ -596,7 +626,9 @@ async fn drain_sends_complete_frames_and_closes_1001() {
 
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone()).with_drain_signal(Some(drain_rx));
+    let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(planner::<&str>(&[]))
+        .with_drain_signal(Some(drain_rx));
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -797,7 +829,10 @@ async fn tenant_fail_closed_gate_activates_on_the_live_ws_path() {
     registry.upsert("tenant_a", executor());
     registry.upsert("tenant_b", executor());
     let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
+    // A tenant-less connection is planned by the default executor, as the server plans it.
+    let default = executor();
     let state = SubscriptionState::new(manager.clone())
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&default))))
         .with_app(app.with_tenant_registry(Arc::new(registry)));
     let url = spawn_ws_server(state).await;
 
@@ -1469,4 +1504,110 @@ mod variable_type_visibility {
         assert!(!shown.contains("unknown type"), "{shown}");
         assert!(shown.contains("never used"), "{shown}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Every subscription is planned: a `/ws` with no executor to plan one refuses it
+// ---------------------------------------------------------------------------
+
+/// The subscribe hooks a `/ws` ran, by subscription name.
+#[derive(Default)]
+struct RecordingLifecycle(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl fraiseql_server::subscriptions::lifecycle::SubscriptionLifecycle for RecordingLifecycle {
+    async fn on_subscribe(
+        &self,
+        subscription_name: &str,
+        _variables: &serde_json::Value,
+        _connection_id: &str,
+    ) -> Result<(), String> {
+        self.0.lock().unwrap().push(subscription_name.to_string());
+        Ok(())
+    }
+}
+
+/// Subscribe to `orderChanged` on a `/ws` that plans through `planner`, and return the
+/// first frame answering it, the hooks that ran and the manager.
+async fn subscribe_planned_by(
+    planner: Option<fraiseql_server::routes::subscriptions::LiveExecutor>,
+) -> (serde_json::Value, Vec<String>, Arc<SubscriptionManager>) {
+    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema_with_subscription(
+        "orderChanged",
+        "Order",
+    ))));
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let state = SubscriptionState::new(Arc::clone(&manager))
+        .with_lifecycle(lifecycle.clone())
+        .with_live_executor(planner);
+    let url = spawn_ws_server(state).await;
+    let (mut sink, mut stream) = connect_ws(&url).await;
+    send_json(&mut sink, json!({"type": "connection_init"})).await;
+    let ack = recv_json_or_close(&mut stream).await.unwrap();
+    assert_eq!(ack["type"], "connection_ack", "{ack}");
+    send_json(
+        &mut sink,
+        json!({
+            "type": "subscribe",
+            "id": "op_1",
+            "payload": { "query": "subscription { orderChanged { id status } }" }
+        }),
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let frame = loop {
+        if manager.subscription_count() == 1 {
+            break json!({"type": "registered"});
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the subscribe was answered");
+        if let Ok(Some(frame)) = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            recv_json_or_close(&mut stream),
+        )
+        .await
+        {
+            break frame;
+        }
+    };
+    let hooks = lifecycle.0.lock().unwrap().clone();
+    (frame, hooks, manager)
+}
+
+/// A harness that mounts no executor cannot plan a subscription, and a subscription is
+/// never served unplanned: it is refused before any lifecycle hook runs, and nothing
+/// registers.
+#[tokio::test]
+async fn a_ws_with_no_executor_refuses_a_subscription_before_any_hook() {
+    let rejected_before =
+        fraiseql_server::routes::subscriptions::subscription_metrics().subscriptions_rejected;
+    let (frame, hooks, manager) = subscribe_planned_by(None).await;
+
+    assert_eq!(frame["type"], "error", "{frame}");
+    assert_eq!(frame["id"], "op_1", "{frame}");
+    assert_eq!(frame["payload"][0]["extensions"]["code"], "SUBSCRIPTION_REFUSED", "{frame}");
+    assert!(
+        frame["payload"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No executor is mounted"),
+        "{frame}"
+    );
+    assert_eq!(hooks, Vec::<String>::new(), "no lifecycle hook runs for a refused subscription");
+    assert_eq!(manager.subscription_count(), 0, "nothing registers, so nothing is accepted");
+    assert!(
+        fraiseql_server::routes::subscriptions::subscription_metrics().subscriptions_rejected
+            > rejected_before,
+        "the refusal counts as a rejected subscription"
+    );
+}
+
+/// The control: the same `/ws` with an executor plans the subscription, runs its hook and
+/// registers it.
+#[tokio::test]
+async fn control_a_ws_with_an_executor_plans_hooks_and_registers_the_subscription() {
+    let (frame, hooks, manager) = subscribe_planned_by(planner::<&str>(&[])).await;
+
+    assert_eq!(frame["type"], "registered", "{frame}");
+    assert_eq!(hooks, ["orderChanged"], "the subscribe hook ran");
+    assert_eq!(manager.subscription_count(), 1, "the subscription registered");
 }

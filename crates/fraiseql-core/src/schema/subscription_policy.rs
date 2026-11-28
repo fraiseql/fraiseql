@@ -11,7 +11,7 @@
 //!
 //! [`SubscriptionPolicy::derive`] returns a seam-neutral [`OwnerCondition`]. The live push
 //! seam — the graphql `/ws` path — is a thin adapter over this single function, mapping
-//! [`OwnerCondition::Eq`] to a `(field, value)` RLS condition on `subscribe_with_rls`.
+//! [`OwnerCondition::Eq`] to a `(field, value)` RLS condition on `subscribe_planned`.
 //!
 //! Keeping the semantics (owner-path resolution, `bypass_roles`, unresolvable-identity
 //! refusal) in *one* seam-neutral place is a security property: any future push seam must

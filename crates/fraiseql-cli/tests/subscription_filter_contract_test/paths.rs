@@ -8,10 +8,11 @@
 use std::{fs, path::Path, process::Command, sync::Arc};
 
 use fraiseql_core::{
+    db::types::JsonbValue,
     error::FraiseQLError,
     graphql::parse_query,
     runtime::{
-        Executor,
+        Executor, SubscriberReads,
         subscription::{SubscriptionEvent, SubscriptionManager},
     },
     schema::CompiledSchema,
@@ -67,43 +68,65 @@ fn by_order_id(path: &str) -> CompiledSchema {
     compile(&types, "").unwrap_or_else(|log| panic!("{path} must compile: {log}"))
 }
 
-fn order_event(id: &str) -> SubscriptionEvent {
-    SubscriptionEvent::new(
+fn order_row(id: &str) -> serde_json::Value {
+    json!({"id": id, "total": 1.0})
+}
+
+/// Whether an update of order `id` reaches a subscriber bound to `o1`, whose read of the
+/// row returns it.
+async fn delivered_to_a_subscriber_of_o1(schema: &CompiledSchema, id: &str) -> usize {
+    let executor = Executor::new(
+        schema.clone(),
+        Arc::new(
+            FailingAdapter::new().with_response("v_order", vec![JsonbValue::new(order_row(id))]),
+        ),
+    );
+    let document = parse_query(r#"subscription { orderUpdated(orderId: "o1") { id } }"#).unwrap();
+    let plan = executor.plan_subscription(&document, None, None).unwrap();
+    let manager = SubscriptionManager::new(Arc::new(schema.clone()));
+    let mut rx = manager.receiver();
+    manager
+        .subscribe_planned(Arc::new(plan), json!({}), json!({"orderId": "o1"}), "c1", vec![])
+        .unwrap();
+    manager.publish_event(SubscriptionEvent::new(
         "Order",
         id,
         fraiseql_core::runtime::subscription::SubscriptionOperation::Update,
-        json!({"id": id, "total": 1.0}),
-    )
+        order_row(id),
+    ));
+    let mut delivered = 0;
+    while let Ok(routed) = rx.try_recv() {
+        if manager.serve(routed, &mut SubscriberReads::default()).await.unwrap().is_some() {
+            delivered += 1;
+        }
+    }
+    delivered
 }
 
 /// How many of the events for `o1` and then `o2` reach a subscriber bound to `o1`.
-fn delivered_to_a_subscriber_of_o1(schema: CompiledSchema) -> (usize, usize) {
-    let manager = SubscriptionManager::new(Arc::new(schema));
-    manager
-        .subscribe("orderUpdated", json!({}), json!({"orderId": "o1"}), "c1")
-        .unwrap();
+async fn delivered_to_o1_then_o2(schema: CompiledSchema) -> (usize, usize) {
     (
-        manager.publish_event(order_event("o1")),
-        manager.publish_event(order_event("o2")),
+        delivered_to_a_subscriber_of_o1(&schema, "o1").await,
+        delivered_to_a_subscriber_of_o1(&schema, "o2").await,
     )
 }
 
 /// The issue's case: the documented `$.id` filters, and delivers the bound order only.
-#[test]
-fn a_documented_dollar_path_delivers_the_bound_event_only() {
+#[tokio::test]
+async fn a_documented_dollar_path_delivers_the_bound_event_only() {
     let schema = by_order_id("$.id");
     let paths = &schema.subscriptions[0].filter.as_ref().unwrap().argument_paths;
     assert_eq!(paths.get("orderId").map(String::as_str), Some("/id"));
-    assert_eq!(delivered_to_a_subscriber_of_o1(schema), (1, 0));
+    assert_eq!(delivered_to_o1_then_o2(schema).await, (1, 0));
 }
 
 /// The control: a pointer authored today compiles to itself and filters as it did.
-#[test]
-fn control_a_pointer_path_compiles_to_itself_and_filters_as_before() {
+#[tokio::test]
+async fn control_a_pointer_path_compiles_to_itself_and_filters_as_before() {
     let schema = by_order_id("/id");
     let paths = &schema.subscriptions[0].filter.as_ref().unwrap().argument_paths;
     assert_eq!(paths.get("orderId").map(String::as_str), Some("/id"));
-    assert_eq!(delivered_to_a_subscriber_of_o1(schema), (1, 0));
+    assert_eq!(delivered_to_o1_then_o2(schema).await, (1, 0));
 }
 
 #[test]

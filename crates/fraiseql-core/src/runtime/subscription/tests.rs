@@ -31,6 +31,109 @@ fn create_multi_tenant_schema() -> CompiledSchema {
     schema
 }
 
+/// `schema` with the types its subscriptions deliver, each an `id` and the keys these tests
+/// filter on, so a subscription to one can be planned.
+fn with_types(mut schema: CompiledSchema) -> CompiledSchema {
+    use crate::schema::{FieldDefinition, FieldType, TypeDefinition};
+    for (name, view) in [("Order", "v_order"), ("User", "v_user")] {
+        if schema.find_type(name).is_some() {
+            continue;
+        }
+        let mut fields = vec![FieldDefinition::new("id", FieldType::Id)];
+        for key in ["status", "user_id", "tenant_id", "author_id", "owner_id"] {
+            fields.push(FieldDefinition::nullable(key, FieldType::String));
+        }
+        fields.push(FieldDefinition::nullable("amount", FieldType::Int));
+        schema.types.push(TypeDefinition {
+            fields,
+            ..TypeDefinition::new(name, view)
+        });
+    }
+    schema.build_indexes();
+    schema
+}
+
+/// A manager whose subscribers are planned, as every subscriber is (ruling AA 4): each
+/// subscribes to `subscription { <name> { id } }`, anonymously, and its read of an event's
+/// row returns that row from `rows`, read by its `id`.
+struct Planned {
+    manager:  SubscriptionManager,
+    executor: crate::runtime::Executor,
+    rx:       tokio::sync::broadcast::Receiver<SubscriptionPayload>,
+}
+
+impl Planned {
+    fn new(schema: CompiledSchema, rows: &[serde_json::Value]) -> Self {
+        let schema = with_types(schema);
+        let rows = rows.iter().cloned().map(crate::db::types::JsonbValue::new).collect();
+        let adapter = crate::runtime::executor::test_support::CapturingMockAdapter::new(rows)
+            .answering_by_id();
+        let executor = crate::runtime::Executor::new(schema.clone(), Arc::new(adapter));
+        let manager = SubscriptionManager::new(Arc::new(schema));
+        let rx = manager.receiver();
+        Self {
+            manager,
+            executor,
+            rx,
+        }
+    }
+
+    fn plan(&self, name: &str) -> Arc<crate::runtime::SubscriptionPlan> {
+        let document =
+            crate::graphql::parse_query(&format!("subscription {{ {name} {{ id }} }}")).unwrap();
+        Arc::new(
+            self.executor
+                .plan_subscription(&document, Some(&serde_json::json!({})), None)
+                .unwrap(),
+        )
+    }
+
+    fn subscribe(
+        &self,
+        name: &str,
+        user_context: serde_json::Value,
+        arguments: serde_json::Value,
+        connection_id: &str,
+    ) -> Result<SubscriptionId, SubscriptionError> {
+        self.subscribe_with_rls(name, user_context, arguments, connection_id, Vec::new())
+    }
+
+    fn subscribe_with_rls(
+        &self,
+        name: &str,
+        user_context: serde_json::Value,
+        arguments: serde_json::Value,
+        connection_id: &str,
+        rls_conditions: Vec<(String, serde_json::Value)>,
+    ) -> Result<SubscriptionId, SubscriptionError> {
+        self.manager.subscribe_planned(
+            self.plan(name),
+            user_context,
+            arguments,
+            connection_id,
+            rls_conditions,
+        )
+    }
+
+    /// Publish `event` and serve what it routes: the payloads its subscribers are delivered.
+    async fn deliver(&mut self, event: SubscriptionEvent) -> Vec<SubscriptionPayload> {
+        self.manager.publish_event(event);
+        let mut delivered = Vec::new();
+        let mut reads = crate::runtime::SubscriberReads::default();
+        while let Ok(payload) = self.rx.try_recv() {
+            if let Some(served) = self.manager.serve(payload, &mut reads).await.unwrap() {
+                delivered.push(served);
+            }
+        }
+        delivered
+    }
+
+    /// How many subscribers `event` is delivered to.
+    async fn delivered(&mut self, event: SubscriptionEvent) -> usize {
+        self.deliver(event).await.len()
+    }
+}
+
 #[test]
 fn test_subscription_id() {
     let id1 = SubscriptionId::new();
@@ -59,10 +162,9 @@ fn test_subscription_event_creation() {
 
 #[test]
 fn test_subscription_manager_subscribe() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+    let planned = Planned::new(create_test_schema(), &[]);
 
-    let id = manager
+    let id = planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({"user_id": "usr_123"}),
@@ -71,70 +173,78 @@ fn test_subscription_manager_subscribe() {
         )
         .unwrap();
 
-    assert_eq!(manager.subscription_count(), 1);
-    assert_eq!(manager.connection_count(), 1);
+    assert_eq!(planned.manager.subscription_count(), 1);
+    assert_eq!(planned.manager.connection_count(), 1);
 
-    let sub = manager.get_subscription(id).unwrap();
+    let sub = planned.manager.get_subscription(id).unwrap();
     assert_eq!(sub.subscription_name, "OrderCreated");
     assert_eq!(sub.connection_id, "conn_1");
 }
 
+/// A plan for a subscription the manager's schema does not hold (planned against another
+/// schema) is refused.
 #[test]
 fn test_subscription_manager_subscribe_not_found() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+    let mut elsewhere = create_test_schema();
+    elsewhere
+        .subscriptions
+        .push(SubscriptionDefinition::new("NonExistent", "Order"));
+    let plan = Planned::new(elsewhere, &[]).plan("NonExistent");
+    let manager = SubscriptionManager::new(Arc::new(create_test_schema()));
 
-    let result =
-        manager.subscribe("NonExistent", serde_json::json!({}), serde_json::json!({}), "conn_1");
+    let result = manager.subscribe_planned(
+        plan,
+        serde_json::json!({}),
+        serde_json::json!({}),
+        "conn_1",
+        vec![],
+    );
 
     assert!(matches!(result, Err(SubscriptionError::SubscriptionNotFound(_))));
 }
 
 #[test]
 fn test_subscription_manager_unsubscribe() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+    let planned = Planned::new(create_test_schema(), &[]);
 
-    let id = manager
+    let id = planned
         .subscribe("OrderCreated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .unwrap();
 
-    assert_eq!(manager.subscription_count(), 1);
+    assert_eq!(planned.manager.subscription_count(), 1);
 
-    manager.unsubscribe(id).unwrap();
+    planned.manager.unsubscribe(id).unwrap();
 
-    assert_eq!(manager.subscription_count(), 0);
+    assert_eq!(planned.manager.subscription_count(), 0);
 }
 
 #[test]
 fn test_subscription_manager_unsubscribe_connection() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+    let planned = Planned::new(create_test_schema(), &[]);
 
     // Create multiple subscriptions for same connection
-    manager
+    planned
         .subscribe("OrderCreated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .unwrap();
 
-    manager
+    planned
         .subscribe("OrderUpdated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .unwrap();
 
-    assert_eq!(manager.subscription_count(), 2);
+    assert_eq!(planned.manager.subscription_count(), 2);
 
-    manager.unsubscribe_connection("conn_1");
+    planned.manager.unsubscribe_connection("conn_1");
 
-    assert_eq!(manager.subscription_count(), 0);
-    assert_eq!(manager.connection_count(), 0);
+    assert_eq!(planned.manager.subscription_count(), 0);
+    assert_eq!(planned.manager.connection_count(), 0);
 }
 
-#[test]
-fn test_subscription_event_matching() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+#[tokio::test]
+async fn test_subscription_event_matching() {
+    let mut planned = Planned::new(create_test_schema(), &[serde_json::json!({"id": "ord_123"})]);
 
     // Subscribe to OrderCreated
-    manager
+    planned
         .subscribe("OrderCreated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .unwrap();
 
@@ -146,8 +256,7 @@ fn test_subscription_event_matching() {
         serde_json::json!({"id": "ord_123"}),
     );
 
-    let delivered = manager.publish_event(create_event);
-    assert_eq!(delivered, 1);
+    assert_eq!(planned.delivered(create_event).await, 1);
 
     // Update event should not match (wrong operation)
     let update_event = SubscriptionEvent::new(
@@ -157,17 +266,15 @@ fn test_subscription_event_matching() {
         serde_json::json!({"id": "ord_123"}),
     );
 
-    let delivered = manager.publish_event(update_event);
-    assert_eq!(delivered, 0);
+    assert_eq!(planned.delivered(update_event).await, 0);
 }
 
-#[test]
-fn test_subscription_event_wrong_entity() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+#[tokio::test]
+async fn test_subscription_event_wrong_entity() {
+    let mut planned = Planned::new(create_test_schema(), &[serde_json::json!({"id": "usr_123"})]);
 
     // Subscribe to OrderCreated
-    manager
+    planned
         .subscribe("OrderCreated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .unwrap();
 
@@ -179,22 +286,20 @@ fn test_subscription_event_wrong_entity() {
         serde_json::json!({"id": "usr_123"}),
     );
 
-    let delivered = manager.publish_event(user_event);
-    assert_eq!(delivered, 0);
+    assert_eq!(planned.delivered(user_event).await, 0);
 }
 
-#[test]
-fn test_subscription_sequence_numbers() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+/// A subscriber's events carry its own delivery position, counting from one.
+#[tokio::test]
+async fn test_subscription_sequence_numbers() {
+    let rows: Vec<_> = (1..=3).map(|i| serde_json::json!({"id": format!("ord_{i}")})).collect();
+    let mut planned = Planned::new(create_test_schema(), &rows);
 
-    manager
+    planned
         .subscribe("OrderCreated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .unwrap();
 
-    let mut receiver = manager.receiver();
-
-    // Publish multiple events
+    let mut positions = Vec::new();
     for i in 1..=3 {
         let event = SubscriptionEvent::new(
             "Order",
@@ -202,17 +307,12 @@ fn test_subscription_sequence_numbers() {
             SubscriptionOperation::Create,
             serde_json::json!({"id": format!("ord_{}", i)}),
         );
-        manager.publish_event(event);
-    }
-
-    // Check sequence numbers are monotonic
-    let mut last_seq = 0;
-    for _ in 0..3 {
-        if let Ok(payload) = receiver.try_recv() {
-            assert!(payload.event.sequence_number > last_seq);
-            last_seq = payload.event.sequence_number;
+        for payload in planned.deliver(event).await {
+            positions.push(payload.event.sequence_number);
         }
     }
+
+    assert_eq!(positions, [1, 2, 3]);
 }
 
 // =========================================================================
@@ -728,8 +828,8 @@ fn test_filter_condition_null_handling() {
     ));
 }
 
-#[test]
-fn test_subscription_filter_matching() {
+#[tokio::test]
+async fn test_subscription_filter_matching() {
     use std::collections::HashMap;
 
     use crate::schema::{FilterOperator, StaticFilterCondition, SubscriptionFilter};
@@ -746,7 +846,7 @@ fn test_subscription_filter_matching() {
         }],
     };
 
-    let schema = Arc::new(CompiledSchema {
+    let schema = CompiledSchema {
         subscriptions: vec![
             SubscriptionDefinition::new("OrderUpdated", "Order")
                 .with_topic("order_updated")
@@ -759,12 +859,18 @@ fn test_subscription_filter_matching() {
                 .with_filter(filter),
         ],
         ..Default::default()
-    });
+    };
 
-    let manager = SubscriptionManager::new(schema);
+    let mut planned = Planned::new(
+        schema.clone(),
+        &[
+            serde_json::json!({"id": "ord_123", "status": "active"}),
+            serde_json::json!({"id": "ord_456", "status": "active"}),
+        ],
+    );
 
     // Subscribe with a specific orderId
-    manager
+    planned
         .subscribe(
             "OrderUpdated",
             serde_json::json!({}),
@@ -780,7 +886,7 @@ fn test_subscription_filter_matching() {
         SubscriptionOperation::Update,
         serde_json::json!({"id": "ord_123", "status": "active"}),
     );
-    assert_eq!(manager.publish_event(matching_event), 1);
+    assert_eq!(planned.delivered(matching_event).await, 1);
 
     // Event with wrong orderId
     let wrong_id_event = SubscriptionEvent::new(
@@ -789,58 +895,30 @@ fn test_subscription_filter_matching() {
         SubscriptionOperation::Update,
         serde_json::json!({"id": "ord_456", "status": "active"}),
     );
-    assert_eq!(manager.publish_event(wrong_id_event), 0);
+    assert_eq!(planned.delivered(wrong_id_event).await, 0);
 
-    // Event with wrong status
+    // The subscriber reads the row with the wrong status
+    let mut planned =
+        Planned::new(schema, &[serde_json::json!({"id": "ord_123", "status": "inactive"})]);
+    planned
+        .subscribe(
+            "OrderUpdated",
+            serde_json::json!({}),
+            serde_json::json!({"orderId": "ord_123"}),
+            "conn_1",
+        )
+        .unwrap();
     let wrong_status_event = SubscriptionEvent::new(
         "Order",
         "ord_123",
         SubscriptionOperation::Update,
-        serde_json::json!({"id": "ord_123", "status": "inactive"}),
+        serde_json::json!({"id": "ord_123", "status": "active"}),
     );
-    assert_eq!(manager.publish_event(wrong_status_event), 0);
-}
-
-#[test]
-fn test_subscription_field_projection() {
-    let schema = Arc::new(CompiledSchema {
-        subscriptions: vec![
-            SubscriptionDefinition::new("OrderCreated", "Order")
-                .with_topic("order_created")
-                .with_fields(vec!["id".to_string(), "total".to_string()]),
-        ],
-        ..Default::default()
-    });
-
-    let manager = SubscriptionManager::new(schema);
-
-    manager
-        .subscribe("OrderCreated", serde_json::json!({}), serde_json::json!({}), "conn_1")
-        .unwrap();
-
-    let mut receiver = manager.receiver();
-
-    let event = SubscriptionEvent::new(
-        "Order",
-        "ord_123",
-        SubscriptionOperation::Create,
-        serde_json::json!({
-            "id": "ord_123",
-            "total": 99.99,
-            "secret_field": "should_not_appear",
-            "customer": "John"
-        }),
+    assert_eq!(
+        planned.delivered(wrong_status_event).await,
+        0,
+        "filtered on the subscriber's read"
     );
-
-    manager.publish_event(event);
-
-    if let Ok(payload) = receiver.try_recv() {
-        // Only projected fields should be present
-        assert_eq!(payload.data.get("id"), Some(&serde_json::json!("ord_123")));
-        assert_eq!(payload.data.get("total"), Some(&serde_json::json!(99.99)));
-        assert!(payload.data.get("secret_field").is_none());
-        assert!(payload.data.get("customer").is_none());
-    }
 }
 
 // =========================================================================
@@ -862,15 +940,16 @@ fn test_filter_fields_auto_generates_argument_paths() {
         .with_argument(optional_id_arg("tenant_id"));
     def.filter_fields = vec!["user_id".to_string(), "tenant_id".to_string()];
 
-    let schema = Arc::new(CompiledSchema {
-        subscriptions: vec![def],
-        ..Default::default()
-    });
-
-    let manager = SubscriptionManager::new(schema);
+    let planned = Planned::new(
+        CompiledSchema {
+            subscriptions: vec![def],
+            ..Default::default()
+        },
+        &[],
+    );
 
     // Subscribe with filter_fields variables
-    let id = manager
+    let id = planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({}),
@@ -880,7 +959,7 @@ fn test_filter_fields_auto_generates_argument_paths() {
         .unwrap();
 
     // The definition should now have argument_paths auto-generated
-    let sub = manager.get_subscription(id).unwrap();
+    let sub = planned.manager.get_subscription(id).unwrap();
     let filter = sub.definition.filter.as_ref().expect("filter should exist");
     assert_eq!(filter.argument_paths.get("user_id"), Some(&"/user_id".to_string()));
     assert_eq!(filter.argument_paths.get("tenant_id"), Some(&"/tenant_id".to_string()));
@@ -906,14 +985,15 @@ fn test_filter_fields_does_not_overwrite_explicit_argument_paths() {
     // filter_fields includes user_id (already in argument_paths) and tenant_id (new)
     def.filter_fields = vec!["user_id".to_string(), "tenant_id".to_string()];
 
-    let schema = Arc::new(CompiledSchema {
-        subscriptions: vec![def],
-        ..Default::default()
-    });
+    let planned = Planned::new(
+        CompiledSchema {
+            subscriptions: vec![def],
+            ..Default::default()
+        },
+        &[],
+    );
 
-    let manager = SubscriptionManager::new(schema);
-
-    let id = manager
+    let id = planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({}),
@@ -922,7 +1002,7 @@ fn test_filter_fields_does_not_overwrite_explicit_argument_paths() {
         )
         .unwrap();
 
-    let sub = manager.get_subscription(id).unwrap();
+    let sub = planned.manager.get_subscription(id).unwrap();
     let filter = sub.definition.filter.as_ref().unwrap();
     // Explicit path should be preserved, not overwritten
     assert_eq!(filter.argument_paths.get("user_id"), Some(&"/author/id".to_string()));
@@ -930,22 +1010,26 @@ fn test_filter_fields_does_not_overwrite_explicit_argument_paths() {
     assert_eq!(filter.argument_paths.get("tenant_id"), Some(&"/tenant_id".to_string()));
 }
 
-#[test]
-fn test_filter_fields_filtering_events() {
+#[tokio::test]
+async fn test_filter_fields_filtering_events() {
     let mut def = SubscriptionDefinition::new("OrderCreated", "Order")
         .with_topic("order_created")
         .with_argument(optional_id_arg("user_id"));
     def.filter_fields = vec!["user_id".to_string()];
 
-    let schema = Arc::new(CompiledSchema {
-        subscriptions: vec![def],
-        ..Default::default()
-    });
-
-    let manager = SubscriptionManager::new(schema);
+    let mut planned = Planned::new(
+        CompiledSchema {
+            subscriptions: vec![def],
+            ..Default::default()
+        },
+        &[
+            serde_json::json!({"id": "ord_1", "user_id": "usr_1"}),
+            serde_json::json!({"id": "ord_2", "user_id": "usr_2"}),
+        ],
+    );
 
     // Subscribe with user_id filter
-    manager
+    planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({}),
@@ -961,7 +1045,7 @@ fn test_filter_fields_filtering_events() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_1", "user_id": "usr_1"}),
     );
-    assert_eq!(manager.publish_event(matching), 1);
+    assert_eq!(planned.delivered(matching).await, 1);
 
     // Non-matching event (different user_id)
     let non_matching = SubscriptionEvent::new(
@@ -970,20 +1054,26 @@ fn test_filter_fields_filtering_events() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_2", "user_id": "usr_2"}),
     );
-    assert_eq!(manager.publish_event(non_matching), 0);
+    assert_eq!(planned.delivered(non_matching).await, 0);
 }
 
 // =============================================================================
 // RLS event filtering tests (C2 fix verification)
 // =============================================================================
 
-#[test]
-fn test_rls_conditions_filter_subscription_events() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+#[tokio::test]
+async fn test_rls_conditions_filter_subscription_events() {
+    let mut planned = Planned::new(
+        create_test_schema(),
+        &[
+            serde_json::json!({"id": "ord_1", "tenant_id": "tenant-abc", "amount": 50}),
+            serde_json::json!({"id": "ord_2", "tenant_id": "tenant-xyz", "amount": 75}),
+            serde_json::json!({"id": "ord_3", "amount": 100}),
+        ],
+    );
 
     // Subscribe with RLS: only tenant-abc events should match.
-    manager
+    planned
         .subscribe_with_rls(
             "OrderCreated",
             serde_json::json!({"user_id": "usr_1"}),
@@ -1000,7 +1090,7 @@ fn test_rls_conditions_filter_subscription_events() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_1", "tenant_id": "tenant-abc", "amount": 50}),
     );
-    assert_eq!(manager.publish_event(matching), 1, "same-tenant event must match");
+    assert_eq!(planned.delivered(matching).await, 1, "same-tenant event must match");
 
     // Event for a different tenant — must NOT match.
     let other_tenant = SubscriptionEvent::new(
@@ -1009,7 +1099,7 @@ fn test_rls_conditions_filter_subscription_events() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_2", "tenant_id": "tenant-xyz", "amount": 75}),
     );
-    assert_eq!(manager.publish_event(other_tenant), 0, "other-tenant event must be filtered");
+    assert_eq!(planned.delivered(other_tenant).await, 0, "other-tenant event must be filtered");
 
     // Event with no tenant_id field — must NOT match.
     let missing_field = SubscriptionEvent::new(
@@ -1019,7 +1109,7 @@ fn test_rls_conditions_filter_subscription_events() {
         serde_json::json!({"id": "ord_3", "amount": 100}),
     );
     assert_eq!(
-        manager.publish_event(missing_field),
+        planned.delivered(missing_field).await,
         0,
         "event without tenant_id must be filtered"
     );
@@ -1029,12 +1119,13 @@ fn test_rls_conditions_filter_subscription_events() {
 // Tenant-gate fail-closed tests (C7 — M-tenant-ws-failopen)
 // =============================================================================
 
-#[test]
-fn multi_tenant_tenantless_subscriber_receives_no_events() {
+#[tokio::test]
+async fn multi_tenant_tenantless_subscriber_receives_no_events() {
     // The fail-open hole: a subscriber whose context carries NO tenant_id used to
     // match every tenant's events. In multi-tenant mode it must now match nothing.
-    let manager = SubscriptionManager::new(Arc::new(create_multi_tenant_schema()));
-    manager
+    let mut planned =
+        Planned::new(create_multi_tenant_schema(), &[serde_json::json!({ "id": "ord_1" })]);
+    planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({ "user_id": "u1" }), // no tenant_id
@@ -1052,16 +1143,17 @@ fn multi_tenant_tenantless_subscriber_receives_no_events() {
     .with_tenant_id("tenant-a");
 
     assert_eq!(
-        manager.publish_event(event),
+        planned.delivered(event).await,
         0,
         "multi-tenant: a tenant-less subscriber must not receive any tenant's events",
     );
 }
 
-#[test]
-fn multi_tenant_subscriber_receives_only_same_tenant_events() {
-    let manager = SubscriptionManager::new(Arc::new(create_multi_tenant_schema()));
-    manager
+#[tokio::test]
+async fn multi_tenant_subscriber_receives_only_same_tenant_events() {
+    let rows: Vec<_> = (1..=3).map(|i| serde_json::json!({ "id": format!("ord_{i}") })).collect();
+    let mut planned = Planned::new(create_multi_tenant_schema(), &rows);
+    planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({ "tenant_id": "tenant-a" }),
@@ -1077,7 +1169,7 @@ fn multi_tenant_subscriber_receives_only_same_tenant_events() {
         serde_json::json!({ "id": "ord_1" }),
     )
     .with_tenant_id("tenant-a");
-    assert_eq!(manager.publish_event(same), 1, "same-tenant event must match");
+    assert_eq!(planned.delivered(same).await, 1, "same-tenant event must match");
 
     let other = SubscriptionEvent::new(
         "Order",
@@ -1086,7 +1178,7 @@ fn multi_tenant_subscriber_receives_only_same_tenant_events() {
         serde_json::json!({ "id": "ord_2" }),
     )
     .with_tenant_id("tenant-b");
-    assert_eq!(manager.publish_event(other), 0, "different-tenant event must be filtered");
+    assert_eq!(planned.delivered(other).await, 0, "different-tenant event must be filtered");
 
     // An event with no tenant tag must NOT reach a tenant-scoped subscriber in
     // multi-tenant mode (it could be from any tenant).
@@ -1097,18 +1189,18 @@ fn multi_tenant_subscriber_receives_only_same_tenant_events() {
         serde_json::json!({ "id": "ord_3" }),
     );
     assert_eq!(
-        manager.publish_event(untagged),
+        planned.delivered(untagged).await,
         0,
         "multi-tenant: an untagged event must not reach a tenant-scoped subscriber",
     );
 }
 
-#[test]
-fn single_tenant_tenantless_subscriber_still_matches() {
+#[tokio::test]
+async fn single_tenant_tenantless_subscriber_still_matches() {
     // Regression guard: single-tenant deployments (tenant ids typically absent)
     // must keep delivering events to tenant-less subscribers.
-    let manager = SubscriptionManager::new(Arc::new(create_test_schema()));
-    manager
+    let mut planned = Planned::new(create_test_schema(), &[serde_json::json!({ "id": "ord_1" })]);
+    planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({ "user_id": "u1" }),
@@ -1124,19 +1216,24 @@ fn single_tenant_tenantless_subscriber_still_matches() {
         serde_json::json!({ "id": "ord_1" }),
     );
     assert_eq!(
-        manager.publish_event(event),
+        planned.delivered(event).await,
         1,
         "single-tenant: a tenant-less subscriber must still receive untagged events",
     );
 }
 
-#[test]
-fn test_rls_conditions_multiple_fields() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+#[tokio::test]
+async fn test_rls_conditions_multiple_fields() {
+    let mut planned = Planned::new(
+        create_test_schema(),
+        &[
+            serde_json::json!({"id": "ord_1", "tenant_id": "tenant-abc", "author_id": "user-1"}),
+            serde_json::json!({"id": "ord_2", "tenant_id": "tenant-abc", "author_id": "user-2"}),
+        ],
+    );
 
     // Subscribe with RLS: tenant + author must both match.
-    manager
+    planned
         .subscribe_with_rls(
             "OrderCreated",
             serde_json::json!({}),
@@ -1156,7 +1253,7 @@ fn test_rls_conditions_multiple_fields() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_1", "tenant_id": "tenant-abc", "author_id": "user-1"}),
     );
-    assert_eq!(manager.publish_event(both_match), 1);
+    assert_eq!(planned.delivered(both_match).await, 1);
 
     // Tenant matches but author doesn't.
     let wrong_author = SubscriptionEvent::new(
@@ -1165,16 +1262,18 @@ fn test_rls_conditions_multiple_fields() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_2", "tenant_id": "tenant-abc", "author_id": "user-2"}),
     );
-    assert_eq!(manager.publish_event(wrong_author), 0);
+    assert_eq!(planned.delivered(wrong_author).await, 0);
 }
 
-#[test]
-fn test_rls_empty_conditions_allows_all() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+#[tokio::test]
+async fn test_rls_empty_conditions_allows_all() {
+    let mut planned = Planned::new(
+        create_test_schema(),
+        &[serde_json::json!({"id": "ord_1", "tenant_id": "any-tenant"})],
+    );
 
     // Admin: no RLS conditions.
-    manager
+    planned
         .subscribe_with_rls(
             "OrderCreated",
             serde_json::json!({}),
@@ -1190,7 +1289,7 @@ fn test_rls_empty_conditions_allows_all() {
         SubscriptionOperation::Create,
         serde_json::json!({"id": "ord_1", "tenant_id": "any-tenant"}),
     );
-    assert_eq!(manager.publish_event(event), 1, "admin with no RLS should see all events");
+    assert_eq!(planned.delivered(event).await, 1, "admin with no RLS should see all events");
 }
 
 #[test]
@@ -1446,12 +1545,14 @@ mod protocol_tests {
 /// #611 (hot-reload, layer 2): a live subscription's server-owned RLS conditions can
 /// be swapped in place, and delivery matching honours the new boundary on the very
 /// next event — no reconnect required.
-#[test]
-fn update_rls_conditions_applies_to_the_next_delivered_event() {
-    let schema = Arc::new(create_test_schema());
-    let manager = SubscriptionManager::new(schema);
+#[tokio::test]
+async fn update_rls_conditions_applies_to_the_next_delivered_event() {
+    let mut planned = Planned::new(
+        create_test_schema(),
+        &[serde_json::json!({"id": "order-1", "owner_id": "bob"})],
+    );
 
-    let sub_id = manager
+    let sub_id = planned
         .subscribe_with_rls(
             "OrderCreated",
             serde_json::json!({}),
@@ -1471,14 +1572,19 @@ fn update_rls_conditions_applies_to_the_next_delivered_event() {
     };
 
     // Scoped to alice: bob's row must not match.
-    assert_eq!(manager.publish_event(bob_event()), 0, "alice-scoped sub must not see bob's row");
+    assert_eq!(
+        planned.delivered(bob_event()).await,
+        0,
+        "alice-scoped sub must not see bob's row"
+    );
 
     // The policy behind the subscription changes (hot-reload): re-derive to bob.
-    manager
+    planned
+        .manager
         .update_rls_conditions(sub_id, vec![("owner_id".to_string(), serde_json::json!("bob"))])
         .unwrap();
     assert_eq!(
-        manager.publish_event(bob_event()),
+        planned.delivered(bob_event()).await,
         1,
         "the swapped-in conditions must apply to the next event"
     );
@@ -1525,6 +1631,21 @@ fn manager_for(definition: SubscriptionDefinition) -> SubscriptionManager {
     }))
 }
 
+/// [`manager_for`], its subscribers planned and reading `rows`.
+fn planned_for(definition: SubscriptionDefinition, rows: &[serde_json::Value]) -> Planned {
+    Planned::new(
+        CompiledSchema {
+            subscriptions: vec![definition],
+            ..Default::default()
+        },
+        rows,
+    )
+}
+
+fn order_row(id: &str) -> serde_json::Value {
+    serde_json::json!({"id": id})
+}
+
 fn order_event(id: &str) -> SubscriptionEvent {
     SubscriptionEvent::new(
         "Order",
@@ -1542,11 +1663,12 @@ fn order_event(id: &str) -> SubscriptionEvent {
 /// A filter that matches nothing and a filter that matches everything are the same
 /// thing at that lookup, which is why this cannot be resolved by looking at the
 /// delivered events. It is refused at subscribe instead.
-#[test]
-fn a_filter_naming_an_undeclared_argument_is_refused_at_subscribe() {
-    let manager = manager_for(subscription_filtering_on("no_such_argument"));
+#[tokio::test]
+async fn a_filter_naming_an_undeclared_argument_is_refused_at_subscribe() {
+    let mut planned =
+        planned_for(subscription_filtering_on("no_such_argument"), &[order_row("ord_999")]);
 
-    let result = manager.subscribe(
+    let result = planned.subscribe(
         "OrderUpdated",
         serde_json::json!({}),
         serde_json::json!({"orderId": "ord_123"}),
@@ -1564,7 +1686,7 @@ fn a_filter_naming_an_undeclared_argument_is_refused_at_subscribe() {
     // And the consequence the refusal exists to prevent: an event the filter excludes
     // reaches nobody. Before the refusal this published to the subscriber.
     assert_eq!(
-        manager.publish_event(order_event("ord_999")),
+        planned.delivered(order_event("ord_999")).await,
         0,
         "an event outside the requested filter must reach no subscriber"
     );
@@ -1572,11 +1694,14 @@ fn a_filter_naming_an_undeclared_argument_is_refused_at_subscribe() {
 
 /// The positive control. Without it the refusal above could be produced by a check
 /// that refuses every filtered subscription, and nothing here would notice.
-#[test]
-fn a_filter_naming_a_declared_argument_still_subscribes_and_still_filters() {
-    let manager = manager_for(subscription_filtering_on("orderId"));
+#[tokio::test]
+async fn a_filter_naming_a_declared_argument_still_subscribes_and_still_filters() {
+    let mut planned = planned_for(
+        subscription_filtering_on("orderId"),
+        &[order_row("ord_123"), order_row("ord_999")],
+    );
 
-    manager
+    planned
         .subscribe(
             "OrderUpdated",
             serde_json::json!({}),
@@ -1585,24 +1710,28 @@ fn a_filter_naming_a_declared_argument_still_subscribes_and_still_filters() {
         )
         .expect("a resolvable filter reference must subscribe");
 
-    assert_eq!(manager.publish_event(order_event("ord_123")), 1, "the matching event delivers");
-    assert_eq!(manager.publish_event(order_event("ord_999")), 0, "the other event does not");
+    assert_eq!(
+        planned.delivered(order_event("ord_123")).await,
+        1,
+        "the matching event delivers"
+    );
+    assert_eq!(planned.delivered(order_event("ord_999")).await, 0, "the other event does not");
 }
 
 /// A **declared** argument the client omits is not the same defect, and must keep
 /// working: a nullable argument left out means "do not filter on this one". The
 /// runtime skips that condition by design, and that skip is the behaviour the
 /// dangling reference was borrowing.
-#[test]
-fn a_declared_argument_the_client_omits_still_means_no_filter() {
-    let manager = manager_for(subscription_filtering_on("orderId"));
+#[tokio::test]
+async fn a_declared_argument_the_client_omits_still_means_no_filter() {
+    let mut planned = planned_for(subscription_filtering_on("orderId"), &[order_row("ord_999")]);
 
-    manager
+    planned
         .subscribe("OrderUpdated", serde_json::json!({}), serde_json::json!({}), "conn_1")
         .expect("omitting an optional argument is not an error");
 
     assert_eq!(
-        manager.publish_event(order_event("ord_999")),
+        planned.delivered(order_event("ord_999")).await,
         1,
         "an unsupplied optional filter argument must not filter anything out"
     );
@@ -1620,9 +1749,9 @@ fn a_filter_fields_entry_naming_an_undeclared_argument_is_refused() {
         .with_argument(ArgumentDefinition::optional("userId", FieldType::Id));
     def.filter_fields = vec!["userId".to_string(), "tenant_id".to_string()];
 
-    let manager = manager_for(def);
+    let planned = planned_for(def, &[]);
 
-    let err = manager
+    let err = planned
         .subscribe(
             "OrderCreated",
             serde_json::json!({}),
@@ -1728,126 +1857,6 @@ mod stored_time_format {
         let read: SubscriptionEvent =
             serde_json::from_value(doc.clone()).expect("the stored document reads");
         assert_eq!(serde_json::to_value(&read).expect("it writes"), doc);
-    }
-}
-
-// A subscription registered without a plan projects its compile-time `fields` (#2123).
-
-mod unplanned_projection {
-    use std::sync::{Arc, Mutex};
-
-    use tracing::{Event, Subscriber, field::Visit};
-    use tracing_subscriber::{Layer, layer::Context, prelude::*};
-
-    use super::*;
-    use crate::schema::{FieldDefinition, FieldType, SubscribableEntity, TypeDefinition};
-
-    /// `Order { id, reviewStatus, customer: Customer }`, captured from `tb_order` as its
-    /// row, and `orderChanged` projecting `fields`.
-    fn manager(fields: &[&str]) -> SubscriptionManager {
-        let mut order = TypeDefinition::new("Order", "v_order");
-        order.fields = vec![
-            FieldDefinition::new("id", FieldType::Id),
-            FieldDefinition::nullable("reviewStatus", FieldType::String),
-            FieldDefinition::nullable("customer", FieldType::Object("Customer".to_string())),
-        ];
-        let mut schema = CompiledSchema {
-            types: vec![order, TypeDefinition::new("Customer", "v_customer")],
-            subscriptions: vec![
-                SubscriptionDefinition::new("orderChanged", "Order")
-                    .with_fields(fields.iter().map(ToString::to_string).collect()),
-            ],
-            subscribable: vec![SubscribableEntity {
-                entity_type: "Order".to_string(),
-                tables:      vec!["tb_order".to_string()],
-                pre_image:   false,
-            }],
-            ..Default::default()
-        };
-        schema.build_indexes();
-        let manager = SubscriptionManager::new(Arc::new(schema));
-        manager
-            .subscribe("orderChanged", serde_json::json!({}), serde_json::json!({}), "conn_1")
-            .unwrap();
-        manager
-    }
-
-    fn row(captured: bool) -> SubscriptionEvent {
-        SubscriptionEvent::new(
-            "Order",
-            "o1",
-            SubscriptionOperation::Update,
-            serde_json::json!({"id": "o1", "review_status": "approved", "fk_customer": 7}),
-        )
-        .with_captured(captured)
-    }
-
-    /// The defect beside #2123: the projection read each field by its published name, and
-    /// the stored image holds `review_status`, so the field was in no event at all.
-    #[test]
-    fn a_field_is_read_from_the_key_the_image_holds_it_under() {
-        let manager = manager(&["id", "reviewStatus"]);
-        let mut receiver = manager.receiver();
-        manager.publish_event(row(false));
-        let payload = receiver.try_recv().expect("delivered");
-        assert_eq!(payload.data, serde_json::json!({"id": "o1", "reviewStatus": "approved"}));
-    }
-
-    #[derive(Clone, Default)]
-    struct Warnings(Arc<Mutex<Vec<String>>>);
-
-    struct Message(String);
-
-    impl Visit for Message {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.0 = format!("{value:?}");
-            }
-        }
-    }
-
-    impl<S: Subscriber> Layer<S> for Warnings {
-        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-            if *event.metadata().level() == tracing::Level::WARN {
-                let mut message = Message(String::new());
-                event.record(&mut message);
-                self.0.lock().unwrap().push(message.0);
-            }
-        }
-    }
-
-    fn warned_while(publish: impl FnOnce()) -> Vec<String> {
-        let warnings = Warnings::default();
-        let subscriber = tracing_subscriber::registry().with(warnings.clone());
-        fraiseql_test_support::tracing_capture::with_default(subscriber, publish);
-        let said = warnings.0.lock().unwrap().clone();
-        said
-    }
-
-    /// A captured row lacks the embedded customer: the unplanned path has no error channel,
-    /// so it warns, once per subscription and field however many events lack it.
-    #[test]
-    fn a_field_a_captured_row_lacks_is_warned_of_once() {
-        let manager = manager(&["id", "customer"]);
-        let said = warned_while(|| {
-            manager.publish_event(row(true));
-            manager.publish_event(row(true));
-        });
-        assert_eq!(said.len(), 1, "{said:?}");
-        for part in ["`Order.customer`", "`tb_order`", "carry no `customer`"] {
-            assert!(said[0].contains(part), "names {part}: {said:?}");
-        }
-    }
-
-    #[test]
-    fn a_field_a_mutation_event_lacks_is_not_warned_of() {
-        let manager = manager(&["id", "customer"]);
-        assert_eq!(
-            warned_while(|| {
-                manager.publish_event(row(false));
-            }),
-            Vec::<String>::new()
-        );
     }
 }
 

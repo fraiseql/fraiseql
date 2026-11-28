@@ -358,16 +358,12 @@ pub struct ActiveSubscription {
     pub tenant_id: Option<String>,
 
     /// What each event is served as for this subscriber (ruling AA 4): planned by the
-    /// executor at subscribe time from the client's selection and principal. `None` for a
-    /// subscription registered without one.
-    pub plan: Option<Arc<crate::runtime::SubscriptionPlan>>,
+    /// executor at subscribe time from the client's selection and principal.
+    pub plan: Arc<crate::runtime::SubscriptionPlan>,
 
     /// Events delivered to this subscription so far (ruling AA 5): the next delivery's
     /// position is one more. Shared by clones, so it counts each delivery once.
     pub delivered:             Arc<std::sync::atomic::AtomicU64>,
-    /// The projected fields a captured image lacked, each warned of once (#2123). Shared
-    /// by clones.
-    pub(crate) lacks_warned:   Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// The rows this subscription was delivered, as its subscriber read them: a delete is
     /// delivered only for one of them. Shared by clones.
     pub(crate) delivered_rows: Arc<tokio::sync::Mutex<crate::runtime::DeliveredRows>>,
@@ -383,6 +379,7 @@ impl ActiveSubscription {
     /// * `user_context` - Raw user context JSON from `WebSocket` `connection_init`
     /// * `variables` - Runtime variables from client
     /// * `connection_id` - Client connection identifier
+    /// * `plan` - What each event is served as for this subscriber
     #[must_use]
     pub fn new(
         subscription_name: impl Into<String>,
@@ -390,6 +387,7 @@ impl ActiveSubscription {
         user_context: serde_json::Value,
         variables: serde_json::Value,
         connection_id: impl Into<String>,
+        plan: Arc<crate::runtime::SubscriptionPlan>,
     ) -> Self {
         // Extract tenant_id from user_context if present
         let tenant_id = user_context.get("tenant_id").and_then(|v| v.as_str()).map(str::to_string);
@@ -404,9 +402,8 @@ impl ActiveSubscription {
             connection_id: connection_id.into(),
             rls_conditions: Vec::new(),
             tenant_id,
-            plan: None,
+            plan,
             delivered: Arc::default(),
-            lacks_warned: Arc::default(),
             delivered_rows: Arc::default(),
         }
     }
@@ -420,13 +417,6 @@ impl ActiveSubscription {
     #[must_use]
     pub fn with_rls_conditions(mut self, conditions: Vec<(String, serde_json::Value)>) -> Self {
         self.rls_conditions = conditions;
-        self
-    }
-
-    /// Serve every event through `plan` (ruling AA 4).
-    #[must_use]
-    pub fn with_plan(mut self, plan: Arc<crate::runtime::SubscriptionPlan>) -> Self {
-        self.plan = Some(plan);
         self
     }
 }
