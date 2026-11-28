@@ -140,6 +140,7 @@ add("lit-limit-enum", "{ posts(limit:ONE){ title } }");
 add("lit-limit-var-in-const", "query($l:Int = $x){ posts(limit:$l){ title } }", {});
 add("var-unused", "query($u:Int){ posts(limit:1){ title } }", { u: 1 });
 add("var-undefined", "{ posts(limit:$l){ title } }", { l: 1 });
+add("var-undefined-in-filter", "{ posts(where:{views:{eq:$x}}){ title } }", { x: 30 });
 add("var-duplicate", "query($l:Int, $l:Int){ posts(limit:$l){ title } }", { l: 1 });
 add("var-non-input-type", "query($p:Post){ posts(limit:1){ title } }", {});
 add("var-unknown-type", "query($p:Nope){ posts(limit:1){ title } }", {});
