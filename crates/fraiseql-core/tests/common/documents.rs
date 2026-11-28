@@ -7,6 +7,8 @@ use serde_json::Value;
 
 /// `document`, `{ root ... }` or `mutation { root ... }`, declaring each of `variables` and
 /// writing it as the root field's argument of that name, after any the root already writes.
+/// A variable may not share its name with an argument the root writes: the root would then
+/// give that argument twice, which a document may not (GraphQL § 5.4.2).
 ///
 /// A root field's arguments are the ones its document writes, so a request that means a
 /// variable to reach an argument declares it and writes it there, at the type the argument
@@ -15,7 +17,8 @@ use serde_json::Value;
 ///
 /// # Panics
 ///
-/// When `document` is not of that shape, or `variables` is not an object.
+/// When `document` is not of that shape, `variables` is not an object, or a variable is named
+/// like an argument the root already writes.
 #[must_use]
 pub fn writing_each_variable(schema: &CompiledSchema, document: &str, variables: &Value) -> String {
     let names: Vec<&String> =
@@ -53,7 +56,15 @@ pub fn writing_each_variable(schema: &CompiledSchema, document: &str, variables:
     let (arguments, rest) = match rest.strip_prefix('(') {
         Some(inner) => {
             let close = inner.find(')').expect("the root's arguments close");
-            (format!("{} {}", &inner[..close], written.join(", ")), &inner[close + 1..])
+            let own = &inner[..close];
+            for name in &names {
+                assert!(
+                    !own.split(',').any(|a| a.split(':').next().map(str::trim) == Some(name)),
+                    "`{root}` already writes `{name}`: a variable of that name would give it \
+                     twice: {document}"
+                );
+            }
+            (format!("{own} {}", written.join(", ")), &inner[close + 1..])
         },
         None => (written.join(", "), rest),
     };

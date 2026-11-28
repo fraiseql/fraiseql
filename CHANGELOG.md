@@ -154,6 +154,14 @@ disagreed, and the promise was the part that was wrong.
   request analyser reading the first definition and the executor the last. Every
   transport now answers `There can be only one fragment named "<name>"`.
 
+- **A field or a directive given one argument name twice is refused at parse.** GraphQL
+  allows one argument of each name on a field or a directive (§ 5.4.2); such a document,
+  `users(limit: 1, limit: 2)` or `@include(if: true, if: false)`, used to be executed.
+  Every transport now answers
+  `` `<field or @directive>` names the argument `<name>` twice ``, for an argument at any
+  position: a field at any depth or in any fragment, and a directive on a field, a
+  fragment, the operation or a variable definition.
+
 - **Arrow Flight's GraphQL action refuses what `/graphql` refuses.** It now asks the
   introspection policy and the service SDL switch, and the request limits: depth,
   complexity, alias count and a variables payload that is not an object. A document

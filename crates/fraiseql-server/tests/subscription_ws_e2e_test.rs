@@ -1278,6 +1278,30 @@ async fn ws_ae1_a_subscription_this_server_does_not_define_is_refused() {
     );
 }
 
+/// A subscription that gives its field or a directive one argument name twice is refused at the
+/// parse every transport shares (GraphQL § 5.4.2), before its name is looked up.
+#[tokio::test]
+async fn ws_a_subscription_giving_an_argument_twice_is_refused() {
+    for (query, name) in [
+        (
+            "subscription { postCreated(where: { id: { eq: 1 } }, where: {}) { id } }",
+            "where",
+        ),
+        ("subscription { postCreated { id @include(if: false, if: true) } }", "if"),
+    ] {
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::new())));
+        let state = SubscriptionState::new(manager);
+        let frame = answer_to_subscribe(state, &[], query, json!({}))
+            .await
+            .expect("the subscribe must be answered, not forwarded");
+        assert_eq!(frame["type"], "error", "{frame}");
+        assert!(
+            frame.to_string().contains(&format!("names the argument `{name}` twice")),
+            "{query} answered: {frame}"
+        );
+    }
+}
+
 /// A subscription is planned as a read of its type: selecting a `Reject` field the subscriber may
 /// not read is refused.
 #[tokio::test]
