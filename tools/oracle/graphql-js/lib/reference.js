@@ -122,6 +122,8 @@ async function startReference({ sdl, databaseUrl, port = 0 }) {
     authors: (args) => list(authors, args),
     post: ({ id }) => posts.find((p) => p.id === id) || null,
     author: ({ id }) => authors.find((p) => p.id === id) || null,
+    // fn_touch_post changes nothing and returns the post, so the mutation resolves as the query does.
+    touchPost: ({ id }) => posts.find((p) => p.id === id) || null,
     node: ({ id }) => {
       const [t, u] = Buffer.from(id, "base64").toString().split(":");
       if (t === "Post") return posts.find((p) => p.id === u) || null;

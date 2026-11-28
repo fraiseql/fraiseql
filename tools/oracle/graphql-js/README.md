@@ -9,7 +9,8 @@ regression is caught by executing documents, not by reading code.
 
 - **Targeted cases** (`lib/cases.js`): one document per spec behaviour (introspection,
   aliases and field merging, fragments, `@skip`/`@include`, variable and input coercion,
-  enums, custom scalars, operation selection, null propagation, syntax).
+  enums, custom scalars, operation selection, null propagation, syntax, and validation
+  on the mutation root).
 - **A seeded random corpus** (`lib/fuzz.js`): 4000 documents for each of the seeds 11
   and 12. About 15% are mutated to break one validation rule each (`mut:<rule>` tags).
   The generator is a pure function of its seed, so every machine gets the same documents.
@@ -32,6 +33,11 @@ FraiseQL is expected to expose for `fixture/schema.json`. It resolves against th
 database rows, implementing the `where`, `orderBy`, `limit` and `offset` arguments
 directly. Its custom scalars coerce as their `@specifiedBy` references define
 (`lib/scalars.js`). Messages and error counts are never compared.
+
+The fixture's one mutation, `touchPost`, calls `fn_touch_post`, which changes nothing and
+returns the post. Both servers therefore keep reading the same rows, and the reference
+resolves the mutation as it resolves `post`. Mutations need the change-log outbox, so
+`run.sh` runs `fraiseql setup` on the fixture database before any server starts.
 
 ## Outcomes and metrics
 

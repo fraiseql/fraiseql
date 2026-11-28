@@ -1,6 +1,7 @@
 """FraiseQL GraphQL Schema"""
 schema {
   query: Query
+  mutation: Mutation
 }
 
 """
@@ -579,4 +580,9 @@ type Query {
     """Globally unique opaque identifier."""
     id: ID!
   ): Node
+}
+
+"""Root mutation type"""
+type Mutation {
+  touchPost(id: ID!, note: String): Post
 }
