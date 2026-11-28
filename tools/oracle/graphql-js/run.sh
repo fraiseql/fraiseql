@@ -52,6 +52,8 @@ if [[ -z "$admin_url" ]]; then
 fi
 node lib/db.js wait "$admin_url"
 db_url="$(node lib/db.js create "$admin_url" "$db_name")"
+# The fixture mutation needs the change-log outbox that `fraiseql setup` installs.
+(cd "$work" && DATABASE_URL="$db_url" "$cli" setup >"$work/setup.log" 2>&1) || { cat "$work/setup.log" >&2; exit 2; }
 
 # Four servers over one database: the fixture; the fixture with a low complexity
 # ceiling; the fixture with trusted documents in strict mode; and the fixture serving

@@ -188,7 +188,26 @@
    "sql_source": "v_author"
   }
  ],
- "mutations": [],
+ "mutations": [
+  {
+   "name": "touchPost",
+   "return_type": "Post",
+   "sql_source": "fn_touch_post",
+   "operation": "CUSTOM",
+   "arguments": [
+    {
+     "name": "id",
+     "type": "ID",
+     "nullable": false
+    },
+    {
+     "name": "note",
+     "type": "String",
+     "nullable": true
+    }
+   ]
+  }
+ ],
  "subscriptions": [],
  "naming_convention": "camelCase"
 }

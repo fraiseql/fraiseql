@@ -228,6 +228,15 @@ add("anon-plus-named", "{ posts(limit:1){ title } } query B { authors(limit:1){ 
 add("dup-op-name", "query A { posts(limit:1){ title } } query A { authors(limit:1){ name } }", undefined, "A");
 add("two-anon", "{ posts(limit:1){ title } } { authors(limit:1){ name } }");
 add("mutation-none", "mutation { x }");
+// --- mutation-side validation (fn_touch_post changes nothing)
+add("mutation-valid", "mutation { touchPost(id:\"" + P1 + "\"){ id title } }");
+add("mutation-var-valid", "mutation($id:ID!){ touchPost(id:$id){ title } }", { id: P1 });
+add("mutation-var-undeclared", "mutation { touchPost(id:$x){ title } }", { x: P1 });
+add("mutation-var-wrong-type", "mutation($n:Int){ touchPost(id:\"" + P1 + "\", note:$n){ title } }", { n: 1 });
+add("mutation-missing-required-arg", "mutation { touchPost(note:\"n\"){ title } }");
+add("mutation-unknown-arg", "mutation { touchPost(id:\"" + P1 + "\", nope:1){ title } }");
+add("mutation-two-roots-second-undeclared", "mutation { a: touchPost(id:\"" + P1 + "\"){ title } b: touchPost(id:$x){ title } }", { x: P1 });
+add("mutation-skip", "mutation { a: touchPost(id:\"" + P1 + "\"){ title } b: touchPost(id:\"" + P1 + "\") @skip(if:true){ title } }");
 add("subscription-none", "subscription { x }");
 add("multi-op-invalid-other", "query A { posts(limit:1){ title } } query B { authors(limit:1){ nope } }", undefined, "A");
 add("multi-op-unused-var-other", "query A { posts(limit:1){ title } } query B($x:Int!) { authors(limit:$x){ name } }", undefined, "A");

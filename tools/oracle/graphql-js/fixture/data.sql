@@ -12,3 +12,12 @@ INSERT INTO tb_author(id, data) VALUES ('00000006-0000-4000-8000-000000000000',
   '{"id":"00000006-0000-4000-8000-000000000000","name":"NoRole"}');
 INSERT INTO tb_post(id, fk_author, data) VALUES ('00000009-1111-4000-8000-000000000000', 6,
   '{"id":"00000009-1111-4000-8000-000000000000","views":90,"published":true,"created_at":"2024-02-01T00:00:00Z","tags":[]}');
+
+-- A mutation that changes nothing, so the reference server's rows stay the rows
+-- FraiseQL reads and mutation-side validation can be compared with graphql-js.
+CREATE FUNCTION fn_touch_post(p_id uuid, p_note text)
+RETURNS TABLE(succeeded boolean, state_changed boolean, error_class text, status_detail text, http_status smallint, message text, entity_id uuid, entity_type text, entity jsonb, updated_fields text[], cascade jsonb, error_detail jsonb, metadata jsonb)
+LANGUAGE sql STABLE AS $$
+  SELECT true, false, NULL::text, NULL::text, NULL::smallint, NULL::text, v.id, 'Post', v.data, NULL::text[], NULL::jsonb, NULL::jsonb, NULL::jsonb
+  FROM v_post v WHERE v.id = p_id
+$$;
