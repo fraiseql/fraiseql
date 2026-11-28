@@ -439,7 +439,7 @@ async fn error_path_applies_selection_filtering() {
 
     // Only request message and code (not conflicting_id, affected_ids, details)
     let result = executor
-        .execute( &documents::writing_each_variable(executor.schema(), r#"mutation { createUser(email: "dup@example.com", name: "Alice") { __typename ... on DuplicateEmailError { message code } } }"#, &vars),
+        .execute( &documents::writing_each_variable(executor.schema(), r"mutation { createUser { __typename ... on DuplicateEmailError { message code } } }", &vars),
             Some(&vars),
         )
         .await
@@ -478,7 +478,7 @@ async fn error_path_populates_array_fields() {
 
     // Request the array field
     let result = executor
-        .execute( &documents::writing_each_variable(executor.schema(), r#"mutation { createUser(email: "dup@example.com", name: "Alice") { __typename ... on DuplicateEmailError { message affected_ids } } }"#, &vars),
+        .execute( &documents::writing_each_variable(executor.schema(), r"mutation { createUser { __typename ... on DuplicateEmailError { message affected_ids } } }", &vars),
             Some(&vars),
         )
         .await
@@ -504,7 +504,12 @@ async fn error_path_populates_nested_object_fields() {
     let vars = json!({"email": "dup@example.com", "name": "Alice"});
 
     let result = executor
-        .execute( &documents::writing_each_variable(executor.schema(), r#"mutation { createUser(email: "dup@example.com", name: "Alice") { ... on DuplicateEmailError { message details } } }"#, &vars),
+        .execute(
+            &documents::writing_each_variable(
+                executor.schema(),
+                r"mutation { createUser { ... on DuplicateEmailError { message details } } }",
+                &vars,
+            ),
             Some(&vars),
         )
         .await

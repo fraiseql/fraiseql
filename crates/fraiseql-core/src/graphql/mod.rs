@@ -157,3 +157,6 @@ mod parse_ban_tests;
 
 #[cfg(test)]
 mod fragment_uniqueness_tests;
+
+#[cfg(test)]
+mod argument_uniqueness_tests;

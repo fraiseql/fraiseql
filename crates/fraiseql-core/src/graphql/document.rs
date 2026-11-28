@@ -418,6 +418,9 @@ impl Reader<'_, '_> {
             f.syntax(),
             "fragment type condition",
         )?;
+        // Nothing reads a fragment definition's directives; they are held to § 5.4.2 all the
+        // same, as every directive in the document is.
+        self.directives(f.directives())?;
         let selections = self.selection_set(f.selection_set())?;
         let fragment_spreads = spreads(&selections);
         Ok(FragmentDefinition {
@@ -435,6 +438,8 @@ impl Reader<'_, '_> {
         let name =
             self.name(def.variable().and_then(|v| v.name()), def.syntax(), "variable definition")?;
         let ty = def.ty().ok_or_else(|| self.incomplete(def.syntax(), "variable type"))?;
+        // As a fragment definition's: unread, and held to § 5.4.2.
+        self.directives(def.directives())?;
         let default_value = match def.default_value() {
             None => None,
             Some(default) => {
@@ -511,12 +516,15 @@ impl Reader<'_, '_> {
 
     fn selection(&self, selection: &cst::Selection) -> Result<FieldSelection, DocumentError> {
         Ok(match selection {
-            cst::Selection::Field(field) => FieldSelection {
-                name:          self.name(field.name(), field.syntax(), "field")?,
-                alias:         field.alias().and_then(|a| a.name()).map(|n| n.text().to_string()),
-                arguments:     self.arguments(field.arguments())?,
-                nested_fields: self.selection_set(field.selection_set())?,
-                directives:    self.directives(field.directives())?,
+            cst::Selection::Field(field) => {
+                let name = self.name(field.name(), field.syntax(), "field")?;
+                FieldSelection {
+                    alias: field.alias().and_then(|a| a.name()).map(|n| n.text().to_string()),
+                    arguments: self.arguments(field.arguments(), &name)?,
+                    nested_fields: self.selection_set(field.selection_set())?,
+                    directives: self.directives(field.directives())?,
+                    name,
+                }
             },
             // A spread is a field named `...<fragment>`, resolved by the fragment resolver.
             cst::Selection::FragmentSpread(spread) => FieldSelection {
@@ -552,25 +560,36 @@ impl Reader<'_, '_> {
         })
     }
 
+    /// The arguments written on `owner`, a field's name or a directive's `@name`. A name
+    /// written twice is refused (§ 5.4.2), rather than leaving each reader to choose one.
     fn arguments(
         &self,
         arguments: Option<cst::Arguments>,
+        owner: &str,
     ) -> Result<Vec<GraphQLArgument>, DocumentError> {
-        arguments
-            .into_iter()
-            .flat_map(|args| args.arguments())
-            .map(|argument| {
-                let name = self.name(argument.name(), argument.syntax(), "argument")?;
-                let value = argument
-                    .value()
-                    .ok_or_else(|| self.incomplete(argument.syntax(), "argument value"))?;
-                Ok(GraphQLArgument {
-                    name,
-                    value_type: value_type(&value).to_string(),
-                    value_json: self.literal(&value)?,
-                })
-            })
-            .collect()
+        let mut read: Vec<GraphQLArgument> = Vec::new();
+        let mut names = std::collections::HashSet::new();
+        for argument in arguments.into_iter().flat_map(|args| args.arguments()) {
+            let name = self.name(argument.name(), argument.syntax(), "argument")?;
+            if !names.insert(name.clone()) {
+                return Err(self.at.error(
+                    offset(argument.syntax()),
+                    &format!(
+                        "`{owner}` names the argument `{name}` twice; the arguments of a field \
+                         or a directive have unique names (GraphQL § 5.4.2)"
+                    ),
+                ));
+            }
+            let value = argument
+                .value()
+                .ok_or_else(|| self.incomplete(argument.syntax(), "argument value"))?;
+            read.push(GraphQLArgument {
+                name,
+                value_type: value_type(&value).to_string(),
+                value_json: self.literal(&value)?,
+            });
+        }
+        Ok(read)
     }
 
     fn directives(
@@ -581,10 +600,9 @@ impl Reader<'_, '_> {
             .into_iter()
             .flat_map(|ds| ds.directives())
             .map(|directive| {
-                Ok(Directive {
-                    name:      self.name(directive.name(), directive.syntax(), "directive")?,
-                    arguments: self.arguments(directive.arguments())?,
-                })
+                let name = self.name(directive.name(), directive.syntax(), "directive")?;
+                let arguments = self.arguments(directive.arguments(), &format!("@{name}"))?;
+                Ok(Directive { name, arguments })
             })
             .collect()
     }

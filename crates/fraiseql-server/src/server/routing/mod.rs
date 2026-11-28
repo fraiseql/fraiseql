@@ -16,6 +16,8 @@ mod admin_failure_budget_tests;
 mod admin_gate_pin_tests;
 #[cfg(test)]
 mod admission_matrix_tests;
+#[cfg(test)]
+mod argument_uniqueness_transport_tests;
 #[cfg(feature = "auth")]
 mod auth;
 #[cfg(test)]
