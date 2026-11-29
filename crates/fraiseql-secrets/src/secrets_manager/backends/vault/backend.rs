@@ -52,10 +52,24 @@ where
 /// Build a shared `reqwest::Client` for Vault HTTP calls.
 ///
 /// The client is created once per `VaultBackend` instance and reused across
-/// all requests to avoid per-call TLS handshake overhead.
+/// all requests to avoid per-call TLS handshake overhead. It follows no redirect:
+/// every request carries `X-Vault-Token`, and a redirect would send it to a host the
+/// address check never saw.
 fn build_http_client(tls_verify: bool) -> Result<reqwest::Client, SecretsError> {
     reqwest::Client::builder()
         .danger_accept_invalid_certs(!tls_verify)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(VAULT_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| SecretsError::ConnectionError(format!("HTTP client error: {e}")))
+}
+
+/// Build the client that posts the `AppRole` login. It follows no redirect: the body
+/// carries the role id and secret id, and a 307 or 308 would repost them to a host the
+/// address check never saw.
+fn build_login_client() -> Result<reqwest::Client, SecretsError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(VAULT_REQUEST_TIMEOUT)
         .build()
         .map_err(|e| SecretsError::ConnectionError(format!("HTTP client error: {e}")))
@@ -328,10 +342,7 @@ impl VaultBackend {
         // secret_id to an unvalidated (possibly SSRF-targeted) address.
         validate_vault_addr(addr)?;
 
-        let client = reqwest::Client::builder()
-            .timeout(VAULT_REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| SecretsError::ConnectionError(format!("HTTP client error: {e}")))?;
+        let client = build_login_client()?;
 
         let login_url =
             format!("{}/{}/auth/approle/login", addr.trim_end_matches('/'), VAULT_API_VERSION);
@@ -407,10 +418,7 @@ impl VaultBackend {
         role_id: &str,
         secret_id: &str,
     ) -> Result<Self, SecretsError> {
-        let client = reqwest::Client::builder()
-            .timeout(VAULT_REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| SecretsError::ConnectionError(format!("HTTP client error: {e}")))?;
+        let client = build_login_client()?;
 
         let login_url =
             format!("{}/{}/auth/approle/login", addr.trim_end_matches('/'), VAULT_API_VERSION);

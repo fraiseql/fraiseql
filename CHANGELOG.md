@@ -2700,6 +2700,9 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **Requests to Vault no longer follow HTTP redirects.** A `VAULT_ADDR` that answers
+  with a redirect now fails; point it at the server that serves the API.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

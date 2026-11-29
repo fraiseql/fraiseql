@@ -896,3 +896,96 @@ fn the_vault_private_address_refusal_hides_the_password() {
     assert!(text.contains("private/loopback"), "another refusal fired: {text}");
     assert!(!text.contains(SECRET), "the address refusal wrote the password: {text}");
 }
+
+// --- A redirect from Vault is not followed ---
+
+/// The requests a listener received that carry `credential` anywhere: in a header value or
+/// in the body.
+async fn requests_carrying(listener: &wiremock::MockServer, credential: &str) -> usize {
+    listener
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| {
+            r.headers.values().any(|v| v.as_bytes() == credential.as_bytes())
+                || String::from_utf8_lossy(&r.body).contains(credential)
+        })
+        .count()
+}
+
+/// Vault answers a secret read with a redirect to a second listener the test owns. The
+/// client does not follow it, so the second listener never sees the `X-Vault-Token`.
+#[tokio::test]
+async fn a_redirect_from_vault_does_not_carry_the_token_to_its_target() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{any, method, path},
+    };
+
+    let target = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": {"value": "from-the-redirect-target"}
+        })))
+        .mount(&target)
+        .await;
+    let vault = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/secret/db-password"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("Location", format!("{}/v1/secret/db-password", target.uri())),
+        )
+        .mount(&vault)
+        .await;
+
+    let backend = VaultBackend::new_for_test(vault.uri(), "token-7c41");
+    let result = backend.get_secret("secret/db-password").await;
+
+    assert_eq!(
+        requests_carrying(&target, "token-7c41").await,
+        0,
+        "the redirect target received the Vault token"
+    );
+    assert!(result.is_err(), "a redirect is not a secret: {result:?}");
+}
+
+/// The `AppRole` login is answered with a redirect to a second listener the test owns. The
+/// client does not follow it, so neither the role id nor the secret id reaches that
+/// listener.
+#[tokio::test]
+async fn an_approle_login_redirect_does_not_carry_the_credentials_to_its_target() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{any, method, path},
+    };
+
+    let target = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "auth": {"client_token": "from-the-redirect-target", "lease_duration": 3600}
+        })))
+        .mount(&target)
+        .await;
+    let vault = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/auth/approle/login"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("Location", format!("{}/v1/auth/approle/login", target.uri())),
+        )
+        .mount(&vault)
+        .await;
+
+    let result =
+        VaultBackend::with_approle_for_test(vault.uri().as_str(), "role-3b9e", "secret-5d02").await;
+
+    assert_eq!(
+        requests_carrying(&target, "role-3b9e").await
+            + requests_carrying(&target, "secret-5d02").await,
+        0,
+        "the redirect target received the AppRole credentials"
+    );
+    assert!(result.is_err(), "a redirect is not a login: {result:?}");
+}
