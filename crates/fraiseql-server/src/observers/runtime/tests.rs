@@ -708,20 +708,50 @@ mod url_credentials {
         assert!(!log.contains(SECRET), "the mount log wrote the Redis password:\n{log}");
     }
 
+    /// A local stand-in for a NATS server on a port the test owns: it accepts each
+    /// connection and sends a NATS `INFO` line that asks for TLS, so a client that dials it
+    /// gets as far as the TLS handshake a real server would start. Its address is the one
+    /// the refusal below is for.
+    #[cfg(feature = "observers-nats")]
+    async fn nats_stand_in() -> std::net::SocketAddr {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let info = format!(
+                    "INFO {{\"server_id\":\"stand-in\",\"version\":\"2.10.0\",\"proto\":1,\
+                     \"host\":\"127.0.0.1\",\"port\":{},\"max_payload\":1048576,\
+                     \"tls_required\":true}}\r\n",
+                    addr.port()
+                );
+                let _ = socket.write_all(info.as_bytes()).await;
+            }
+        });
+        addr
+    }
+
+    /// The transport is refused for its loopback address, before any dial, and the refusal
+    /// names the host without the password. The address check reads the observers opt-in,
+    /// so the build pins it and the posture markers off, under the lock: a sibling that
+    /// sets the opt-in would otherwise let the client dial the stand-in, and a different
+    /// refusal would answer. The process crypto provider is installed first, so a dial
+    /// that does happen fails on the stand-in, not on a missing provider.
     #[cfg(feature = "observers-nats")]
     #[tokio::test]
-    async fn the_nats_transport_refusal_hides_the_password() {
+    async fn a_loopback_nats_url_is_refused_by_address_and_the_refusal_hides_the_password() {
         use fraiseql_observers::config::TransportKind;
 
         use super::super::{ObserverRuntime, ObserverRuntimeConfig};
 
+        let _ = async_nats::rustls::crypto::ring::default_provider().install_default();
+        let addr = nats_stand_in().await;
         let pool = sqlx::PgPool::connect_lazy("postgres://u:u@127.0.0.1:1/db").unwrap();
         let mut config = ObserverRuntimeConfig::new(pool);
         config.transport.transport = TransportKind::Nats;
-        config.transport.nats.url = format!("tls://bus:{SECRET}@127.0.0.1:4222");
-        // The transport is built before anything touches the database. The refusal is the
-        // loopback one, so build with the insecure opt-in and the posture markers cleared,
-        // under the lock: a sibling that sets the opt-in would otherwise switch it off.
+        config.transport.nats.url = format!("tls://bus:{SECRET}@{addr}");
+        // The transport is built before anything touches the database.
         let err = Box::pin(temp_env::async_with_vars(
             [
                 ("FRAISEQL_OBSERVERS_ALLOW_INSECURE", None::<&str>),
@@ -734,7 +764,11 @@ mod url_credentials {
         .await
         .unwrap_err();
         let text = err.to_string();
-        assert!(text.contains("observer NATS transport failed"), "another refusal fired: {text}");
-        assert!(!text.contains(SECRET), "the boot refusal wrote the NATS password: {text}");
+        assert!(
+            text.contains("observer NATS transport failed")
+                && text.contains("URL targets 127.0.0.1"),
+            "the address refusal did not answer: {text}"
+        );
+        assert!(!text.contains(SECRET), "the refusal wrote the NATS password: {text}");
     }
 }
