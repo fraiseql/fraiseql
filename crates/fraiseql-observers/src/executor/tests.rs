@@ -166,26 +166,6 @@ fn test_retry_config_defaults() {
     assert_eq!(config.max_delay_ms, 60000);
 }
 
-// Listener integration tests ()
-
-#[tokio::test]
-async fn test_run_listener_loop_empty_batch() {
-    use sqlx::postgres::PgPool;
-
-    use crate::listener::{ChangeLogListener, ChangeLogListenerConfig};
-
-    let executor = create_test_executor();
-    let pool = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let config = ChangeLogListenerConfig::new(pool);
-    let mut listener = ChangeLogListener::new(config);
-
-    // Run for 1 iteration - should handle empty batch gracefully
-    let result = executor.run_listener_loop(&mut listener, Some(1)).await;
-
-    // Should succeed despite no entries
-    result.unwrap_or_else(|e| panic!("empty batch listener loop should succeed: {e}"));
-}
-
 #[tokio::test]
 async fn test_checkpoint_tracking() {
     use sqlx::postgres::PgPool;
@@ -226,20 +206,38 @@ async fn test_listener_config_builder() {
 
 // Error handling and resilience tests ()
 
-#[tokio::test]
-async fn test_run_listener_loop_with_iteration_limit() {
-    use sqlx::postgres::PgPool;
+/// A change log the poller cannot reach: every poll fails, each failure is retried with
+/// its attempt count rising, and the loop stops at its iteration limit, not at a failure.
+/// The pool gives up after 100 ms on a port nothing listens on, and the paused clock
+/// skips the backoff, so no poll waits on a connect timeout.
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_change_log_is_retried_until_the_iteration_limit() {
+    use std::time::Duration;
+
+    use sqlx::postgres::PgPoolOptions;
 
     use crate::listener::{ChangeLogListener, ChangeLogListenerConfig};
 
     let executor = create_test_executor();
-    let pool = PgPool::connect_lazy("postgres://localhost/dummy").unwrap();
-    let config = ChangeLogListenerConfig::new(pool);
-    let mut listener = ChangeLogListener::new(config);
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(100))
+        .connect_lazy("postgres://unused@127.0.0.1:1/none")
+        .unwrap();
+    let mut listener = ChangeLogListener::new(ChangeLogListenerConfig::new(pool));
 
-    // Should complete successfully with iteration limit
+    let (captured, _guard) = crate::url_credentials_tests::capture();
     let result = executor.run_listener_loop(&mut listener, Some(3)).await;
-    result.unwrap_or_else(|e| panic!("listener loop with 3 iterations should succeed: {e}"));
+    let logs = captured.text();
+
+    result.unwrap_or_else(|e| panic!("the loop stopped on a failed poll: {e}"));
+    let attempts: Vec<usize> = logs
+        .lines()
+        .filter_map(|line| line.split("Error fetching from change log (attempt ").nth(1))
+        .filter_map(|rest| rest.split(')').next()?.parse().ok())
+        .collect();
+    let counted: Vec<usize> = (1..=attempts.len()).collect();
+    assert_eq!(attempts, counted, "each failed poll is retried as the next attempt: {logs}");
+    assert_eq!(attempts.len(), 3, "the loop polls up to its limit and stops: {logs}");
 }
 
 #[test]

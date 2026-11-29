@@ -5,6 +5,9 @@
 //! the row stays out of the dispatch ledger, so it is reported again after the
 //! commit-lag window until someone fixes it.
 //!
+//! A change log with no rows at all is the other end: every poll comes back empty,
+//! none fails, and the loop runs to its limit.
+//!
 //! ## Running
 //!
 //! These tests own `core.tb_entity_change_log`, so run them serially in their own
@@ -18,7 +21,11 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: integration test file
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use fraiseql_observers::{
     ActionConfig, DeadLetterQueue, DlqItem, EntityEvent, EventMatcher, ObserverExecutor, Result,
@@ -156,6 +163,65 @@ impl DeadLetterQueue for NoDeadLetters {
     async fn mark_retry_failed(&self, _: Uuid, _: &str) -> Result<()> {
         Ok(())
     }
+}
+
+/// A writer the capturing subscriber appends to.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// An empty change log: each of the loop's polls comes back as an empty batch, and the
+/// loop runs to its limit without one failed poll.
+#[tokio::test]
+#[ignore = "requires PostgreSQL — run with --ignored --test-threads=1"]
+async fn every_poll_of_an_empty_change_log_is_an_empty_batch() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let pool = pool().await;
+    fresh_contract(&pool).await;
+    let executor = ObserverExecutor::new(EventMatcher::new(), Arc::new(NoDeadLetters));
+    let mut listener = listener(&pool);
+
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let guard = fraiseql_test_support::tracing_capture::set_default(
+        tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(move || writer.clone()),
+        ),
+    );
+    let outcome = tokio::time::timeout(
+        Duration::from_mins(1),
+        executor.run_listener_loop(&mut listener, Some(3)),
+    )
+    .await
+    .expect("the loop finishes its iterations");
+    drop(guard);
+    let logs = captured.text();
+
+    outcome.unwrap_or_else(|e| panic!("the loop stopped on an empty change log: {e}"));
+    assert_eq!(
+        logs.matches("No new entries from change log").count(),
+        3,
+        "each poll is an empty batch: {logs}"
+    );
 }
 
 /// A document that does not parse, between two that do: the executor's loop runs
