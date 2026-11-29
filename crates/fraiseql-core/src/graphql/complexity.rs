@@ -623,8 +623,8 @@ struct DocumentAnalyzer<'a> {
     max_depth:       usize,
     max_complexity:  usize,
     /// Request variables for resolving variable-valued pagination arguments
-    /// (#869). `None` means unavailable: a variable-valued `first`/`limit`/
-    /// `take`/`last` then scores the clamp ceiling (fail closed), never 1.
+    /// (#869). `None` means unavailable: a variable-valued `first`/`last`/
+    /// `limit` then scores the clamp ceiling (fail closed), never 1.
     variables:       Option<&'a serde_json::Map<String, serde_json::Value>>,
     /// Integer defaults the document's operations declare for their variables: an
     /// omitted pagination variable takes its default (§ 6.4.1, #1504), so it scores
@@ -983,8 +983,8 @@ impl DirectReadProjection {
 ///   — as a root field does in `DocumentAnalyzer::root_cost`.
 /// - Otherwise `1 + subtree × multiplier`, the case of `DocumentAnalyzer::field_complexity`, where
 ///   each projected scalar contributes 1 and each composed level contributes its own score.
-/// - `multiplier` is the page size clamped to `[1, 100]`, as `extract_limit_multiplier` clamps
-///   `first`/`limit`/`take`/`last`.
+/// - `multiplier` is the page size clamped to `[1, 100]`, as `extract_limit_multiplier` clamps the
+///   page argument the runner applies (`first`, else `last`, else `limit`).
 ///
 /// `limit: None` scores 1, which is what the document path scores for a list field
 /// carrying no pagination argument. That is inherited permissiveness, not a decision
@@ -1046,44 +1046,39 @@ fn collect_fragments(document: &Document) -> Vec<&FragmentDefinition> {
 const PAGINATION_MULTIPLIER_CEILING: usize = 100;
 
 /// The pagination multiplier of a field's arguments, and whether a variable decided it.
+///
+/// The multiplier is the page size of the argument the runner applies
+/// ([`page_argument`](super::page_argument::page_argument)). A variable the request supplies
+/// decides it, `null` included (it scores the ceiling); an omitted variable takes its
+/// declared default, or the ceiling without one. A field that writes none of them scores 1.
 fn extract_limit_multiplier(
     arguments: &Arguments,
     variables: Option<&serde_json::Map<String, serde_json::Value>>,
     defaults: &HashMap<&str, i64>,
 ) -> (usize, bool) {
-    for argument in arguments {
-        if !matches!(argument.name.as_str(), "first" | "limit" | "take" | "last") {
-            continue;
-        }
-        let Ok(value) = crate::graphql::value_json::decode(&argument.value_json) else {
-            continue;
-        };
+    super::page_argument::page_argument(|name| {
+        let argument = arguments.get(name)?;
+        let value = crate::graphql::value_json::decode(&argument.value_json).ok()?;
         if let Some(var) = crate::graphql::value_json::variable_name(&value) {
-            // A supplied value wins, `null` included (it scores the ceiling);
-            // an omitted variable takes its declared default.
             let supplied = variables.and_then(|vars| vars.get(var));
             let multiplier = supplied
                 .map_or_else(|| defaults.get(var).copied(), serde_json::Value::as_i64)
-                .map_or(PAGINATION_MULTIPLIER_CEILING, |n| {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    // Reason: value is clamped to [1, 100] immediately after; truncation
-                    // and sign loss are safe
-                    let limit = n as usize;
-                    limit.clamp(1, PAGINATION_MULTIPLIER_CEILING)
-                });
-            return (multiplier, true);
+                .map_or(PAGINATION_MULTIPLIER_CEILING, clamp_page);
+            return Some((multiplier, true));
         }
-        if argument.value_type == "int" {
-            if let Some(n) = value.as_i64() {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                // Reason: value is clamped to [1, 100] immediately after; truncation and
-                // sign loss are safe
-                let limit = n as usize;
-                return (limit.clamp(1, PAGINATION_MULTIPLIER_CEILING), false);
-            }
-        }
-    }
-    (1, false)
+        (argument.value_type == "int")
+            .then(|| value.as_i64())
+            .flatten()
+            .map(|n| (clamp_page(n), false))
+    })
+    .map_or((1, false), |(_, scored)| scored)
+}
+
+/// A page size as a multiplier, within `[1, PAGINATION_MULTIPLIER_CEILING]`; a negative one,
+/// which the runner refuses, scores the ceiling.
+fn clamp_page(n: i64) -> usize {
+    usize::try_from(n)
+        .map_or(PAGINATION_MULTIPLIER_CEILING, |n| n.clamp(1, PAGINATION_MULTIPLIER_CEILING))
 }
 
 #[cfg(test)]
