@@ -319,6 +319,18 @@ lint-leg-containers:
 test-leg-containers-gate:
 	@bash tools/tests/leg_containers_test.sh
 
+# A configuration default (a `serde(default = …)` function, or the `Default` of a type
+# that derives `Deserialize`) reads no environment variable: a key the file leaves out
+# takes the built-in value, and the environment applies in `with_env_overrides`.
+.PHONY: lint-env-free-defaults
+lint-env-free-defaults:
+	@python3 tools/check-env-free-defaults.py
+
+# Red-capability pin for the check above, over synthetic crates.
+.PHONY: test-env-free-defaults-gate
+test-env-free-defaults-gate:
+	@bash tools/tests/env_free_defaults_test.sh
+
 # Run ALL #[ignore] tests — requires full test infrastructure (make db-up first).
 # Covers: Redis APQ, NATS transport, Vault secrets, the observer runtime.
 # Stress tests (60s+ each) are excluded; run them separately with:
@@ -2404,6 +2416,8 @@ shell-gates: test-leg-lines-gate
 # A leg's container is built in one function, `<leg>Container`, and nowhere else.
 shell-gates: lint-leg-containers
 shell-gates: test-leg-containers-gate
+shell-gates: lint-env-free-defaults
+shell-gates: test-env-free-defaults-gate
 
 # The postgres and observers integration legs build each package with one
 # feature list; each extra list rebuilt fraiseql-server and fraiseql-core under

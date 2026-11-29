@@ -60,43 +60,38 @@ pub struct ClickHouseSinkConfig {
     pub max_retries: usize,
 }
 
+// The defaults are fixed: a key the configuration leaves out takes the built-in value,
+// whatever the environment holds. `FRAISEQL_CLICKHOUSE_*` apply through
+// `ClickHouseSinkConfig::with_env_overrides`.
+
 /// Default `ClickHouse` URL
 fn default_clickhouse_url() -> String {
-    std::env::var("FRAISEQL_CLICKHOUSE_URL").unwrap_or_else(|_| "http://localhost:8123".to_string())
+    "http://localhost:8123".to_string()
 }
 
 /// Default `ClickHouse` database
 fn default_clickhouse_database() -> String {
-    std::env::var("FRAISEQL_CLICKHOUSE_DATABASE").unwrap_or_else(|_| "default".to_string())
+    "default".to_string()
 }
 
 /// Default `ClickHouse` table
 fn default_clickhouse_table() -> String {
-    std::env::var("FRAISEQL_CLICKHOUSE_TABLE").unwrap_or_else(|_| "fraiseql_events".to_string())
+    "fraiseql_events".to_string()
 }
 
 /// Default batch size
-fn default_clickhouse_batch_size() -> usize {
-    std::env::var("FRAISEQL_CLICKHOUSE_BATCH_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(10_000)
+const fn default_clickhouse_batch_size() -> usize {
+    10_000
 }
 
-/// Default batch timeout
-fn default_clickhouse_batch_timeout_secs() -> u64 {
-    std::env::var("FRAISEQL_CLICKHOUSE_BATCH_TIMEOUT_SECS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(5)
+/// Default batch timeout in seconds
+const fn default_clickhouse_batch_timeout_secs() -> u64 {
+    5
 }
 
-/// Default max retries
-fn default_clickhouse_max_retries() -> usize {
-    std::env::var("FRAISEQL_CLICKHOUSE_MAX_RETRIES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3)
+/// Default maximum number of retries
+const fn default_clickhouse_max_retries() -> usize {
+    3
 }
 
 /// Validate that the `ClickHouse` URL is safe to connect to (SSRF protection).

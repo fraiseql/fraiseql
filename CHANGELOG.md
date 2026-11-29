@@ -18,6 +18,20 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A configuration key left out takes its built-in default, not the environment's value.**
+  Eleven defaults read a variable while the configuration was parsed, so a missing key
+  took whatever the shell held, and so did the schema generated from the type:
+  `FRAISEQL_NATS_URL`, `FRAISEQL_NATS_SUBJECT_PREFIX`, `FRAISEQL_NATS_CONSUMER_NAME` and
+  `FRAISEQL_NATS_STREAM_NAME` (observers `NatsTransportConfig`), `FRAISEQL_REDIS_URL`
+  (observers `RedisConfig`), and `FRAISEQL_CLICKHOUSE_URL`, `FRAISEQL_CLICKHOUSE_DATABASE`,
+  `FRAISEQL_CLICKHOUSE_TABLE`, `FRAISEQL_CLICKHOUSE_BATCH_SIZE`,
+  `FRAISEQL_CLICKHOUSE_BATCH_TIMEOUT_SECS` and `FRAISEQL_CLICKHOUSE_MAX_RETRIES` (arrow
+  `ClickHouseSinkConfig`). Each now applies only through its type's `with_env_overrides`.
+  The server already runs that step for the observer transport and applies
+  `FRAISEQL_REDIS_URL` itself, so a server's behaviour is unchanged. An embedder that
+  deserializes one of these types or calls its `Default` and relied on the variable must
+  call `with_env_overrides` on the result.
+
 - **Every subscription is planned: `SubscriptionManager::subscribe` and
   `subscribe_with_rls` are removed.** An embedder registers a subscriber with
   `subscribe_planned`, passing the plan `Executor::plan_subscription` builds from the

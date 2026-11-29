@@ -131,21 +131,22 @@ impl std::fmt::Debug for NatsTransportConfig {
     }
 }
 
+// The defaults are fixed: a key the configuration leaves out takes the built-in value,
+// whatever the environment holds. `FRAISEQL_NATS_*` apply through `with_env_overrides`.
 fn default_nats_url() -> String {
-    env::var("FRAISEQL_NATS_URL").unwrap_or_else(|_| "nats://localhost:4222".to_string())
+    "nats://localhost:4222".to_string()
 }
 
 fn default_subject_prefix() -> String {
-    env::var("FRAISEQL_NATS_SUBJECT_PREFIX").unwrap_or_else(|_| "fraiseql.mutation".to_string())
+    "fraiseql.mutation".to_string()
 }
 
 fn default_consumer_name() -> String {
-    env::var("FRAISEQL_NATS_CONSUMER_NAME")
-        .unwrap_or_else(|_| "fraiseql_observer_worker".to_string())
+    "fraiseql_observer_worker".to_string()
 }
 
 fn default_stream_name() -> String {
-    env::var("FRAISEQL_NATS_STREAM_NAME").unwrap_or_else(|_| "fraiseql_events".to_string())
+    "fraiseql_events".to_string()
 }
 
 impl Default for NatsTransportConfig {

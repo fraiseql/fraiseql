@@ -43,8 +43,10 @@ impl std::fmt::Debug for RedisConfig {
     }
 }
 
+// Fixed: a configuration without `url` takes this value whatever the environment holds.
+// `FRAISEQL_REDIS_URL` applies through `with_env_overrides`.
 fn default_redis_url() -> String {
-    env::var("FRAISEQL_REDIS_URL").unwrap_or_else(|_| "redis://localhost:6379".to_string())
+    "redis://localhost:6379".to_string()
 }
 
 const fn default_redis_pool_size() -> usize {

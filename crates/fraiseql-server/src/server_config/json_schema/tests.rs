@@ -40,14 +40,6 @@ fn comparison(missing: &str, required: bool) -> Comparison {
     ))
 }
 
-/// The variables the NATS transport's defaults read, cleared.
-const NATS_DEFAULT_VARS_CLEARED: [(&str, Option<&str>); 4] = [
-    ("FRAISEQL_NATS_URL", None),
-    ("FRAISEQL_NATS_SUBJECT_PREFIX", None),
-    ("FRAISEQL_NATS_CONSUMER_NAME", None),
-    ("FRAISEQL_NATS_STREAM_NAME", None),
-];
-
 /// The committed schema is the one a build with every feature generates.
 /// `make bless-server-config-schema` rewrites it. A narrower build lists it as ignored.
 #[test]
@@ -59,12 +51,9 @@ fn the_committed_schema_is_the_generated_one() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(SERVER_CONFIG_JSON_SCHEMA_PATH);
-    // The NATS transport's defaults read these variables, and the schema states the defaults:
-    // generate under the lock with them cleared, so neither a sibling that sets one nor the
-    // caller's shell changes what is compared or blessed.
-    let generated = temp_env::with_vars(NATS_DEFAULT_VARS_CLEARED, || {
-        serde_json::to_string_pretty(&server_config_json_schema()).unwrap() + "\n"
-    });
+    // The schema states each key's built-in default, which reads no variable: neither the
+    // caller's shell nor a sibling test changes what is compared or blessed.
+    let generated = serde_json::to_string_pretty(&server_config_json_schema()).unwrap() + "\n";
     if std::env::var_os("FRAISEQL_BLESS_SERVER_CONFIG_SCHEMA").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &generated).unwrap();

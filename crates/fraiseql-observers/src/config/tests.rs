@@ -41,23 +41,12 @@ fn test_transport_config_validation() {
 
 #[test]
 fn test_nats_transport_config_default() {
-    // The defaults read the environment, and sibling tests set these variables
-    // under the `temp_env` lock: take the same lock, with each one unset.
-    temp_env::with_vars(
-        [
-            ("FRAISEQL_NATS_URL", None::<&str>),
-            ("FRAISEQL_NATS_SUBJECT_PREFIX", None),
-            ("FRAISEQL_NATS_CONSUMER_NAME", None),
-            ("FRAISEQL_NATS_STREAM_NAME", None),
-        ],
-        || {
-            let config = NatsTransportConfig::default();
-            assert_eq!(config.url, "nats://localhost:4222");
-            assert_eq!(config.subject_prefix, "fraiseql.mutation");
-            assert_eq!(config.consumer_name, "fraiseql_observer_worker");
-            assert_eq!(config.stream_name, "fraiseql_events");
-        },
-    );
+    // The defaults are fixed, so no variable a sibling sets can change them.
+    let config = NatsTransportConfig::default();
+    assert_eq!(config.url, "nats://localhost:4222");
+    assert_eq!(config.subject_prefix, "fraiseql.mutation");
+    assert_eq!(config.consumer_name, "fraiseql_observer_worker");
+    assert_eq!(config.stream_name, "fraiseql_events");
 }
 
 #[test]
@@ -348,16 +337,13 @@ fn test_email_action_validation() {
 
 #[test]
 fn test_redis_config_defaults() {
-    // The default URL reads the environment, and a sibling test sets it under
-    // the `temp_env` lock: take the same lock, with the variable unset.
-    temp_env::with_vars([("FRAISEQL_REDIS_URL", None::<&str>)], || {
-        let config = RedisConfig::default();
-        assert_eq!(config.url, "redis://localhost:6379");
-        assert_eq!(config.pool_size, 10);
-        assert_eq!(config.connect_timeout_secs, 5);
-        assert_eq!(config.command_timeout_secs, 2);
-        assert_eq!(config.cache_ttl_secs, 60);
-    });
+    // The defaults are fixed, so no variable a sibling sets can change them.
+    let config = RedisConfig::default();
+    assert_eq!(config.url, "redis://localhost:6379");
+    assert_eq!(config.pool_size, 10);
+    assert_eq!(config.connect_timeout_secs, 5);
+    assert_eq!(config.command_timeout_secs, 2);
+    assert_eq!(config.cache_ttl_secs, 60);
 }
 
 #[test]
@@ -735,4 +721,85 @@ fn a_key_of_a_removed_subsystem_is_refused() {
         serde_json::from_value::<RedisConfig>(serde_json::json!({ "dedup_window_secs": 300 }))
             .expect_err("dedup_window_secs");
     assert!(err.to_string().contains("dedup_window_secs"), "{err}");
+}
+
+// --- A key the configuration leaves out takes the built-in default, not the environment ---
+
+/// Parses `{}` as `$ty` with `$var` set to `$set`, and checks `$field` is the built-in
+/// default: the environment applies through `with_env_overrides`, never at parse time.
+macro_rules! a_missing_key_takes_the_built_in_default {
+    ($test:ident, $ty:ty, $var:literal, $set:literal, $field:ident, $default:expr) => {
+        #[test]
+        fn $test() {
+            let parsed: $ty =
+                temp_env::with_vars([($var, Some($set))], || serde_json::from_str("{}").unwrap());
+            assert_eq!(parsed.$field, $default, "{} reached the parsed default", $var);
+        }
+    };
+}
+
+a_missing_key_takes_the_built_in_default!(
+    nats_url_default_is_fixed,
+    NatsTransportConfig,
+    "FRAISEQL_NATS_URL",
+    "nats://env-set:4222",
+    url,
+    "nats://localhost:4222"
+);
+a_missing_key_takes_the_built_in_default!(
+    nats_subject_prefix_default_is_fixed,
+    NatsTransportConfig,
+    "FRAISEQL_NATS_SUBJECT_PREFIX",
+    "env.set",
+    subject_prefix,
+    "fraiseql.mutation"
+);
+a_missing_key_takes_the_built_in_default!(
+    nats_consumer_name_default_is_fixed,
+    NatsTransportConfig,
+    "FRAISEQL_NATS_CONSUMER_NAME",
+    "env_set",
+    consumer_name,
+    "fraiseql_observer_worker"
+);
+a_missing_key_takes_the_built_in_default!(
+    nats_stream_name_default_is_fixed,
+    NatsTransportConfig,
+    "FRAISEQL_NATS_STREAM_NAME",
+    "env_set",
+    stream_name,
+    "fraiseql_events"
+);
+a_missing_key_takes_the_built_in_default!(
+    redis_url_default_is_fixed,
+    RedisConfig,
+    "FRAISEQL_REDIS_URL",
+    "redis://env-set:6379",
+    url,
+    "redis://localhost:6379"
+);
+
+/// The environment step is where a variable applies: each variable a default used to
+/// read sets its field.
+#[test]
+fn the_environment_step_applies_each_nats_and_redis_variable() {
+    temp_env::with_vars(
+        [
+            ("FRAISEQL_NATS_URL", Some("nats://env-set:4222")),
+            ("FRAISEQL_NATS_SUBJECT_PREFIX", Some("env.set")),
+            ("FRAISEQL_NATS_CONSUMER_NAME", Some("env_consumer")),
+            ("FRAISEQL_NATS_STREAM_NAME", Some("env_stream")),
+            ("FRAISEQL_REDIS_URL", Some("redis://env-set:6379")),
+        ],
+        || {
+            let nats = NatsTransportConfig::default().with_env_overrides();
+            assert_eq!(nats.url, "nats://env-set:4222");
+            assert_eq!(nats.subject_prefix, "env.set");
+            assert_eq!(nats.consumer_name, "env_consumer");
+            assert_eq!(nats.stream_name, "env_stream");
+            let transport = TransportConfig::default().with_env_overrides();
+            assert_eq!(transport.nats.url, "nats://env-set:4222", "the transport's step");
+            assert_eq!(RedisConfig::default().with_env_overrides().url, "redis://env-set:6379");
+        },
+    );
 }

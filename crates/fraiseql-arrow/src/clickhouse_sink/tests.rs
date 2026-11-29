@@ -363,3 +363,86 @@ fn the_sink_creation_log_hides_the_password() {
     );
     assert!(!log.contains(SECRET), "the creation log wrote the password:\n{log}");
 }
+
+// --- A key the configuration leaves out takes the built-in default, not the environment ---
+
+/// Parses `{}` with `$var` set to `$set`, and checks `$field` is the built-in default: the
+/// environment applies through `with_env_overrides`, never at parse time.
+macro_rules! a_missing_key_takes_the_built_in_default {
+    ($test:ident, $var:literal, $set:literal, $field:ident, $default:expr) => {
+        #[test]
+        fn $test() {
+            let parsed: ClickHouseSinkConfig =
+                temp_env::with_vars([($var, Some($set))], || serde_json::from_str("{}").unwrap());
+            assert_eq!(parsed.$field, $default, "{} reached the parsed default", $var);
+        }
+    };
+}
+
+a_missing_key_takes_the_built_in_default!(
+    url_default_is_fixed,
+    "FRAISEQL_CLICKHOUSE_URL",
+    "http://env-set:8123",
+    url,
+    "http://localhost:8123"
+);
+a_missing_key_takes_the_built_in_default!(
+    database_default_is_fixed,
+    "FRAISEQL_CLICKHOUSE_DATABASE",
+    "env_db",
+    database,
+    "default"
+);
+a_missing_key_takes_the_built_in_default!(
+    table_default_is_fixed,
+    "FRAISEQL_CLICKHOUSE_TABLE",
+    "env_table",
+    table,
+    "fraiseql_events"
+);
+a_missing_key_takes_the_built_in_default!(
+    batch_size_default_is_fixed,
+    "FRAISEQL_CLICKHOUSE_BATCH_SIZE",
+    "77",
+    batch_size,
+    10_000
+);
+a_missing_key_takes_the_built_in_default!(
+    batch_timeout_default_is_fixed,
+    "FRAISEQL_CLICKHOUSE_BATCH_TIMEOUT_SECS",
+    "77",
+    batch_timeout_secs,
+    5
+);
+a_missing_key_takes_the_built_in_default!(
+    max_retries_default_is_fixed,
+    "FRAISEQL_CLICKHOUSE_MAX_RETRIES",
+    "77",
+    max_retries,
+    3
+);
+
+/// The environment step is where a variable applies: each variable a default used to
+/// read sets its field.
+#[test]
+fn the_environment_step_applies_each_clickhouse_variable() {
+    temp_env::with_vars(
+        [
+            ("FRAISEQL_CLICKHOUSE_URL", Some("http://env-set:8123")),
+            ("FRAISEQL_CLICKHOUSE_DATABASE", Some("env_db")),
+            ("FRAISEQL_CLICKHOUSE_TABLE", Some("env_table")),
+            ("FRAISEQL_CLICKHOUSE_BATCH_SIZE", Some("77")),
+            ("FRAISEQL_CLICKHOUSE_BATCH_TIMEOUT_SECS", Some("78")),
+            ("FRAISEQL_CLICKHOUSE_MAX_RETRIES", Some("79")),
+        ],
+        || {
+            let config = ClickHouseSinkConfig::default().with_env_overrides();
+            assert_eq!(config.url, "http://env-set:8123");
+            assert_eq!(config.database, "env_db");
+            assert_eq!(config.table, "env_table");
+            assert_eq!(config.batch_size, 77);
+            assert_eq!(config.batch_timeout_secs, 78);
+            assert_eq!(config.max_retries, 79);
+        },
+    );
+}
