@@ -252,6 +252,60 @@ JetStream broker); the NATS shard's command sets the development flags the CI le
 since a plaintext local broker is refused in production. A mutant that survives means the rule has no test:
 write the test first (the surviving mutant is its RED), then add the row.
 
+## Environment-Flip Sweep
+
+A test that reads a variable which a sibling in the same binary sets through `temp_env`
+must hold the `temp_env` lock with that variable pinned. Otherwise it passes or fails
+depending on which test the scheduler runs first. `make lint-guard-test-lock` catches a
+direct call of a guard entry point outside the lock. It cannot see a variable read a
+call or two further in, or one read inside a dependency (an HTTP client's proxy
+variables, a `Default` impl). The sweep finds these by running the tests:
+
+- `tools/env-flip-sets.py` reads, per test binary, the variable sets its own tests apply
+  (`temp_env::with_var`, a `with_vars` array, `set_var`).
+- `tools/run-env-flip.py` runs each binary twice with no set, then once per set, from
+  two baselines:
+  - a clean environment;
+  - the environment of the leg that runs the binary, with the `FRAISEQL_*` opt-ins of
+    `integrationObserversContainer` added (read from `.dagger/main.go`).
+- A binary is swept in the container of each leg that runs it, `<leg>Container`, with
+  that leg's base, services, files and variables. `make lint-leg-containers` holds every
+  leg to building its whole container there, so nothing a leg binds is missing from the
+  sweep.
+- Each binary runs with the arguments of its leg's lines (`--test-threads=1`,
+  `--ignored`, filters), so a suite its leg runs single-threaded is swept
+  single-threaded.
+- Every test whose outcome changes prints its own `<binary>::<test>=FAIL` line, with the
+  set and baseline that changed it and how many of three runs reproduced it. A test that
+  differs between the two clean runs prints `=FLAKY`. Either one fails the run.
+- A binary with sets that was not built, or a run that prints no `test result:` line,
+  also fails the run.
+- The sweep refuses to run (FATAL) when:
+  - it reads no set;
+  - a binary with sets is run by no leg;
+  - a run's leg has no container in `.dagger/env_flip.go`;
+  - a service variable the leg binds is not set where it runs.
+- Self-test: `make test-env-flip-gate`.
+- `dagger call env-flip --source=.` runs the sweep in CI shape. It sweeps the legs
+  the binaries need one after another, each in that leg's container, on a target volume
+  of the sweep's own. It runs one lane: the legs' services are not isolated by lane, so
+  two lanes could share one database or broker, and more than one is refused.
+- `make test-env-flip LEG=<leg>` runs one leg's command locally, where the services and
+  variables that leg's container gives are set. `python3 tools/run-env-flip.py
+  --list-legs` names the legs.
+
+A flip is fixed in the test: it takes the lock with the variable pinned (for example
+`temp_env::with_vars` listing it as `None`). The sweep holds no list of accepted flips.
+
+Two limits are known:
+
+- **Features.** The sweep builds every binary with `--all-features`. A test whose
+  dependence on the environment shows only under its leg's narrower feature set is not
+  seen.
+- **Shared modules.** A set in a shared test module (`tests/common/`) is attributed to
+  no binary. The runner prints it as read by none and does not follow it into the
+  binaries that declare the module.
+
 ## Running Ignored Tests
 
 Many tests are `#[ignore]` because they require live infrastructure (PostgreSQL,

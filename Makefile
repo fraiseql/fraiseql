@@ -776,6 +776,22 @@ test-guard-sites-gate:
 test-guard-mutants-gate:
 	@bash tools/tests/guard_mutants_test.sh
 
+# The environment-flip sweep for one leg, the command `dagger call env-flip` runs in that
+# leg's container (#2923): each test binary the leg runs, under the variable sets its own
+# tests apply, every flip printed as `<binary>::<test>=FAIL`. LEG=<leg> is required, and
+# the services and variables that leg's container gives must be set here; a service
+# variable the leg binds and this shell lacks is FATAL. `python3 tools/run-env-flip.py
+# --list-legs` names the legs.
+.PHONY: test-env-flip
+test-env-flip:
+	@test -n "$(LEG)" || { echo "test-env-flip: set LEG=<leg> (python3 tools/run-env-flip.py --list-legs)"; exit 2; }
+	@python3 tools/run-env-flip.py --leg $(LEG)
+
+# The sweep's verdicts, over stand-in test binaries.
+.PHONY: test-env-flip-gate
+test-env-flip-gate:
+	@bash tools/tests/env_flip_test.sh
+
 # Gate: every test suite (tests/*.rs binary and feature-gated lib test module)
 # maps to a CI leg that actually executes it — execution coverage is a checked
 # artifact, not an inference. Exemptions: tools/suite-coverage-exemptions.toml.
@@ -1972,6 +1988,9 @@ shell-gates: test-mount-ledger-gate
 shell-gates: lint-guard-sites
 shell-gates: test-guard-sites-gate
 shell-gates: test-guard-mutants-gate
+
+# The environment-flip sweep's verdicts (#2923); the sweep itself is `dagger call env-flip`.
+shell-gates: test-env-flip-gate
 shell-gates: lint-deploy-security
 
 # Deploy artifacts must name the version being released, and the chart's
