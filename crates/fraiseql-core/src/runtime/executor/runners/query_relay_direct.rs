@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     error::{FraiseQLError, Result},
-    graphql::FieldSelection,
+    graphql::{FieldSelection, page_argument::page_argument},
     runtime::{CountSelection, EmbedSelection, matcher::QueryMatch},
     security::{RequestBudget, SecurityContext},
 };
@@ -106,15 +106,18 @@ impl QueryRunner {
         // Scored before the database: the selected fields over the page the request asks for,
         // and each embedded level beneath it (flat when nothing is embedded).
         let fields = query_match.selections.first().map_or(0, |root| root.nested_fields.len());
-        let page = ["first", "last"]
-            .into_iter()
-            .map(|name| {
-                super::query_params::coerce_pagination_arg(name, query_match.arguments.get(name))
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .max();
+        let first = super::query_params::coerce_pagination_arg(
+            "first",
+            query_match.arguments.get("first"),
+        )?;
+        let last =
+            super::query_params::coerce_pagination_arg("last", query_match.arguments.get("last"))?;
+        let page = page_argument(|name| match name {
+            "first" => first,
+            "last" => last,
+            _ => None,
+        })
+        .map(|(_, size)| size);
         self.charge_direct_read_cost(
             &query_def.name,
             &super::query_relay_embed::relay_page_projection(fields, page, &planned),

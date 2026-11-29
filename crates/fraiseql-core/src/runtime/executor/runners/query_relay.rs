@@ -15,7 +15,7 @@ use super::{
 use crate::{
     backend::{CursorValue, WhereClause, projection_generator::PostgresProjectionGenerator},
     error::{FraiseQLError, Result},
-    graphql::FieldSelection,
+    graphql::{FieldSelection, page_argument::page_argument},
     runtime::ResultProjector,
     schema::SqlProjectionHint,
     security::SecurityContext,
@@ -189,12 +189,16 @@ impl QueryRunner {
         let after_cursor: Option<&str> = args.get("after").and_then(serde_json::Value::as_str);
         let before_cursor: Option<&str> = args.get("before").and_then(serde_json::Value::as_str);
 
-        // Determine direction and limit.
-        // Forward pagination takes priority; fallback to 20 if neither first/last given.
-        let (forward, page_size) = if last.is_some() && first.is_none() {
-            (false, last.unwrap_or(20))
-        } else {
-            (true, first.unwrap_or(20))
+        // Direction and page size: the page argument the root applies (`first`, else
+        // `last`); forward by 20 when neither is given.
+        let (forward, page_size) = match page_argument(|name| match name {
+            "first" => first,
+            "last" => last,
+            _ => None,
+        }) {
+            Some(("last", size)) => (false, size),
+            Some((_, size)) => (true, size),
+            None => (true, 20),
         };
 
         // Fetch page_size + 1 rows to detect hasNextPage/hasPreviousPage. Saturating so an

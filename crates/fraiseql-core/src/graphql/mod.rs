@@ -107,6 +107,9 @@ pub mod selection_validation;
 /// Query complexity analysis and `DoS` prevention.
 pub mod complexity;
 
+/// Which pagination argument a root pages by, for the runner and the score alike.
+pub mod page_argument;
+
 /// `@defer`: splitting a resolved response into immediate and deferred payloads.
 pub mod defer;
 

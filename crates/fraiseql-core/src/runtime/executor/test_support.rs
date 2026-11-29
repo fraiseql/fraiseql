@@ -63,6 +63,8 @@ pub struct CapturingMockAdapter {
     pub captured_where:            std::sync::Mutex<Option<WhereClause>>,
     pub captured_limit:            std::sync::Mutex<Option<u32>>,
     pub captured_offset:           std::sync::Mutex<Option<u32>>,
+    /// Whether the last relay page was asked for forward (`first`) or backward (`last`).
+    pub captured_relay_forward:    std::sync::Mutex<Option<bool>>,
     /// The routing the last projected read asked for (#1597).
     pub captured_routing:          std::sync::Mutex<Option<crate::backend::types::ReadRouting>>,
     /// The ORDER BY the last read resolved to.
@@ -131,6 +133,7 @@ impl CapturingMockAdapter {
             captured_where: std::sync::Mutex::new(None),
             captured_limit: std::sync::Mutex::new(None),
             captured_offset: std::sync::Mutex::new(None),
+            captured_relay_forward: std::sync::Mutex::new(None),
             captured_routing: std::sync::Mutex::new(None),
             captured_order_by: std::sync::Mutex::new(None),
             captured_aggregate_sql: std::sync::Mutex::new(None),
@@ -205,6 +208,10 @@ impl CapturingMockAdapter {
 
     pub fn captured_offset(&self) -> Option<u32> {
         *self.captured_offset.lock().unwrap()
+    }
+
+    pub fn captured_relay_forward(&self) -> Option<bool> {
+        *self.captured_relay_forward.lock().unwrap()
     }
 
     pub fn captured_order_by(&self) -> Option<Vec<OrderByClause>> {
@@ -676,8 +683,9 @@ impl RelayDatabaseAdapter for MockAdapter {
     }
 }
 
-/// Relay dispatch over the capturing mock: the page's predicate is recorded where every other
-/// read's is, so a test can see what a connection was scoped by. The page itself is empty.
+/// Relay dispatch over the capturing mock: the page's predicate, its row count and its
+/// direction are recorded where every other read's are, so a test can see what a connection
+/// was scoped by and how much it asked for. The page itself is empty.
 impl RelayDatabaseAdapter for CapturingMockAdapter {
     fn execute_relay_page<'a>(
         &'a self,
@@ -685,14 +693,16 @@ impl RelayDatabaseAdapter for CapturingMockAdapter {
         _cursor_column: &'a str,
         _after: Option<RelayCursor>,
         _before: Option<RelayCursor>,
-        _limit: u32,
-        _forward: bool,
+        limit: u32,
+        forward: bool,
         where_clause: Option<&'a WhereClause>,
         _order_by: Option<&'a [OrderByClause]>,
         _include_total_count: bool,
     ) -> impl std::future::Future<Output = Result<RelayPageResult>> + Send + 'a {
         // Recorded when the page is requested; the executor awaits it at once.
         *self.captured_where.lock().unwrap() = where_clause.cloned();
+        *self.captured_limit.lock().unwrap() = Some(limit);
+        *self.captured_relay_forward.lock().unwrap() = Some(forward);
         std::future::ready(Ok(RelayPageResult::new(Vec::new(), None)))
     }
 }

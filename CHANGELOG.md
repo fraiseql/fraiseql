@@ -2397,6 +2397,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **The complexity score and the direct-read charge use the page size the runner
+  applies.** A relay connection pages by `first`, or by `last` when no `first` is given,
+  and a list or aggregate root by `limit`; the score's pagination multiplier and the
+  charge of a REST relay page now read that same argument. A `take` argument, which no
+  root pages by, is no longer counted.
+
 - **An `hmac_secret_env` whose variable is unset or empty refuses boot (#2665).** It used to
   log a warning and run on: the idempotency token stayed unsigned, and the recipient
   address hash was absent, so the email suppression check and the suppression admin routes

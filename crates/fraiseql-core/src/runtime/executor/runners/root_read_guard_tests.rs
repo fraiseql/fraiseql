@@ -605,3 +605,6 @@ async fn a_direct_read_and_a_count_refuse_an_expired_principal() {
 
 #[path = "relay_direct_guard_tests.rs"]
 mod relay_direct;
+
+#[path = "page_argument_tests.rs"]
+mod page_argument;
