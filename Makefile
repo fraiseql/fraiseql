@@ -306,6 +306,19 @@ lint-leg-lines:
 test-leg-lines-gate:
 	@bash tools/tests/leg_lines_test.sh
 
+# Every Dagger leg builds its container (base, volume, services, files, environment) in
+# `<leg>Container`, and holds only its script: the env-flip sweep runs each binary in
+# the container of the leg that runs it, so a binding written in a leg would be one the
+# sweep runs without.
+.PHONY: lint-leg-containers
+lint-leg-containers:
+	@python3 tools/check-leg-containers.py
+
+# Red-capability pin for the check above, over synthetic main.go files.
+.PHONY: test-leg-containers-gate
+test-leg-containers-gate:
+	@bash tools/tests/leg_containers_test.sh
+
 # Run ALL #[ignore] tests — requires full test infrastructure (make db-up first).
 # Covers: Redis APQ, NATS transport, Vault secrets, the observer runtime.
 # Stress tests (60s+ each) are excluded; run them separately with:
@@ -2368,6 +2381,10 @@ shell-gates: test-fixture-collisions-gate
 # shards, and in agreement with check-suite-coverage.py on their cargo test lines.
 shell-gates: lint-leg-lines
 shell-gates: test-leg-lines-gate
+
+# A leg's container is built in one function, `<leg>Container`, and nowhere else.
+shell-gates: lint-leg-containers
+shell-gates: test-leg-containers-gate
 
 # The postgres and observers integration legs build each package with one
 # feature list; each extra list rebuilt fraiseql-server and fraiseql-core under

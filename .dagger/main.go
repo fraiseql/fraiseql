@@ -583,12 +583,18 @@ func (m *FraiseqlCi) PerfInstructions(
 		"done",
 		check,
 	}, "\n")
+	return m.perfInstructionsContainer(source).
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// perfInstructionsContainer is PerfInstructions's container: valgrind and the pinned
+// iai-callgrind runner on rustBase, on the perf leg's own target volume.
+func (m *FraiseqlCi) perfInstructionsContainer(source *dagger.Directory) *dagger.Container {
 	base := m.rustBase().
 		WithExec(aptInstall("valgrind")).
 		WithExec([]string{"bash", "-c", "cargo install iai-callgrind-runner --version " + iaiCallgrindVersion + " --locked"})
-	return rustSource(base, source, "fraiseql-rust-target-perf").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+	return rustSource(base, source, "fraiseql-rust-target-perf")
 }
 
 // rustSrc mounts the source on rustBase with a persistent target cache volume. Used
@@ -743,13 +749,6 @@ func (m *FraiseqlCi) Test(
 	rust string,
 ) (string, error) {
 	toolchain := resolveToolchain(rust)
-	// Per-toolchain target cache: stable and 1.100.0 produce incompatible artifacts,
-	// so they must not share a target dir (kept separate from the Phase-02 gates'
-	// `fraiseql-rust-target`, which holds clippy/rustdoc check artifacts).
-	// `test2-` bump (2026-06-30): the `test-` volume held stale fraiseql-cli/-db
-	// artifacts that cargo reused across branches, hiding newly-added public items
-	// (#501's `commands::query` / `runtime_probe_checks`) → false E0432 on msrv only.
-	targetVol := "fraiseql-rust-target-test2-" + strings.ReplaceAll(toolchain, ".", "-")
 
 	script := strings.Join([]string{
 		"set -e",
@@ -981,6 +980,23 @@ func (m *FraiseqlCi) Test(
 		"echo \"test OK: workspace suite passed (toolchain " + toolchain + ", testcontainers tests skipped)\"",
 	}, "\n")
 
+	return m.testContainer(source, toolchain, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// testContainer is Test's container for `toolchain`: its base and its environment,
+// everything the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) testContainer(source *dagger.Directory, toolchain, targetVol string) *dagger.Container {
+	if targetVol == "" {
+		// Per-toolchain target cache: stable and 1.100.0 produce incompatible artifacts,
+		// so they must not share a target dir (kept separate from the Phase-02 gates'
+		// `fraiseql-rust-target`, which holds clippy/rustdoc check artifacts).
+		// `test2-` bump (2026-06-30): the `test-` volume held stale fraiseql-cli/-db
+		// artifacts that cargo reused across branches, hiding newly-added public items
+		// (#501's `commands::query` / `runtime_probe_checks`) → false E0432 on msrv only.
+		targetVol = "fraiseql-rust-target-test2-" + strings.ReplaceAll(toolchain, ".", "-")
+	}
 	base := m.rustBaseFor(toolchain).
 		// The test leg is the only one that runs a full `cargo build --all-features`
 		// PLUS the workspace test + doctest suites in one container. Since the functions
@@ -989,9 +1005,7 @@ func (m *FraiseqlCi) Test(
 		// takes rustc/doctest processes (bare exit-101, no diagnostic). Cap this leg to
 		// 8 jobs (the other legs stay at the base 16 — they don't OOM). See #615.
 		WithEnvVariable("CARGO_BUILD_JOBS", "8")
-	return rustSource(base, source, targetVol).
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+	return rustSource(base, source, targetVol)
 }
 
 // resolveToolchain maps the user-facing --rust value to a rustup toolchain name.
@@ -1691,9 +1705,16 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		"echo 'test-integration OK: postgres suite passed'",
 	}, "\n")
 
-	return m.withPostgresServices(m.integrationBase(source, rustMsrv, lane), source).
+	return m.integrationPostgresContainer(source, lane, "").
 		WithExec([]string{"bash", "-c", script}).
 		Stdout(ctx)
+}
+
+// integrationPostgresContainer is integrationPostgres's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationPostgresContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+
+	return m.withPostgresServices(m.integrationBaseOn(source, rustMsrv, lane, targetVol), source)
 }
 
 // withPostgresServices binds what integrationPostgres runs against: a seeded primary,
@@ -1790,9 +1811,6 @@ func (m *FraiseqlCi) CoveragePostgres(
 // able to go red on a verification regression. The `--test saml_sso` line binds Postgres
 // and exercises the tenant-bounded trust policy against the durable account store.
 func (m *FraiseqlCi) integrationSaml(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
-	authURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgAuthUser, pgAuthPassword, pgBindHost, pgDatabase)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -1865,14 +1883,23 @@ func (m *FraiseqlCi) integrationSaml(ctx context.Context, source *dagger.Directo
 		"echo 'test-integration OK: saml suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationSamlContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationSamlContainer is integrationSaml's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationSamlContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
+	authURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgAuthUser, pgAuthPassword, pgBindHost, pgDatabase)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(pgBindHost, m.pgService(source)).
 		WithEnvVariable("DATABASE_URL", dbURL).
 		WithEnvVariable(requirePostgresEnv, "1").
 		// Auth's own role, which the ACS suite's two-role sign-in boots auth on.
-		WithEnvVariable("AUTH_DATABASE_URL", authURL).
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("AUTH_DATABASE_URL", authURL)
 }
 
 // integrationFederationCompose is the real-composer half of the golden two-subgraph
@@ -1912,12 +1939,6 @@ func (m *FraiseqlCi) integrationFederationCompose(ctx context.Context, source *d
 // database-query integration tests. They use try_database_url() + skip-on-None
 // (no #[ignore]), so they run plainly and execute once DATABASE_URL is injected.
 func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
-	authURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgAuthUser, pgAuthPassword, pgBindHost, pgDatabase)
-	tviewsURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgTviewsBindHost, pgDatabase)
-	tviewsUnpreloadedURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgTviewsUnpreloadedBindHost, pgDatabase)
-	standbyURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgStandbyBindHost, pgDatabase)
-
 	// Every fraiseql-server suite in this leg runs under ONE feature set (#1885).
 	// Each distinct `--features` list rebuilds fraiseql-server and whatever of its
 	// dependency tree the list changes, and those builds run one after another: at
@@ -2402,6 +2423,20 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		"echo 'test-integration OK: server suite passed'",
 	}, "\n")
 
+	return m.integrationServerContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationServerContainer is integrationServer's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationServerContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
+	authURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgAuthUser, pgAuthPassword, pgBindHost, pgDatabase)
+	tviewsURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgTviewsBindHost, pgDatabase)
+	tviewsUnpreloadedURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgTviewsUnpreloadedBindHost, pgDatabase)
+	standbyURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgStandbyBindHost, pgDatabase)
+
 	// One pgService instance bound to both the test container and the standby:
 	// tenant_schema_isolation_e2e_pg's #957 case writes on the primary and reads
 	// through the standby, so a second pgService(source) call would leave the
@@ -2412,7 +2447,7 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 	// suite, which owns that test).
 	primary := m.pgService(source)
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(pgBindHost, primary).
 		WithServiceBinding(pgStandbyBindHost, m.pgStandbyService(source, primary, "fraiseql_standby")).
 		WithServiceBinding(pgTviewsBindHost, m.pgTviewsService(source)).
@@ -2426,9 +2461,7 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		WithEnvVariable("TVIEWS_DATABASE_URL", tviewsURL).
 		WithEnvVariable("TVIEWS_UNPRELOADED_DATABASE_URL", tviewsUnpreloadedURL).
 		WithEnvVariable(requireTviewsUnpreloadedEnv, "1").
-		WithEnvVariable("FRAISEQL_PIPELINE_E2E", "1").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("FRAISEQL_PIPELINE_E2E", "1")
 }
 
 // integrationWire binds a SCRAM-SHA-256 Postgres and runs the fraiseql-wire tests/*
@@ -2441,8 +2474,6 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 // against this non-TLS service — it has its own `tls` suite. Each binary uses
 // --test-threads=1 (the bound database is shared across binaries).
 func (m *FraiseqlCi) integrationWire(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, wireBindHost, pgDatabase)
-
 	// Every tests/*.rs binary except tls_integration (own suite) and the common/
 	// helper. metrics_recorder_scrape + protocol_decode_robustness were missing
 	// from this list despite its claim (#992); the suite-coverage gate now fails
@@ -2471,12 +2502,20 @@ func (m *FraiseqlCi) integrationWire(ctx context.Context, source *dagger.Directo
 	lines = append(lines, "echo 'test-integration OK: wire suite passed'")
 	script := strings.Join(lines, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
-		WithServiceBinding(wireBindHost, m.wirePgService()).
-		WithEnvVariable("DATABASE_URL", dbURL).
-		WithEnvVariable(requirePostgresEnv, "1").
+	return m.integrationWireContainer(source, lane, "").
 		WithExec([]string{"bash", "-c", script}).
 		Stdout(ctx)
+}
+
+// integrationWireContainer is integrationWire's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationWireContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, wireBindHost, pgDatabase)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
+		WithServiceBinding(wireBindHost, m.wirePgService()).
+		WithEnvVariable("DATABASE_URL", dbURL).
+		WithEnvVariable(requirePostgresEnv, "1")
 }
 
 // wirePgService is a pgImage Postgres with SCRAM-SHA-256 forced on (matching the auth
@@ -2516,10 +2555,6 @@ func (m *FraiseqlCi) wirePgService() *dagger.Service {
 //
 // The routes tests use a local-filesystem backend (no S3/minio needed here).
 func (m *FraiseqlCi) integrationStorage(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
-	azureEndpoint := fmt.Sprintf("http://%s:10000/devstoreaccount1", azuriteBindHost)
-	gcsEndpoint := fmt.Sprintf("http://%s:4443", fakeGcsBindHost)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -2574,11 +2609,23 @@ func (m *FraiseqlCi) integrationStorage(ctx context.Context, source *dagger.Dire
 		"echo 'test-integration OK: storage suite passed'",
 	}, "\n")
 
+	return m.integrationStorageContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationStorageContainer is integrationStorage's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationStorageContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
+	azureEndpoint := fmt.Sprintf("http://%s:10000/devstoreaccount1", azuriteBindHost)
+	gcsEndpoint := fmt.Sprintf("http://%s:4443", fakeGcsBindHost)
+
 	// nodejs/npm for the tus-js-client interop suite, fonts-dejavu-core for #973's text
 	// watermark (whose typeface is the operator's and is therefore never vendored into
 	// the crate). Installed for this leg rather than in rustBase: only this leg needs
 	// them, and rustBase is shared by every heavy leg.
-	return m.integrationBaseWith(source, rustMsrv, lane, "nodejs", "npm", "fonts-dejavu-core").
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol, "nodejs", "npm", "fonts-dejavu-core").
 		WithServiceBinding(pgBindHost, m.pgService(source)).
 		WithServiceBinding(azuriteBindHost, m.azuriteService()).
 		WithServiceBinding(fakeGcsBindHost, m.fakeGcsService()).
@@ -2586,9 +2633,7 @@ func (m *FraiseqlCi) integrationStorage(ctx context.Context, source *dagger.Dire
 		WithEnvVariable(requirePostgresEnv, "1").
 		WithEnvVariable("AZURE_BLOB_ENDPOINT", azureEndpoint).
 		WithEnvVariable("GCS_ENDPOINT", gcsEndpoint).
-		WithEnvVariable("FRAISEQL_TEST_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("FRAISEQL_TEST_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 }
 
 // azuriteService runs the Azurite blob emulator bound to 0.0.0.0:10000 (the default
@@ -2634,9 +2679,6 @@ func (m *FraiseqlCi) fakeGcsService() *dagger.Service {
 // to backend::s3 so an --include-ignored sweep does not also pull in that crate's own
 // DB-backed metadata/migrations/routes tests, which the storage leg owns.
 func (m *FraiseqlCi) integrationServerStorage(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	minioEndpoint := fmt.Sprintf("http://%s:9000", minioBindHost)
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -2648,7 +2690,18 @@ func (m *FraiseqlCi) integrationServerStorage(ctx context.Context, source *dagge
 		"echo 'test-integration OK: server-storage suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationServerStorageContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationServerStorageContainer is integrationServerStorage's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationServerStorageContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	minioEndpoint := fmt.Sprintf("http://%s:9000", minioBindHost)
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(minioBindHost, m.minioService()).
 		WithServiceBinding(pgBindHost, m.pgService(source)).
 		WithEnvVariable("MINIO_ENDPOINT", minioEndpoint).
@@ -2662,9 +2715,7 @@ func (m *FraiseqlCi) integrationServerStorage(ctx context.Context, source *dagge
 		// the test's temp_env scope.
 		WithEnvVariable("AWS_ACCESS_KEY_ID", minioUser).
 		WithEnvVariable("AWS_SECRET_ACCESS_KEY", minioPass).
-		WithEnvVariable("AWS_DEFAULT_REGION", "us-east-1").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("AWS_DEFAULT_REGION", "us-east-1")
 }
 
 // integrationFederation runs fraiseql-server's federation integration tests as a real
@@ -2675,26 +2726,6 @@ func (m *FraiseqlCi) integrationServerStorage(ctx context.Context, source *dagge
 // binary and bound as Dagger services. A dedicated target cache volume keeps the
 // federation-feature artifacts apart from the default integration build.
 func (m *FraiseqlCi) integrationFederation(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	usersURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, fedUsersBindHost, pgDatabase)
-	routerURL := fmt.Sprintf("http://%s:4000", apolloRouterBindHost)
-	subgraphAURL := fmt.Sprintf("http://%s:8815", fedSubgraphABindHost)
-	subgraphBURL := fmt.Sprintf("http://%s:8816", fedSubgraphBBindHost)
-
-	binary := m.fedServerBinary(source, lane)
-	pgUsers := m.fedPgService(source, "init_users.sql")
-	pgReviews := m.fedPgService(source, "init_reviews.sql")
-	subgraphA := m.fedSubgraphService(source, binary, "schema_users.json", pgUsers, fedUsersBindHost, "0.0.0.0:8815", 8815)
-	subgraphB := m.fedSubgraphService(source, binary, "schema_reviews.json", pgReviews, fedReviewsBindHost, "0.0.0.0:8816", 8816)
-
-	supergraph, err := source.
-		File("crates/fraiseql-core/tests/federation/fixtures/supergraph_single.graphql").
-		Contents(ctx)
-	if err != nil {
-		return "", fmt.Errorf("read supergraph fixture: %w", err)
-	}
-	supergraph = strings.ReplaceAll(supergraph, "__SUBGRAPH_URL__", subgraphAURL+"/graphql")
-	router := m.apolloRouterService(supergraph, subgraphA)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -2704,7 +2735,46 @@ func (m *FraiseqlCi) integrationFederation(ctx context.Context, source *dagger.D
 		"echo 'test-integration OK: federation suite passed'",
 	}, "\n")
 
-	return m.fedBase(source, lane).
+	container, err := m.integrationFederationContainer(ctx, source, lane, "")
+	if err != nil {
+		return "", err
+	}
+	return container.
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationFederationContainer is integrationFederation's container: its base, its
+// services (two seeded Postgres, two subgraph servers and an Apollo Router) and its
+// environment, everything the leg runs its script in. targetVol "" is the leg's own
+// target volume; the subgraphs' binary is built on the same one.
+func (m *FraiseqlCi) integrationFederationContainer(
+	ctx context.Context,
+	source *dagger.Directory,
+	lane int,
+	targetVol string,
+) (*dagger.Container, error) {
+	usersURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, fedUsersBindHost, pgDatabase)
+	routerURL := fmt.Sprintf("http://%s:4000", apolloRouterBindHost)
+	subgraphAURL := fmt.Sprintf("http://%s:8815", fedSubgraphABindHost)
+	subgraphBURL := fmt.Sprintf("http://%s:8816", fedSubgraphBBindHost)
+
+	binary := m.fedServerBinary(source, lane, targetVol)
+	pgUsers := m.fedPgService(source, "init_users.sql")
+	pgReviews := m.fedPgService(source, "init_reviews.sql")
+	subgraphA := m.fedSubgraphService(source, binary, "schema_users.json", pgUsers, fedUsersBindHost, "0.0.0.0:8815", 8815)
+	subgraphB := m.fedSubgraphService(source, binary, "schema_reviews.json", pgReviews, fedReviewsBindHost, "0.0.0.0:8816", 8816)
+
+	supergraph, err := source.
+		File("crates/fraiseql-core/tests/federation/fixtures/supergraph_single.graphql").
+		Contents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read supergraph fixture: %w", err)
+	}
+	supergraph = strings.ReplaceAll(supergraph, "__SUBGRAPH_URL__", subgraphAURL+"/graphql")
+	router := m.apolloRouterService(supergraph, subgraphA)
+
+	return m.fedBase(source, lane, targetVol).
 		WithServiceBinding(fedUsersBindHost, pgUsers).
 		WithServiceBinding(fedSubgraphABindHost, subgraphA).
 		WithServiceBinding(fedSubgraphBBindHost, subgraphB).
@@ -2715,14 +2785,13 @@ func (m *FraiseqlCi) integrationFederation(ctx context.Context, source *dagger.D
 		WithEnvVariable("ROUTER_URL", routerURL).
 		WithEnvVariable("SUBGRAPH_A_URL", subgraphAURL).
 		WithEnvVariable("SUBGRAPH_B_URL", subgraphBURL).
-		WithEnvVariable("FEDERATION_GATEWAY_SECRET", fedGatewaySecret).
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("FEDERATION_GATEWAY_SECRET", fedGatewaySecret), nil
 }
 
-// fedBase mounts the source on a dedicated federation-feature target cache volume.
-func (m *FraiseqlCi) fedBase(source *dagger.Directory, lane int) *dagger.Container {
-	return rustSource(m.rustBaseFor(rustMsrv), source, laneVolume(fedTargetVol, lane)).
+// fedBase mounts the source on a dedicated federation-feature target cache volume, or on
+// `targetVol` when it is not "".
+func (m *FraiseqlCi) fedBase(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	return rustSource(m.rustBaseFor(rustMsrv), source, fedVolume(lane, targetVol)).
 		WithEnvVariable("RUST_LOG", "debug")
 }
 
@@ -2733,13 +2802,21 @@ func (m *FraiseqlCi) fedBase(source *dagger.Directory, lane int) *dagger.Contain
 // too, so the binary and the test share one dependency graph. A `cargo build` of the
 // bin leaves the dev-dependencies' features out and resolves 377 of the test's 698
 // units differently; on a cold volume the leg compiled both graphs (#1890).
-func (m *FraiseqlCi) fedServerBinary(source *dagger.Directory, lane int) *dagger.File {
-	built := rustSource(m.rustBaseFor(rustMsrv), source, laneVolume(fedTargetVol, lane)).
+func (m *FraiseqlCi) fedServerBinary(source *dagger.Directory, lane int, targetVol string) *dagger.File {
+	built := rustSource(m.rustBaseFor(rustMsrv), source, fedVolume(lane, targetVol)).
 		WithExec([]string{
 			"bash", "-c",
 			"bash tools/ci-target-canary.sh -- test -p fraiseql-server --features federation --test federation_integration_test && cp target/debug/fraiseql-server /usr/local/bin/fraiseql-server",
 		})
 	return built.File("/usr/local/bin/fraiseql-server")
+}
+
+// fedVolume is the federation leg's lane volume, or `targetVol` when it is not "".
+func fedVolume(lane int, targetVol string) string {
+	if targetVol != "" {
+		return targetVol
+	}
+	return laneVolume(fedTargetVol, lane)
 }
 
 // fedSubgraphService runs the federation-feature server binary as a bound subgraph
@@ -2816,9 +2893,6 @@ func (m *FraiseqlCi) minioService() *dagger.Service {
 // suites: fraiseql-core APQ storage and fraiseql-observers cache/lease. Those lib
 // tests are #[ignore]d ("requires Redis running") and read REDIS_URL / DATABASE_URL.
 func (m *FraiseqlCi) integrationRedis(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
-	redisURL := fmt.Sprintf("redis://%s:6379", redisBindHost)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -2896,7 +2970,18 @@ func (m *FraiseqlCi) integrationRedis(ctx context.Context, source *dagger.Direct
 		"echo 'test-integration OK: redis suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationRedisContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationRedisContainer is integrationRedis's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationRedisContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
+	redisURL := fmt.Sprintf("redis://%s:6379", redisBindHost)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(pgBindHost, m.pgService(source)).
 		WithServiceBinding(redisBindHost, m.redisService()).
 		WithEnvVariable("DATABASE_URL", dbURL).
@@ -2908,17 +2993,13 @@ func (m *FraiseqlCi) integrationRedis(ctx context.Context, source *dagger.Direct
 		// honoured only outside a production environment, and an *unset*
 		// FRAISEQL_ENV reads as production (#816) — both vars are required.
 		WithEnvVariable("FRAISEQL_ENV", "development").
-		WithEnvVariable("FRAISEQL_OBSERVERS_ALLOW_INSECURE", "true").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("FRAISEQL_OBSERVERS_ALLOW_INSECURE", "true")
 }
 
 // integrationVault binds a Vault dev-mode service and runs fraiseql-server's
 // secrets-manager integration tests (#[ignore]d "requires vault"); they read
 // VAULT_ADDR / VAULT_TOKEN.
 func (m *FraiseqlCi) integrationVault(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	vaultAddr := fmt.Sprintf("http://%s:8200", vaultBindHost)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -2928,7 +3009,17 @@ func (m *FraiseqlCi) integrationVault(ctx context.Context, source *dagger.Direct
 		"echo 'test-integration OK: vault suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationVaultContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationVaultContainer is integrationVault's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationVaultContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	vaultAddr := fmt.Sprintf("http://%s:8200", vaultBindHost)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(vaultBindHost, m.vaultService()).
 		WithEnvVariable("VAULT_ADDR", vaultAddr).
 		WithEnvVariable("VAULT_TOKEN", vaultToken).
@@ -2938,9 +3029,7 @@ func (m *FraiseqlCi) integrationVault(ctx context.Context, source *dagger.Direct
 		// to declare the environment too, or the hatch is silently refused and
 		// the suite fails on a guard it thought it had opted out of.
 		WithEnvVariable("FRAISEQL_ENV", "development").
-		WithEnvVariable("FRAISEQL_VAULT_ALLOW_INSECURE", "true").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("FRAISEQL_VAULT_ALLOW_INSECURE", "true")
 }
 
 // integrationTLS: a TLS-enabled Postgres and the
@@ -2951,9 +3040,6 @@ func (m *FraiseqlCi) integrationVault(ctx context.Context, source *dagger.Direct
 // running service's writes with a client container). Tests are skip-on-None
 // (TLS_DATABASE_URL + TLS_TEST_CA_CERT), not #[ignore]d, so they run without --ignored.
 func (m *FraiseqlCi) integrationTLS(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	tlsURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, tlsBindHost, pgDatabase)
-	certs := m.tlsCerts()
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -2972,13 +3058,22 @@ func (m *FraiseqlCi) integrationTLS(ctx context.Context, source *dagger.Director
 		"echo 'test-integration OK: tls suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationTLSContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationTLSContainer is integrationTLS's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationTLSContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	tlsURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, tlsBindHost, pgDatabase)
+	certs := m.tlsCerts()
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(tlsBindHost, m.tlsPgService(certs)).
 		WithFile("/ca.crt", certs.File("ca.crt")).
 		WithEnvVariable("TLS_DATABASE_URL", tlsURL).
-		WithEnvVariable("TLS_TEST_CA_CERT", "/ca.crt").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("TLS_TEST_CA_CERT", "/ca.crt")
 }
 
 // tlsCerts pre-generates a CA + server cert chain whose SAN covers the bind alias
@@ -3089,9 +3184,6 @@ EOSQL
 // tests are skip-on-None (FRAISEQL_TEST_URL); legacy's --ignored ran 0, so they run
 // without --ignored here.
 func (m *FraiseqlCi) integrationHTTPE2e(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	server := m.serverE2eService(source, lane)
-	testURL := fmt.Sprintf("http://%s:8815", serverBindHost)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -3102,12 +3194,21 @@ func (m *FraiseqlCi) integrationHTTPE2e(ctx context.Context, source *dagger.Dire
 		"echo 'test-integration OK: http-e2e suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
-		WithServiceBinding(serverBindHost, server).
-		WithEnvVariable("FRAISEQL_TEST_URL", testURL).
-		WithEnvVariable("FRAISEQL_METRICS_TOKEN", e2eMetricsToken).
+	return m.integrationHTTPE2eContainer(source, lane, "").
 		WithExec([]string{"bash", "-c", script}).
 		Stdout(ctx)
+}
+
+// integrationHTTPE2eContainer is integrationHTTPE2e's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationHTTPE2eContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	server := m.serverE2eService(source, lane)
+	testURL := fmt.Sprintf("http://%s:8815", serverBindHost)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
+		WithServiceBinding(serverBindHost, server).
+		WithEnvVariable("FRAISEQL_TEST_URL", testURL).
+		WithEnvVariable("FRAISEQL_METRICS_TOKEN", e2eMetricsToken)
 }
 
 // serverE2eService builds the fraiseql-server binary, then runs it as a service
@@ -3168,10 +3269,6 @@ func (m *FraiseqlCi) pgE2eService(source *dagger.Directory) *dagger.Service {
 // observer runtime. All read their service URLs from env (DATABASE_URL / REDIS_URL /
 // NATS_URL); the bridge's NatsConfig url is overridden from NATS_URL.
 func (m *FraiseqlCi) integrationObservers(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
-	redisURL := fmt.Sprintf("redis://%s:6379", redisBindHost)
-	natsURL := fmt.Sprintf("nats://%s:4222", natsBindHost)
-
 	// The leg's server features, on fraiseql-server for the `fraiseql-cli` binary the
 	// capability fixtures' `run` entry point serves through.
 	capabilityRunServerFeatures := "run-server"
@@ -3356,10 +3453,22 @@ func (m *FraiseqlCi) integrationObservers(ctx context.Context, source *dagger.Di
 		"echo 'test-integration OK: observers suite passed'",
 	}, "\n")
 
+	return m.integrationObserversContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationObserversContainer is integrationObservers's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationObserversContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgBindHost, pgDatabase)
+	redisURL := fmt.Sprintf("redis://%s:6379", redisBindHost)
+	natsURL := fmt.Sprintf("nats://%s:4222", natsBindHost)
+
 	// One PKI for the service and the client that trusts it.
 	greenmailCerts := m.greenmailCerts()
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(pgBindHost, m.pgService(source)).
 		WithServiceBinding(redisBindHost, m.redisService()).
 		WithServiceBinding(natsBindHost, m.natsService()).
@@ -3410,17 +3519,13 @@ func (m *FraiseqlCi) integrationObservers(ctx context.Context, source *dagger.Di
 		// to IMDS and the suite waits on a network timeout instead of failing fast.
 		WithEnvVariable("AWS_ACCESS_KEY_ID", "test").
 		WithEnvVariable("AWS_SECRET_ACCESS_KEY", "test").
-		WithEnvVariable("AWS_EC2_METADATA_DISABLED", "true").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("AWS_EC2_METADATA_DISABLED", "true")
 }
 
 // integrationNats binds a NATS JetStream service and runs the observers NATS
 // transport integration tests (#[ignore]d "requires NATS server"); they read
 // NATS_URL (the tests override NatsConfig.url with it).
 func (m *FraiseqlCi) integrationNats(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	natsURL := fmt.Sprintf("nats://%s:4222", natsBindHost)
-
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
@@ -3430,7 +3535,17 @@ func (m *FraiseqlCi) integrationNats(ctx context.Context, source *dagger.Directo
 		"echo 'test-integration OK: nats suite passed'",
 	}, "\n")
 
-	return m.integrationBase(source, rustMsrv, lane).
+	return m.integrationNatsContainer(source, lane, "").
+		WithExec([]string{"bash", "-c", script}).
+		Stdout(ctx)
+}
+
+// integrationNatsContainer is integrationNats's container: its base, its services and its environment, everything
+// the leg runs its script in. targetVol "" is the leg's own target volume.
+func (m *FraiseqlCi) integrationNatsContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
+	natsURL := fmt.Sprintf("nats://%s:4222", natsBindHost)
+
+	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
 		WithServiceBinding(natsBindHost, m.natsService()).
 		WithEnvVariable("NATS_URL", natsURL).
 		// Every insecure-mode escape hatch below is honoured only outside a
@@ -3443,9 +3558,7 @@ func (m *FraiseqlCi) integrationNats(ctx context.Context, source *dagger.Directo
 		// The bound JetStream service speaks plaintext nats://; the transport now
 		// refuses plaintext by default (L-nats-plaintext), so opt in for the test
 		// broker (honoured only outside production).
-		WithEnvVariable("FRAISEQL_NATS_ALLOW_PLAINTEXT", "true").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
+		WithEnvVariable("FRAISEQL_NATS_ALLOW_PLAINTEXT", "true")
 }
 
 // natsService returns a started nats:2.10-alpine service with JetStream + monitoring
@@ -3653,6 +3766,19 @@ func (m *FraiseqlCi) integrationBaseWith(
 	lane int,
 	pkgs ...string,
 ) *dagger.Container {
+	return m.integrationBaseOn(source, rust, lane, "", pkgs...)
+}
+
+// integrationBaseOn is integrationBaseWith on the target volume `targetVol`, or on the
+// lane's integration volume when it is "". The env-flip sweep runs a leg's container on
+// volumes of its own, so its `--all-features` builds do not replace the leg's.
+func (m *FraiseqlCi) integrationBaseOn(
+	source *dagger.Directory,
+	rust string,
+	lane int,
+	targetVol string,
+	pkgs ...string,
+) *dagger.Container {
 	toolchain := resolveToolchain(rust)
 	base := m.rustBaseFor(toolchain)
 	if len(pkgs) > 0 {
@@ -3674,6 +3800,9 @@ func (m *FraiseqlCi) integrationBaseWith(
 	// A volume bump only clears the current drift. The durable fix is rustSource (#1421):
 	// sources stamped at leg start so no earlier run's artifact is judged fresh, and the
 	// volume mounted PRIVATE so no concurrent run shares it.
-	return rustSource(base, source, integrationTargetVol(toolchain, lane)).
+	if targetVol == "" {
+		targetVol = integrationTargetVol(toolchain, lane)
+	}
+	return rustSource(base, source, targetVol).
 		WithEnvVariable("RUST_LOG", "debug")
 }
