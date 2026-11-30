@@ -62,15 +62,14 @@ mod revocation_e2e {
             false,
             3600,
         ));
-        let free = || {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap()
-        };
-        let flight_addr = free();
+        // Both ports are the system's choice, bound by the server itself: a port taken by
+        // binding and dropping a socket could be bound by another test in between, and the
+        // client would then talk to that test's server.
+        let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
         let config = ServerConfig {
             cors_enabled: false,
-            bind_addr: free(),
-            flight_bind_addr: flight_addr,
+            bind_addr: any_port,
+            flight_bind_addr: any_port,
             ..ServerConfig::default()
         };
         let mut service = fraiseql_arrow::FraiseQLFlightService::new().with_session_secret(SECRET);
@@ -85,6 +84,7 @@ mod revocation_e2e {
         .await
         .unwrap()
         .with_revocation_manager(Arc::clone(&manager));
+        let flight_bound = Arc::clone(&server.flight_bound_addr);
 
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
@@ -96,22 +96,27 @@ mod revocation_e2e {
                 .expect("the server serves");
         });
 
-        let endpoint = format!("http://{flight_addr}");
-        let mut attempts = 0;
-        let flight = loop {
-            match tonic::transport::Endpoint::from_shared(endpoint.clone())
-                .unwrap()
-                .connect()
-                .await
-            {
-                Ok(channel) => break FlightServiceClient::new(channel),
-                Err(_) if attempts < 100 => {
-                    attempts += 1;
+        // The address is set once Flight's socket listens, so one connect follows. It is
+        // read from the `OnceLock` the server already shares, polled with a bound: a Flight
+        // that cannot bind never sets it, so an awaitable would need the same bound, and
+        // making the server's field one would change it for a test's wait.
+        let mut waits = 0;
+        let flight_addr = loop {
+            match flight_bound.get() {
+                Some(addr) => break *addr,
+                None if waits < 500 => {
+                    waits += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 },
-                Err(e) => panic!("Flight never came up on {flight_addr}: {e}"),
+                None => panic!("Flight never bound a port within 10s"),
             }
         };
+        let channel = tonic::transport::Endpoint::from_shared(format!("http://{flight_addr}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap_or_else(|e| panic!("Flight listens on {flight_addr} but refused: {e}"));
+        let flight = FlightServiceClient::new(channel);
         Served {
             manager,
             flight,
