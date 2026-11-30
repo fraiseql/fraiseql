@@ -8,6 +8,8 @@ per binary. They are read here from the source:
 
 - `temp_env::with_var(NAME, VALUE, …)` and its async form: one set of one variable;
 - a `[(NAME, VALUE), …]` array (the `with_vars` shape): one set;
+- `.push((NAME, VALUE))`, a pair added to a vector built for `with_vars`: one set of one
+  variable;
 - `set_var(NAME, VALUE)`: one set of one variable.
 
 NAME is a string literal or a `const` whose value is a string literal anywhere under
@@ -50,6 +52,7 @@ VALUE = (
 )
 PAIR = re.compile(r"\(\s*" + NAME + r"\s*,\s*" + VALUE + r"\s*,?\s*\)")
 ARRAY = re.compile(r"\[((?:\s*\(\s*" + NAME + r"\s*,[^\]]*?\)\s*,?)+)\s*\]", re.S)
+PUSH = re.compile(r"\.push\(\s*" + PAIR.pattern)
 SINGLE = re.compile(r"temp_env::(?:async_)?with_var\(\s*" + NAME + r"\s*,\s*" + VALUE)
 SET_VAR = re.compile(
     r"set_var\(\s*" + NAME + r"\s*,\s*" + r'(?:"([^"]*)"|([A-Za-z_][A-Za-z_0-9:]*))'
@@ -109,6 +112,12 @@ def read_sets() -> tuple[dict[str, list[list[list]]], list[str]]:
             pairs = [(name_of(p), value_of(p)) for p in PAIR.finditer(m.group(1)) if name_of(p)]
             if pairs and any(v is not None for _, v in pairs):
                 found.add(tuple(sorted(set(pairs), key=lambda t: (t[0], str(t[1])))))
+        for m in PUSH.finditer(src):
+            name = name_of(m)
+            if name:
+                value = value_of(m)
+                if value is not None:
+                    found.add(((name, value),))
         for m in SINGLE.finditer(src):
             name = name_of(m)
             if name:

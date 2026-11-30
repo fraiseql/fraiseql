@@ -184,6 +184,25 @@ else
   fail "the tests/common sets are not listed"
 fi
 
+# 4b. A pair pushed onto the vector a test hands `with_vars` is a set too.
+tree
+cat >> "${ws}/crates/flipfix/src/lib.rs" <<'RS'
+#[test]
+fn pushes_one() {
+    let mut vars = vec![("FLIPFIX_MODE", None::<&str>)];
+    vars.push(("FLIPFIX_PUSHED", Some("pushed")));
+    temp_env::with_vars(vars, || {});
+}
+RS
+lib_script 'st=ok; [ -n "${FLIPFIX_PUSHED:-}" ] && st=FAILED'
+sweep --leg Test; rc=$?
+if [ "$rc" -eq 1 ] \
+  && has 'flipfix::lib::reads_mode=FAIL from=ok to=FAILED baseline=clean run=(no arguments) env={"FLIPFIX_PUSHED":"pushed"} repro=3/3'; then
+  pass "a pair pushed onto a with_vars vector is a set, and its flip is found (rc=1)"
+else
+  fail "a pushed pair is not read as a set (rc=$rc)"
+fi
+
 # 5. A test that differs between the two clean runs is FLAKY and fails the run.
 tree
 lib_script 'n=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"; st=ok; [ $((n % 2)) -eq 1 ] && st=FAILED'
