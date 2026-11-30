@@ -401,3 +401,419 @@ fn the_rows_include_every_data_transport() {
         assert!(rows.contains(&t), "{t:?} serves data but has no row: the scan read nothing");
     }
 }
+
+// ── The cells: which admission checks each surface applies ──────────────────────────────
+
+/// A surface that accepts or builds a GraphQL document: the data transports above, and the
+/// surfaces that are not axum mounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Surface {
+    /// `/graphql`, buffered and `@stream`.
+    GraphQl,
+    /// `/ws`.
+    Subscriptions,
+    /// `/operations/v1`: submission now, execution by a worker later.
+    AsyncOperations,
+    /// `/rest/v1`.
+    Rest,
+    /// The MCP tool endpoint.
+    Mcp,
+    /// `/storage/v1`.
+    Storage,
+    /// Arrow Flight, served by its own listener.
+    Flight,
+    /// GraphQL a deployed function runs through the server.
+    FunctionsBridge,
+    /// The query-explain endpoint, which plans a document without executing it.
+    Explain,
+}
+
+const SURFACES: [Surface; 9] = [
+    Surface::GraphQl,
+    Surface::Subscriptions,
+    Surface::AsyncOperations,
+    Surface::Rest,
+    Surface::Mcp,
+    Surface::Storage,
+    Surface::Flight,
+    Surface::FunctionsBridge,
+    Surface::Explain,
+];
+
+/// A check a surface owes the documents it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Check {
+    /// Trusted documents: the text is admitted by `trusted_documents::admit`, so a store
+    /// that admits registered documents only is enforced.
+    TrustedDocuments,
+    /// Depth, complexity and alias count by `stages::document_refusal`, the limits
+    /// `/graphql` applies.
+    StructuralLimits,
+    /// The document selects exactly the one root field its route names.
+    SingleRootField,
+    /// Work that runs after the request that admitted it re-checks the principal first.
+    ExecutionRecheck,
+    /// A stored result is read through the caller's own request admission.
+    ResultRead,
+}
+
+const CHECKS: [Check; 5] = [
+    Check::TrustedDocuments,
+    Check::StructuralLimits,
+    Check::SingleRootField,
+    Check::ExecutionRecheck,
+    Check::ResultRead,
+];
+
+/// Where a call is made: `function` in `file` (under `crates/`), calling `callee`. A callee
+/// is a path suffix (`trusted_documents::admit`) or a method (`.check`).
+#[derive(Debug, Clone, Copy)]
+struct Site {
+    file:     &'static str,
+    function: &'static str,
+    callee:   &'static str,
+}
+
+/// What a surface does for a check.
+#[derive(Debug, Clone, Copy)]
+enum Cell {
+    /// Applied: `site` makes the call (scanned).
+    Applied(Site),
+    /// Not applied, for the stated reason. With a site, the scan checks the call is absent
+    /// there, so applying it fails this test until the cell is updated.
+    Different(Option<Site>, &'static str),
+    /// The check has no object on this surface, for the stated reason.
+    NotApplicable(&'static str),
+}
+
+const fn at(file: &'static str, function: &'static str, callee: &'static str) -> Site {
+    Site {
+        file,
+        function,
+        callee,
+    }
+}
+
+const NO_DOCUMENT: &str = "the client sends no GraphQL document";
+const AT_REQUEST_TIME: &str = "the document runs within the request that admitted it";
+const NO_STORED_RESULT: &str = "no result is stored to be read later";
+
+#[allow(clippy::too_many_lines)] // Reason: the matrix is one table; splitting it hides a row
+fn cell(surface: Surface, check: Check) -> Cell {
+    use Cell::{Applied, Different, NotApplicable};
+    use Check::{
+        ExecutionRecheck, ResultRead, SingleRootField, StructuralLimits, TrustedDocuments,
+    };
+
+    const STAGES: &str = "fraiseql-server/src/routes/graphql/handler/stages.rs";
+    const WS: &str = "fraiseql-server/src/routes/subscriptions.rs";
+    const ASYNC: &str = "fraiseql-server/src/routes/async_operations.rs";
+    const WORKER: &str = "fraiseql-server/src/async_operations/worker.rs";
+    const FLIGHT: &str = "fraiseql-server/src/arrow/policy_seam.rs";
+    const EXPLAIN: &str = "fraiseql-server/src/routes/api/query.rs";
+
+    match surface {
+        Surface::GraphQl => match check {
+            TrustedDocuments => Applied(at(STAGES, "resolve_document", "trusted_documents::admit")),
+            StructuralLimits => Applied(at(STAGES, "validate_request", "document_refusal")),
+            SingleRootField => {
+                NotApplicable("a request names what it runs; no route names an operation to match")
+            },
+            ExecutionRecheck => Applied(at(
+                "fraiseql-server/src/routes/graphql/handler/sse.rs",
+                "batch_step",
+                ".check",
+            )),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::Subscriptions => match check {
+            TrustedDocuments => {
+                Applied(at(WS, "handle_client_message", "trusted_documents::admit"))
+            },
+            StructuralLimits => Different(
+                Some(at(WS, "handle_client_message", "document_refusal")),
+                "depth only, through the subscription planner; no complexity or alias limit",
+            ),
+            SingleRootField => {
+                Applied(at(WS, "handle_client_message", "extract_subscription_root"))
+            },
+            // The guard's checks run inside `tokio::select!`, which the scan does not read; the
+            // guard is built where the connection is admitted.
+            ExecutionRecheck => Applied(at(WS, "subscription_handler", "StreamAuthGuard::new")),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::AsyncOperations => match check {
+            TrustedDocuments => Different(
+                Some(at(ASYNC, "submit", "trusted_documents::admit")),
+                "the submitted text is stored without admission",
+            ),
+            StructuralLimits => Different(
+                Some(at(ASYNC, "submit", "document_refusal")),
+                "only the executor's depth and configured complexity apply, at execution",
+            ),
+            SingleRootField => Different(
+                Some(at(ASYNC, "submit", "the_one_root_field")),
+                "only the first root field is compared with the route's operation",
+            ),
+            ExecutionRecheck => Different(
+                Some(at(WORKER, "execute_claimed", "admission::recheck")),
+                "re-check: expiry only",
+            ),
+            ResultRead => Applied(at(ASYNC, "lookup_tenant", "admission::identify")),
+        },
+        Surface::Rest => match check {
+            TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
+                "the client sends no GraphQL document: a read resolves its root without one \
+                 and a write calls its mutation by name; page size, response bytes, cost \
+                 and the embedding depth bound it",
+            ),
+            ExecutionRecheck => Different(
+                Some(at(
+                    "fraiseql-server/src/routes/rest/router/mod.rs",
+                    "rest_sse_handler_in_scope",
+                    "StreamAuthGuard::new",
+                )),
+                "re-check: not applied after the stream opens",
+            ),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::Mcp => match check {
+            TrustedDocuments | SingleRootField => NotApplicable(
+                "the server builds each document from the tool name and its declared \
+                 arguments; the client sends no GraphQL text",
+            ),
+            StructuralLimits => NotApplicable(
+                "the generator fixes alias count, root count and depth; the cost the \
+                 argument values steer is bounded by the page size and the executor's \
+                 per-request cost cap, not by document_refusal",
+            ),
+            ExecutionRecheck => NotApplicable(AT_REQUEST_TIME),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::Storage => match check {
+            TrustedDocuments | StructuralLimits | SingleRootField | ExecutionRecheck => {
+                NotApplicable(NO_DOCUMENT)
+            },
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::Flight => match check {
+            TrustedDocuments => Different(
+                Some(at(FLIGHT, "execute_with_security", "trusted_documents::admit")),
+                "the store resolves the text directly, without the shared admission",
+            ),
+            StructuralLimits => Applied(at(FLIGHT, "execute_with_security", "document_refusal")),
+            SingleRootField => NotApplicable(
+                "a ticket or message names what it runs; no route names an operation to match",
+            ),
+            ExecutionRecheck => Different(
+                None,
+                "re-check: not applied to later messages after an exchange stream opens",
+            ),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::FunctionsBridge => match check {
+            TrustedDocuments => {
+                NotApplicable("the document is the deployed function's code, not a client's text")
+            },
+            StructuralLimits => NotApplicable(
+                "the document is written into the deployed function; a cap would limit \
+                 deployed code, not callers",
+            ),
+            SingleRootField => {
+                NotApplicable("the function's code names what it runs; no route names an operation")
+            },
+            ExecutionRecheck => Different(
+                Some(at(
+                    "fraiseql-server/src/function_dispatch.rs",
+                    "replay_caller",
+                    "resolve_request_identity",
+                )),
+                "re-check on replay: expiry and revocation, not enrichment",
+            ),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+        Surface::Explain => match check {
+            TrustedDocuments => Different(
+                Some(at(EXPLAIN, "explain_handler", "trusted_documents::admit")),
+                "the text is planned without admission",
+            ),
+            StructuralLimits => Different(
+                Some(at(EXPLAIN, "explain_handler", "document_refusal")),
+                "the limits are measured for the report, not applied",
+            ),
+            SingleRootField => {
+                NotApplicable("a request names what it plans; no route names an operation")
+            },
+            ExecutionRecheck => NotApplicable("the document is planned, never executed"),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
+    }
+}
+
+/// The surface a mounted transport is, for the transports that take or build a document.
+const fn surface_of(transport: Transport) -> Option<Surface> {
+    match transport {
+        Transport::GraphQl => Some(Surface::GraphQl),
+        Transport::AsyncOperations => Some(Surface::AsyncOperations),
+        Transport::Subscriptions => Some(Surface::Subscriptions),
+        Transport::Rest => Some(Surface::Rest),
+        Transport::Mcp => Some(Surface::Mcp),
+        Transport::Storage => Some(Surface::Storage),
+        Transport::AdminBearer
+        | Transport::AdminPrincipal
+        | Transport::AdminOidc
+        | Transport::AdminDual
+        | Transport::Scim
+        | Transport::Introspection
+        | Transport::DesignAudit
+        | Transport::Metrics
+        | Transport::Playground
+        | Transport::AuthFlows
+        | Transport::AuthSession
+        | Transport::InboundWebhook
+        | Transport::Health => None,
+    }
+}
+
+/// The calls `function` in `file` makes: each path call's segments joined by `::`, and each
+/// method call as `.name`. Closures and async blocks inside it count; test modules do not.
+fn calls_in(file: &str, function: &str) -> Vec<String> {
+    use syn::visit::Visit;
+
+    struct Finder<'a> {
+        function: &'a str,
+        bodies:   Vec<syn::Block>,
+    }
+    impl<'ast> Visit<'ast> for Finder<'_> {
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            if !mount_scan::is_test_only(&m.attrs) {
+                syn::visit::visit_item_mod(self, m);
+            }
+        }
+
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            if f.sig.ident == self.function {
+                self.bodies.push((*f.block).clone());
+            }
+            syn::visit::visit_item_fn(self, f);
+        }
+
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            if f.sig.ident == self.function {
+                self.bodies.push(f.block.clone());
+            }
+            syn::visit::visit_impl_item_fn(self, f);
+        }
+    }
+    struct Calls(Vec<String>);
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*call.func {
+                let path: Vec<String> =
+                    p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                self.0.push(path.join("::"));
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            self.0.push(format!(".{}", call.method));
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+
+    let path = mount_scan::crates_dir().join(file);
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("a cell names {}, which cannot be read: {e}", path.display()));
+    let parsed = syn::parse_file(&src).unwrap_or_else(|e| panic!("parse {file}: {e}"));
+    let mut finder = Finder {
+        function,
+        bodies: Vec::new(),
+    };
+    finder.visit_file(&parsed);
+    assert_eq!(
+        finder.bodies.len(),
+        1,
+        "a cell names `{function}` in {file}, which defines it {} times; a cell must name \
+         one function",
+        finder.bodies.len()
+    );
+    let mut calls = Calls(Vec::new());
+    calls.visit_block(&finder.bodies[0]);
+    calls.0
+}
+
+/// Whether `calls` includes `callee`: a method by name, or a path call ending in its segments.
+fn makes_call(calls: &[String], callee: &str) -> bool {
+    if callee.starts_with('.') {
+        return calls.iter().any(|c| c == callee);
+    }
+    let want: Vec<&str> = callee.split("::").collect();
+    calls.iter().any(|c| {
+        let got: Vec<&str> = c.split("::").collect();
+        got.len() >= want.len() && got[got.len() - want.len()..] == want[..]
+    })
+}
+
+#[test]
+fn every_document_transport_has_a_column() {
+    for t in mounted_transports() {
+        if let Some(s) = surface_of(t) {
+            assert!(SURFACES.contains(&s), "{t:?} maps to {s:?}, which has no column");
+        }
+    }
+}
+
+#[test]
+fn each_applied_cell_makes_its_call_and_each_different_cell_does_not() {
+    let mut wrong = Vec::new();
+    for surface in SURFACES {
+        for check in CHECKS {
+            let (site, expected) = match cell(surface, check) {
+                Cell::Applied(site) => (site, true),
+                Cell::Different(Some(site), _) => (site, false),
+                Cell::Different(None, _) | Cell::NotApplicable(_) => continue,
+            };
+            let made = makes_call(&calls_in(site.file, site.function), site.callee);
+            if made != expected {
+                wrong.push(format!(
+                    "{surface:?} × {check:?}: the cell says {} calls {} {}, but it {}",
+                    site.function,
+                    site.callee,
+                    if expected {
+                        "(applied)"
+                    } else {
+                        "nowhere (different)"
+                    },
+                    if made { "does" } else { "does not" },
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the matrix disagrees with the code: {wrong:#?}");
+}
+
+#[test]
+fn the_call_scan_tells_a_call_from_its_absence() {
+    let calls =
+        calls_in("fraiseql-server/src/routes/graphql/handler/stages.rs", "resolve_document");
+    assert!(makes_call(&calls, "trusted_documents::admit"), "{calls:?}");
+    assert!(!makes_call(&calls, "document_refusal"), "{calls:?}");
+    assert!(!makes_call(&calls, "admit::trusted_documents"), "{calls:?}");
+}
+
+#[test]
+fn each_cell_that_does_not_apply_its_check_says_why() {
+    for surface in SURFACES {
+        for check in CHECKS {
+            let reason = match cell(surface, check) {
+                Cell::Applied(_) => continue,
+                Cell::Different(_, reason) | Cell::NotApplicable(reason) => reason,
+            };
+            assert!(
+                reason.split_whitespace().count() >= 3,
+                "{surface:?} × {check:?} states no reason: {reason:?}"
+            );
+        }
+    }
+}

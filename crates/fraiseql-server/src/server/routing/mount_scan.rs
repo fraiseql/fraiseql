@@ -81,7 +81,7 @@ pub(super) struct Surface {
 }
 
 /// The workspace's `crates/` directory.
-fn crates_dir() -> PathBuf {
+pub(super) fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap_or_else(|| panic!("CARGO_MANIFEST_DIR has no parent"))
@@ -220,7 +220,7 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Whether an item carries `#[cfg(test)]`.
-fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+pub(super) fn is_test_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test")
     })
