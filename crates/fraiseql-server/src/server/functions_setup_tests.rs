@@ -100,43 +100,85 @@ async fn the_functions_runtime_refuses_an_unproduced_static_enriched_field() {
     );
 }
 
+/// The value the child run of [`a_sources_switch_that_is_not_a_boolean_refuses_boot_child`]
+/// is given, in its own environment only.
+#[cfg(all(feature = "functions-runtime", feature = "sources"))]
+const NOT_A_BOOLEAN: &str = "disabled";
+
 /// `FRAISEQL_SOURCES_ENABLED` decides which source connectors load with the functions, so
 /// a value that is neither true nor false refuses boot here rather than switching the
 /// scheduler on.
+///
+/// Every server this binary boots reads the variable, so it is set in a child process
+/// only: this test binary, run again for the one ignored test below. A value set here,
+/// even under the `temp_env` lock, would refuse the boot of any sibling test that read it
+/// meanwhile.
+#[cfg(all(feature = "functions-runtime", feature = "sources"))]
+#[test]
+fn a_sources_switch_that_is_not_a_boolean_refuses_boot() {
+    // The child's path as libtest names it: this module's, without the crate.
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::a_sources_switch_that_is_not_a_boolean_refuses_boot_child");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            child.as_str(),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("FRAISEQL_SOURCES_ENABLED", NOT_A_BOOLEAN);
+    for var in fraiseql_functions::modules::dirs::DIR_ENV_VARS {
+        command.env_remove(var);
+    }
+    let out = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the child run failed:\n{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("test result: ok. 1 passed") && stdout.contains("boot refused: "),
+        "the child ran no refusal, so this proves nothing:\n{stdout}\n{stderr}"
+    );
+}
+
+/// The boot [`a_sources_switch_that_is_not_a_boolean_refuses_boot`] runs in a child
+/// process, `FRAISEQL_SOURCES_ENABLED` set there. Ignored: run alone, without the
+/// variable, it has nothing to check and says so.
 #[cfg(all(feature = "functions-runtime", feature = "sources"))]
 #[tokio::test]
-#[allow(clippy::future_not_send)] // Reason: `temp_env`'s lock guard is not `Send`.
-async fn a_sources_switch_that_is_not_a_boolean_refuses_boot() {
-    let mut vars: Vec<(&str, Option<&str>)> =
-        fraiseql_functions::modules::dirs::DIR_ENV_VARS.map(|var| (var, None)).to_vec();
-    vars.push(("FRAISEQL_SOURCES_ENABLED", Some("disabled")));
-    Box::pin(temp_env::async_with_vars(vars, async {
-        use std::sync::Arc;
+#[ignore = "run by a_sources_switch_that_is_not_a_boolean_refuses_boot, in a child process"]
+#[allow(clippy::print_stdout, clippy::print_stderr)] // Reason: the parent reads the child's output
+async fn a_sources_switch_that_is_not_a_boolean_refuses_boot_child() {
+    use std::sync::Arc;
 
-        use fraiseql_core::schema::CompiledSchema;
-        use fraiseql_test_utils::failing_adapter::FailingAdapter;
+    use fraiseql_core::schema::CompiledSchema;
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
-        use crate::{Server, server_config::ServerConfig};
+    use crate::{Server, server_config::ServerConfig};
 
-        let modules = tempfile::tempdir().unwrap();
-        let functions: crate::schema::loader::FunctionsConfig =
-            serde_json::from_value(serde_json::json!({ "module_dir": modules.path() })).unwrap();
-        let config = ServerConfig {
-            cors_enabled: false,
-            ..ServerConfig::default()
-        };
-        let mut server = Box::pin(Server::new(
-            config,
-            CompiledSchema::new(),
-            Arc::new(FailingAdapter::new()),
-            None,
-        ))
-        .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+    if std::env::var("FRAISEQL_SOURCES_ENABLED").as_deref() != Ok(NOT_A_BOOLEAN) {
+        eprintln!("SKIP: run by its parent test, with FRAISEQL_SOURCES_ENABLED set");
+        return;
+    }
+    let modules = tempfile::tempdir().unwrap();
+    let functions: crate::schema::loader::FunctionsConfig =
+        serde_json::from_value(serde_json::json!({ "module_dir": modules.path() })).unwrap();
+    let config = ServerConfig {
+        cors_enabled: false,
+        ..ServerConfig::default()
+    };
+    let mut server = Box::pin(Server::new(
+        config,
+        CompiledSchema::new(),
+        Arc::new(FailingAdapter::new()),
+        None,
+    ))
+    .await
+    .unwrap()
+    .with_functions_config(Some(functions));
 
-        let refusal = server.prepare_functions_runtime().await.unwrap_err().to_string();
-        assert!(refusal.contains("FRAISEQL_SOURCES_ENABLED"), "{refusal}");
-    }))
-    .await;
+    let refusal = server.prepare_functions_runtime().await.unwrap_err().to_string();
+    assert!(refusal.contains("FRAISEQL_SOURCES_ENABLED"), "{refusal}");
+    println!("boot refused: {refusal}");
 }
