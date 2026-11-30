@@ -407,10 +407,16 @@ async fn a_replayed_event_is_the_event_the_poller_delivers() {
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     let (subject_pk, _) = insert_row(&pool, &object_type, Some(tenant), "subject").await;
 
-    // What the poller makes of the row.
+    // What the poller makes of the row. It reads from just below the subject, with no
+    // commit-lag window: a database that already holds a batch of rows (a previous
+    // run's, or another suite's) would otherwise fill the first batch before the subject
+    // row, from the start of the log or from inside the window, which reads every row of
+    // the last 15 minutes whatever its id.
     let mut listener = ChangeLogListener::new(
         ChangeLogListenerConfig::new(pool.clone())
             .with_batch_size(1_000)
+            .with_resume_from(subject_pk - 1)
+            .with_commit_lag_window(std::time::Duration::ZERO)
             .with_listener_id(format!("poller-{}", Uuid::new_v4().simple())),
     );
     let live = listener
