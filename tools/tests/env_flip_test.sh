@@ -188,8 +188,9 @@ fi
 tree
 lib_script 'n=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"; st=ok; [ $((n % 2)) -eq 1 ] && st=FAILED'
 sweep --leg Test; rc=$?
-if [ "$rc" -eq 1 ] && has 'flipfix::lib::reads_mode=FLAKY baseline=clean run=(no arguments) first=ok second=FAILED'; then
-  pass "a test that changes between two clean runs is FLAKY (rc=1)"
+if [ "$rc" -eq 1 ] && has 'flipfix::lib::reads_mode=FLAKY baseline=clean run=(no arguments) first=ok second=FAILED' \
+  && ! has '=FAIL (state)'; then
+  pass "a test that changes between two clean runs is FLAKY, and not FAIL (state) as well (rc=1)"
 else
   fail "a flaky test is not reported (rc=$rc)"
 fi
@@ -227,6 +228,20 @@ if [ "$rc" -eq 1 ] && [ "$(count 'flipfix::lib::reads_mode=FAIL')" -eq 12 ] \
   pass "an unknown value is tried as each of the four stand-ins (rc=1)"
 else
   fail "an unknown value is not filled (rc=$rc, $(count 'flipfix::lib::reads_mode=FAIL') lines)"
+fi
+
+# 8b. A test that fails once the runs have left something behind fails under the
+#     baseline too, run again after the sets: one FAIL (state) line, not a flip per set.
+tree
+lib_script 'c='"${tmp}"'/runs; n=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$c"; st=ok; [ "$n" -gt 2 ] && st=FAILED'
+rm -f "${tmp}/runs"
+sweep --leg Test; rc=$?
+if [ "$rc" -eq 1 ] \
+  && has 'flipfix::lib::reads_mode=FAIL (state) baseline=clean run=(no arguments) before=ok after=FAILED flips=2' \
+  && ! has 'flipfix::lib::reads_mode=FAIL from='; then
+  pass "a test the runs' leftovers fail is FAIL (state), counting its flips, and no set is blamed (rc=1)"
+else
+  fail "a leftover-state failure is blamed on the sets (rc=$rc)"
 fi
 
 # 9. FATAL, exit 2: no set read, no opt-in read from the leg, a bound service unset.

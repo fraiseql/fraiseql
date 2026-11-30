@@ -32,11 +32,15 @@ leg: its test-name filters and the arguments after its `--` (`--test-threads=1`,
 found the six built it.
 
 Every flip is run twice more under the same set and its line says `repro=k/3`. That is
-information: the line says FAIL whatever k is. Nothing is deduplicated or filtered; each
-(binary, run, baseline, set) prints its own lines:
+information: the line says FAIL whatever k is. After the sets, the baseline is run once
+more: a test whose outcome under it has changed since its first run changed with what the
+runs left behind (a database's rows, a file), not with any set, and its flips in that run
+and baseline are one `FAIL (state)` line that counts them. Nothing else is deduplicated or
+filtered; each (binary, run, baseline, set) prints its own lines:
 
     <binary>::<test>=FAIL from=<ok|FAILED|absent> to=<…> baseline=<clean|legs> run=<args> env=<set> repro=<k>/3
     <binary>::<test>=FLAKY baseline=<…> run=<…> first=<…> second=<…>
+    <binary>::<test>=FAIL (state) baseline=<…> run=<…> before=<…> after=<…> flips=<n>
     <binary>=FAIL (no result) baseline=<…> run=<…> env=<…> rc=<n>
     <binary>=FAIL (not built)
 
@@ -342,6 +346,7 @@ class Sweep:
                         f"{binary}::{t}=FLAKY {where} first={first.get(t, 'absent')} "
                         f"second={second.get(t, 'absent')}"
                     )
+                flips: list[tuple[str, str]] = []
                 for overlay in (v for s in found for v in variants(s, which == "clean")):
                     env = dict(base)
                     for name, value in overlay.items():
@@ -361,10 +366,49 @@ class Sweep:
                             (again or {}).get(t, "absent") == to
                             for again, _ in (self.execute(exe, cwd, run, env) for _ in range(2))
                         )
-                        self.emit(
-                            f"{binary}::{t}=FAIL from={first.get(t, 'absent')} to={to} {where} "
-                            f"env={show_env(overlay)} repro={k}/3"
+                        flips.append(
+                            (
+                                t,
+                                f"{binary}::{t}=FAIL from={first.get(t, 'absent')} to={to} "
+                                f"{where} env={show_env(overlay)} repro={k}/3",
+                            )
                         )
+                self.settle(binary, exe, cwd, run, base, where, first, flaky, flips)
+
+    def settle(
+        self,
+        binary: str,
+        exe: str,
+        cwd: Path,
+        run: Run,
+        base: dict[str, str],
+        where: str,
+        first: dict[str, str],
+        flaky: set[str],
+        flips: list[tuple[str, str]],
+    ) -> None:
+        """Emit the flips of one run and baseline, after the baseline is run once more.
+
+        A test whose outcome under the baseline itself has changed since the first run
+        changed with what the runs left behind (a database's rows, a file), not with a
+        set: it is one `FAIL (state)` line, which names how many flips it stands for,
+        instead of a flip blamed on each set.
+        """
+        after, rc = self.execute(exe, cwd, run, base)
+        if after is None:
+            self.emit(f"{binary}=FAIL (no result) {where} env={{}} after=sets rc={rc}")
+            after = first
+        state = {
+            t for t in set(first) | set(after) if t not in flaky and first.get(t) != after.get(t)
+        }
+        for t in sorted(state):
+            self.emit(
+                f"{binary}::{t}=FAIL (state) {where} before={first.get(t, 'absent')} "
+                f"after={after.get(t, 'absent')} flips={sum(f == t for f, _ in flips)}"
+            )
+        for t, line in flips:
+            if t not in state:
+                self.emit(line)
 
 
 def main(argv: list[str]) -> int:
