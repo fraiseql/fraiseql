@@ -303,11 +303,13 @@ pub(crate) fn refusal_hint(diagnostic: &ConfigDiagnostic) -> String {
 }
 
 /// Check whether `DATABASE_URL` is set in the environment.
-pub fn check_database_url_set(db_url_override: Option<&str>) -> DoctorCheck {
-    let val = db_url_override
-        .map(std::borrow::Cow::Borrowed)
-        .or_else(|| std::env::var("DATABASE_URL").ok().map(std::borrow::Cow::Owned));
-    if val.is_some() {
+pub fn check_database_url_set(explicit: Option<&str>) -> DoctorCheck {
+    database_url_set(explicit, std::env::var("DATABASE_URL").ok())
+}
+
+/// [`check_database_url_set`], given the environment's `DATABASE_URL` as `from_env`.
+pub(crate) fn database_url_set(explicit: Option<&str>, from_env: Option<String>) -> DoctorCheck {
+    if explicit.is_some() || from_env.is_some() {
         DoctorCheck::pass("DATABASE_URL set", "")
     } else {
         DoctorCheck::fail(

@@ -1709,20 +1709,18 @@ mod doctor_tests {
         assert_eq!(result.status, CheckStatus::Pass);
     }
 
+    // The environment's `DATABASE_URL` is passed in, not set: a sibling that sets it for
+    // the process hands its URL to every test that reads the variable to find a database.
     #[test]
     fn test_db_url_not_set() {
-        temp_env::with_var_unset("DATABASE_URL", || {
-            let result = check_database_url_set(None);
-            assert_eq!(result.status, CheckStatus::Fail);
-        });
+        let result = database_url_set(None, None);
+        assert_eq!(result.status, CheckStatus::Fail);
     }
 
     #[test]
     fn test_db_url_from_env() {
-        temp_env::with_var("DATABASE_URL", Some("postgres://localhost/test"), || {
-            let result = check_database_url_set(None);
-            assert_eq!(result.status, CheckStatus::Pass);
-        });
+        let result = database_url_set(None, Some("postgres://localhost/test".to_string()));
+        assert_eq!(result.status, CheckStatus::Pass);
     }
 
     #[test]
@@ -2798,10 +2796,10 @@ mod migrate_tests {
         let original = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();
 
-        temp_env::with_vars([("DATABASE_URL", Some("postgres://env/test"))], || {
-            let url = resolve_database_url(None).unwrap();
-            assert_eq!(url, "postgres://env/test");
-        });
+        // The environment's `DATABASE_URL` is passed in, not set for the process.
+        let resolved =
+            resolve_configured_database_from(None, Some("postgres://env/test".to_string()));
+        assert_eq!(resolved.unwrap().unwrap().url, "postgres://env/test");
 
         std::env::set_current_dir(original).unwrap();
     }
@@ -2824,18 +2822,21 @@ mod migrate_tests {
         let original = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();
 
-        temp_env::with_vars([("DATABASE_URL", Some("postgres://env/app"))], || {
-            assert_eq!(
-                resolve_database_url(None).unwrap(),
-                "postgres://toml/app",
-                "fraiseql.toml must beat the DATABASE_URL environment variable"
-            );
-            assert_eq!(
-                resolve_database_url(Some("postgres://flag/app")).unwrap(),
-                "postgres://flag/app",
-                "the --database flag must beat both"
-            );
-        });
+        // The environment's `DATABASE_URL` is passed in, not set for the process.
+        let from_env = || Some("postgres://env/app".to_string());
+        assert_eq!(
+            resolve_configured_database_from(None, from_env()).unwrap().unwrap().url,
+            "postgres://toml/app",
+            "fraiseql.toml must beat the DATABASE_URL environment variable"
+        );
+        assert_eq!(
+            resolve_configured_database_from(Some("postgres://flag/app"), from_env())
+                .unwrap()
+                .unwrap()
+                .url,
+            "postgres://flag/app",
+            "the --database flag must beat both"
+        );
 
         std::env::set_current_dir(original).unwrap();
     }
@@ -2913,7 +2914,7 @@ mod run_tests {
 
     use super::super::run::{
         SETTINGS_IN_BOTH, ServerFile, auto_detect_input, build_config_from, compile_schema,
-        resolve_input, resolve_runtime_config,
+        resolve_input, resolve_runtime_config, resolve_runtime_config_from,
     };
     use crate::config::runtime::{DatabaseRuntimeConfig, ServerRuntimeConfig};
 
@@ -3844,11 +3845,17 @@ url = "postgresql://toml-host/testdb"
         )
         .unwrap();
 
-        temp_env::with_vars([("DATABASE_URL", Some("postgresql://env-host/envdb"))], || {
-            let (db_url, _addr, _srv, _db) =
-                resolve_runtime_config(&toml_path, None, None, None, None).unwrap();
-            assert_eq!(db_url, "postgresql://env-host/envdb");
-        });
+        // The environment's `DATABASE_URL` is passed in, not set for the process.
+        let (db_url, _addr, _srv, _db) = resolve_runtime_config_from(
+            &toml_path,
+            None,
+            None,
+            None,
+            None,
+            Some("postgresql://env-host/envdb".to_string()),
+        )
+        .unwrap();
+        assert_eq!(db_url, "postgresql://env-host/envdb");
     }
 
     #[test]

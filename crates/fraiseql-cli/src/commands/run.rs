@@ -332,6 +332,25 @@ pub(crate) fn resolve_runtime_config(
     bind_cli: Option<String>,
     server_file: Option<&ServerFile>,
 ) -> Result<(String, SocketAddr, ServerRuntimeConfig, DatabaseRuntimeConfig)> {
+    resolve_runtime_config_from(
+        input_path,
+        db_cli,
+        port_cli,
+        bind_cli,
+        server_file,
+        std::env::var("DATABASE_URL").ok(),
+    )
+}
+
+/// [`resolve_runtime_config`], given the environment's `DATABASE_URL` as `env_database_url`.
+pub(crate) fn resolve_runtime_config_from(
+    input_path: &Path,
+    db_cli: Option<String>,
+    port_cli: Option<u16>,
+    bind_cli: Option<String>,
+    server_file: Option<&ServerFile>,
+    env_database_url: Option<String>,
+) -> Result<(String, SocketAddr, ServerRuntimeConfig, DatabaseRuntimeConfig)> {
     // 1. Load [server] and [database] from TOML (fatal for primary .toml, best-effort otherwise)
     let (server_cfg, db_cfg, project) = load_runtime_config_from_toml(input_path)?;
     if let Some(file) = server_file {
@@ -342,7 +361,7 @@ pub(crate) fn resolve_runtime_config(
     // 2. Resolve database URL Priority: CLI flag > DATABASE_URL env > TOML [database].url or the
     //    server file's `database_url`
     let db_url = db_cli
-        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .or(env_database_url)
         .or_else(|| db_cfg.url.clone())
         .or_else(|| from_file("database_url").map(|config| config.database_url.clone()))
         .ok_or_else(|| {

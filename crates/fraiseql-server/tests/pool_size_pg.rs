@@ -11,8 +11,20 @@ use fraiseql_server::{
 };
 use fraiseql_test_support::try_database_url;
 
-/// Held by every test that sets a variable `ServerArgs::from_env` reads.
-static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// `ServerArgs::from_env` with `var` holding `value` and every other variable it reads
+/// unset, under the `temp_env` lock. A bad value left in another of them would be the one
+/// the refusal names, and a variable a sibling sets would be read here.
+fn from_env_with(var: &str, value: &str) -> Result<ServerArgs, String> {
+    let vars: Vec<(String, Option<String>)> = ServerArgs::env_vars()
+        .into_iter()
+        .map(|(_, env)| {
+            let held = (env == var).then(|| value.to_string());
+            (env, held)
+        })
+        .collect();
+    assert!(vars.iter().any(|(env, _)| env == var), "ServerArgs reads no {var}");
+    temp_env::with_vars(vars, ServerArgs::from_env)
+}
 
 #[tokio::test]
 async fn fraiseql_pool_max_size_sizes_the_pool_and_a_bad_value_is_refused() {
@@ -20,14 +32,8 @@ async fn fraiseql_pool_max_size_sizes_the_pool_and_a_bad_value_is_refused() {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let env = ENV.lock().unwrap();
-
-    std::env::set_var("FRAISEQL_POOL_MAX_SIZE", "7");
-    let args = ServerArgs::from_env();
-    std::env::set_var("FRAISEQL_POOL_MAX_SIZE", "seven");
-    let refused = ServerArgs::from_env();
-    std::env::remove_var("FRAISEQL_POOL_MAX_SIZE");
-    drop(env);
+    let args = from_env_with("FRAISEQL_POOL_MAX_SIZE", "7");
+    let refused = from_env_with("FRAISEQL_POOL_MAX_SIZE", "seven");
 
     let mut config = ServerConfig {
         database_url: url,
@@ -68,13 +74,8 @@ async fn fraiseql_transaction_retry_max_attempts_wins_and_a_bad_value_is_refused
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let env = ENV.lock().unwrap();
-    std::env::set_var("FRAISEQL_TRANSACTION_RETRY_MAX_ATTEMPTS", "6");
-    let args = ServerArgs::from_env();
-    std::env::set_var("FRAISEQL_TRANSACTION_RETRY_MAX_ATTEMPTS", "six");
-    let refused = ServerArgs::from_env();
-    std::env::remove_var("FRAISEQL_TRANSACTION_RETRY_MAX_ATTEMPTS");
-    drop(env);
+    let args = from_env_with("FRAISEQL_TRANSACTION_RETRY_MAX_ATTEMPTS", "6");
+    let refused = from_env_with("FRAISEQL_TRANSACTION_RETRY_MAX_ATTEMPTS", "six");
 
     let config: ServerConfig = toml::from_str("[transaction_retry]\nmax_attempts = 4\n").unwrap();
     let mut config = ServerConfig {

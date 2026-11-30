@@ -440,6 +440,18 @@ pub fn resolve_database(explicit: Option<&str>) -> Result<ResolvedDatabase> {
 /// Returns an error if `fraiseql.toml` exists but cannot be read or parsed, or if its
 /// `ssl_mode` names a mode the connector cannot honour.
 pub fn resolve_configured_database(explicit: Option<&str>) -> Result<Option<ResolvedDatabase>> {
+    resolve_configured_database_from(explicit, std::env::var("DATABASE_URL").ok())
+}
+
+/// [`resolve_configured_database`], given the environment's `DATABASE_URL` as `from_env`.
+///
+/// # Errors
+///
+/// As [`resolve_configured_database`].
+pub(crate) fn resolve_configured_database_from(
+    explicit: Option<&str>,
+    from_env: Option<String>,
+) -> Result<Option<ResolvedDatabase>> {
     if let Some(url) = explicit {
         return Ok(Some(ResolvedDatabase {
             url: url.to_string(),
@@ -451,7 +463,7 @@ pub fn resolve_configured_database(explicit: Option<&str>) -> Result<Option<Reso
         info!("Using database URL from fraiseql.toml");
         return Ok(Some(database));
     }
-    if let Ok(url) = std::env::var("DATABASE_URL") {
+    if let Some(url) = from_env {
         info!("Using DATABASE_URL environment variable");
         return Ok(Some(ResolvedDatabase {
             url,

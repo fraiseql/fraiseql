@@ -958,3 +958,83 @@ fn a_diagnostic_of_another_kind_carries_a_null_also_in() {
     let refused = compile_beside_a_document("[schema]\nname = \"app\"\n", true);
     assert_eq!(refused.error()["diagnostic"]["also_in"], Value::Null, "{}", refused.stderr);
 }
+
+// ── `DATABASE_URL`, read from the environment by each command's resolver ─────────────
+
+/// A URL whose port nothing listens on: a command that reads it fails to connect, where a
+/// command that read no URL refuses for want of one.
+const UNSERVED_URL: &str = "postgresql://nobody:nothing@127.0.0.1:9/none";
+
+/// The words each resolver refuses with when no source names a database.
+const NO_URL: &str = "No database URL provided";
+
+/// `fraiseql <args>` in an empty directory (no `fraiseql.toml`), `DATABASE_URL` set to
+/// `url` in the child's environment only, or removed from it. A child's environment is
+/// its own: no test in this process can see or change it.
+fn with_database_url(
+    args: &[&str],
+    url: Option<&str>,
+    files: &[(&str, String)],
+) -> (Option<i32>, String, String) {
+    let dir = TempDir::new().unwrap();
+    for (name, body) in files {
+        fs::write(dir.path().join(name), body).unwrap();
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"));
+    command.args(args).current_dir(dir.path()).env_remove("FRAISEQL_DATABASE_URL");
+    match url {
+        Some(url) => command.env("DATABASE_URL", url),
+        None => command.env_remove("DATABASE_URL"),
+    };
+    let out = command.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `doctor`'s `DATABASE_URL set` check reads the variable from the environment.
+#[test]
+fn doctor_reads_database_url_from_the_environment() {
+    let status = |url| {
+        let (_, stdout, _) = with_database_url(&["doctor", "--json"], url, &[]);
+        let checks: Value =
+            serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+        let check = checks
+            .as_array()
+            .and_then(|checks| checks.iter().find(|c| c["name"] == "DATABASE_URL set"))
+            .unwrap_or_else(|| panic!("no DATABASE_URL check: {stdout}"));
+        check["status"].clone()
+    };
+    let set = status(Some(UNSERVED_URL));
+    let unset = status(None);
+    assert_ne!(set, unset, "the check does not change with the variable: {set} / {unset}");
+    assert_eq!(unset, json!("fail"), "no variable, no URL");
+}
+
+/// `setup` resolves its database as `migrate` does, and reads `DATABASE_URL` from the
+/// environment: with it, the refusal is the connection, not a missing URL.
+#[test]
+fn migrate_resolution_reads_database_url_from_the_environment() {
+    let (code, _, unset) = with_database_url(&["setup"], None, &[]);
+    assert_ne!(code, Some(0), "{unset}");
+    assert!(unset.contains(NO_URL), "no variable: {unset}");
+    let (code, _, set) = with_database_url(&["setup"], Some(UNSERVED_URL), &[]);
+    assert_ne!(code, Some(0), "{set}");
+    assert!(!set.contains(NO_URL), "the variable was not read: {set}");
+}
+
+/// `run` reads `DATABASE_URL` from the environment: with it, the refusal is the
+/// connection, not a missing URL.
+#[cfg(feature = "run-server")]
+#[test]
+fn run_reads_database_url_from_the_environment() {
+    let schema = [("schema.json", document().to_string())];
+    let (code, _, unset) = with_database_url(&["run", "schema.json"], None, &schema);
+    assert_ne!(code, Some(0), "{unset}");
+    assert!(unset.contains(NO_URL), "no variable: {unset}");
+    let (code, _, set) = with_database_url(&["run", "schema.json"], Some(UNSERVED_URL), &schema);
+    assert_ne!(code, Some(0), "{set}");
+    assert!(!set.contains(NO_URL), "the variable was not read: {set}");
+}
