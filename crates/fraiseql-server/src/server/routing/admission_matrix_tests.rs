@@ -530,10 +530,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TrustedDocuments => {
                 Applied(at(WS, "handle_client_message", "trusted_documents::admit"))
             },
-            StructuralLimits => Different(
-                Some(at(WS, "handle_client_message", "document_refusal")),
-                "depth only, through the subscription planner; no complexity or alias limit",
-            ),
+            StructuralLimits => Applied(at(WS, "handle_client_message", "document_refusal")),
             SingleRootField => {
                 Applied(at(WS, "handle_client_message", "extract_subscription_root"))
             },

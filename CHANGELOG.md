@@ -2720,6 +2720,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A subscription over `/ws` is held to the complexity and alias limits `/graphql`
+  applies.** Only its depth was bounded, by the subscription planner. A subscription over
+  the depth, complexity, alias or variables limit is now refused before it is
+  established, with the message `/graphql` sends.
+
 - **An async submission is held to the depth, complexity and alias limits `/graphql`
   applies.** It was checked only by the executor when the worker ran it, which bounds
   depth and a configured complexity but no alias count. A document over a limit is now

@@ -1475,6 +1475,31 @@ async fn handle_client_message(
                 },
             };
 
+            // The structural limits `/graphql` applies (depth, complexity, alias count, the
+            // variables payload), with its message, before the subscription is planned.
+            if let Some(app) = state.app.as_ref() {
+                let variables = serde_json::to_value(&payload.variables).ok();
+                if let Err(refusal) = crate::routes::graphql::handler::stages::document_refusal(
+                    app,
+                    admitted.text(),
+                    variables.as_ref(),
+                    payload.operation_name.as_deref(),
+                ) {
+                    let code = serde_json::to_value(refusal.code)
+                        .ok()
+                        .and_then(|code| code.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let error = ServerMessage::error(
+                        &op_id,
+                        vec![GraphQLError::with_code(refusal.message, code)],
+                    );
+                    if let Err(e) = send_server_message(codec, sender, error).await {
+                        debug!(connection_id = %connection_id, error = %e, "Could not send a document refusal to the client");
+                    }
+                    return Ok(());
+                }
+            }
+
             // Extract the root field from the query: the name to resolve, and the
             // key the client asked its data under (#906).
             // Parse and select the subscription operation, then validate its

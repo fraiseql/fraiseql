@@ -725,3 +725,129 @@ mod document_validation {
         }
     }
 }
+
+/// The depth, complexity and alias limits `/graphql` applies, on a subscription sent over a
+/// real socket: a document over a limit is refused before the subscription is established,
+/// with the message `/graphql` sends.
+mod structural_limits {
+    use std::fmt::Write as _;
+
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+
+    use super::*;
+    use crate::{routes::subscriptions::subscription_handler, validation::RequestValidator};
+
+    /// `/ws` on an ephemeral port, its application under `validator`.
+    async fn serve(validator: RequestValidator) -> String {
+        let mut schema = CompiledSchema::default();
+        schema
+            .subscriptions
+            .push(fraiseql_core::schema::SubscriptionDefinition::new("orderChanged", "Order"));
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
+        let state = SubscriptionState::new(manager)
+            .with_app(AppState::new(executor()).with_validator(validator));
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(subscription_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        format!("ws://{addr}/ws")
+    }
+
+    /// The first answer `/ws` sends a subscription to `query`, as JSON.
+    async fn answer(url: &str, query: &str) -> Value {
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert(
+            "sec-websocket-protocol",
+            tungstenite::http::HeaderValue::from_static("graphql-transport-ws"),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let send = |message: Value| {
+            let text = message.to_string();
+            async move { Message::Text(text.into()) }
+        };
+        socket.send(send(json!({ "type": "connection_init" })).await).await.unwrap();
+        let next = |frame: Option<Result<Message, tungstenite::Error>>| match frame {
+            Some(Ok(Message::Text(text))) => serde_json::from_str::<Value>(&text).unwrap(),
+            other => panic!("not a text frame: {other:?}"),
+        };
+        let ack = next(socket.next().await);
+        assert_eq!(ack["type"], "connection_ack", "{ack}");
+        socket
+            .send(
+                send(json!({ "id": "1", "type": "subscribe", "payload": { "query": query } }))
+                    .await,
+            )
+            .await
+            .unwrap();
+        // The first answer that is not a keepalive; `Null` when none comes, as for a
+        // subscription established and waiting for its first event.
+        let answer = async {
+            loop {
+                let frame = next(socket.next().await);
+                if frame["type"] != "ping" {
+                    return frame;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), answer)
+            .await
+            .unwrap_or(Value::Null)
+    }
+
+    /// The subscription selecting `id` under `n` aliases.
+    fn aliased(n: usize) -> String {
+        let mut fields = String::new();
+        for i in 0..n {
+            write!(fields, "a{i}: id ").unwrap();
+        }
+        format!("subscription {{ orderChanged {{ {fields}}} }}")
+    }
+
+    fn refusal(answer: &Value) -> Option<&str> {
+        (answer["type"] == "error")
+            .then(|| answer["payload"][0]["message"].as_str())
+            .flatten()
+    }
+
+    #[tokio::test]
+    async fn a_subscription_over_a_limit_is_refused_as_graphql_refuses_it() {
+        let wide = "subscription { orderChanged { a b c d e f g h i j } }";
+        let mut accepted = Vec::new();
+        for (what, validator, query, refused_for) in [
+            ("31 aliases, default limit 30", RequestValidator::new(), aliased(31), "alias"),
+            (
+                "complexity over 5",
+                RequestValidator::new().with_max_complexity(5),
+                wide.to_string(),
+                "complexity",
+            ),
+        ] {
+            let url = serve(validator).await;
+            let answer = answer(&url, &query).await;
+            if !refusal(&answer).is_some_and(|message| message.contains(refused_for)) {
+                accepted.push(format!("{what}: {answer}"));
+            }
+        }
+        assert!(accepted.is_empty(), "not refused for the limit: {accepted:#?}");
+    }
+
+    /// The control: within the limits, the same subscription is not refused for one.
+    #[tokio::test]
+    async fn a_subscription_within_the_limits_is_not_refused_for_one() {
+        let url = serve(RequestValidator::new()).await;
+        let answer = answer(&url, &aliased(30)).await;
+        let message = refusal(&answer).unwrap_or_default();
+        assert!(!message.contains("alias") && !message.contains("complexity"), "{answer}");
+    }
+}
