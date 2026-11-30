@@ -545,10 +545,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             // Introspection fields count as root fields: beside the operation they are a
             // second root, and alone they are not the operation.
             SingleRootField => Applied(at(ASYNC, "submit", "selects_only_the_operation")),
-            ExecutionRecheck => Different(
-                Some(at(WORKER, "execute_claimed", "admission::recheck")),
-                "re-check: expiry only",
-            ),
+            ExecutionRecheck => Applied(at(WORKER, "execute_claimed", "readmit_stored_caller")),
+            // A poll is mounted behind the deployment's auth layer, whose revocation check
+            // `mount_authz_tests::async_operations_revocation` holds it to.
             ResultRead => Applied(at(ASYNC, "lookup_tenant", "admission::identify")),
         },
         Surface::Rest => match check {
@@ -614,11 +613,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
             },
             ExecutionRecheck => Different(
                 Some(at(
-                    "fraiseql-server/src/function_dispatch.rs",
-                    "replay_caller",
-                    "resolve_request_identity",
+                    "fraiseql-server/src/routes/after_mutation/mod.rs",
+                    "replay_recorded",
+                    "readmit_stored_caller",
                 )),
-                "re-check on replay: expiry and revocation, not enrichment",
+                "re-check on replay: expiry and revocation; the caller is recorded after its \
+                 request was enriched, and its identity is not resolved again",
             ),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },

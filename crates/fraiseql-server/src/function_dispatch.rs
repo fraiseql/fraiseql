@@ -18,9 +18,9 @@ use std::{sync::Arc, time::Duration};
 use fraiseql_core::{
     db::{DispatchSettlement, DueDispatch},
     runtime::Executor,
-    security::{Provenance, SecurityContext},
 };
 
+pub(crate) use crate::stored_caller::{CallerChecks, replay_caller, stored_caller};
 use crate::{
     query_bridge::ExecutorSource,
     routes::after_mutation::{
@@ -96,118 +96,6 @@ async fn settle_as(
             "function dispatch ran but could not be settled; the sweep will run it again"
         );
     }
-}
-
-/// The caller a dispatch is recorded with (#1628): the principal, and for a service account
-/// a fingerprint of the secret it was configured with.
-///
-/// Both fields are required, `credential` included (it is `null` for any other principal): a
-/// row missing either reads as an unknown caller and is not acted for.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct StoredCaller {
-    principal:  SecurityContext,
-    /// For a service account, a fingerprint of the secret it is configured with, taken from
-    /// the authenticator that admitted the request, in the same request, before its write
-    /// commits. That authenticator is built once at boot from the secret's environment
-    /// variable and a schema reload never replaces it (`security` is boot-frozen), so the
-    /// secret it fingerprints is the one the request presented: a rotation only takes effect
-    /// on a restart, which is exactly what a replay is compared across.
-    #[serde(deserialize_with = "Option::deserialize")]
-    credential: Option<String>,
-}
-
-/// What a dispatch records about the principal whose write triggered it.
-pub(crate) fn stored_caller(
-    principal: &SecurityContext,
-    service_accounts: Option<&crate::service_account::ServiceAccountAuthenticator>,
-) -> Option<serde_json::Value> {
-    let credential = match principal.provenance() {
-        Some(Provenance::ServiceAccount) => {
-            service_accounts.and_then(|accounts| accounts.credential_fingerprint(principal))
-        },
-        _ => None,
-    };
-    serde_json::to_value(StoredCaller {
-        principal: principal.clone(),
-        credential,
-    })
-    .ok()
-}
-
-/// What a replay re-verifies a stored caller against: the request path's revocation check,
-/// and the service accounts configured now.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct CallerChecks<'a> {
-    /// The request path's revocation manager, when the server checks revocation.
-    pub revocation:       Option<&'a crate::token_revocation::TokenRevocationManager>,
-    /// The service accounts configured now.
-    pub service_accounts: Option<&'a crate::service_account::ServiceAccountAuthenticator>,
-}
-
-/// The principal a recorded dispatch acts for when it runs again: the caller stored with it,
-/// only while that caller could still act, by the rule of the authenticator it came from
-/// (D1, "caller, bounded").
-///
-/// - A bearer token: not expired at `now`, and it passes the request path's revocation check
-///   (`check_token`, single-token and revoke-all) with the `jti` and `iat` it carried.
-/// - A service account: still configured, with the same ceiling and the same secret.
-/// - Any other authenticator (an API key, a `run_as` job, an impersonation preview, a Flight
-///   session), or none recorded: not re-verifiable here, so not acted for.
-///
-/// No stored caller is `Ok(None)`: the dispatch runs as the function's `run_as` identity.
-///
-/// # Errors
-///
-/// Why the caller is not acted for, naming its authenticator: the row is dead-lettered with
-/// it.
-pub(crate) async fn replay_caller(
-    caller: Option<&serde_json::Value>,
-    checks: CallerChecks<'_>,
-    now: fraiseql_time::Timestamp,
-) -> Result<Option<SecurityContext>, String> {
-    let Some(caller) = caller else {
-        return Ok(None);
-    };
-    let StoredCaller {
-        principal,
-        credential,
-    } = serde_json::from_value(caller.clone())
-        .map_err(|_| "the recorded caller is not in a form this server reads".to_string())?;
-    match principal.provenance() {
-        Some(Provenance::BearerToken) => {
-            if principal.expires_at <= now {
-                return Err(format!(
-                    "the caller's bearer token expired at {}",
-                    principal.expires_at
-                ));
-            }
-            if let Some(revocation) = checks.revocation {
-                let jti = principal.attributes.get("jti").and_then(serde_json::Value::as_str);
-                let iat = principal.attributes.get("iat").and_then(serde_json::Value::as_i64);
-                revocation.check_token(jti, principal.user_id.as_str(), iat).await.map_err(
-                    |_| {
-                        "the caller's bearer token no longer passes the revocation check"
-                            .to_string()
-                    },
-                )?;
-            }
-        },
-        Some(Provenance::ServiceAccount) => {
-            checks
-                .service_accounts
-                .ok_or_else(|| "no service accounts are configured now".to_string())?
-                .still_grants(&principal, credential.as_deref())?;
-        },
-        Some(other) => {
-            return Err(format!(
-                "the caller was authenticated by {}, which is not re-verified to act again",
-                other.describe()
-            ));
-        },
-        None => return Err("the caller's authenticator is not recorded".to_string()),
-    }
-    Ok(Some(principal))
 }
 
 /// Every executor a dispatch may have been recorded on, with its tenant: the serving one,

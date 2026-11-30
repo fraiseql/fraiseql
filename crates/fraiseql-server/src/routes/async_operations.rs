@@ -134,6 +134,10 @@ async fn submit(
     // serialises below is the one the background worker runs with. Unenriched, every
     // enriched operation would fail later, in a job, rather than now, at the door; and an
     // unprovisioned subject's work would be queued at all.
+    // What is stored for the worker is the principal as authenticated: it is enriched
+    // again when the operation runs, as `/graphql` would enrich it then. Enrichment adds
+    // roles that clearing its fields would not take back.
+    let authenticated = ctx.clone();
     let identified = match admission::identify(
         &state.app,
         &headers,
@@ -250,14 +254,16 @@ async fn submit(
         return refusal_response(&refusal);
     }
 
-    let ctx_json = match serde_json::to_value(&ctx) {
-        Ok(v) => v,
-        Err(e) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("could not snapshot the security context: {e}"),
-            );
-        },
+    // The caller the worker admits again before it runs the operation: the authenticated
+    // principal, and for a service account a fingerprint of its configured secret.
+    let Some(ctx_json) = crate::stored_caller::stored_caller(
+        &authenticated,
+        state.app.service_account_authenticator.as_deref(),
+    ) else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not record the submitter for the operation",
+        );
     };
     // #1512, #1520: the request's scope (locale, session headers) is resolved now, from this
     // request, and stored with the operation: the worker that executes it has no request to

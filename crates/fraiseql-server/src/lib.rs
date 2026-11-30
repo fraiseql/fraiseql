@@ -40,6 +40,8 @@ pub mod first_party;
 // API key authentication
 pub mod api_key;
 pub mod service_account;
+// A principal stored to act again later, and its re-check
+pub mod stored_caller;
 // Token revocation
 pub mod token_revocation;
 // How long a `revoke-all` is kept, checked against the sessions this server signs

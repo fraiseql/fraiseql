@@ -2720,6 +2720,18 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **An async operation runs only if its submitter would be admitted when it runs.** The
+  worker checked that the submitter's token had not expired, and ran the operation with
+  the identity resolved at submission. It now admits the submitter as `/graphql` would
+  at that moment: the token passes the revocation check (single token and subject-wide),
+  a service account is still configured with the same ceiling and secret, the identity
+  is resolved again, and the operation is authorized on that identity. An operation
+  whose submitter is not admitted fails with the reason, and does not run.
+  - A submission now records its caller as authenticated, with its authenticator, in
+    place of the enriched context. An operation queued before upgrading holds the old
+    record, which cannot be checked against revocation: it fails with that reason and
+    can be submitted again.
+
 - **A subscription over `/ws` is held to the complexity and alias limits `/graphql`
   applies.** Only its depth was bounded, by the subscription planner. A subscription over
   the depth, complexity, alias or variables limit is now refused before it is

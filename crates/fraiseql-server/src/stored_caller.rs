@@ -1,0 +1,185 @@
+//! A principal stored to act again later, and the check it passes before it does.
+//!
+//! Work that runs after the request that asked for it (a function dispatch replayed by the
+//! ledger's sweep, an async operation run by its worker) acts for the caller recorded
+//! with it, re-verified when the work runs by the rule of the authenticator it came from.
+
+use fraiseql_core::security::{Provenance, SecurityContext};
+
+/// The caller stored with deferred work: the principal, and for a service account a
+/// fingerprint of the secret it was configured with.
+///
+/// Both fields are required, `credential` included (it is `null` for any other principal): a
+/// row missing either reads as an unknown caller and is not acted for.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoredCaller {
+    principal:  SecurityContext,
+    /// For a service account, a fingerprint of the secret it is configured with, taken from
+    /// the authenticator that admitted the request, in the same request, before its write
+    /// commits. That authenticator is built once at boot from the secret's environment
+    /// variable and a schema reload never replaces it (`security` is boot-frozen), so the
+    /// secret it fingerprints is the one the request presented: a rotation only takes effect
+    /// on a restart, which is exactly what a replay is compared across.
+    #[serde(deserialize_with = "Option::deserialize")]
+    credential: Option<String>,
+}
+
+/// What a dispatch records about the principal whose write triggered it.
+pub(crate) fn stored_caller(
+    principal: &SecurityContext,
+    service_accounts: Option<&crate::service_account::ServiceAccountAuthenticator>,
+) -> Option<serde_json::Value> {
+    let credential = match principal.provenance() {
+        Some(Provenance::ServiceAccount) => {
+            service_accounts.and_then(|accounts| accounts.credential_fingerprint(principal))
+        },
+        _ => None,
+    };
+    serde_json::to_value(StoredCaller {
+        principal: principal.clone(),
+        credential,
+    })
+    .ok()
+}
+
+/// What a replay re-verifies a stored caller against: the request path's revocation check,
+/// and the service accounts configured now.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CallerChecks<'a> {
+    /// The request path's revocation manager, when the server checks revocation.
+    pub revocation:       Option<&'a crate::token_revocation::TokenRevocationManager>,
+    /// The service accounts configured now.
+    pub service_accounts: Option<&'a crate::service_account::ServiceAccountAuthenticator>,
+}
+
+/// The principal a recorded dispatch acts for when it runs again: the caller stored with it,
+/// only while that caller could still act, by the rule of the authenticator it came from
+/// (D1, "caller, bounded").
+///
+/// - A bearer token: not expired at `now`, and it passes the request path's revocation check
+///   (`check_token`, single-token and subject-wide) with the `jti` and `iat` it carried.
+/// - A service account: still configured, with the same ceiling and the same secret.
+/// - Any other authenticator (an API key, a `run_as` job, an impersonation preview, a Flight
+///   session), or none recorded: not re-verifiable here, so not acted for.
+///
+/// No stored caller is `Ok(None)`: the dispatch runs as the function's `run_as` identity.
+///
+/// # Errors
+///
+/// Why the caller is not acted for, naming its authenticator: the row is dead-lettered with
+/// it.
+pub(crate) async fn replay_caller(
+    caller: Option<&serde_json::Value>,
+    checks: CallerChecks<'_>,
+    now: fraiseql_time::Timestamp,
+) -> Result<Option<SecurityContext>, String> {
+    let Some(caller) = caller else {
+        return Ok(None);
+    };
+    let StoredCaller {
+        principal,
+        credential,
+    } = serde_json::from_value(caller.clone())
+        .map_err(|_| "the recorded caller is not in a form this server reads".to_string())?;
+    match principal.provenance() {
+        Some(Provenance::BearerToken) => {
+            if principal.expires_at <= now {
+                return Err(format!(
+                    "the caller's bearer token expired at {}",
+                    principal.expires_at
+                ));
+            }
+            if let Some(revocation) = checks.revocation {
+                let jti = principal.attributes.get("jti").and_then(serde_json::Value::as_str);
+                let iat = principal.attributes.get("iat").and_then(serde_json::Value::as_i64);
+                revocation.check_token(jti, principal.user_id.as_str(), iat).await.map_err(
+                    |_| {
+                        "the caller's bearer token no longer passes the revocation check"
+                            .to_string()
+                    },
+                )?;
+            }
+        },
+        Some(Provenance::ServiceAccount) => {
+            checks
+                .service_accounts
+                .ok_or_else(|| "no service accounts are configured now".to_string())?
+                .still_grants(&principal, credential.as_deref())?;
+        },
+        Some(other) => {
+            return Err(format!(
+                "the caller was authenticated by {}, which is not re-verified to act again",
+                other.describe()
+            ));
+        },
+        None => return Err("the caller's authenticator is not recorded".to_string()),
+    }
+    Ok(Some(principal))
+}
+
+/// Why a stored caller whose record is not a [`StoredCaller`] is not acted for: its token
+/// cannot be checked against revocation (no `jti`, no `iat`, no authenticator recorded), so
+/// it is refused as a revoked token is.
+pub(crate) const UNCHECKABLE_CALLER: &str = "the recorded caller cannot be checked against token \
+                                             revocation; resubmit with a live credential";
+
+/// Admit a stored caller again, as `/graphql` would admit that principal now, before the
+/// work recorded with it runs:
+///
+/// 1. [`replay_caller`]: the token is not expired and passes the revocation check (single token and
+///    subject-wide), or the service account is still configured with the same ceiling and secret.
+/// 2. A bearer principal's enrichment is cleared: the `fraiseql.enriched.*` fields and the mark.
+///    Left in place, they would stand in lieu of a resolve. A service account keeps its configured
+///    fields: they are part of its authenticated principal, and step 1 has just compared them with
+///    the configuration now.
+/// 3. The principal is resolved through the request path's identity resolution: assigned roles and
+///    enrichment, refused as `/graphql` refuses them.
+///
+/// The record must be the principal as authenticated, before its request enriched it:
+/// enrichment adds roles, which clearing the enriched fields does not take back.
+///
+/// # Errors
+///
+/// Why the caller is not acted for.
+pub(crate) async fn readmit_stored_caller(
+    caller: &serde_json::Value,
+    checks: CallerChecks<'_>,
+    #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
+    now: fraiseql_time::Timestamp,
+) -> Result<SecurityContext, String> {
+    if serde_json::from_value::<StoredCaller>(caller.clone()).is_err() {
+        return Err(UNCHECKABLE_CALLER.to_string());
+    }
+    let mut principal = replay_caller(Some(caller), checks, now)
+        .await?
+        .ok_or_else(|| UNCHECKABLE_CALLER.to_string())?;
+    if principal.provenance() == Some(Provenance::BearerToken) {
+        clear_enrichment(&mut principal);
+    }
+    #[cfg(feature = "auth")]
+    {
+        use crate::identity::EnrichmentOutcome;
+        match crate::identity::resolve_request_identity(identity, Some(&mut principal)).await {
+            EnrichmentOutcome::Proceed => {},
+            EnrichmentOutcome::Denied => return Err(EnrichmentOutcome::DENIED_MESSAGE.to_string()),
+            EnrichmentOutcome::Unavailable => {
+                return Err(EnrichmentOutcome::UNAVAILABLE_MESSAGE.to_string());
+            },
+        }
+    }
+    Ok(principal)
+}
+
+/// Remove what enrichment added to `principal`'s attributes: the reserved fields and the
+/// mark that says it ran.
+fn clear_enrichment(principal: &mut SecurityContext) {
+    principal.attributes.retain(|key, _| {
+        !key.starts_with(fraiseql_core::security::ENRICHED_NAMESPACE_PREFIX)
+            && key != SecurityContext::ENRICHMENT_ATTRIBUTE
+    });
+}
+
+// The readmission resolves identity, which is built only with `auth`.
+#[cfg(all(test, feature = "auth"))]
+mod tests;

@@ -63,33 +63,34 @@ async fn execute_claimed(
         }
     }
 
-    // The snapshot must still be a valid principal: executing with an expired
-    // context would be a write no live credential authorizes. Refuse loudly —
-    // an error the submitter can read beats a silent grant.
-    let ctx: SecurityContext =
-        match serde_json::from_value(op.security_context.clone()) {
-            Ok(ctx) => ctx,
-            Err(e) => {
-                record_failure(&store, op.op_id, claim_token, &format!(
-                "stored security context no longer deserializes ({e}) — refusing to execute \
-                 with an unverifiable principal"
-            ), None)
+    // The submitter is admitted again, as `/graphql` would admit that principal now: its
+    // token not expired and not revoked (or its service account unchanged), its identity
+    // resolved again, and the operation authorized on that identity when it executes.
+    let ctx: SecurityContext = match crate::stored_caller::readmit_stored_caller(
+        &op.security_context,
+        crate::stored_caller::CallerChecks {
+            revocation:       state.revocation_manager.as_deref(),
+            service_accounts: state.service_account_authenticator.as_deref(),
+        },
+        #[cfg(feature = "auth")]
+        &state.identity,
+        fraiseql_time::Timestamp::now(),
+    )
+    .await
+    {
+        Ok(ctx) => ctx,
+        Err(reason) => {
+            record_failure(
+                &store,
+                op.op_id,
+                claim_token,
+                &format!("the submitter is not admitted to run the operation: {reason}"),
+                None,
+            )
             .await;
-                return;
-            },
-        };
-    if ctx.is_expired() {
-        record_failure(
-            &store,
-            op.op_id,
-            claim_token,
-            "the submitter's security context expired before execution started — resubmit with \
-             a live credential",
-            None,
-        )
-        .await;
-        return;
-    }
+            return;
+        },
+    };
 
     // Dispatch through the SAME tenant seam as /graphql and MCP (#858): the
     // tenant key persisted at submission picks the executor, so recovery can

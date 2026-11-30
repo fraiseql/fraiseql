@@ -345,6 +345,70 @@ mod storage_revocation {
     }
 }
 
+/// A poll of an async operation's status is admitted by the deployment's auth layer, as a
+/// `/graphql` request is: a revoked token, or a token issued before a subject-wide revocation,
+/// is refused before the handler reads anything.
+mod async_operations_revocation {
+    use super::*;
+    use crate::{
+        server_config::AsyncOperationsConfig,
+        token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager},
+    };
+
+    /// The status of a poll with `bearer`, against `store`. The pool is never reached by a
+    /// refused poll; an admitted one fails on it within a second, not with a 401.
+    async fn poll(idp: &TestIdp, store: Arc<InMemoryRevocationStore>, bearer: &str) -> StatusCode {
+        let mut server = server_with(ServerConfig::default()).await.with_revocation_manager(
+            Arc::new(TokenRevocationManager::new(store, false, false, 3600)),
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(1))
+            .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+            .unwrap();
+        server.async_operations = Server::build_async_operations(
+            &ServerConfig {
+                async_operations: Some(AsyncOperationsConfig {
+                    operations: vec!["users".to_string()],
+                    ..AsyncOperationsConfig::default()
+                }),
+                ..ServerConfig::default()
+            },
+            Some(&pool),
+        )
+        .unwrap();
+        server.oidc_validator = Some(idp.validator(false));
+        let state = server.build_app_state();
+        let app: Router = server.mount_extensions(Router::new(), &state);
+        let request = Request::builder()
+            .uri("/operations/v1/00000000-0000-4000-8000-000000000000")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap();
+        app.oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn a_revoked_token_is_refused_and_a_live_one_admitted() {
+        let idp = TestIdp::start().await;
+        let store = Arc::new(InMemoryRevocationStore::new());
+        store.revoke("j-ended", 3600).await.unwrap();
+        let ended = poll(&idp, store.clone(), &idp.token("alice", "j-ended")).await;
+        assert_eq!(ended, StatusCode::UNAUTHORIZED);
+        let live = poll(&idp, store, &idp.token("alice", "j-live")).await;
+        assert_ne!(live, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_subject_wide_revocation_is_honoured() {
+        let idp = TestIdp::start().await;
+        let token = idp.token("carol", "j-carol");
+        let store = Arc::new(InMemoryRevocationStore::new());
+        store.revoke_all_for_user("carol", 3600).await.unwrap();
+        assert_eq!(poll(&idp, store.clone(), &token).await, StatusCode::UNAUTHORIZED);
+        assert_ne!(poll(&idp, store, &idp.token("dave", "j-dave")).await, StatusCode::UNAUTHORIZED);
+    }
+}
+
 /// `/ws` as the server mounts it: behind the deployment's authentication, and admitting
 /// through the application as `/graphql` does.
 mod ws_admission {

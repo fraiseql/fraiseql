@@ -709,7 +709,7 @@ async fn the_worker_runs_an_operation_in_its_stored_tenant() {
         email:            None,
         display_name:     None,
     };
-    let context = serde_json::to_value(&principal).unwrap();
+    let context = stored_bearer(principal);
     let submit = |tenant: Option<&'static str>| {
         let (store, context) = (&rig.store, &context);
         async move {
@@ -774,6 +774,353 @@ async fn the_worker_runs_an_operation_in_its_stored_tenant() {
         error.as_deref().is_some_and(|e| e.starts_with("tenant dispatch:")),
         "refused at dispatch, got {error:?}"
     );
+}
+
+/// `principal` recorded as a submission records its caller: the principal as a bearer
+/// token authenticated it, and no service-account credential.
+fn stored_bearer(mut principal: SecurityContext) -> Value {
+    principal
+        .attributes
+        .insert(SecurityContext::PROVENANCE_ATTRIBUTE.to_string(), json!("bearer_token"));
+    json!({ "principal": principal, "credential": null })
+}
+
+/// A row stored before the caller was recorded with its authenticator holds the bare
+/// principal. Its token cannot be checked against revocation, so the worker refuses it
+/// with that reason, and never runs it.
+#[tokio::test]
+async fn an_operation_stored_with_a_bare_principal_is_refused_as_uncheckable() {
+    let Some(url) = try_database_url() else {
+        eprintln!("SKIP an_operation_stored_with_a_bare_principal: no DATABASE_URL");
+        return;
+    };
+    let adapter = PostgresAdapter::new(&url).await.expect("adapter");
+    provision(&adapter).await;
+    let Some(rig) = store_rig().await else { return };
+
+    let mut principal = SecurityContext::from_user(
+        &fraiseql_core::security::AuthenticatedUser {
+            user_id:      UserId::from("submitter"),
+            scopes:       vec![],
+            expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+                + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+            email:        None,
+            display_name: None,
+            extra_claims: std::collections::HashMap::new(),
+            provenance:   fraiseql_core::security::Provenance::BearerToken,
+        },
+        "req-bare".to_string(),
+    );
+    principal.attributes.insert("jti".to_string(), json!("j-bare"));
+    let op_id = rig
+        .store
+        .submit(
+            None,
+            "submitter",
+            "createItem",
+            r#"mutation { createItem(label: "bare") { id } }"#,
+            None,
+            &serde_json::to_value(&principal).unwrap(),
+            &RequestScope::default(),
+            1,
+        )
+        .await
+        .unwrap();
+
+    let state = AppState::new(Arc::new(Executor::new(schema(), Arc::new(adapter))));
+    let runtime = AsyncOperationsRuntime {
+        store:  Arc::new(AsyncOperationStore::new(rig.pool.clone())),
+        config: Arc::new(AsyncOperationsConfig {
+            operations: vec!["createItem".to_string()],
+            poll_interval_ms: 20,
+            ..AsyncOperationsConfig::default()
+        }),
+    };
+    let worker = tokio::spawn(worker::run(runtime, state));
+    let (state, error) = row_outcome(&rig.pool, op_id).await;
+    worker.abort();
+
+    assert_eq!(state, "failed", "{error:?}");
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot be checked against token revocation")),
+        "{error:?}"
+    );
+    // Reason: test SQL built from names and values this test defines.
+    let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {SCHEMA}.tb_item WHERE label = 'bare'"
+    )))
+    .fetch_one(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 0, "the operation never ran");
+}
+
+/// The state and error of `op_id` once it leaves `queued` and `running`, read from the
+/// table (a revoked token can no longer poll it).
+async fn row_outcome(pool: &PgPool, op_id: Uuid) -> (String, Option<String>) {
+    for _ in 0..250 {
+        let row = sqlx::query("SELECT state, error FROM _system.async_operations WHERE op_id = $1")
+            .bind(op_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let state: String = row.get("state");
+        if state != "queued" && state != "running" {
+            return (state, row.get("error"));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("operation {op_id} never left queued/running");
+}
+
+/// What a queued operation runs as, when its submitter's standing changed after it was
+/// submitted: the worker admits the submitter as `/graphql` would admit them then.
+///
+/// Each case submits through one server whose worker has already made its first claim
+/// and waits a minute for the next, changes the submitter's standing, checks the row is
+/// still `queued`, then boots a second server over the same database, whose worker runs
+/// it. `guardedItem` requires the `writer` role, which only the actor row grants.
+#[cfg(feature = "auth")]
+mod standing_changed_after_submission {
+    use fraiseql_core::schema::RoleDefinition;
+    use fraiseql_server::token_revocation::{
+        InMemoryRevocationStore, RevocationStore, TokenRevocationManager,
+    };
+
+    use super::*;
+
+    const ACTOR: &str = "p29_async.tb_actor";
+    const WRITER: &str = "writer-1";
+
+    fn guarded_schema() -> CompiledSchema {
+        let mut schema = schema();
+        let mut guarded = MutationDefinition::new("guardedItem", "AsyncItem");
+        guarded.sql_source = Some(format!("{SCHEMA}.fn_create_item"));
+        guarded.operation = MutationOperation::Insert {
+            table: "tb_item".to_string(),
+        };
+        guarded.arguments = vec![ArgumentDefinition::new("label", FieldType::String)];
+        guarded.requires_role = Some("writer".to_string());
+        schema.mutations.push(guarded);
+        let mut security = SecurityConfig::new();
+        security.add_role(RoleDefinition::new("writer", vec![]));
+        schema.security = Some(security);
+        schema.build_indexes();
+        schema
+    }
+
+    /// A server over the provisioned database, its worker polling every `poll_ms`, with
+    /// `[identity.enrichment]` taking roles from the actor row and `revoked` as its
+    /// revocation store. It provisions nothing and truncates nothing.
+    async fn serve(
+        url: &str,
+        issuer: &TestIssuer,
+        revoked: &Arc<InMemoryRevocationStore>,
+        poll_ms: u64,
+    ) -> (String, tokio::sync::oneshot::Sender<()>) {
+        let mut config = config(issuer);
+        if let Some(operations) = config.async_operations.as_mut() {
+            operations.operations.push("guardedItem".to_string());
+            operations.poll_interval_ms = poll_ms;
+        }
+        config.database_url = url.to_string();
+        config.identity = serde_json::from_value(json!({
+            "enrichment": {
+                "enabled": true,
+                "query": format!("SELECT role FROM {ACTOR} WHERE sub = $sub"),
+                "roles": "role",
+                "cache_ttl_secs": 0,
+            }
+        }))
+        .expect("[identity.enrichment] config");
+        let pool = PgPoolOptions::new().max_connections(4).connect(url).await.expect("pool");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = Box::pin(Server::new(
+            config,
+            guarded_schema(),
+            Arc::new(PostgresAdapter::new(url).await.expect("server adapter")),
+            Some(pool),
+        ))
+        .await
+        .expect("Server::new")
+        .with_revocation_manager(Arc::new(TokenRevocationManager::new(
+            Arc::clone(revoked) as Arc<dyn RevocationStore>,
+            false,
+            false,
+            3600,
+        )));
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            server
+                .serve_on_listener(listener, async {
+                    let _ = rx.await;
+                })
+                .await
+                .expect("server task");
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        (format!("http://127.0.0.1:{port}"), tx)
+    }
+
+    /// Submit `guardedItem` as the writer through a server that will not run it, apply
+    /// `change` (to the database, and to the revocation store), and run it on a second
+    /// server. The row's final state and error, whether the item was written, and what
+    /// `/graphql` on the second server now answers the same token.
+    async fn run_after(
+        label: &str,
+        change: impl AsyncFnOnce(&PgPool, &InMemoryRevocationStore),
+    ) -> Option<(String, Option<String>, i64, Value)> {
+        let url = try_database_url()?;
+        let adapter = PostgresAdapter::new(&url).await.expect("adapter");
+        provision(&adapter).await;
+        exec(&adapter, &format!("CREATE TABLE {ACTOR} (sub text PRIMARY KEY, role text[])")).await;
+        exec(&adapter, &format!("INSERT INTO {ACTOR} VALUES ('{WRITER}', ARRAY['writer'])")).await;
+        let pool = PgPoolOptions::new().max_connections(4).connect(&url).await.expect("pool");
+        AsyncOperationStore::new(pool.clone()).init().await.expect("init");
+        sqlx::query("TRUNCATE _system.async_operations")
+            .execute(&pool)
+            .await
+            .expect("truncate");
+
+        let issuer = TestIssuer::start().await;
+        let revoked = Arc::new(InMemoryRevocationStore::new());
+        let token =
+            issuer.mint(&issuer.claims().set("sub", WRITER).set("jti", format!("j-{label}")));
+        let client = reqwest::Client::new();
+        let mutation = format!(r#"mutation {{ guardedItem(label: "{label}") {{ id }} }}"#);
+
+        let (holding, _hold) = serve(&url, &issuer, &revoked, 60_000).await;
+        let submitted: Value = client
+            .post(format!("{holding}/operations/v1/guardedItem"))
+            .bearer_auth(&token)
+            .json(&json!({ "query": mutation }))
+            .send()
+            .await
+            .expect("submit")
+            .json()
+            .await
+            .expect("submit body");
+        assert_eq!(submitted["status"], "queued", "{submitted}");
+        let op_id: Uuid = submitted["op_id"].as_str().unwrap().parse().unwrap();
+
+        change(&pool, &revoked).await;
+        let (queued, _) = sqlx::query_as::<_, (String, i32)>(
+            "SELECT state, attempts FROM _system.async_operations WHERE op_id = $1",
+        )
+        .bind(op_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, "queued", "the operation waited for the change");
+
+        let (running, _run) = serve(&url, &issuer, &revoked, POLL_INTERVAL_MS).await;
+        let (state, error) = row_outcome(&pool, op_id).await;
+        // Reason: test SQL built from names and values this test defines.
+        let written: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {SCHEMA}.tb_item WHERE label = '{label}'"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let graphql = client
+            .post(format!("{running}/graphql"))
+            .bearer_auth(&token)
+            .json(&json!({ "query": mutation }))
+            .send()
+            .await
+            .expect("graphql");
+        let graphql = json!({ "status": graphql.status().as_u16(), "body": graphql.json::<Value>().await.unwrap_or(Value::Null) });
+        Some((state, error, written, graphql))
+    }
+
+    /// The control: nothing changed, the operation runs as the writer.
+    #[tokio::test]
+    async fn an_unchanged_submitter_runs_the_operation() {
+        let Some((state, error, written, _)) =
+            run_after("unchanged", async |_: &PgPool, _: &InMemoryRevocationStore| {}).await
+        else {
+            eprintln!("SKIP an_unchanged_submitter_runs_the_operation: no DATABASE_URL");
+            return;
+        };
+        assert_eq!((state.as_str(), written), ("succeeded", 1), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_role_withdrawn_after_submission_is_not_held_by_the_operation() {
+        let Some((state, error, written, graphql)) =
+            run_after("withdrawn", async |pool: &PgPool, _: &InMemoryRevocationStore| {
+                // Reason: test SQL built from names and values this test defines.
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE {ACTOR} SET role = ARRAY[]::text[] WHERE sub = '{WRITER}'"
+                )))
+                .execute(pool)
+                .await
+                .unwrap();
+            })
+            .await
+        else {
+            eprintln!("SKIP a_role_withdrawn_after_submission: no DATABASE_URL");
+            return;
+        };
+        assert!(graphql["body"]["errors"].is_array(), "/graphql refuses it now: {graphql}");
+        assert_eq!((state.as_str(), written), ("failed", 0), "as /graphql: {error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_subject_deprovisioned_after_submission_is_not_admitted() {
+        let Some((state, error, written, _)) =
+            run_after("deprovisioned", async |pool: &PgPool, _: &InMemoryRevocationStore| {
+                // Reason: test SQL built from names and values this test defines.
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DELETE FROM {ACTOR} WHERE sub = '{WRITER}'"
+                )))
+                .execute(pool)
+                .await
+                .unwrap();
+            })
+            .await
+        else {
+            eprintln!("SKIP a_subject_deprovisioned_after_submission: no DATABASE_URL");
+            return;
+        };
+        assert_eq!((state.as_str(), written), ("failed", 0), "{error:?}");
+        assert!(error.as_deref().is_some_and(|e| e.contains("Access denied")), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_token_revoked_after_submission_is_not_admitted() {
+        let Some((state, error, written, _)) =
+            run_after("revoked", async |_: &PgPool, revoked: &InMemoryRevocationStore| {
+                revoked.revoke("j-revoked", 3600).await.unwrap();
+            })
+            .await
+        else {
+            eprintln!("SKIP a_token_revoked_after_submission: no DATABASE_URL");
+            return;
+        };
+        assert_eq!((state.as_str(), written), ("failed", 0), "{error:?}");
+        assert!(error.as_deref().is_some_and(|e| e.contains("revocation")), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_subject_wide_revocation_after_submission_is_honoured() {
+        let Some((state, error, written, _)) = run_after(
+            "subject-wide revocation",
+            async |_: &PgPool, revoked: &InMemoryRevocationStore| {
+                revoked.revoke_all_for_user(WRITER, 3600).await.unwrap();
+            },
+        )
+        .await
+        else {
+            eprintln!("SKIP a_subject_wide_revocation_after_submission: no DATABASE_URL");
+            return;
+        };
+        assert_eq!((state.as_str(), written), ("failed", 0), "{error:?}");
+        assert!(error.as_deref().is_some_and(|e| e.contains("revocation")), "{error:?}");
+    }
 }
 
 #[test]
