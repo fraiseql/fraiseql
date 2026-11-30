@@ -52,6 +52,9 @@ pub fn router(state: AsyncOperationsState) -> Router {
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod router_construction {
     use super::*;
 
@@ -151,11 +154,23 @@ async fn submit(
         );
     }
 
+    // The text is admitted as `/graphql` admits a request's: under trusted documents, a
+    // store that admits registered documents only refuses it. The admitted text is the one
+    // checked, charged and stored below.
+    let query = match crate::trusted_documents::admit(
+        state.app.trusted_docs.as_deref(),
+        None,
+        Some(body.query.as_str()),
+    ) {
+        Ok(admitted) => admitted.into_text(),
+        Err(refusal) => return document_refusal_response(&refusal),
+    };
+
     // The document must parse, be a query or mutation (a subscription cannot
     // fire-and-poll), and its root field must be the operation the path names —
     // one identifier for routing, allowlisting and storage, never two (#857's
     // lesson).
-    let parsed = match fraiseql_core::graphql::parse_query(&body.query) {
+    let parsed = match fraiseql_core::graphql::parse_query(&query) {
         Ok(p) => p,
         Err(e) => {
             return error_response(StatusCode::BAD_REQUEST, &format!("invalid GraphQL: {e}"));
@@ -192,7 +207,7 @@ async fn submit(
             method:    "POST".to_string(),
             path:      format!("/operations/v1/{operation}"),
         };
-        let body_hash = hash_body(&json!({ "query": body.query, "variables": body.variables }));
+        let body_hash = hash_body(&json!({ "query": query, "variables": body.variables }));
         (scope.key(k), body_hash)
     });
     if let Some((ref key, body_hash)) = idempotency {
@@ -215,7 +230,7 @@ async fn submit(
     // bypass, and a never-executable submission should be refused before it is
     // stored.
     let cost = tenant_dispatch::estimate_request_cost(
-        &body.query,
+        &query,
         body.variables.as_ref(),
         &state.app.executor(),
     );
@@ -254,7 +269,7 @@ async fn submit(
             tenant.key(),
             ctx.user_id.as_str(),
             &operation,
-            &body.query,
+            &query,
             body.variables.as_ref(),
             &ctx_json,
             &scope,
@@ -431,6 +446,19 @@ fn refusal_response(refusal: &Refusal) -> Response {
             error_response(StatusCode::UNAUTHORIZED, refusal.message().unwrap_or_default())
         },
     }
+}
+
+/// The answer to a document refusal: a refused or unknown document is the client's (403,
+/// 404, 400), a manifest that cannot be read is the server's (500).
+fn document_refusal_response(refusal: &crate::error::GraphQLError) -> Response {
+    use crate::error::ErrorCode;
+    let status = match refusal.code {
+        ErrorCode::ForbiddenQuery => StatusCode::FORBIDDEN,
+        ErrorCode::DocumentNotFound => StatusCode::NOT_FOUND,
+        ErrorCode::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    error_response(status, &refusal.message)
 }
 
 /// The status a tenant-resolution refusal is answered with: its own class (403 for a

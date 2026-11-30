@@ -543,10 +543,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::AsyncOperations => match check {
-            TrustedDocuments => Different(
-                Some(at(ASYNC, "submit", "trusted_documents::admit")),
-                "the submitted text is stored without admission",
-            ),
+            TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
             StructuralLimits => Different(
                 Some(at(ASYNC, "submit", "document_refusal")),
                 "only the executor's depth and configured complexity apply, at execution",
