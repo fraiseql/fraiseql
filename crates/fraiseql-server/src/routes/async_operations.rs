@@ -182,10 +182,10 @@ async fn submit(
             "subscriptions cannot run as async operations — they have no final result to poll",
         );
     }
-    if parsed.root_field != operation {
+    if !selects_only_the_operation(&parsed, &operation) {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "the document's root field does not match the operation named in the path",
+            "the document must select exactly one root field, the operation named in the path",
         );
     }
 
@@ -375,6 +375,17 @@ async fn cancel(
         },
         Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
+}
+
+/// Whether `parsed` selects exactly one root field, by name (not alias) the `operation`
+/// the path names. Root fragments are already expanded into the fields they select, and an
+/// introspection field (`__typename`, `__schema`, `__type`) is a root field like any other:
+/// beside the operation it is a second root, and alone it is not the operation.
+fn selects_only_the_operation(
+    parsed: &fraiseql_core::graphql::ParsedQuery,
+    operation: &str,
+) -> bool {
+    matches!(parsed.selections.as_slice(), [only] if only.name == operation)
 }
 
 /// Why a lookup without a principal is refused: an operation is scoped to its submitter.

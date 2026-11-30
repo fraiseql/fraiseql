@@ -2720,6 +2720,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **An async submission selects exactly the operation its path names.** The document's
+  first root field was compared with `/operations/v1/{operation}`, and further root
+  fields ran with it. A submission whose document selects any other root field beside
+  the operation, an introspection field included, is now refused with 400 before it is
+  stored.
+
 - **Requests to Vault no longer follow HTTP redirects.** A `VAULT_ADDR` that answers
   with a redirect now fails; point it at the server that serves the API.
 

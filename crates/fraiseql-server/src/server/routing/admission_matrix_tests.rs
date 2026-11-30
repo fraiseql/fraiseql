@@ -548,10 +548,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 Some(at(ASYNC, "submit", "document_refusal")),
                 "only the executor's depth and configured complexity apply, at execution",
             ),
-            SingleRootField => Different(
-                Some(at(ASYNC, "submit", "the_one_root_field")),
-                "only the first root field is compared with the route's operation",
-            ),
+            // Introspection fields count as root fields: beside the operation they are a
+            // second root, and alone they are not the operation.
+            SingleRootField => Applied(at(ASYNC, "submit", "selects_only_the_operation")),
             ExecutionRecheck => Different(
                 Some(at(WORKER, "execute_claimed", "admission::recheck")),
                 "re-check: expiry only",

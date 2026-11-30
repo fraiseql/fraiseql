@@ -105,3 +105,45 @@ async fn admitted_text_reaches_the_store() {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stored, and the pool fails: {body}");
     }
 }
+
+/// A document runs exactly one root field, the operation its route names. Introspection
+/// fields count as root fields: beside the operation they are a second root, and alone
+/// they are not the operation. A root fragment counts for the fields it selects.
+#[tokio::test]
+async fn a_document_selects_exactly_the_operation_its_route_names() {
+    let mut accepted = Vec::new();
+    for query in [
+        "{ users { id } posts { id } }",
+        "{ users { id } __typename }",
+        "{ users { id } __schema { types { name } } }",
+        "{ __schema { types { name } } }",
+        "{ __typename }",
+        "{ users: posts { id } }",
+        "query { ...Both } fragment Both on Query { users { id } posts { id } }",
+        "{ users { id } } mutation Other { posts { id } }",
+    ] {
+        let (status, body) = submit(app(), query).await;
+        if status != StatusCode::BAD_REQUEST {
+            accepted.push(format!("{query}: {status} {body}"));
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:#?}");
+}
+
+/// The operation alone, written directly or through a root fragment, is accepted and
+/// reaches the store.
+#[tokio::test]
+async fn the_operation_alone_is_accepted() {
+    for query in [
+        "{ users { id } }",
+        "query Named { users { id } }",
+        "query { ...Only } fragment Only on Query { users { id } }",
+    ] {
+        let (status, body) = submit(app(), query).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{query}: stored, the pool fails: {body}"
+        );
+    }
+}
