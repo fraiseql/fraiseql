@@ -299,7 +299,10 @@ variables, a `Default` impl). The sweep finds these by running the tests:
 - `dagger call env-flip --source=.` runs the sweep in CI shape. It sweeps the legs
   the binaries need one after another, each in that leg's container, on a target volume
   of the sweep's own. It runs one lane: the legs' services are not isolated by lane, so
-  two lanes could share one database or broker, and more than one is refused.
+  two lanes could share one database or broker, and more than one is refused. The whole
+  sweep takes about 4h35m. `.github/workflows/dagger-env-flip.yml` runs it weekly, and on
+  dispatch for the commit a release will tag; `tools/release.sh` refuses to tag a tree no
+  green sweep has covered (`SKIP_ENV_FLIP=1` skips the check).
 - `make test-env-flip LEG=<leg>` runs one leg's command locally, where the services and
   variables that leg's container gives are set. `python3 tools/run-env-flip.py
   --list-legs` names the legs.

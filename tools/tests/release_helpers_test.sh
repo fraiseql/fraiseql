@@ -733,17 +733,19 @@ WEAK="$(git -C "$SWEEP" rev-parse weakened)"
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+[[ -n "${GH_ARGS:-}" ]] && printf '%s\n' "$*" > "$GH_ARGS"
 printf '%s' "${GH_OUT:-}"
 exit "${GH_RC:-0}"
 EOF
 chmod +x "$WORK/bin/gh"
 
-# sweep_gate <release-sha> <gh-output> [gh-rc] [skip]: the gate's exit status, then its output.
+# sweep_gate <release-sha> <gh-output> [gh-rc] [skip]: the exit status of GATE, run with
+# its skip variable SKIP_VAR set to [skip], then its output.
 sweep_gate() {
     local out rc
     set +e
-    out="$(cd "$SWEEP" && PATH="$WORK/bin:$PATH" GH_OUT="$2" GH_RC="${3:-0}" \
-        SKIP_GUARD_MUTANTS="${4:-}" guard_mutant_sweep_gate 9.9.9 "$1" Cargo.toml CHANGELOG.md 2>&1)"
+    out="$(cd "$SWEEP" && export "${SKIP_VAR}=${4:-}" && PATH="$WORK/bin:$PATH" \
+        GH_OUT="$2" GH_RC="${3:-0}" "$GATE" 9.9.9 "$1" Cargo.toml CHANGELOG.md 2>&1)"
     rc=$?
     set -e
     printf '%s\n%s' "$rc" "$out"
@@ -751,38 +753,48 @@ sweep_gate() {
 rc_of() { head -1 <<<"$1"; }
 says() { tail -n +2 <<<"$1" | grep -c -- "$2" || true; }
 
-r="$(sweep_gate "$BUMP" "$SWEPT completed success")"
-check "sweep: a green sweep of a tree that differs only in release files passes" "$(rc_of "$r")" "0"
-r="$(sweep_gate "$WEAK" "$WEAK completed success")"
-check "sweep: a green sweep of the commit itself passes" "$(rc_of "$r")" "0"
-r="$(sweep_gate "$BUMP" "$BUMP in_progress
+# gate_checks <gate> <name> <skip-var> <workflow>: every verdict of one sweep gate.
+gate_checks() {
+    GATE="$1" SKIP_VAR="$3"
+    local name="$2" workflow="$4" r
+    r="$(sweep_gate "$BUMP" "$SWEPT completed success")"
+    check "$name: a green sweep of a tree that differs only in release files passes" "$(rc_of "$r")" "0"
+    r="$(sweep_gate "$WEAK" "$WEAK completed success")"
+    check "$name: a green sweep of the commit itself passes" "$(rc_of "$r")" "0"
+    r="$(sweep_gate "$BUMP" "$BUMP in_progress
 $SWEPT completed success")"
-check "sweep: a sweep still running is passed over for a finished one" "$(rc_of "$r")" "0"
+    check "$name: a sweep still running is passed over for a finished one" "$(rc_of "$r")" "0"
 
-r="$(sweep_gate "$BUMP" "none")"
-check "sweep: no sweep at all refuses"              "$(rc_of "$r")" "1"
-check "sweep: ... and says none ran"                "$(says "$r" "no guard-mutants sweep has run")" "1"
-r="$(sweep_gate "$BUMP" "$SWEPT completed failure")"
-check "sweep: a red sweep of the tree refuses"      "$(rc_of "$r")" "1"
-check "sweep: ... and names its conclusion"         "$(says "$r" "concluded failure")" "1"
-r="$(sweep_gate "$BUMP" "$BUMP completed failure
+    r="$(sweep_gate "$BUMP" "none")"
+    check "$name: no sweep at all refuses"              "$(rc_of "$r")" "1"
+    check "$name: ... and says none ran"                "$(says "$r" "no $name sweep has run")" "1"
+    r="$(sweep_gate "$BUMP" "$SWEPT completed failure")"
+    check "$name: a red sweep of the tree refuses"      "$(rc_of "$r")" "1"
+    check "$name: ... and names its conclusion"         "$(says "$r" "concluded failure")" "1"
+    r="$(sweep_gate "$BUMP" "$BUMP completed failure
 $SWEPT completed success")"
-check "sweep: a newer red sweep outweighs an older green one" "$(rc_of "$r")" "1"
-r="$(sweep_gate "$WEAK" "$SWEPT completed success")"
-check "sweep: a green sweep of a tree that differs in other files refuses" "$(rc_of "$r")" "1"
-check "sweep: ... and names a differing file"       "$(says "$r" "src/guard.rs")" "1"
-r="$(sweep_gate "$BUMP" "$SWEPT completed success" 1)"
-check "sweep: gh failing refuses"                   "$(rc_of "$r")" "1"
-check "sweep: ... and says it could not read the runs" "$(says "$r" "could not read")" "1"
-r="$(sweep_gate "$BUMP" "")"
-check "sweep: gh printing nothing refuses"          "$(rc_of "$r")" "1"
-r="$(sweep_gate "$BUMP" "0000000000000000000000000000000000000000 completed success")"
-check "sweep: a run of a commit this clone lacks refuses" "$(rc_of "$r")" "1"
-r="$(sweep_gate "$BUMP" "none" 0 1)"
-check "sweep: SKIP_GUARD_MUTANTS passes"            "$(rc_of "$r")" "0"
-check "sweep: ... and says the sweep was not checked" "$(says "$r" "SKIP_GUARD_MUTANTS set")" "1"
-r="$(sweep_gate "$BUMP" "none")"
-check "sweep: a refusal prints the remedy"          "$(says "$r" "gh workflow run dagger-guard-mutants.yml")" "1"
+    check "$name: a newer red sweep outweighs an older green one" "$(rc_of "$r")" "1"
+    r="$(sweep_gate "$WEAK" "$SWEPT completed success")"
+    check "$name: a green sweep of a tree that differs in other files refuses" "$(rc_of "$r")" "1"
+    check "$name: ... and names a differing file"       "$(says "$r" "src/guard.rs")" "1"
+    r="$(sweep_gate "$BUMP" "$SWEPT completed success" 1)"
+    check "$name: gh failing refuses"                   "$(rc_of "$r")" "1"
+    check "$name: ... and says it could not read the runs" "$(says "$r" "could not read")" "1"
+    r="$(sweep_gate "$BUMP" "")"
+    check "$name: gh printing nothing refuses"          "$(rc_of "$r")" "1"
+    r="$(sweep_gate "$BUMP" "0000000000000000000000000000000000000000 completed success")"
+    check "$name: a run of a commit this clone lacks refuses" "$(rc_of "$r")" "1"
+    r="$(sweep_gate "$BUMP" "none" 0 1)"
+    check "$name: $SKIP_VAR passes"                     "$(rc_of "$r")" "0"
+    check "$name: ... and says the sweep was not checked" "$(says "$r" "$SKIP_VAR set")" "1"
+    r="$(SKIP_GUARD_MUTANTS=1 SKIP_ENV_FLIP=1 sweep_gate "$BUMP" "none")"
+    check "$name: only its own skip variable skips it"  "$(rc_of "$r")" "1"
+    r="$(GH_ARGS="$WORK/gh-args" sweep_gate "$BUMP" "none")"
+    check "$name: it reads the runs of $workflow"       "$(grep -c -- "--workflow $workflow " "$WORK/gh-args")" "1"
+    check "$name: a refusal prints the remedy"          "$(says "$r" "gh workflow run $workflow")" "1"
+}
+gate_checks guard_mutant_sweep_gate guard-mutants SKIP_GUARD_MUTANTS dagger-guard-mutants.yml
+gate_checks env_flip_sweep_gate env-flip SKIP_ENV_FLIP dagger-env-flip.yml
 
 # release.sh asks before it tags: a call of the gate that stops the script on a refusal
 # comes before `git tag -a`. Anchored on the call, so a comment naming the gate is no match.
@@ -790,6 +802,11 @@ gate_line="$(grep -nE '^guard_mutant_sweep_gate .*\|\| exit 1$' "$REPO_ROOT/tool
 tag_line="$(grep -n 'git tag -a' "$REPO_ROOT/tools/release.sh" | head -1 | cut -d: -f1 || true)"
 check "sweep: release.sh runs the gate before it tags" \
     "$([[ -n "$gate_line" && -n "$tag_line" && "$gate_line" -lt "$tag_line" ]] && echo yes || echo no)" "yes"
+# The env-flip gate is the call right after it, stopping the script the same way.
+env_line="$(grep -nE '^env_flip_sweep_gate .*\|\| exit 1$' "$REPO_ROOT/tools/release.sh" | head -1 | cut -d: -f1 || true)"
+next_call="$(awk -v from="${gate_line:-0}" 'NR > from && /^[a-z_]+_gate / { print NR; exit }' "$REPO_ROOT/tools/release.sh")"
+check "sweep: release.sh runs the env-flip gate right after it, before it tags" \
+    "$([[ -n "$env_line" && "$env_line" == "$next_call" && "$env_line" -lt "$tag_line" ]] && echo yes || echo no)" "yes"
 
 # ── Summary ────────────────────────────────────────────────────────────────────
 

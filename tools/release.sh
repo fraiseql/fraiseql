@@ -286,6 +286,12 @@ echo "[6/7] Pre-tag release validation..."
 echo "      Checking for a green guard-mutants sweep of this tree..."
 guard_mutant_sweep_gate "$VERSION" "$(git rev-parse HEAD)" Cargo.lock "${RELEASE_FILES[@]}" || exit 1
 
+# Nor a tree no green env-flip sweep has covered: a test whose outcome depends on a variable
+# a sibling sets would pass or fail by scheduling. Weekly and on dispatch; see
+# env_flip_sweep_gate.
+echo "      Checking for a green env-flip sweep of this tree..."
+env_flip_sweep_gate "$VERSION" "$(git rev-parse HEAD)" Cargo.lock "${RELEASE_FILES[@]}" || exit 1
+
 if [[ -n "${SKIP_RELEASE_VALIDATE:-}" ]]; then
     echo "      SKIP_RELEASE_VALIDATE set — skipping."
     echo "      Run 'make release-validate VERSION=${VERSION}' before pushing the tag."

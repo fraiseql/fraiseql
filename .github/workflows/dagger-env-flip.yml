@@ -1,0 +1,59 @@
+name: Dagger — env flip
+
+# The variable-set sweep: tools/run-env-flip.py runs each test binary under the variable
+# sets its own tests apply (tools/env-flip-sets.py reads them), in the container of each
+# leg that runs it, and fails on any test whose outcome changes with a set. Such a test
+# reads a variable a sibling sets, outside the lock, and passes or fails by scheduling.
+# `dagger call env-flip` sweeps every leg one after another on one lane.
+#
+# AN ASSURANCE SIGNAL, NOT A MERGE GATE. It runs on a schedule and on dispatch, never on
+# push: the whole sweep takes about 4h35m (16616s and 16373s measured), and it holds one of
+# the heavy runners for all of it. A red scheduled run is not a signal anyone receives on
+# its own, so tools/release.sh reads this workflow's result before it tags, and refuses to
+# tag past a red or a missing sweep. A run opens no issue on its own; the cut is where its
+# result is read.
+#
+# Each binary's time in a leg is bounded by tools/env-flip-budgets.txt; one that spends its
+# budget fails as `<binary>=FAIL (timeout)`.
+#
+# Dispatch it on a release branch to sweep the exact commit a cut will tag.
+on:
+  schedule:
+    # Weekly, Sunday 02:00 UTC: the release cut needs a green sweep of the commit it tags,
+    # so the schedule is an early warning; weekly takes a heavy runner one night a week.
+    - cron: '0 2 * * 0'
+  workflow_dispatch:
+
+# packages: read lets the runner pull the private ghcr.io/fraiseql/* base-image mirror
+# (.github/workflows/mirror-base-images.yml); contents: read for checkout.
+permissions:
+  contents: read
+  packages: read
+
+# One sweep per ref at a time. Not cancelled in progress: a dispatch must not throw away
+# a scheduled sweep hours in, so a second run waits for the first.
+concurrency:
+  group: dagger-env-flip-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: env flip (every leg)
+    # fraiseql-heavy: the sweep's target volume lives on the runner's own box, so a sweep
+    # is warm on whichever heavy runner ran the last one.
+    runs-on: [self-hosted, fraiseql-heavy]
+    # 520: about 1.9 times the longest measured run (16616s, 4h37m).
+    timeout-minutes: 520
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      # The Dagger engine pulls the private ghcr.io/fraiseql/* base images via the
+      # host's docker credentials; authenticate with the job's GITHUB_TOKEN first.
+      - name: Log in to ghcr.io (private base-image mirror)
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: dagger call env-flip
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          dagger version
+          dagger call env-flip --source=.

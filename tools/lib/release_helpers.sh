@@ -520,47 +520,44 @@ stage_release_files() {
     fi
 }
 
-# Refuse to tag a tree no green guard-mutants sweep has covered.
+# Refuse to tag a tree no green run of a sweep workflow has covered.
 #
-# The sweep (.github/workflows/dagger-guard-mutants.yml) mutates every guard site in
-# tools/guard-sites.toml and fails unless a test kills each mutant. A run covers the tag's
-# tree when it ran on the release commit itself, or on a commit that differs from it only
-# in the files the release commit writes (passed as the remaining arguments): a version
-# bump moves no guard and no test. Of the runs that cover the tree, the newest finished one
-# decides, so a red sweep is not outweighed by an older green one. Every way the answer can
-# be unknown refuses: `gh` failing or printing nothing, no run at all, a run of a commit
-# this clone lacks.
+# A run covers the tag's tree when it ran on the release commit itself, or on a commit that
+# differs from it only in the files the release commit writes (passed as the remaining
+# arguments): a version bump moves no guard and no test. Of the runs that cover the tree,
+# the newest finished one decides, so a red sweep is not outweighed by an older green one.
+# Every way the answer can be unknown refuses: `gh` failing or printing nothing, no run at
+# all, a run of a commit this clone lacks. The variable named by <skip-var>, when set, skips
+# the check (a local sweep of the commit that ended green can stand in for a run).
 #
-# SKIP_GUARD_MUTANTS set skips the check (a local sweep of the commit that ended
-# "guard-mutants OK" can stand in for a run).
-#
-# Usage: guard_mutant_sweep_gate <version> <release-sha> <release-file>...
-guard_mutant_sweep_gate() {
-    local version="$1" release="$2"
-    shift 2
+# Usage: workflow_sweep_gate <workflow> <name> <skip-var> <remedy> <version> <release-sha>
+#        <release-file>...
+workflow_sweep_gate() {
+    local workflow="$1" name="$2" skip_var="$3" remedy="$4" version="$5" release="$6"
+    shift 6
     local -A release_files=()
     local file
     for file in "$@"; do
         release_files["$file"]=1
     done
 
-    if [[ -n "${SKIP_GUARD_MUTANTS:-}" ]]; then
-        echo "      SKIP_GUARD_MUTANTS set: the guard-mutants sweep was not checked."
+    if [[ -n "${!skip_var:-}" ]]; then
+        echo "      ${skip_var} set: the ${name} sweep was not checked."
         return 0
     fi
 
     local runs verdict=""
-    if ! runs="$(gh run list --workflow dagger-guard-mutants.yml --limit 50 \
+    if ! runs="$(gh run list --workflow "$workflow" --limit 50 \
         --json headSha,status,conclusion \
         --jq 'if length == 0 then "none" else .[] | "\(.headSha) \(.status) \(.conclusion)" end')"; then
-        verdict="could not read the guard-mutants runs (gh run list failed)"
+        verdict="could not read the ${name} runs (gh run list failed)"
     elif [[ -z "$runs" ]]; then
-        verdict="could not read the guard-mutants runs (gh run list printed nothing)"
+        verdict="could not read the ${name} runs (gh run list printed nothing)"
     elif [[ "$runs" == "none" ]]; then
-        verdict="no guard-mutants sweep has run"
+        verdict="no ${name} sweep has run"
     else
         local sha status conclusion changed other
-        verdict="no guard-mutants sweep covers this tree"
+        verdict="no ${name} sweep covers this tree"
         while read -r sha status conclusion; do
             [[ "$status" == "completed" ]] || continue
             if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
@@ -580,7 +577,7 @@ guard_mutant_sweep_gate() {
                 continue
             fi
             if [[ "$conclusion" == "success" ]]; then
-                echo "      Guard-mutants sweep of ${sha} is green, and covers this tree."
+                echo "      ${name^} sweep of ${sha} is green, and covers this tree."
                 return 0
             fi
             verdict="the newest sweep that covers this tree (${sha}) concluded ${conclusion}"
@@ -589,10 +586,38 @@ guard_mutant_sweep_gate() {
     fi
 
     echo "ERROR: ${verdict} — not creating tag v${version}." >&2
-    echo "       Sweep the release commit (about 3h10m on two lanes), then re-run this script:" >&2
-    echo "         gh workflow run dagger-guard-mutants.yml --ref <release branch>" >&2
-    echo "       or, at the release commit, run" >&2
-    echo "         env -u SSH_AUTH_SOCK dagger call guard-mutants --source=. --lanes=2" >&2
-    echo "       and, once it ends \"guard-mutants OK\", re-run with SKIP_GUARD_MUTANTS=1." >&2
+    printf '%s\n' "$remedy" >&2
     return 1
+}
+
+# Refuse to tag a tree no green guard-mutants sweep has covered.
+#
+# The sweep (.github/workflows/dagger-guard-mutants.yml) mutates every guard site in
+# tools/guard-sites.toml and fails unless a test kills each mutant. SKIP_GUARD_MUTANTS set
+# skips the check. See workflow_sweep_gate.
+#
+# Usage: guard_mutant_sweep_gate <version> <release-sha> <release-file>...
+guard_mutant_sweep_gate() {
+    workflow_sweep_gate dagger-guard-mutants.yml guard-mutants SKIP_GUARD_MUTANTS \
+        "       Sweep the release commit (about 3h10m on two lanes), then re-run this script:
+         gh workflow run dagger-guard-mutants.yml --ref <release branch>
+       or, at the release commit, run
+         env -u SSH_AUTH_SOCK dagger call guard-mutants --source=. --lanes=2
+       and, once it ends \"guard-mutants OK\", re-run with SKIP_GUARD_MUTANTS=1." "$@"
+}
+
+# Refuse to tag a tree no green env-flip sweep has covered.
+#
+# The sweep (.github/workflows/dagger-env-flip.yml) runs each test binary under the
+# variable sets its own tests apply, in each leg's container, and fails on any test whose
+# outcome changes with one. SKIP_ENV_FLIP set skips the check. See workflow_sweep_gate.
+#
+# Usage: env_flip_sweep_gate <version> <release-sha> <release-file>...
+env_flip_sweep_gate() {
+    workflow_sweep_gate dagger-env-flip.yml env-flip SKIP_ENV_FLIP \
+        "       Sweep the release commit (about 4h35m on one lane), then re-run this script:
+         gh workflow run dagger-env-flip.yml --ref <release branch>
+       or, at the release commit, run
+         env -u SSH_AUTH_SOCK dagger call env-flip --source=.
+       and, once it ends \"env-flip OK\", re-run with SKIP_ENV_FLIP=1." "$@"
 }
