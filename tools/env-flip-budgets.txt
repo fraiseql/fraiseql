@@ -1,0 +1,48 @@
+# Each swept test binary's time budget in one leg of tools/run-env-flip.py, in seconds:
+# `<binary> <seconds> <the run that set it>`. A binary whose runs together exceed it
+# fails as `<binary>=FAIL (timeout)`, and its remaining runs are skipped. A swept binary
+# with no row, and a row no binary is swept for, are FATAL.
+fraiseql-arrow::lib 48 16373s run
+fraiseql-arrow::test::flight_auth_test 30 floor
+fraiseql-arrow::test::insert_sql_pg 30 floor
+fraiseql-arrow::test::integration_test 30 floor
+fraiseql-arrow::test::ta_integration_test 30 floor
+fraiseql-auth::lib 124 rerun3b run; sets changed, measured by rerun3b only
+fraiseql-auth::test::error_oidc_integration 30 floor
+fraiseql-cdc-sinks::lib 30 floor
+fraiseql-cdc-sinks::test::cdc_kafka_e2e 30 floor
+fraiseql-cdc-sinks::test::cdc_kinesis_e2e 88 16373s run
+fraiseql-cdc-sinks::test::cdc_nats_e2e 30 floor
+fraiseql-cli::lib 30 floor
+fraiseql-core::lib 190 16373s run
+fraiseql-functions::lib 250 16373s run
+fraiseql-guard::lib 30 floor
+fraiseql-kafka::lib 30 floor
+fraiseql-observers::lib 2434 16373s run
+fraiseql-secrets::lib 96 16373s run
+fraiseql-secrets::test::encryption_rotation_test 30 floor
+fraiseql-server::lib 12870 16373s run
+fraiseql-server::test::auth_database_e2e_pg 182 rerun3b run; sets changed, measured by rerun3b only
+fraiseql-server::test::cdc_outbound_mount_pg 30 floor
+fraiseql-server::test::default_build_pools_e2e_pg 30 floor
+fraiseql-server::test::endpoint_auth_defaults_test 30 floor
+fraiseql-server::test::federation_integration_test 30 floor
+fraiseql-server::test::first_party_issuer_e2e_pg 72 16373s run
+fraiseql-server::test::flight_bearer_revocation_e2e_pg 46 16373s run
+fraiseql-server::test::local_auth_e2e_pg 382 16373s run
+fraiseql-server::test::production_safety_test 30 floor
+fraiseql-server::test::project_security_keys_honoured_test 400 16373s run
+fraiseql-server::test::saml_acs_e2e_pg 42 16373s run
+fraiseql-server::test::saml_mount_e2e_pg 64 16373s run
+fraiseql-server::test::scim_conformance_e2e_pg 30 floor; sets changed, measured by rerun3b only
+fraiseql-server::test::scim_provisioning_e2e_pg 48 16373s run
+fraiseql-server::test::secrets_manager_integration_test 40 16373s run
+fraiseql-server::test::security 666 16373s run
+fraiseql-server::test::service_account_auth_layers_e2e_pg 30 floor
+fraiseql-server::test::session_refresh_e2e_pg 2460 16373s run
+fraiseql-server::test::social_oauth_e2e_pg 162 rerun3b run
+fraiseql-server::test::storage_minio_integration_test 30 floor
+fraiseql-server::test::subscription_kafka_mirror_e2e 30 floor
+fraiseql-server::test::tenant_admin_e2e_pg 58 16373s run
+fraiseql-storage::test::azure_emulator 30 floor
+fraiseql-storage::test::gcs_emulator 30 floor

@@ -99,6 +99,9 @@ echo "test result: done"
 SH
   chmod +x "${bin}/racy_pg"
   printf 'flipfix::lib %s\nflipfix::test::racy_pg %s\n' "${bin}/lib" "${bin}/racy_pg" > "${tmp}/exes"
+  mkdir -p "${ws}/tools"
+  printf '%s\n' '# budgets' 'flipfix::lib 600 fixture' 'flipfix::test::racy_pg 600 fixture' \
+    > "${ws}/tools/env-flip-budgets.txt"
 }
 
 # The lib's stand-in: `$1` sets `st`, the outcome of `reads_mode`.
@@ -326,6 +329,54 @@ if [ "$rc" -eq 2 ] && has "FATAL: --lane 1/2: one lane only: the legs' services 
   pass "more than one lane is FATAL, and says why (rc=2)"
 else
   fail "a second lane is not refused (rc=$rc)"
+fi
+
+# 9b. Budgets: a binary that spends its budget fails and its remaining runs are skipped;
+# a swept binary with no budget, a budget for none, and no budget file are FATAL.
+tree
+# Its first run is quick and every later one slow, so the budget runs out inside a run.
+lib_script 'n=$(cat "'"${tmp}"'/lib-runs" 2>/dev/null | wc -l); echo run >> "'"${tmp}"'/lib-runs"; [ "$n" -ge 1 ] && sleep 2; st=ok'
+rm -f "${tmp}/lib-runs"
+sed -i 's/^flipfix::lib 600 fixture$/flipfix::lib 1 fixture/' "${ws}/tools/env-flip-budgets.txt"
+sweep --leg Test; rc=$?
+runs=$(wc -l < "${tmp}/lib-runs" 2>/dev/null || echo 0)
+if [ "$rc" -eq 1 ] && has 'flipfix::lib=FAIL (timeout) budget=1s leg=Test' && [ "$runs" -eq 2 ] \
+  && ! has 'flipfix::lib=FAIL (no result)'; then
+  pass "a binary that spends its budget inside a run fails as timeout, and its remaining runs are skipped (rc=1, 2 runs)"
+else
+  fail "a spent budget is not reported, or runs went on (rc=$rc, runs=$runs)"
+fi
+tree
+sed -i '/^flipfix::test::racy_pg /d' "${ws}/tools/env-flip-budgets.txt"
+sweep --list-legs; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: flipfix::test::racy_pg is swept and has no budget in tools/env-flip-budgets.txt'; then
+  pass "a swept binary with no budget is FATAL (rc=2)"
+else
+  fail "a swept binary with no budget runs (rc=$rc)"
+fi
+tree
+echo 'flipfix::test::phantom 30 fixture' >> "${ws}/tools/env-flip-budgets.txt"
+sweep --list-legs; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: tools/env-flip-budgets.txt has a budget for flipfix::test::phantom, which the sweep does not select'; then
+  pass "a budget for a binary the sweep does not select is FATAL (rc=2)"
+else
+  fail "a budget for no binary passes (rc=$rc)"
+fi
+tree
+echo 'flipfix::test::racy_pg soon fixture' >> "${ws}/tools/env-flip-budgets.txt"
+sweep --list-legs; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: tools/env-flip-budgets.txt:4: not `<binary> <seconds> <note>`'; then
+  pass "a budget that is not a number of seconds is FATAL (rc=2)"
+else
+  fail "a malformed budget passes (rc=$rc)"
+fi
+tree
+rm "${ws}/tools/env-flip-budgets.txt"
+sweep --list-legs; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: no tools/env-flip-budgets.txt'; then
+  pass "no budget file is FATAL (rc=2)"
+else
+  fail "a sweep with no budget file runs (rc=$rc)"
 fi
 
 # 10. The reader (tools/env-flip-sets.py) on its own.

@@ -286,6 +286,10 @@ variables, a `Default` impl). The sweep finds these by running the tests:
   differs between the two clean runs prints `=FLAKY`. Either one fails the run.
 - A binary with sets that was not built, or a run that prints no `test result:` line,
   also fails the run.
+- Each binary's runs in a leg share a time budget, `tools/env-flip-budgets.txt` (about
+  twice its longest measured time, 30s at least). A binary that spends it prints
+  `<binary>=FAIL (timeout)` and its remaining runs are skipped. A swept binary with no
+  budget, or a budget for a binary the sweep does not select, is FATAL.
 - The sweep refuses to run (FATAL) when:
   - it reads no set;
   - a binary with sets is run by no leg;

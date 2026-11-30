@@ -43,6 +43,11 @@ filtered; each (binary, run, baseline, set) prints its own lines:
     <binary>::<test>=FAIL (state) baseline=<…> run=<…> before=<…> after=<…> flips=<n>
     <binary>=FAIL (no result) baseline=<…> run=<…> env=<…> rc=<n>
     <binary>=FAIL (not built)
+    <binary>=FAIL (timeout) budget=<n>s leg=<leg>
+
+Each binary's runs in a leg share the budget tools/env-flip-budgets.txt gives it (and no
+one run outlasts RUN_TIMEOUT_SECS). A binary that spends it fails with the `timeout` line
+above, and its remaining runs are skipped.
 
 Exit 0: no FAIL and no FLAKY line. Exit 1: at least one. Exit 2 (FATAL), the
 non-vacuity checks:
@@ -52,7 +57,8 @@ non-vacuity checks:
   `envFlipContainer`), so the sweep could not run it as that leg does;
 - `--leg L` where a service variable L binds is not set here, so this is not L's
   container;
-- `--leg L` for a lane that makes no run of L.
+- `--leg L` for a lane that makes no run of L;
+- a selected binary with no budget, a budget for a binary not selected, or no budget file.
 
     python3 tools/run-env-flip.py --list-legs              # the legs the sweep needs
     python3 tools/run-env-flip.py --leg Test               # its runs in Test's container
@@ -88,6 +94,8 @@ LEGS_BASELINE_FUNC = "integrationObserversContainer"
 ENV_FLIP_GO = Path(".dagger") / "env_flip.go"
 CONTAINER_CASE = re.compile(r'^\s*case "(\w+)":', re.M)
 RUN_TIMEOUT_SECS = 900
+# Each binary's budget in one leg, for all its runs together: `<binary> <seconds> <note>`.
+BUDGETS_FILE = Path("tools") / "env-flip-budgets.txt"
 # Why only lane 1/1 runs: the legs' service helpers in .dagger/main.go are not tagged by
 # lane, so two lanes sweeping one leg at once could be given one database or broker.
 ONE_LANE = "one lane only: the legs' services are not isolated by lane, so two lanes could share one database or broker"
@@ -99,6 +107,35 @@ LITERAL_ENV = re.compile(r'WithEnvVariable\("([A-Z][A-Z0-9_]*)",\s*"([^"]*)"\)')
 
 class Fatal(Exception):
     pass
+
+
+class BudgetSpent(Exception):
+    """A binary's runs used up its budget in tools/env-flip-budgets.txt."""
+
+
+def read_budgets() -> dict[str, int]:
+    path = ROOT / BUDGETS_FILE
+    if not path.exists():
+        raise Fatal(f"no {BUDGETS_FILE}: every swept binary needs a budget")
+    budgets: dict[str, int] = {}
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for n, line in zip(range(1, len(lines) + 1), lines, strict=True):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) < 2 or not fields[1].isdigit() or int(fields[1]) < 1:
+            raise Fatal(f"{BUDGETS_FILE}:{n}: not `<binary> <seconds> <note>`: {line}")
+        budgets[fields[0]] = int(fields[1])
+    return budgets
+
+
+def budget_problems(selected: list[str], budgets: dict[str, int]) -> list[str]:
+    """Each swept binary with no budget, and each budget no binary is swept for."""
+    return [f"{b} is swept and has no budget in {BUDGETS_FILE}" for b in selected if b not in budgets] + [
+        f"{BUDGETS_FILE} has a budget for {b}, which the sweep does not select"
+        for b in sorted(budgets)
+        if b not in selected
+    ]
 
 
 def load(name: str, path: Path):
@@ -304,6 +341,8 @@ class Sweep:
         # applied over it, and a `None` value unsets one.
         self.legs = {**os.environ, "RUST_BACKTRACE": "0", **opt_ins}
         self.lines: list[str] = []
+        # When the binary being swept has used up its budget.
+        self.deadline = float("inf")
 
     def emit(self, line: str) -> None:
         self.lines.append(line)
@@ -313,6 +352,7 @@ class Sweep:
         return dict(self.clean if which == "clean" else self.legs)
 
     def execute(self, exe: str, cwd: Path, run: Run, env: dict[str, str]):
+        limit = min(RUN_TIMEOUT_SECS, self.deadline - time.monotonic())
         try:
             proc = subprocess.run(
                 [exe, *run.args],
@@ -320,9 +360,11 @@ class Sweep:
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                timeout=RUN_TIMEOUT_SECS,
+                timeout=limit,
             )
         except subprocess.TimeoutExpired:
+            if limit < RUN_TIMEOUT_SECS:
+                raise BudgetSpent from None
             return None, "timeout"
         if not SUMMARY_LINE.search(proc.stdout):
             return None, str(proc.returncode)
@@ -473,6 +515,10 @@ def sweep(opts, lane: int, lanes: int) -> int:
     main_go = (ROOT / ".dagger" / "main.go").read_text(encoding="utf-8")
     opt_ins = legs_opt_ins(main_go)
     selected = select(lane, lanes, main_go, sets)
+    budgets = read_budgets()
+    problems = budget_problems(sorted(selected), budgets)
+    if problems:
+        raise Fatal("; ".join(problems))
 
     if opts.list_legs:
         for leg in sorted({r.leg for runs in selected.values() for r in runs}):
@@ -516,7 +562,11 @@ def sweep(opts, lane: int, lanes: int) -> int:
             sweep_.emit(f"{binary}=FAIL (not built)")
             continue
         started = time.monotonic()
-        sweep_.binary(binary, exe.strip(), runs, sets[binary])
+        sweep_.deadline = started + budgets[binary]
+        try:
+            sweep_.binary(binary, exe.strip(), runs, sets[binary])
+        except BudgetSpent:
+            sweep_.emit(f"{binary}=FAIL (timeout) budget={budgets[binary]}s leg={opts.leg}")
         print(f"time {binary}: {time.monotonic() - started:.0f}s", flush=True)
     failures = len(sweep_.lines)
     print(
