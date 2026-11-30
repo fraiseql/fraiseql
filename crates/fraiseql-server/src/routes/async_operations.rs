@@ -189,6 +189,18 @@ async fn submit(
         );
     }
 
+    // The structural limits `/graphql` applies (depth, complexity, alias count, the
+    // variables payload), at the door: a document over a limit is refused now, not queued
+    // to fail in a job.
+    if let Err(refusal) = crate::routes::graphql::handler::stages::document_refusal(
+        &state.app,
+        &query,
+        body.variables.as_ref(),
+        None,
+    ) {
+        return error_response(StatusCode::BAD_REQUEST, &refusal.message);
+    }
+
     let tenant = match identified.tenant(&state.app, &headers) {
         Ok(tenant) => tenant,
         Err(refusal) => return refusal_response(&refusal),

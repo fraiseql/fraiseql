@@ -544,10 +544,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
         },
         Surface::AsyncOperations => match check {
             TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
-            StructuralLimits => Different(
-                Some(at(ASYNC, "submit", "document_refusal")),
-                "only the executor's depth and configured complexity apply, at execution",
-            ),
+            StructuralLimits => Applied(at(ASYNC, "submit", "document_refusal")),
             // Introspection fields count as root fields: beside the operation they are a
             // second root, and alone they are not the operation.
             SingleRootField => Applied(at(ASYNC, "submit", "selects_only_the_operation")),

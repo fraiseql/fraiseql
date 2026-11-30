@@ -147,3 +147,49 @@ async fn the_operation_alone_is_accepted() {
         );
     }
 }
+
+/// The operation selecting `id` under `n` aliases.
+fn aliased(n: usize) -> String {
+    use std::fmt::Write as _;
+    let mut fields = String::new();
+    for i in 0..n {
+        write!(fields, "a{i}: id ").unwrap();
+    }
+    format!("{{ users {{ {fields}}} }}")
+}
+
+/// The depth, complexity and alias limits `/graphql` applies refuse a document at
+/// submission, before it is stored: a document over a limit is refused at the door, not
+/// queued to fail later.
+#[tokio::test]
+async fn the_structural_limits_refuse_a_document_before_it_is_stored() {
+    let over_aliases = aliased(31);
+    let deep = "{ users { a { b { c { d { e { id } } } } } } }";
+    let wide = "{ users { a b c d e f g h i j } }";
+    let limited = || {
+        app().with_validator(
+            crate::validation::RequestValidator::new()
+                .with_max_depth(4)
+                .with_max_complexity(5),
+        )
+    };
+    let mut accepted = Vec::new();
+    for (what, app, query) in [
+        ("31 aliases, default limit 30", app(), over_aliases.as_str()),
+        ("depth 7, limit 4", limited(), deep),
+        ("complexity over 5", limited(), wide),
+    ] {
+        let (status, body) = submit(app, query).await;
+        if status != StatusCode::BAD_REQUEST {
+            accepted.push(format!("{what}: {status} {body}"));
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:#?}");
+}
+
+/// A document within the limits reaches the store.
+#[tokio::test]
+async fn a_document_within_the_limits_reaches_the_store() {
+    let (status, body) = submit(app(), &aliased(30)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stored, the pool fails: {body}");
+}

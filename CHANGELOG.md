@@ -2720,6 +2720,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **An async submission is held to the depth, complexity and alias limits `/graphql`
+  applies.** It was checked only by the executor when the worker ran it, which bounds
+  depth and a configured complexity but no alias count. A document over a limit is now
+  refused with 400 at submission, with the message `/graphql` sends, before it is
+  stored.
+
 - **An async submission selects exactly the operation its path names.** The document's
   first root field was compared with `/operations/v1/{operation}`, and further root
   fields ran with it. A submission whose document selects any other root field beside
