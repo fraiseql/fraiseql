@@ -462,11 +462,14 @@ def select(lane: int, lanes: int, main_go: str, sets: dict) -> dict[str, list[Ru
 
 
 def sweep(opts, lane: int, lanes: int) -> int:
-    sets, outside = SETS.read_sets()
+    sets, outside, silent, ambiguous = SETS.read_sets()
     for rel in outside:
         print(f"note {rel}: under no src/ or tests/; its sets are read by none")
     if not sets:
         raise Fatal("tools/env-flip-sets.py read no set; the reader went blind")
+    problems = ambiguous + SETS.listing_problems(sets, silent)
+    if problems:
+        raise Fatal("; ".join(problems))
     main_go = (ROOT / ".dagger" / "main.go").read_text(encoding="utf-8")
     opt_ins = legs_opt_ins(main_go)
     selected = select(lane, lanes, main_go, sets)

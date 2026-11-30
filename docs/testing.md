@@ -262,7 +262,13 @@ call or two further in, or one read inside a dependency (an HTTP client's proxy
 variables, a `Default` impl). The sweep finds these by running the tests:
 
 - `tools/env-flip-sets.py` reads, per test binary, the variable sets its own tests apply
-  (`temp_env::with_var`, a `with_vars` array, `set_var`).
+  (`temp_env::with_var`, a `with_vars` array, a pair pushed onto one, `set_var`). A
+  value it cannot read (a variable, a call) is unknown, and the runner tries it as each
+  of a few stand-ins. A const name resolves as the compiler resolves it: the using
+  file's own, then the one its `use` names. A name that falls back to several
+  declarations is FATAL.
+- A binary with a setter call and no set the reader can see is FATAL, unless
+  `tools/env-flip-no-sets.txt` names it with the reason it needs none.
 - `tools/run-env-flip.py` runs each binary twice with no set, then once per set, from
   two baselines:
   - a clean environment;

@@ -328,6 +328,145 @@ else
   fail "a second lane is not refused (rc=$rc)"
 fi
 
+# 10. The reader (tools/env-flip-sets.py) on its own.
+reader="${repo_root}/tools/env-flip-sets.py"
+read_sets() { ENV_FLIP_ROOT="$ws" python3 "$reader" > "${tmp}/out" 2>&1; }
+# `$1`'s sets, one `NAME=VALUE` per line.
+sets_of() {
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [print(f"{n}={v}") for s in d.get(sys.argv[2], []) for n, v in s]' \
+    "${tmp}/json" "$1"
+}
+read_json() { ENV_FLIP_ROOT="$ws" python3 "$reader" > "${tmp}/json" 2> "${tmp}/out"; }
+# Two files declare AUTH_URL_ENV with values of their own, each setting it.
+two_consts() {
+  tree
+  cat > "${ws}/crates/flipfix/src/a.rs" <<'RS'
+pub const AUTH_URL_ENV: &str = "FLIPFIX_A_URL";
+#[test]
+fn sets_a() { unsafe { std::env::set_var(AUTH_URL_ENV, "a") }; }
+RS
+  cat >> "${ws}/crates/flipfix/tests/racy_pg.rs" <<'RS'
+const AUTH_URL_ENV: &str = "FLIPFIX_B_URL";
+#[test]
+fn sets_b() { unsafe { std::env::set_var(AUTH_URL_ENV, "b") }; }
+RS
+}
+
+two_consts
+read_json; rc=$?
+if [ "$rc" -eq 0 ] && sets_of flipfix::lib | grep -cx 'FLIPFIX_A_URL=a' >/dev/null \
+  && sets_of flipfix::test::racy_pg | grep -cx 'FLIPFIX_B_URL=b' >/dev/null \
+  && ! sets_of flipfix::lib | grep -c FLIPFIX_B_URL >/dev/null; then
+  pass "a const several files declare resolves to the using file's own value"
+else
+  fail "a const resolved to another file's value: lib=$(sets_of flipfix::lib | tr '\n' ' ') racy_pg=$(sets_of flipfix::test::racy_pg | tr '\n' ' ') (rc=$rc)"
+fi
+
+tree
+cat > "${ws}/crates/flipfix/src/r.rs" <<'RS'
+#[test]
+fn sets_ref() { let url = String::new(); unsafe { std::env::set_var("FLIPFIX_REF", &url) }; }
+RS
+read_json; rc=$?
+if [ "$rc" -eq 0 ] && sets_of flipfix::lib | grep -cx 'FLIPFIX_REF=?' >/dev/null; then
+  pass "a set_var value that is neither a literal nor a name is read as unknown"
+else
+  fail "set_var(X, &url) gave no X=? set (rc=$rc)"
+fi
+
+two_consts
+cat > "${ws}/crates/flipfix/src/c.rs" <<'RS'
+#[test]
+fn sets_c() { unsafe { std::env::set_var(AUTH_URL_ENV, "c") }; }
+RS
+read_sets; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: ambiguous const AUTH_URL_ENV for crates/flipfix/src/c.rs; defined in crates/flipfix/src/a.rs, crates/flipfix/tests/racy_pg.rs'; then
+  pass "a name that falls back to several declarations is FATAL, naming them (rc=2)"
+else
+  fail "an ambiguous const is resolved silently (rc=$rc)"
+fi
+
+two_consts
+cat > "${ws}/crates/flipfix/src/c.rs" <<'RS'
+use flipfix::a::AUTH_URL_ENV;
+#[test]
+fn sets_c() { unsafe { std::env::set_var(AUTH_URL_ENV, "c") }; }
+RS
+read_json; rc=$?
+if [ "$rc" -eq 0 ] && sets_of flipfix::lib | grep -cx 'FLIPFIX_A_URL=c' >/dev/null; then
+  pass "a name a file imports resolves to the module its \`use\` names (rc=0)"
+else
+  fail "an imported const is not resolved through its use (rc=$rc)"
+fi
+
+two_consts
+cat > "${ws}/crates/flipfix/src/c.rs" <<'RS'
+#[test]
+fn sets_c() { unsafe { std::env::set_var(AUTH_URL_ENV, "c") }; }
+RS
+sweep --leg Test; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: ambiguous const AUTH_URL_ENV for crates/flipfix/src/c.rs'; then
+  pass "the sweep refuses an ambiguous const too (rc=2)"
+else
+  fail "the sweep runs with an ambiguous const (rc=$rc)"
+fi
+
+quiet() {
+  tree
+  cat > "${ws}/crates/flipfix/tests/quiet.rs" <<'RS'
+fn set(name: &str) { unsafe { std::env::set_var(name, "v") }; }
+RS
+  mkdir -p "${ws}/tools"
+}
+quiet
+read_sets; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: flipfix::test::quiet calls a setter and no set is read from it'; then
+  pass "a binary with a setter call and no set read is FATAL (rc=2)"
+else
+  fail "a binary whose sets the reader cannot see passes (rc=$rc)"
+fi
+quiet
+echo 'flipfix::test::quiet its one setter takes the name from its caller' > "${ws}/tools/env-flip-no-sets.txt"
+read_sets; rc=$?
+if [ "$rc" -eq 0 ]; then
+  pass "such a binary named with its reason in tools/env-flip-no-sets.txt passes (rc=0)"
+else
+  fail "a listed binary is refused (rc=$rc)"
+fi
+quiet
+echo 'flipfix::test::quiet' > "${ws}/tools/env-flip-no-sets.txt"
+read_sets; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: flipfix::test::quiet is in tools/env-flip-no-sets.txt with no reason'; then
+  pass "an entry with no reason is FATAL (rc=2)"
+else
+  fail "an entry with no reason passes (rc=$rc)"
+fi
+quiet
+printf '%s\n' 'flipfix::test::quiet its one setter takes the name from its caller' \
+  'flipfix::lib it once set nothing it could read' > "${ws}/tools/env-flip-no-sets.txt"
+read_sets; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: flipfix::lib is in tools/env-flip-no-sets.txt and has sets now'; then
+  pass "an entry for a binary with sets is FATAL (rc=2)"
+else
+  fail "a stale entry for a binary with sets passes (rc=$rc)"
+fi
+quiet
+printf '%s\n' 'flipfix::test::quiet its one setter takes the name from its caller' \
+  'flipfix::test::gone it was deleted' > "${ws}/tools/env-flip-no-sets.txt"
+read_sets; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: flipfix::test::gone is in tools/env-flip-no-sets.txt and calls no setter'; then
+  pass "an entry for a binary with no setter is FATAL (rc=2)"
+else
+  fail "a stale entry for a binary with no setter passes (rc=$rc)"
+fi
+quiet
+sweep --leg Test; rc=$?
+if [ "$rc" -eq 2 ] && has 'FATAL: flipfix::test::quiet calls a setter and no set is read from it'; then
+  pass "the sweep refuses that binary too (rc=2)"
+else
+  fail "the sweep runs with a binary whose sets it cannot see (rc=$rc)"
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "env-flip: ${failures} case(s) FAILED"
   exit 1
