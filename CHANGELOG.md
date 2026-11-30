@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`[async_operations]` beside strict trusted documents refuses to boot.** An async
+  submission carries only document text, never a registered `documentId`, so trusted
+  documents in strict mode (`mode = "strict"` or `persisted_queries_only = true`) would
+  refuse every submission. Such a server now stops at boot with a configuration error
+  naming both ways out: make trusted documents permissive, or remove `[async_operations]`.
+
 - **A configuration key left out takes its built-in default, not the environment's value.**
   Eleven defaults read a variable while the configuration was parsed, so a missing key
   took whatever the shell held, and so did the schema generated from the type:

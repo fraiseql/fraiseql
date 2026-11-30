@@ -1173,6 +1173,10 @@ impl Server {
             federation_enabled,
             trusted_docs.as_deref(),
         )?;
+        crate::server::initialization::refuse_async_operations_under_strict_trusted_documents(
+            async_operations.is_some(),
+            trusted_docs.as_deref(),
+        )?;
         crate::server::initialization::warn_when_no_caller_can_read_the_service_sdl(
             federation_enabled,
             config.service_sdl_requires_auth(),

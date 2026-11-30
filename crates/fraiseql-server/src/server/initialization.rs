@@ -1966,6 +1966,33 @@ pub(super) fn refuse_strict_trusted_documents_under_federation(
     ))
 }
 
+/// Refuse `[async_operations]` beside trusted documents that admit registered documents only.
+///
+/// An async submission carries only document text, never a registered `documentId`, so a
+/// strict store would refuse every submission and the mounted surface could run nothing.
+///
+/// # Errors
+///
+/// Returns `ServerError::ConfigError` naming both ways out when the surface is configured
+/// and the store in effect is strict.
+pub(super) fn refuse_async_operations_under_strict_trusted_documents(
+    async_operations: bool,
+    trusted_docs: Option<&crate::trusted_documents::TrustedDocumentStore>,
+) -> crate::Result<()> {
+    let strict = trusted_docs
+        .is_some_and(|store| store.mode() == crate::trusted_documents::TrustedDocumentMode::Strict);
+    if !async_operations || !strict {
+        return Ok(());
+    }
+    Err(ServerError::ConfigError(
+        "[async_operations] is configured and trusted documents are strict (`mode = \
+         \"strict\"` or `persisted_queries_only = true`). An async submission carries only \
+         document text, never a registered `documentId`, so the store would refuse every \
+         one. Make trusted documents permissive, or remove [async_operations]."
+            .to_string(),
+    ))
+}
+
 /// Warn that a production server gives "Did you mean" hints because it was told to.
 ///
 /// Unset, `suggestions_enabled` is off in production: a hint names the declared names

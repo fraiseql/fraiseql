@@ -110,3 +110,65 @@ async fn a_loadable_manifest_or_trusted_documents_not_asked_for_boots() {
     .await
     .unwrap();
 }
+
+/// A server with `[async_operations]` mounted, under `security`. The pool is never
+/// connected to: boot only builds the async-operations store on it.
+async fn boot_with_async_operations(security: SecurityConfig) -> Result<Server, ServerError> {
+    let mut schema = CompiledSchema::new();
+    schema.security = Some(security);
+    let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
+    Box::pin(Server::new(
+        ServerConfig {
+            cors_enabled: false,
+            async_operations: Some(crate::server_config::AsyncOperationsConfig {
+                operations: vec!["largeExport".to_string()],
+                ..crate::server_config::AsyncOperationsConfig::default()
+            }),
+            ..ServerConfig::default()
+        },
+        schema,
+        Arc::new(FailingAdapter::new()),
+        Some(pool),
+    ))
+    .await
+}
+
+/// An async submission carries only document text, never a registered `documentId`, so a
+/// store that admits registered documents only would refuse every submission. Such a server
+/// refuses to boot instead, whether the store is strict by its mode or by
+/// `persisted_queries_only`.
+#[tokio::test]
+async fn async_operations_under_persisted_only_trusted_documents_refuse_the_boot() {
+    let valid = manifest(r#"{"version": 1, "documents": {}}"#);
+    let path = valid.path().display().to_string();
+    let by_mode = trusted_documents(TrustedDocumentMode::Strict, Some(path.clone()), None);
+    let by_flag = SecurityConfig {
+        persisted_queries_only: true,
+        ..trusted_documents(TrustedDocumentMode::Permissive, Some(path), None)
+    };
+    for security in [by_mode, by_flag] {
+        match boot_with_async_operations(security).await {
+            Err(ServerError::ConfigError(message)) => {
+                assert!(message.contains("[async_operations]"), "{message}");
+                assert!(message.contains("document text"), "{message}");
+            },
+            Err(other) => panic!("refused for another reason: {other:?}"),
+            Ok(_) => panic!("booted an async surface its trusted documents refuse in full"),
+        }
+    }
+}
+
+/// A permissive store, or none, leaves the async surface usable, so it boots.
+#[tokio::test]
+async fn async_operations_under_permissive_or_no_trusted_documents_boot() {
+    let valid = manifest(r#"{"version": 1, "documents": {}}"#);
+    let path = valid.path().display().to_string();
+    boot_with_async_operations(trusted_documents(
+        TrustedDocumentMode::Permissive,
+        Some(path),
+        None,
+    ))
+    .await
+    .unwrap();
+    boot_with_async_operations(SecurityConfig::default()).await.unwrap();
+}
