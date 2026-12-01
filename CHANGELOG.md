@@ -3699,6 +3699,19 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **ed25519-dalek 3 in `fraiseql-webhooks`; RUSTSEC-2026-0620 accepted for the nats path.**
+  Discord webhook verification moves from ed25519-dalek 2 to 3 with no change to its API or
+  test vectors, so the default build carries curve25519-dalek 5.1.0 only, the fixed release.
+  `tools/check-default-build-minimums.sh` holds it there: an ignore by id cannot be scoped to
+  one version, and with 5.0.0 restored `cargo deny` stays green while the floor fails. The
+  floor now resolves a crate whose spec is ambiguous in `Cargo.lock` against the default
+  graph, and still fails when two versions are in it. curve25519-dalek 4.1.3 remains under
+  nkeys 0.4, which async-nats 0.49 requires, behind the opt-in nats features
+  (`observers-nats`, `observers-enterprise`, `cdc-outbound`). A fix exists, but async-nats
+  cannot reach it. 4.x uses the affected AVX-512 backend only when built with nightly, and
+  every build uses the pinned stable toolchain. The acceptance runs to 2027-05-31 and ends
+  when async-nats accepts nkeys 0.5 or later.
+
 - **jsonwebtoken 12 (#3003).** jsonwebtoken moves from 10.4 to 12.0, still on its
   `rust_crypto` backend. Tokens carrying an unrecognised critical header, or an empty
   `crit`, are now refused: by the OIDC validator and by `jwt-jwks` webhook routes, which

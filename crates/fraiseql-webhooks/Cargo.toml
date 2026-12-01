@@ -1,6 +1,6 @@
 [dependencies]
 base64 = "0.22"
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = "3"
 fraiseql-error = { workspace = true }
 # The one bounded JWKS client (#1335). Brought in for #1322: the `jwt-jwks` scheme
 # verifies against keys a publisher serves, and this crate does not keep a second
