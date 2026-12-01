@@ -3769,6 +3769,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **Ending sessions also ends the session a refresh in progress is producing.** Logging out
+  everywhere, ending a session family when a rotated refresh token is used again, and
+  logging out of one session each end every row they name, including the next row of a
+  session that a concurrent refresh is still writing: the refresh token that refresh hands
+  back no longer refreshes. A refresh of a reused token that PostgreSQL aborts to break a
+  deadlock with one of these endings is refused, as it was about to be, instead of failing
+  with a server error.
+
 - **A TVIEW row is computed with the database's settings, not the writer's session.** The
   test image builds pg_tviews v0.1.0-beta.41, whose refresh does not see the settings of the
   session whose write caused it: the session variables FraiseQL sets for a mutation

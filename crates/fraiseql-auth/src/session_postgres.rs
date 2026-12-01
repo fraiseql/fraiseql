@@ -406,7 +406,9 @@ impl PostgresSessionStore {
             if now.cast_signed() - rotated_at <= ROTATION_GRACE_SECS {
                 return Ok(Refresh::AlreadyRotated);
             }
-            end_family(&mut tx, family).await?;
+            if !end_family(&mut tx, family).await? {
+                return Ok(Refresh::Refused);
+            }
             tx.commit().await.map_err(|e| db_error("end a session", &e))?;
             tracing::warn!(
                 user_id = %user_id,
@@ -421,7 +423,9 @@ impl PostgresSessionStore {
         let tenant = match account_for_session(&self.db, &user_id).await {
             Ok(tenant) => tenant,
             Err(AuthError::AccountDeactivated) => {
-                end_family(&mut tx, family).await?;
+                if !end_family(&mut tx, family).await? {
+                    return Ok(Refresh::Refused);
+                }
                 tx.commit().await.map_err(|e| db_error("end a session", &e))?;
                 return Ok(Refresh::Refused);
             },
@@ -470,21 +474,9 @@ impl PostgresSessionStore {
         };
         let id: uuid::Uuid = row.get("id");
         let family: Option<uuid::Uuid> = row.get("family_id");
-        let jtis: Vec<Option<String>> = sqlx::query_scalar(
-            r"
-            UPDATE auth.sessions
-            SET revoked_at = COALESCE(revoked_at, NOW())
-            WHERE id = $1 OR family_id = $2
-            RETURNING access_jti
-            ",
-        )
-        .bind(id)
-        .bind(family)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| db_error("end a session", &e))?;
+        let jtis = end_rows(&mut tx, Ending::Session { id, family }).await?;
         tx.commit().await.map_err(|e| db_error("commit a logout", &e))?;
-        Ok(jtis.into_iter().flatten().collect())
+        Ok(jtis)
     }
 
     /// How long an access token minted by a refreshable store lives: `ttl_secs`, else
@@ -600,15 +592,119 @@ impl PostgresSessionStore {
 }
 
 /// End every row of a session family.
-async fn end_family(conn: &mut sqlx::PgConnection, family: uuid::Uuid) -> Result<()> {
-    sqlx::query(
-        "UPDATE auth.sessions SET revoked_at = NOW() WHERE family_id = $1 AND revoked_at IS NULL",
-    )
-    .bind(family)
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| db_error("end a session", &e))?;
-    Ok(())
+/// End every open row of `family`, for a refresh that is refusing its token. `false` when
+/// PostgreSQL aborted the refresh to break a deadlock with another ending: the refresh holds
+/// its token's row before this locks the family, out of `id` order, so an ending holding
+/// another row of the family and waiting for that one forms a cycle. The ending that won
+/// ends the family, and the refresh refuses its token as it was about to.
+async fn end_family(conn: &mut sqlx::PgConnection, family: uuid::Uuid) -> Result<bool> {
+    match try_end_rows(conn, Ending::Family(family)).await {
+        Ok(_) => Ok(true),
+        Err((_, e)) if is_deadlock(&e) => Ok(false),
+        Err((doing, e)) => Err(db_error(doing, &e)),
+    }
+}
+
+/// Whether PostgreSQL aborted the transaction to break a deadlock (`40P01`).
+fn is_deadlock(e: &sqlx::Error) -> bool {
+    e.as_database_error().and_then(|db| db.code()).as_deref() == Some("40P01")
+}
+
+/// The session rows an ending names.
+#[derive(Clone, Copy)]
+enum Ending<'a> {
+    /// Every open row of a user.
+    User(&'a str),
+    /// Every open row of a session family.
+    Family(uuid::Uuid),
+    /// One session: its row, and every row of its family.
+    Session {
+        id:     uuid::Uuid,
+        family: Option<uuid::Uuid>,
+    },
+}
+
+/// End the rows `rows` names, a row a refresh in flight is inserting included, and return
+/// the `jti` of each access token they minted.
+///
+/// Two statements, in the caller's transaction. A refresh holds the row of the token it
+/// rotates locked until it commits the next row of the session. The first statement locks
+/// the rows (`FOR UPDATE`, in `id` order, so two endings cannot wait for each other), and so
+/// waits for that refresh. A refresh ending its own family holds its token's row first, out
+/// of that order, so it and another ending can: see [`end_family`]. The second ends them: under
+/// READ COMMITTED it reads a snapshot taken after the wait, which holds the row the refresh
+/// inserted. A single `UPDATE` reads the snapshot taken before the wait and leaves that row open. A
+/// refresh that takes its row's lock after the first statement reads it ended and refuses.
+async fn end_rows(conn: &mut sqlx::PgConnection, rows: Ending<'_>) -> Result<Vec<String>> {
+    try_end_rows(conn, rows).await.map_err(|(doing, e)| db_error(doing, &e))
+}
+
+/// [`end_rows`], with the statement that failed and its error.
+async fn try_end_rows(
+    conn: &mut sqlx::PgConnection,
+    rows: Ending<'_>,
+) -> std::result::Result<Vec<String>, (&'static str, sqlx::Error)> {
+    let lock_error = |e: sqlx::Error| ("lock the session rows", e);
+    let end_error = |e: sqlx::Error| ("end a session", e);
+    let jtis: Vec<Option<String>> = match rows {
+        Ending::User(user_id) => {
+            sqlx::query(
+                "SELECT 1 FROM auth.sessions WHERE user_id = $1 AND revoked_at IS NULL \
+                 ORDER BY id FOR UPDATE",
+            )
+            .bind(user_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(lock_error)?;
+            sqlx::query_scalar(
+                "UPDATE auth.sessions SET revoked_at = NOW() \
+                 WHERE user_id = $1 AND revoked_at IS NULL RETURNING access_jti",
+            )
+            .bind(user_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(end_error)?
+        },
+        Ending::Family(family) => {
+            sqlx::query(
+                "SELECT 1 FROM auth.sessions WHERE family_id = $1 AND revoked_at IS NULL \
+                 ORDER BY id FOR UPDATE",
+            )
+            .bind(family)
+            .execute(&mut *conn)
+            .await
+            .map_err(lock_error)?;
+            sqlx::query_scalar(
+                "UPDATE auth.sessions SET revoked_at = NOW() \
+                 WHERE family_id = $1 AND revoked_at IS NULL RETURNING access_jti",
+            )
+            .bind(family)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(end_error)?
+        },
+        Ending::Session { id, family } => {
+            sqlx::query(
+                "SELECT 1 FROM auth.sessions WHERE id = $1 OR family_id = $2 \
+                 ORDER BY id FOR UPDATE",
+            )
+            .bind(id)
+            .bind(family)
+            .execute(&mut *conn)
+            .await
+            .map_err(lock_error)?;
+            sqlx::query_scalar(
+                "UPDATE auth.sessions SET revoked_at = COALESCE(revoked_at, NOW()) \
+                 WHERE id = $1 OR family_id = $2 RETURNING access_jti",
+            )
+            .bind(id)
+            .bind(family)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(end_error)?
+        },
+    };
+    Ok(jtis.into_iter().flatten().collect())
 }
 
 fn db_error(doing: &str, e: &sqlx::Error) -> AuthError {
@@ -649,20 +745,9 @@ impl SessionStore for PostgresSessionStore {
     }
 
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<()> {
-        sqlx::query(
-            r"
-            UPDATE auth.sessions
-            SET revoked_at = NOW()
-            WHERE user_id = $1 AND revoked_at IS NULL
-            ",
-        )
-        .bind(user_id)
-        .execute(&self.db)
-        .await
-        .map_err(|e| AuthError::DatabaseError {
-            message: format!("Failed to revoke all sessions: {}", e),
-        })?;
-
+        let mut tx = self.db.begin().await.map_err(|e| db_error("begin ending sessions", &e))?;
+        end_rows(&mut tx, Ending::User(user_id)).await?;
+        tx.commit().await.map_err(|e| db_error("commit ending sessions", &e))?;
         Ok(())
     }
 }
