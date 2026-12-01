@@ -590,10 +590,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => NotApplicable(
                 "a ticket or message names what it runs; no route names an operation to match",
             ),
-            ExecutionRecheck => Different(
-                None,
-                "re-check: not applied to later messages after an exchange stream opens",
-            ),
+            // Each request an open exchange carries is admitted again.
+            ExecutionRecheck => Applied(at(
+                "fraiseql-arrow/src/flight_server/handlers/do_exchange.rs",
+                "handle",
+                ".admit_principal",
+            )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::FunctionsBridge => match check {

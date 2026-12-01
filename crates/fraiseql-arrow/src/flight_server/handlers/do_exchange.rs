@@ -278,18 +278,15 @@ pub(super) async fn handle(
     let session_token = extract_session_token(&request)?;
     let secret = svc
         .session_secret
-        .as_deref()
+        .clone()
         .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
-    let authenticated_user = super::admit_session(svc, &session_token, secret).await?;
+    // The exchange is admitted as any session-authenticated call is: the session and its
+    // source token, then the subject's identity (an unresolved subject must not reach a
+    // write any more than it may reach a read).
+    let gate = super::SessionGate::of(svc);
+    let (authenticated_user, _) = gate.admit_principal(&session_token, &secret).await?;
 
     info!(user_id = %authenticated_user.user_id, "Authenticated do_exchange request");
-
-    // Create security context for RLS
-    let mut security_context = super::session_principal(svc, &authenticated_user);
-    // #1349: the Upload/exchange arm resolves too — an unresolved subject must not reach
-    // a write any more than it may reach a read.
-    super::resolve_identity(svc, &mut security_context).await?;
-    let security_context = security_context;
 
     let mut incoming = request.into_inner();
     let (tx, rx) = tokio::sync::mpsc::channel(100);
@@ -307,37 +304,53 @@ pub(super) async fn handle(
                 Ok(ExchangeMessage::Request {
                     correlation_id,
                     request_type,
-                }) => match request_type {
-                    RequestType::Query { query, variables } => {
-                        handle_query(
-                            &tx,
-                            &executor,
-                            &security_context,
-                            &user_id,
-                            &correlation_id,
-                            query,
-                            variables,
-                        )
-                        .await;
-                    },
-                    RequestType::Upload { table, batch } => {
-                        let session = UploadSession {
-                            allowed_tables: upload_allowed_tables.as_ref(),
-                            tenant_id:      security_context
-                                .tenant_id
-                                .as_ref()
-                                .map(|t| t.0.as_str()),
-                            user_id:        &user_id,
-                            correlation_id: &correlation_id,
-                        };
-                        handle_upload(&tx, &db_adapter, &session, table, batch).await;
-                    },
-                    RequestType::Subscribe {
-                        entity_type,
-                        filter: _,
-                    } => {
-                        handle_subscribe(tx.clone(), correlation_id, entity_type).await;
-                    },
+                }) => {
+                    // The exchange outlives the request that opened it, so each request is
+                    // admitted again and runs as the principal admitted now: a session
+                    // whose token is revoked, whose subject is logged out everywhere, or
+                    // whose subject no longer resolves is refused here. The refusal ends
+                    // the exchange with the status a new call would get.
+                    let security_context = match gate.admit_principal(&session_token, &secret).await
+                    {
+                        Ok((_, security_context)) => security_context,
+                        Err(refusal) => {
+                            warn!(user_id = %user_id, code = ?refusal.code(), "Do-exchange ended: session no longer admitted");
+                            let _ = tx.send(Err(refusal)).await;
+                            break;
+                        },
+                    };
+                    match request_type {
+                        RequestType::Query { query, variables } => {
+                            handle_query(
+                                &tx,
+                                &executor,
+                                &security_context,
+                                &user_id,
+                                &correlation_id,
+                                query,
+                                variables,
+                            )
+                            .await;
+                        },
+                        RequestType::Upload { table, batch } => {
+                            let session = UploadSession {
+                                allowed_tables: upload_allowed_tables.as_ref(),
+                                tenant_id:      security_context
+                                    .tenant_id
+                                    .as_ref()
+                                    .map(|t| t.0.as_str()),
+                                user_id:        &user_id,
+                                correlation_id: &correlation_id,
+                            };
+                            handle_upload(&tx, &db_adapter, &session, table, batch).await;
+                        },
+                        RequestType::Subscribe {
+                            entity_type,
+                            filter: _,
+                        } => {
+                            handle_subscribe(tx.clone(), correlation_id, entity_type).await;
+                        },
+                    }
                 },
                 Ok(ExchangeMessage::Complete { correlation_id }) => {
                     info!(user_id = %user_id, correlation_id = %correlation_id, "Client stream complete");

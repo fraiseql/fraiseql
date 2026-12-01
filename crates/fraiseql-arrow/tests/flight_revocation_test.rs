@@ -14,13 +14,18 @@
 //! **Parallelism:** safe.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)] // Reason: test code, panics acceptable
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use arrow_flight::{
     Action, FlightData, FlightDescriptor, Ticket, flight_service_client::FlightServiceClient,
 };
 use fraiseql_arrow::flight_server::FraiseQLFlightService;
-use fraiseql_core::security::{BoxFuture, TokenRevocationCheck};
+use fraiseql_core::security::{
+    BoxFuture, EnrichmentOutcome, IdentityEnricher, SecurityContext, TokenRevocationCheck,
+};
 use tonic::{
     Code,
     transport::{Channel, Endpoint, Server},
@@ -79,6 +84,11 @@ fn session(source: &serde_json::Value) -> String {
 async fn client(store: Arc<Store>) -> FlightServiceClient<Channel> {
     let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
     service.set_revocation_check(store);
+    serve(service).await
+}
+
+/// Serve `service` on a port of its own and connect to it.
+async fn serve(service: FraiseQLFlightService) -> FlightServiceClient<Channel> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -259,4 +269,145 @@ async fn a_session_without_its_source_is_refused() {
     };
     let status = client.do_action(authorized(action, &legacy)).await.unwrap_err();
     assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+}
+
+// ---------------------------------------------------------------------------
+// An exchange stays open across many requests, so each request is admitted again.
+// ---------------------------------------------------------------------------
+
+/// Admits everything until it is switched; then refuses the [`LIVE`] token, or, when
+/// `subject_wide`, every token of [`SUBJECT`] ("log out everywhere").
+#[derive(Default)]
+struct Switch {
+    refusing:     AtomicBool,
+    subject_wide: bool,
+}
+
+impl TokenRevocationCheck for Switch {
+    fn check<'a>(
+        &'a self,
+        jti: Option<&'a str>,
+        sub: &'a str,
+        _iat: Option<i64>,
+    ) -> BoxFuture<'a, Result<(), &'static str>> {
+        let refused = self.refusing.load(Ordering::SeqCst)
+            && if self.subject_wide {
+                sub == SUBJECT
+            } else {
+                jti == Some(LIVE)
+            };
+        Box::pin(async move {
+            if refused {
+                Err("Token has been revoked")
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+/// Resolves every subject until it is switched; then denies them.
+#[derive(Default)]
+struct Actors {
+    denying: AtomicBool,
+}
+
+impl IdentityEnricher for Actors {
+    fn enrich<'a>(&'a self, _ctx: &'a mut SecurityContext) -> BoxFuture<'a, EnrichmentOutcome> {
+        let outcome = if self.denying.load(Ordering::SeqCst) {
+            EnrichmentOutcome::Denied
+        } else {
+            EnrichmentOutcome::Proceed
+        };
+        Box::pin(async move { outcome })
+    }
+}
+
+fn live_source() -> serde_json::Value {
+    serde_json::json!({ "jti": LIVE, "iat": 1_700_000_000 })
+}
+
+/// A `Query` request on an exchange, tagged `correlation_id`.
+fn query(correlation_id: &str) -> FlightData {
+    let message = serde_json::json!({
+        "Request": {
+            "correlation_id": correlation_id,
+            "request_type": {"Query": {"query": "{ x }", "variables": null}},
+        }
+    });
+    FlightData {
+        app_metadata: serde_json::to_vec(&message).unwrap().into(),
+        ..Default::default()
+    }
+}
+
+/// Open an exchange on a live session and send a first query; it is answered. Then run
+/// `switch`, send a second query, and return what the exchange answers it with.
+async fn second_answer(
+    service: FraiseQLFlightService,
+    switch: impl FnOnce(),
+) -> Result<Option<FlightData>, tonic::Status> {
+    let mut client = serve(service).await;
+    let (requests, incoming) = tokio::sync::mpsc::channel(4);
+    let mut answers = client
+        .do_exchange(authorized(
+            tokio_stream::wrappers::ReceiverStream::new(incoming),
+            &session(&live_source()),
+        ))
+        .await
+        .expect("a live session opens an exchange")
+        .into_inner();
+
+    requests.send(query("first")).await.unwrap();
+    let first = answers.message().await.expect("the first query is answered").unwrap();
+    assert!(
+        String::from_utf8_lossy(&first.app_metadata).contains("first"),
+        "the first answer is the first query's"
+    );
+
+    switch();
+    requests.send(query("second")).await.unwrap();
+    answers.message().await
+}
+
+/// The second query is refused with `code`, not answered.
+fn assert_refused(answer: Result<Option<FlightData>, tonic::Status>, code: Code, what: &str) {
+    match answer {
+        Err(status) => assert_eq!(status.code(), code, "{what}: {status:?}"),
+        Ok(Some(data)) => panic!(
+            "{what}: the exchange answered the next request: {}",
+            String::from_utf8_lossy(&data.app_metadata)
+        ),
+        Ok(None) => panic!("{what}: the exchange ended without saying why"),
+    }
+}
+
+#[tokio::test]
+async fn an_open_exchange_refuses_its_next_request_once_its_token_is_revoked() {
+    let store = Arc::new(Switch::default());
+    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    service.set_revocation_check(store.clone());
+    let answer = second_answer(service, || store.refusing.store(true, Ordering::SeqCst)).await;
+    assert_refused(answer, Code::Unauthenticated, "the session's token revoked");
+}
+
+#[tokio::test]
+async fn an_open_exchange_refuses_its_next_request_once_its_subject_is_logged_out() {
+    let store = Arc::new(Switch {
+        subject_wide: true,
+        ..Switch::default()
+    });
+    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    service.set_revocation_check(store.clone());
+    let answer = second_answer(service, || store.refusing.store(true, Ordering::SeqCst)).await;
+    assert_refused(answer, Code::Unauthenticated, "every session of the subject ended");
+}
+
+#[tokio::test]
+async fn an_open_exchange_refuses_its_next_request_once_its_subject_no_longer_resolves() {
+    let actors = Arc::new(Actors::default());
+    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    service.set_identity_enricher(actors.clone());
+    let answer = second_answer(service, || actors.denying.store(true, Ordering::SeqCst)).await;
+    assert_refused(answer, Code::PermissionDenied, "the subject no longer resolves");
 }

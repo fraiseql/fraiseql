@@ -1,7 +1,7 @@
 # Issue references (#NNN) in non-test code comments, per crate. Only goes down.
 # Maintained by tools/check-prose-ratchet.py (make lint-prose-ratchet); regenerate a line with --print.
 fraiseql 0
-fraiseql-arrow 28
+fraiseql-arrow 27
 fraiseql-auth 27
 fraiseql-cdc-sinks 1
 fraiseql-cli 210

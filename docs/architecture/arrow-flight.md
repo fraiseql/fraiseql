@@ -86,7 +86,11 @@ A ticket is a JSON object tagged by `type`:
   `PollFlightInfo` answers at once, complete.
 - **`DoPut`** uploads into an allow-listed table. Any other table answers
   `PERMISSION_DENIED`.
-- **`DoExchange`** carries queries and uploads.
+- **`DoExchange`** carries queries and uploads. Each request on an open exchange is
+  admitted again, as a new call would be: once the session's token is revoked, its
+  subject is logged out everywhere, or `[identity.enrichment]` no longer resolves its
+  subject, the next request ends the exchange with the status a new call would get
+  (`UNAUTHENTICATED`, `PERMISSION_DENIED` or `UNAVAILABLE`).
 - **`DoAction`** offers `HealthCheck`, plus `ClearCache` and `RefreshSchemaRegistry`,
   which need the `admin` scope.
 - **`ListFlights`** lists the declared `flight_views` the server serves, by name, sorted,

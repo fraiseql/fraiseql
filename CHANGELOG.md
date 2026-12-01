@@ -3769,6 +3769,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **Arrow Flight `DoExchange` admits each request it carries.** An open exchange used to
+  be admitted once, when it opened. Each query or upload on it is now admitted again and
+  runs as the principal admitted then: once the session's token is revoked, its subject is
+  logged out everywhere, or `[identity.enrichment]` no longer resolves its subject, the
+  next request ends the exchange with the status a new call would get.
+
 - **`GET /rest/v1/{resource}/stream` checks its reader before each event and heartbeat.**
   An open stream now stops once its token expires or is revoked (including "log out
   everywhere"), or once `[identity.enrichment]` no longer resolves its reader, as a new

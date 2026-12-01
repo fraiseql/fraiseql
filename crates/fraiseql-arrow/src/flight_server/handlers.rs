@@ -16,6 +16,8 @@ mod send_helpers;
 pub(super) mod session_test_support;
 mod upload_guard;
 
+use std::sync::Arc;
+
 use arrow_flight::{
     Action, Criteria, Empty, FlightData, FlightDescriptor, FlightInfo, HandshakeRequest, PollInfo,
     SchemaResult, Ticket, flight_service_server::FlightService,
@@ -201,6 +203,111 @@ impl FlightService for FraiseQLFlightService {
     }
 }
 
+/// What admits a session on every call: the revocation check and the identity resolver
+/// the service was built with, and the schema's tenant claim.
+///
+/// Owned, so a call that outlives its request (an exchange, which carries many requests)
+/// can ask again for each of them through the same path its opening took.
+#[derive(Clone)]
+pub(super) struct SessionGate {
+    revocation_check:  Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
+    identity_enricher: Option<Arc<dyn fraiseql_core::security::IdentityEnricher>>,
+    tenant_claim:      Option<String>,
+}
+
+impl SessionGate {
+    /// The gate `svc` admits its sessions through.
+    pub(super) fn of(svc: &FraiseQLFlightService) -> Self {
+        Self {
+            revocation_check:  svc.revocation_check.clone(),
+            identity_enricher: svc.identity_enricher.clone(),
+            tenant_claim:      svc.tenant_claim.clone(),
+        }
+    }
+
+    /// See [`revocation_refusal`].
+    async fn revocation_refusal(
+        &self,
+        source: &super::SessionSource,
+        sub: &str,
+    ) -> Result<(), Status> {
+        let Some(check) = self.revocation_check.as_ref() else {
+            return Ok(());
+        };
+        check
+            .check(source.jti.as_deref(), sub, source.iat)
+            .await
+            .map_err(Status::unauthenticated)
+    }
+
+    /// See [`admit_session`].
+    async fn admit_session(
+        &self,
+        token: &str,
+        secret: &str,
+    ) -> Result<fraiseql_core::security::AuthenticatedUser, Status> {
+        let (user, source) = super::validate_session(token, secret)?;
+        self.revocation_refusal(&source, &user.user_id.0).await?;
+        Ok(user)
+    }
+
+    /// See [`session_principal`].
+    fn session_principal(
+        &self,
+        user: &fraiseql_core::security::AuthenticatedUser,
+    ) -> fraiseql_core::security::SecurityContext {
+        fraiseql_core::security::SecurityContext::from_token_claims(
+            user,
+            uuid::Uuid::new_v4().to_string(),
+            self.tenant_claim.as_deref(),
+        )
+    }
+
+    /// See [`resolve_identity`].
+    async fn resolve_identity(
+        &self,
+        ctx: &mut fraiseql_core::security::SecurityContext,
+    ) -> std::result::Result<(), Status> {
+        use fraiseql_core::security::EnrichmentOutcome;
+
+        let Some(enricher) = self.identity_enricher.as_ref() else {
+            return Ok(());
+        };
+        match enricher.enrich(ctx).await {
+            EnrichmentOutcome::Proceed => Ok(()),
+            EnrichmentOutcome::Denied => {
+                Err(Status::permission_denied(EnrichmentOutcome::DENIED_MESSAGE))
+            },
+            EnrichmentOutcome::Unavailable => {
+                Err(Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
+            },
+        }
+    }
+
+    /// The session's principal, admitted ([`admit_session`]) and resolved
+    /// ([`resolve_identity`]): what a session-authenticated call runs as.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`admit_session`] and [`resolve_identity`].
+    pub(super) async fn admit_principal(
+        &self,
+        token: &str,
+        secret: &str,
+    ) -> Result<
+        (
+            fraiseql_core::security::AuthenticatedUser,
+            fraiseql_core::security::SecurityContext,
+        ),
+        Status,
+    > {
+        let user = self.admit_session(token, secret).await?;
+        let mut ctx = self.session_principal(&user);
+        self.resolve_identity(&mut ctx).await?;
+        Ok((user, ctx))
+    }
+}
+
 /// Refuse a token the revocation store no longer admits.
 ///
 /// The one place Flight consults the store: the handshake asks about the bearer token it
@@ -215,20 +322,15 @@ pub(super) async fn revocation_refusal(
     source: &super::SessionSource,
     sub: &str,
 ) -> Result<(), Status> {
-    let Some(check) = svc.revocation_check.as_ref() else {
-        return Ok(());
-    };
-    check
-        .check(source.jti.as_deref(), sub, source.iat)
-        .await
-        .map_err(Status::unauthenticated)
+    SessionGate::of(svc).revocation_refusal(source, sub).await
 }
 
 /// The principal of a session token, admitted: a valid session whose source token the
 /// revocation store still admits.
 ///
 /// Every session-authenticated call goes through this, so revoking the token a session
-/// was opened with ends the session at its next call.
+/// was opened with ends the session at its next call; an exchange asks again for each
+/// request it carries.
 ///
 /// # Errors
 ///
@@ -239,9 +341,7 @@ pub(super) async fn admit_session(
     token: &str,
     secret: &str,
 ) -> Result<fraiseql_core::security::AuthenticatedUser, Status> {
-    let (user, source) = super::validate_session(token, secret)?;
-    revocation_refusal(svc, &source, &user.user_id.0).await?;
-    Ok(user)
+    SessionGate::of(svc).admit_session(token, secret).await
 }
 
 /// The principal a validated session token names, built as every transport builds one
@@ -251,11 +351,7 @@ pub(super) fn session_principal(
     svc: &FraiseQLFlightService,
     user: &fraiseql_core::security::AuthenticatedUser,
 ) -> fraiseql_core::security::SecurityContext {
-    fraiseql_core::security::SecurityContext::from_token_claims(
-        user,
-        uuid::Uuid::new_v4().to_string(),
-        svc.tenant_claim.as_deref(),
-    )
+    SessionGate::of(svc).session_principal(user)
 }
 
 /// Resolve the request subject's database identity before dispatch (#1349).
@@ -281,18 +377,5 @@ pub(super) async fn resolve_identity(
     svc: &super::FraiseQLFlightService,
     ctx: &mut fraiseql_core::security::SecurityContext,
 ) -> std::result::Result<(), Status> {
-    use fraiseql_core::security::EnrichmentOutcome;
-
-    let Some(enricher) = svc.identity_enricher.as_ref() else {
-        return Ok(());
-    };
-    match enricher.enrich(ctx).await {
-        EnrichmentOutcome::Proceed => Ok(()),
-        EnrichmentOutcome::Denied => {
-            Err(Status::permission_denied(EnrichmentOutcome::DENIED_MESSAGE))
-        },
-        EnrichmentOutcome::Unavailable => {
-            Err(Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
-        },
-    }
+    SessionGate::of(svc).resolve_identity(ctx).await
 }
