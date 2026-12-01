@@ -2720,6 +2720,10 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **Flight `DoPut` and `DoExchange` store text as sent, whatever the database settings.**
+  A `Utf8` or `LargeUtf8` value holding quotes or backslashes is stored exactly as the
+  client sent it, under every database and role configuration.
+
 - **`/metrics` shortens a query label to 80 characters, not 80 bytes.** The `query` label
   of the database statistics series keeps the first 80 characters of the query text, cut
   between characters, so a text with multibyte characters is rendered like any other.

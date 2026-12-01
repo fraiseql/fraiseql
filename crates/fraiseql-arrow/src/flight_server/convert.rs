@@ -454,17 +454,14 @@ fn arrow_value_to_sql(
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .ok_or("Failed to cast to StringArray")?;
-            let val = arr.value(row);
-            // Escape single quotes for SQL string literals
-            Ok(format!("'{}'", val.replace('\'', "''")))
+            Ok(text_sql_literal(arr.value(row)))
         },
         DataType::LargeUtf8 => {
             let arr = array
                 .as_any()
                 .downcast_ref::<LargeStringArray>()
                 .ok_or("Failed to cast to LargeStringArray")?;
-            let val = arr.value(row);
-            Ok(format!("'{}'", val.replace('\'', "''")))
+            Ok(text_sql_literal(arr.value(row)))
         },
         DataType::Boolean => {
             let arr = array
@@ -540,6 +537,20 @@ fn arrow_value_to_sql(
             Ok(format!("'{target_date}'::date"))
         },
         _ => Err(format!("Unsupported Arrow type for SQL conversion: {:?}", array.data_type())),
+    }
+}
+
+/// Render text as a SQL string literal that PostgreSQL reads back as the same text under
+/// every setting of `standard_conforming_strings`.
+///
+/// Text without a backslash is `'…'` with each quote doubled, read the same way under every
+/// setting. Text with one is an escape string, `E'…'`, with each backslash and each quote
+/// doubled: an escape string's meaning does not depend on the setting.
+fn text_sql_literal(text: &str) -> String {
+    if text.contains('\\') {
+        format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+    } else {
+        format!("'{}'", text.replace('\'', "''"))
     }
 }
 
