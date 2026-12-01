@@ -23,8 +23,8 @@ use crate::{
 /// Generated SQL for window function query
 #[derive(Debug, Clone)]
 pub struct WindowSql {
-    /// Parameterized SQL template. WHERE-clause **values** use dialect-specific
-    /// placeholders (`$1`, `?`, `@P1`) and are never interpolated.
+    /// Parameterized SQL template. WHERE-clause **values** and `lag`/`lead` defaults are
+    /// bound as `$n` placeholders and never interpolated.
     ///
     /// **Identifiers here are user-controlled.** Aliases and dimension paths come from the
     /// request, so they are constrained rather than trusted: every one is rejected unless
@@ -92,7 +92,7 @@ impl WindowSqlGenerator {
             if !plan.select.is_empty() || sql.len() > "SELECT ".len() {
                 sql.push_str(", ");
             }
-            sql.push_str(&self.generate_window_function(window)?);
+            sql.push_str(&self.generate_window_function(window, &mut parameters)?);
         }
 
         // FROM clause
@@ -142,8 +142,12 @@ impl WindowSqlGenerator {
     }
 
     /// Generate window function expression
-    fn generate_window_function(&self, window: &WindowFunction) -> Result<String> {
-        let func_sql = self.generate_function_call(&window.function)?;
+    fn generate_window_function(
+        &self,
+        window: &WindowFunction,
+        parameters: &mut Vec<serde_json::Value>,
+    ) -> Result<String> {
+        let func_sql = Self::generate_function_call(&window.function, parameters);
         let mut sql = format!("{func_sql} OVER (");
 
         // PARTITION BY — values are pre-validated SQL expressions (may be JSONB paths
@@ -183,9 +187,15 @@ impl WindowSqlGenerator {
         Ok(sql)
     }
 
-    /// Generate function call SQL
-    fn generate_function_call(&self, function: &WindowFunctionType) -> Result<String> {
-        let sql = match function {
+    /// Generate function call SQL.
+    ///
+    /// A `lag`/`lead` default comes from the request, so it is bound as a parameter, never
+    /// written into the SQL: a text default is then returned as that text.
+    fn generate_function_call(
+        function: &WindowFunctionType,
+        parameters: &mut Vec<serde_json::Value>,
+    ) -> String {
+        match function {
             WindowFunctionType::RowNumber => "ROW_NUMBER()".to_string(),
             WindowFunctionType::Rank => "RANK()".to_string(),
             WindowFunctionType::DenseRank => "DENSE_RANK()".to_string(),
@@ -199,7 +209,8 @@ impl WindowSqlGenerator {
                 default,
             } => {
                 if let Some(default_val) = default {
-                    format!("LAG({field}, {offset}, {default_val})")
+                    let default_sql = bind_value(default_val, parameters);
+                    format!("LAG({field}, {offset}, {default_sql})")
                 } else {
                     format!("LAG({field}, {offset})")
                 }
@@ -210,7 +221,8 @@ impl WindowSqlGenerator {
                 default,
             } => {
                 if let Some(default_val) = default {
-                    format!("LEAD({field}, {offset}, {default_val})")
+                    let default_sql = bind_value(default_val, parameters);
+                    format!("LEAD({field}, {offset}, {default_sql})")
                 } else {
                     format!("LEAD({field}, {offset})")
                 }
@@ -227,9 +239,7 @@ impl WindowSqlGenerator {
             WindowFunctionType::Max { field } => format!("MAX({field})"),
             WindowFunctionType::Stddev { field } => format!("STDDEV({field})"),
             WindowFunctionType::Variance { field } => format!("VARIANCE({field})"),
-        };
-
-        Ok(sql)
+        }
     }
 
     /// Generate window frame clause
@@ -279,4 +289,16 @@ impl WindowSqlGenerator {
             FrameBoundary::UnboundedFollowing => "UNBOUNDED FOLLOWING".to_string(),
         }
     }
+}
+
+/// `value` as SQL: `NULL` for a JSON null, else a placeholder for `value` appended to
+/// `parameters`. Placeholders are numbered by their place in `parameters`, so a window's
+/// bind parameters and the WHERE clause's share one sequence whatever their order in the
+/// SQL text.
+fn bind_value(value: &serde_json::Value, parameters: &mut Vec<serde_json::Value>) -> String {
+    if value.is_null() {
+        return "NULL".to_string();
+    }
+    parameters.push(value.clone());
+    format!("${}", parameters.len())
 }

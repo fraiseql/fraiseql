@@ -13,7 +13,7 @@
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** the suite creates and drops its own `tf_window_ops` and `tb_window_ops_node`
 //! (and `nulls_order` its own `tf_window_nulls`, `aggregate_nulls_order` its own
-//! `tf_aggregate_nulls`).
+//! `tf_aggregate_nulls`, `lag_lead_default` its own `tf_window_default`).
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 
 #[path = "window_where_operators_pg/aggregate_nulls_order.rs"]
 mod aggregate_nulls_order;
+#[path = "window_where_operators_pg/lag_lead_default.rs"]
+mod lag_lead_default;
 #[path = "window_where_operators_pg/nulls_order.rs"]
 mod nulls_order;
 

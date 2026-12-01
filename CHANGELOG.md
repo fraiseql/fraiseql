@@ -3734,6 +3734,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A window `lag` or `lead` default is returned as the value given.** A text default
+  is returned as that text, and one holding quotes or a backslash is kept as written: the
+  default is passed to PostgreSQL as a bind parameter. A number or `null` default answers
+  as before.
+
 - **ed25519-dalek 3 in `fraiseql-webhooks`; RUSTSEC-2026-0620 accepted for the nats path.**
   Discord webhook verification moves from ed25519-dalek 2 to 3 with no change to its API or
   test vectors, so the default build carries curve25519-dalek 5.1.0 only, the fixed release.

@@ -233,7 +233,7 @@ fn test_lag_previous_value() {
     assert_sql_contains(
         &sql,
         &[
-            "LAG(revenue, 1, 0)",
+            "LAG(revenue, 1, $1)",
             "OVER",
             "ORDER BY occurred_at ASC",
             r#"AS "prev_revenue""#,
@@ -263,7 +263,7 @@ fn test_lead_next_value() {
     assert_sql_contains(
         &sql,
         &[
-            "LEAD(revenue, 1, 0)",
+            "LEAD(revenue, 1, $1)",
             "OVER",
             "ORDER BY occurred_at ASC",
             r#"AS "next_revenue""#,
@@ -700,7 +700,7 @@ fn test_multiple_window_functions() {
         &[
             "ROW_NUMBER()",
             "SUM(revenue)",
-            "LAG(revenue, 1, 0)",
+            "LAG(revenue, 1, $1)",
             "PARTITION BY data->>'category'",
             r#"AS "row_num""#,
             r#"AS "running_total""#,

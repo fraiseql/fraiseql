@@ -4332,8 +4332,10 @@ mod window_tests {
 
         let sql = generator.generate(&plan).unwrap();
 
-        assert!(sql.raw_sql.contains("LAG(revenue, 1, 0)"));
+        // The default is bound, not written into the SQL.
+        assert!(sql.raw_sql.contains("LAG(revenue, 1, $1)"), "{}", sql.raw_sql);
         assert!(sql.raw_sql.contains("LEAD(revenue, 1)"));
+        assert_eq!(sql.parameters, vec![serde_json::json!(0)]);
     }
 
     #[test]
