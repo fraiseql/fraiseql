@@ -369,7 +369,10 @@ impl CacheEvictor {
                 entity_type,
                 entity_id,
             } => self.cache.invalidate_by_entity(entity_type, entity_id).map(drop),
-            Eviction::Everything => self.cache.clear(),
+            Eviction::Everything => {
+                self.cache.clear();
+                Ok(())
+            },
         }
     }
 

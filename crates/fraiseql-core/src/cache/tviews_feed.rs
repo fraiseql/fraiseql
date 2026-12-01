@@ -301,7 +301,8 @@ impl TviewsEvictor {
     /// Infallible today; the cache's eviction methods keep a `Result` for API compatibility.
     pub fn apply(&self, message: &TviewsMessage) -> Result<()> {
         let TviewsMessage::Change(change) = message else {
-            return self.cache.clear();
+            self.cache.clear();
+            return Ok(());
         };
         // Rows of a type: every view reading the type, as a write FraiseQL ran would sweep
         // it, but not the levels indexed by collection, nor the reads of one row by id: `c`
@@ -364,7 +365,7 @@ impl TviewsListener {
     /// cache, then index composed reads by collection, in that order (a fill that read the
     /// map is never older than the clear).
     pub fn listening(&self) {
-        let _ = self.evictor.cache.clear();
+        self.evictor.cache.clear();
         self.tagging.hear(self.collections.clone());
     }
 
@@ -372,21 +373,21 @@ impl TviewsListener {
     /// collection, then clear the cache, whose fence refuses every fill already in flight.
     pub fn lost(&self) {
         self.tagging.deafen();
-        let _ = self.evictor.cache.clear();
+        self.evictor.cache.clear();
     }
 
     /// `pg_tviews` committed transactions without publishing them (#1604): what they wrote
     /// was never heard, so any entry may be stale. Clear the cache; the feed is still heard,
     /// so composed reads stay indexed by collection.
     pub fn missed(&self) {
-        let _ = self.evictor.cache.clear();
+        self.evictor.cache.clear();
     }
 
     /// Apply `payload`, received on [`CHANNEL`]. An eviction that fails clears the cache:
     /// evicting less than the write requires is a stale answer.
     pub fn receive(&self, payload: &str) {
         if self.evictor.apply(&decode(payload)).is_err() {
-            let _ = self.evictor.cache.clear();
+            self.evictor.cache.clear();
         }
     }
 }

@@ -207,7 +207,7 @@ fn a_clear_drops_every_name_counter() {
     compose_posts(&cache);
     assert!(cache.fence.name_count() > 0);
 
-    cache.clear().unwrap();
+    cache.clear();
 
     assert_eq!(cache.fence.name_count(), 0);
 }
@@ -216,7 +216,7 @@ fn a_clear_drops_every_name_counter() {
 fn a_fill_after_a_clear_is_refused_by_a_later_sweep() {
     let cache = cache();
     list_users(&cache, None);
-    cache.clear().unwrap();
+    cache.clear();
     list_users(&cache, Some(cache.invalidation_generation()));
     assert!(served(&cache, LIST));
 

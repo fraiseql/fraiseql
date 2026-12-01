@@ -18,6 +18,10 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`QueryResultCache::clear` returns `()`.** It could not fail, and its callers discarded
+  the `Result` it returned. An embedder that wrote `cache.clear()?` writes
+  `cache.clear();`.
+
 - **`[async_operations]` beside strict trusted documents refuses to boot.** An async
   submission carries only document text, never a registered `documentId`, so trusted
   documents in strict mode (`mode = "strict"` or `persisted_queries_only = true`) would

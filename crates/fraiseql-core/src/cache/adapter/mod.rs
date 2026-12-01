@@ -498,7 +498,7 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
     #[must_use]
     pub fn rebuilt_for_schema(self, schema: &CompiledSchema) -> Self {
         // Clear existing cache entries (stale under new schema).
-        let _ = self.cache.clear();
+        self.cache.clear();
 
         // Construct a new adapter with updated schema version and TTL overrides,
         // reusing the same inner adapter and shared cache.
@@ -1224,7 +1224,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         }
         self.cache.run_pending_tasks();
         let before = self.cache.metrics().map_or_default(|m| m.size);
-        self.cache.clear()?;
+        self.cache.clear();
         // An operator clearing one server behind a load balancer means every server.
         self.announce(|| Eviction::Everything);
         Ok(Some(before))
@@ -1245,7 +1245,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
     fn on_schema_reload(&self) {
         // Clear all cached entries — they reference the old schema's content hash
         // and per-view TTL configuration.
-        let _ = self.cache.clear();
+        self.cache.clear();
     }
 }
 

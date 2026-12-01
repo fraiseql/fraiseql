@@ -1696,7 +1696,7 @@ mod result_tests {
             .put(2_u64, test_result(), vec!["v_post".to_string()], None, None, None)
             .unwrap();
 
-        cache.clear().unwrap();
+        cache.clear();
 
         // Run pending tasks to flush moka's eviction pipeline
         cache.run_pending_tasks();
@@ -2267,7 +2267,7 @@ mod result_tests {
                 .unwrap();
         }
 
-        cache.clear().unwrap();
+        cache.clear();
         cache.run_pending_tasks();
 
         let metrics = cache.metrics().unwrap();
@@ -2306,7 +2306,7 @@ mod result_tests {
         let before = cache.metrics().unwrap().memory_bytes;
         assert!(before > 0);
 
-        cache.clear().unwrap();
+        cache.clear();
 
         let after = cache.metrics().unwrap().memory_bytes;
         assert_eq!(after, 0, "memory_bytes should be zero after clear()");
@@ -2691,7 +2691,7 @@ mod invalidation_fence_tests {
     #[test]
     fn a_read_straddling_a_clear_does_not_cache() {
         assert!(
-            !straddled_fill_is_stored(&["v_user"], Some("User"), |c| c.clear().unwrap()),
+            !straddled_fill_is_stored(&["v_user"], Some("User"), |c| c.clear()),
             "a read in flight across a clear must not repopulate it"
         );
     }
@@ -2768,7 +2768,7 @@ mod invalidation_fence_tests {
             ("a row it holds", |c| {
                 c.invalidate_by_entity("User", "u-1").unwrap();
             }),
-            ("a clear", |c| c.clear().unwrap()),
+            ("a clear", |c| c.clear()),
         ];
         for (what, racer) in racers {
             let cache = row_cache();

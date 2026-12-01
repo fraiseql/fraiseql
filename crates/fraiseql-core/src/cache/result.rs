@@ -1097,20 +1097,15 @@ impl QueryResultCache {
     /// The eviction listener will still fire asynchronously for each evicted entry,
     /// but its index-cleanup operations will be no-ops on the already-cleared maps.
     ///
-    /// # Errors
-    ///
-    /// This method is infallible. The `Result` return type is kept for API compatibility.
-    ///
     /// # Example
     ///
     /// ```rust
     /// use fraiseql_core::cache::{QueryResultCache, CacheConfig};
     ///
     /// let cache = QueryResultCache::new(CacheConfig::default());
-    /// cache.clear()?;
-    /// # Ok::<(), fraiseql_core::error::FraiseQLError>(())
+    /// cache.clear();
     /// ```
-    pub fn clear(&self) -> Result<()> {
+    pub fn clear(&self) {
         // Stamp first (#1079): a read in flight across a clear must not repopulate it.
         self.fence.stamp_everything();
         self.store.invalidate_all();
@@ -1118,7 +1113,6 @@ impl QueryResultCache {
         // async eviction listener to do this.
         self.rows.clear();
         self.memory_bytes.store(0, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Clear every entry, and store nothing until [`resume`](Self::resume) (#1577).
@@ -1127,7 +1121,7 @@ impl QueryResultCache {
     /// suspension check when it lands is refused by the clear's fence.
     pub fn suspend(&self) {
         self.suspended.store(true, Ordering::SeqCst);
-        let _ = self.clear();
+        self.clear();
     }
 
     /// Store again, from a cleared cache (#1577).
@@ -1136,7 +1130,7 @@ impl QueryResultCache {
     /// read began before it, which includes every read made while suspended.
     pub fn resume(&self) {
         self.suspended.store(false, Ordering::SeqCst);
-        let _ = self.clear();
+        self.clear();
     }
 
     /// How many row keys the row indexes hold (#1778).

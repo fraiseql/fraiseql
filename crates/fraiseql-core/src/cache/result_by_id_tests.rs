@@ -106,7 +106,7 @@ fn an_entity_eviction_evicts_its_read_by_id() {
 fn a_clear_forgets_the_rows() {
     let cache = cache();
     read_user(&cache, 1, A, None);
-    cache.clear().unwrap();
+    cache.clear();
     read_user(&cache, 2, B, None);
     assert_eq!(cache.invalidate_by_id("User", A).unwrap(), 0, "no stale registration");
     assert_eq!(cache.invalidate_by_id("User", B).unwrap(), 1);
@@ -132,7 +132,7 @@ fn a_fill_is_refused_only_by_what_reaches_its_row() {
             let _ = c.invalidate_by_entity("User", A);
         }),
         ("a clear", |c| {
-            let _ = c.clear();
+            c.clear();
         }),
     ];
     for (what, invalidate) in reaches {

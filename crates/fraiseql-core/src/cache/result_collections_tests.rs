@@ -140,7 +140,7 @@ fn an_evicted_entry_leaves_no_collection_behind() {
 fn a_clear_leaves_no_collection_behind() {
     let cache = cache();
     compose(&cache, 1, &["p1"], None);
-    cache.clear().unwrap();
+    cache.clear();
 
     assert_eq!(cache.invalidate_collection(&comments_by_post(), "p1").unwrap(), 0);
 }
