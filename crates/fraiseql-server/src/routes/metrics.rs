@@ -21,6 +21,10 @@ use crate::{metrics_server::PrometheusMetrics, routes::graphql::AppState};
 
 mod tview_stats;
 
+#[cfg(test)]
+#[path = "metrics/label_tests.rs"]
+mod label_tests;
+
 /// Metrics response containing summary statistics.
 #[derive(Debug, Serialize)]
 pub struct MetricsResponse {
@@ -527,14 +531,11 @@ pub async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse
     )
 }
 
-/// Truncate a string for use as a Prometheus label value, then escape it.
+/// Keep the first `max_chars` characters of a string for a Prometheus label value, then
+/// escape it. The cut falls between characters, never inside one.
 fn truncate_label(s: &str, max_chars: usize) -> String {
-    let truncated = if s.len() > max_chars {
-        &s[..max_chars]
-    } else {
-        s
-    };
-    escape_label_value(truncated)
+    let truncated: String = s.chars().take(max_chars).collect();
+    escape_label_value(&truncated)
 }
 
 /// A string as a Prometheus label value: the exposition format escapes exactly

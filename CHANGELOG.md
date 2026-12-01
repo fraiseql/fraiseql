@@ -2720,6 +2720,10 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **`/metrics` shortens a query label to 80 characters, not 80 bytes.** The `query` label
+  of the database statistics series keeps the first 80 characters of the query text, cut
+  between characters, so a text with multibyte characters is rendered like any other.
+
 - **An async operation runs only if its submitter would be admitted when it runs.** The
   worker checked that the submitter's token had not expired, and ran the operation with
   the identity resolved at submission. It now admits the submitter as `/graphql` would
