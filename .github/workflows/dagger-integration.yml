@@ -118,7 +118,13 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        suite: [postgres, nats, observers, http-e2e, tls, server, redis, vault, wire, storage, server-storage, federation, federation-compose, saml, quickstart, examples]
+        # Longest first. A push queues every suite at once and max-parallel takes them
+        # in this order, so a long suite listed late starts a round later and sets the
+        # run's finish: redis (47 min) used to start after six others. With the four
+        # longest first, the run ends near total/4 instead of a long suite's start plus
+        # its length. Order from the timeout table above (slowest measured runs, and the
+        # projections for server and observers); re-sort when it is re-derived.
+        suite: [postgres, redis, observers, server, federation, saml, http-e2e, tls, quickstart, storage, nats, wire, vault, server-storage, federation-compose, examples]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
 
