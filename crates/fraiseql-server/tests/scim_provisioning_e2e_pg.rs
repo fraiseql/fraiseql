@@ -1039,3 +1039,90 @@ async fn a_deactivation_that_cannot_end_the_sessions_answers_500() {
 fn the_document_loads_without_a_database() {
     empty_schema();
 }
+
+/// A user read whose group lookup fails answers an error, not the user with no groups. Each
+/// of the five reads that list a user's groups is run with the membership table out of
+/// reach, so the user queries succeed and only the group lookup fails. A `PUT` or `PATCH`
+/// answered with that error has written nothing.
+#[tokio::test]
+async fn a_failed_group_lookup_is_an_error_on_every_user_read() {
+    let Some(url) = database_url_or_skip("a_failed_group_lookup") else {
+        return;
+    };
+    let db = "fraiseql_p16_scim_group_lookup";
+    let rig = boot(&url, db).await;
+
+    let resp = rig
+        .scim(reqwest::Method::POST, "/scim/v2/Users")
+        .await
+        .json(&json!({ "userName": "ada@example.com", "active": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201, "create must answer 201");
+    let created: Value = resp.json().await.unwrap();
+    let user_id = created["id"].as_str().expect("id").to_string();
+
+    sqlx::raw_sql("ALTER TABLE auth.tb_scim_group_member RENAME TO tb_scim_group_member_away")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+
+    let user = format!("/scim/v2/Users/{user_id}");
+    let reads = [
+        ("list", reqwest::Method::GET, "/scim/v2/Users".to_string(), None),
+        ("search", reqwest::Method::POST, "/scim/v2/.search".to_string(), Some(json!({}))),
+        ("get", reqwest::Method::GET, user.clone(), None),
+        (
+            "replace",
+            reqwest::Method::PUT,
+            user.clone(),
+            Some(json!({ "userName": "ada@example.com", "displayName": "Put", "active": true })),
+        ),
+        (
+            "patch",
+            reqwest::Method::PATCH,
+            user,
+            Some(json!({
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [{ "op": "replace", "path": "displayName", "value": "Patched" }],
+            })),
+        ),
+    ];
+    let mut answered = Vec::new();
+    for (name, method, path, body) in reads {
+        let mut request = rig.scim(method, &path).await;
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let resp = request.send().await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap();
+        if status != 500 || body.contains("ada@example.com") {
+            answered.push(format!("{name}: {status} {body}"));
+        }
+    }
+
+    sqlx::raw_sql("ALTER TABLE auth.tb_scim_group_member_away RENAME TO tb_scim_group_member")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let after: Value = rig
+        .scim(reqwest::Method::GET, &format!("/scim/v2/Users/{user_id}"))
+        .await
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    rig.shutdown().await;
+    drop_scratch(&url, db).await;
+
+    assert!(answered.is_empty(), "each read must answer 500 with no user: {answered:#?}");
+    assert_eq!(
+        (&after["displayName"], &after["meta"]["version"]),
+        (&created["displayName"], &created["meta"]["version"]),
+        "a PUT or PATCH answered 500 must have written nothing: {after}"
+    );
+}

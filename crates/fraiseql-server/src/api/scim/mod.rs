@@ -390,7 +390,10 @@ async fn search_all(
     let mut resources: Vec<Value> =
         Vec::with_capacity(users.resources.len() + groups.resources.len());
     for user in &users.resources {
-        let user_groups = store.groups_of_user(&user.id).await.unwrap_or_default();
+        let user_groups = match store.groups_of_user(&user.id).await {
+            Ok(groups) => groups,
+            Err(e) => return store_error(&e),
+        };
         resources.push(project(
             user_to_json(user, &state.base_url, &user_groups),
             q.attributes.as_deref(),
@@ -431,7 +434,10 @@ async fn list_users(
 
     let mut resources = Vec::with_capacity(page.resources.len());
     for user in &page.resources {
-        let groups = store.groups_of_user(&user.id).await.unwrap_or_default();
+        let groups = match store.groups_of_user(&user.id).await {
+            Ok(groups) => groups,
+            Err(e) => return store_error(&e),
+        };
         resources.push(project(
             user_to_json(user, &state.base_url, &groups),
             q.attributes.as_deref(),
@@ -450,7 +456,10 @@ async fn get_user(
     let store = store_for(&state, &principal);
     match store.get_user(&id).await {
         Ok(Some(user)) => {
-            let groups = store.groups_of_user(&user.id).await.unwrap_or_default();
+            let groups = match store.groups_of_user(&user.id).await {
+                Ok(groups) => groups,
+                Err(e) => return store_error(&e),
+            };
             scim_json(
                 StatusCode::OK,
                 project(
@@ -528,6 +537,12 @@ async fn replace_user(
         active: body.active.unwrap_or(true),
     };
 
+    // Read before the write: a membership the write cannot change, and a failure here must
+    // answer before anything is written.
+    let groups = match store.groups_of_user(&existing.id).await {
+        Ok(groups) => groups,
+        Err(e) => return store_error(&e),
+    };
     match store.replace_user(&id, &write).await {
         Ok(user) => {
             // A PUT that leaves the user inactive is an offboarding just as much as a PATCH.
@@ -540,7 +555,6 @@ async fn replace_user(
                     return *response;
                 }
             }
-            let groups = store.groups_of_user(&user.id).await.unwrap_or_default();
             scim_json(
                 StatusCode::OK,
                 user_to_json(&user, &state.base_url, &groups),
@@ -591,6 +605,12 @@ async fn patch_user(
         }
     }
 
+    // Read before the write: a membership the write cannot change, and a failure here must
+    // answer before anything is written.
+    let groups = match store.groups_of_user(&existing.id).await {
+        Ok(groups) => groups,
+        Err(e) => return store_error(&e),
+    };
     match store.replace_user(&id, &write).await {
         Ok(user) => {
             // As for a PUT: whenever the user ends inactive, so a retry revokes again.
@@ -599,7 +619,6 @@ async fn patch_user(
                     return *response;
                 }
             }
-            let groups = store.groups_of_user(&user.id).await.unwrap_or_default();
             scim_json(
                 StatusCode::OK,
                 user_to_json(&user, &state.base_url, &groups),

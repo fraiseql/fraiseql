@@ -2720,6 +2720,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A SCIM user read answers an error when the user's groups cannot be read (#2978).**
+  `GET /Users`, `GET /Users/{id}`, `PUT` and `PATCH` on a user, and `POST /.search`
+  returned the user with an empty `groups` list and a success status when the group lookup
+  failed. They now answer `500` with the provisioning store error. A `PUT` or `PATCH`
+  reads the groups before it writes, so one that answers this error has written nothing.
+
 - **Flight `DoPut` and `DoExchange` store text as sent, whatever the database settings.**
   A `Utf8` or `LargeUtf8` value holding quotes or backslashes is stored exactly as the
   client sent it, under every database and role configuration.
