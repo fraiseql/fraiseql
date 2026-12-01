@@ -393,6 +393,26 @@ impl Running {
         client(&self.url).await.batch_execute(statement).await.unwrap();
     }
 
+    /// Set `key` of the `data` of `table`'s row `pk` (every row when `None`) to `behind`,
+    /// without `pg_tviews` publishing it: a read the cache serves still shows the old value.
+    ///
+    /// `pg_tviews` refuses any write to a TVIEW's table but its own (`trg_tview_guard`,
+    /// `55000`). The guard is disabled for this one statement, inside one transaction, and
+    /// enabled again before it commits. It is named, so a guard renamed upstream fails here
+    /// rather than leaving the write refused for a reason this suite does not test.
+    async fn write_behind(&self, table: &str, key: &str, pk: Option<i64>) {
+        let pk_column = table.replacen("tv_", "pk_", 1);
+        let filter = pk.map_or_else(String::new, |pk| format!(" WHERE {pk_column} = {pk}"));
+        self.sql(&format!(
+            "BEGIN;
+             ALTER TABLE {SCHEMA}.{table} DISABLE TRIGGER trg_tview_guard;
+             UPDATE {SCHEMA}.{table} SET data = data || jsonb_build_object('{key}', 'behind'){filter};
+             ALTER TABLE {SCHEMA}.{table} ENABLE TRIGGER trg_tview_guard;
+             COMMIT;"
+        ))
+        .await;
+    }
+
     /// Read `path` until `seen` holds, for up to five seconds: the feed is delivered
     /// after the write commits.
     async fn eventually(&self, path: &str, seen: impl Fn(&Value) -> bool) -> Value {
@@ -459,10 +479,7 @@ impl Running {
     async fn cache_both_composed_reads(&self) {
         assert!(shows(&self.get(&with_comments(POST_A)).await, "A"), "post A is read");
         assert!(shows(&self.get(&with_comments(POST_B)).await, "B"), "post B is read");
-        self.sql(&format!(
-            "UPDATE {SCHEMA}.tv_p1589 SET data = data || '{{\"title\": \"behind\"}}'"
-        ))
-        .await;
+        self.write_behind("tv_p1589", "title", None).await;
         assert!(shows(&self.get(&with_comments(POST_A)).await, "A"), "A's read is cached");
         assert!(shows(&self.get(&with_comments(POST_B)).await, "B"), "B's read is cached");
     }
@@ -577,6 +594,28 @@ async fn a_report_that_cannot_list_a_types_rows_evicts_every_collection_of_it() 
     assert!(shows(&post_b, "behind"), "post B's composed read was not evicted: {post_b}");
 }
 
+/// The guard [`Running::write_behind`] steps around is on: a plain write to a TVIEW's table
+/// is refused, so only that helper writes rows the feed never announces.
+#[tokio::test]
+async fn a_write_to_a_tview_table_outside_pg_tviews_is_refused() {
+    let Some(server) = serve().await else {
+        eprintln!("skipping: TVIEWS_DATABASE_URL not set");
+        return;
+    };
+    let refused = client(&server.url)
+        .await
+        .batch_execute(&format!(
+            "UPDATE {SCHEMA}.tv_p1589 SET data = data || '{{\"title\": \"behind\"}}'"
+        ))
+        .await
+        .expect_err("a write to tv_p1589 from outside pg_tviews must be refused");
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
+        "{refused:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_write_the_server_did_not_run_evicts_the_reads_of_its_type() {
     let Some(server) = serve().await else {
@@ -584,11 +623,7 @@ async fn a_write_the_server_did_not_run_evicts_the_reads_of_its_type() {
         return;
     };
     assert!(shows(&server.get(POSTS).await, "A"));
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_p1589 SET data = data || '{{\"title\": \"behind\"}}' WHERE pk_p1589 = 1"
-        ))
-        .await;
+    server.write_behind("tv_p1589", "title", Some(1)).await;
     assert!(shows(&server.get(POSTS).await, "A"), "the read is cached");
 
     server
@@ -604,11 +639,7 @@ async fn a_comment_added_to_a_post_evicts_the_composed_read_of_that_post() {
         return;
     };
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"));
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_c1589 SET data = data || '{{\"body\": \"behind\"}}' WHERE pk_c1589 = 1"
-        ))
-        .await;
+    server.write_behind("tv_c1589", "body", Some(1)).await;
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"), "the read is cached");
 
     server
@@ -627,11 +658,7 @@ async fn a_comment_added_to_another_post_keeps_the_composed_read() {
     };
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"));
     assert!(shows(&server.get(COMMENTS).await, "first"));
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_c1589 SET data = data || '{{\"body\": \"behind\"}}' WHERE pk_c1589 = 1"
-        ))
-        .await;
+    server.write_behind("tv_c1589", "body", Some(1)).await;
 
     server
         .sql(&format!(
@@ -830,11 +857,7 @@ async fn a_write_committed_unpublished_clears_the_cache_on_the_next_heartbeat() 
         return;
     };
     assert!(shows(&server.get(POSTS).await, "A"), "post A is read");
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_p1589 SET data = data || '{{\"title\": \"behind\"}}' WHERE pk_p1589 = 1"
-        ))
-        .await;
+    server.write_behind("tv_p1589", "title", Some(1)).await;
     assert!(shows(&server.get(POSTS).await, "A"), "the read is cached");
 
     let hold = QueueHold::fill(&server.url).await;
@@ -880,11 +903,7 @@ async fn a_count_the_server_cannot_read_ends_its_session() {
         return;
     };
     assert!(shows(&server.get(POSTS).await, "A"), "post A is read");
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_p1589 SET data = data || '{{\"title\": \"behind\"}}' WHERE pk_p1589 = 1"
-        ))
-        .await;
+    server.write_behind("tv_p1589", "title", Some(1)).await;
     assert!(shows(&server.get(POSTS).await, "A"), "the read is cached");
 
     server
@@ -935,11 +954,7 @@ async fn the_feed_evicts_the_reads_by_id_of_the_rows_it_names_only() {
     assert_eq!(read(POST_A).await, "A");
     assert_eq!(read(POST_B).await, "B");
     // Unpublished edits of the TVIEW rows: a read served from the cache does not show them.
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_p1589 SET data = data || '{{\"title\": \"behind\"}}'"
-        ))
-        .await;
+    server.write_behind("tv_p1589", "title", None).await;
     assert_eq!(read(POST_A).await, "A", "post A is cached");
     assert_eq!(read(POST_B).await, "B", "post B is cached");
 
@@ -988,11 +1003,7 @@ async fn a_feed_that_listens_late_is_waited_for() {
 
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"));
     assert!(shows(&server.get(COMMENTS).await, "first"));
-    server
-        .sql(&format!(
-            "UPDATE {SCHEMA}.tv_c1589 SET data = data || '{{\"body\": \"behind\"}}' WHERE pk_c1589 = 1"
-        ))
-        .await;
+    server.write_behind("tv_c1589", "body", Some(1)).await;
     server
         .sql(&format!(
             "INSERT INTO {SCHEMA}.tb_c1589 VALUES (3, gen_random_uuid(), 2, 'on B')"

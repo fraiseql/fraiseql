@@ -29,6 +29,8 @@ const OTHER_POST: &str = "00000000-0000-0000-0000-000000001392";
 
 #[path = "tviews_cascade_e2e_pg/stats_metrics.rs"]
 mod stats_metrics;
+#[path = "tviews_cascade_e2e_pg/writer_settings.rs"]
+mod writer_settings;
 
 fn tviews_database_url() -> Option<String> {
     std::env::var("TVIEWS_DATABASE_URL").ok().filter(|u| !u.is_empty())

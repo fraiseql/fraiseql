@@ -500,7 +500,7 @@ connection and merges the report into the function's `cascade`:
   fails naming pg_tviews, and commits nothing.
 * **Observed** as the histogram `fraiseql_cascade_derived_entries` on `/metrics`.
 
-The tests run against `docker/pg-tviews` (PostgreSQL 18 with pg_tviews v0.1.0-beta.40 and the
+The tests run against `docker/pg-tviews` (PostgreSQL 18 with pg_tviews v0.1.0-beta.41 and the
 jsonb_delta it requires, built from source, preloaded): `make test-pg-tviews`.
 
 **What pg_tviews needs.** pg_tviews must be in `shared_preload_libraries` and installed by a
@@ -510,6 +510,19 @@ table a TVIEW reads, or flushes, must run at `READ COMMITTED`: at `REPEATABLE RE
 `SERIALIZABLE` pg_tviews refuses it with `0A000`. FraiseQL opens its write transactions at
 the database's default level, `READ COMMITTED` unless `default_transaction_isolation` is set
 otherwise, and the webhook pipeline offers no other level (#1894).
+
+**Upgrading pg_tviews to beta.41.** Only beta.40 updates to beta.41: install the new library,
+restart PostgreSQL, then run `ALTER EXTENSION pg_tviews UPDATE;` in each database that has the
+extension. The update re-derives every TVIEW; from installing the library until the update,
+every write to a table a TVIEW reads fails with `55000`, FraiseQL's mutations included. A
+refresh now computes a TVIEW row with the database's and the server's settings: the session
+variables FraiseQL sets for a mutation (`[session_variables]`, `fraiseql.started_at`) are not
+seen by it, so the row is the same whichever writer refreshed it. A definition that reads a
+custom setting by name reads the database's value, or the one its `settings` option pins.
+pg_tviews is now the only writer of a TVIEW's table (`55000`), and a definition whose result
+depends on row order, or on anything other than the rows it reads, is refused (`0A000`); a
+data-only restore must leave the TVIEW tables' data out. pg_tviews' own upgrade notes list the
+rest.
 
 **Upgrading pg_tviews to beta.40.** Only beta.39 updates to beta.40, and only beta.38 to
 beta.39: from beta.37, take each step in turn (install the new library, restart PostgreSQL,

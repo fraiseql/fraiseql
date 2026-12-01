@@ -2421,6 +2421,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **pg_tviews 0.1.0-beta.41 is the supported release.** The test image builds it at the
+  tag's commit, 1d30fa2a; jsonb_delta stays at v0.3.0. Only beta.40 updates to beta.41, and
+  writes to the tables a TVIEW reads fail from installing the library until `ALTER EXTENSION
+  pg_tviews UPDATE`. pg_tviews is now the only writer of a TVIEW's table, and refuses
+  (`0A000`) a definition whose result depends on row order or on anything but the rows it
+  reads. See "Upgrading pg_tviews to beta.41" in `docs/architecture/mutation-response.md`.
+
 - **The complexity score and the direct-read charge use the page size the runner
   applies.** A relay connection pages by `first`, or by `last` when no `first` is given,
   and a list or aggregate root by `limit`; the score's pagination multiplier and the
@@ -3751,6 +3758,12 @@ disagreed, and the promise was the part that was wrong.
   way where it registered empty. `registerType` already refused an unannotated class.
 
 ### Security
+
+- **A TVIEW row is computed with the database's settings, not the writer's session.** The
+  test image builds pg_tviews v0.1.0-beta.41, whose refresh does not see the settings of the
+  session whose write caused it: the session variables FraiseQL sets for a mutation
+  (`[session_variables]`, `fraiseql.started_at`) no longer change what a refreshed row holds,
+  so the row is the same whichever caller's write refreshed it.
 
 - **A window `lag` or `lead` default is returned as the value given.** A text default
   is returned as that text, and one holding quotes or a backslash is kept as written: the
