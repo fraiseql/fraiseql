@@ -26,7 +26,7 @@ testcontainers-modules = { version = "0.15", features = [
 # The `test-issuer` fixture: an ES256 OIDC issuer served on loopback.
 base64 = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
-p256 = { version = "0.13", features = [
+p256 = { version = "0.14", features = [
   "arithmetic",
   "pkcs8",
   "pem",

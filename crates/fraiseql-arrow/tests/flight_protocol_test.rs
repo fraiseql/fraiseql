@@ -98,7 +98,7 @@ fn make_session_token() -> String {
     encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(TEST_SECRET.as_bytes()),
+        &EncodingKey::from_secret(TEST_SECRET.as_bytes()).expect("a non-empty test secret"),
     )
     .expect("Failed to encode test session token")
 }

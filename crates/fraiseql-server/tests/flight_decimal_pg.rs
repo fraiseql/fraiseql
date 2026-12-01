@@ -74,7 +74,7 @@ fn session_token() -> String {
             "scopes": ["user"],
             "session_type": "flight", "source": {"jti": null, "iat": null},
         }),
-        &EncodingKey::from_secret(SECRET.as_bytes()),
+        &EncodingKey::from_secret(SECRET.as_bytes()).expect("a non-empty test secret"),
     )
     .unwrap()
 }

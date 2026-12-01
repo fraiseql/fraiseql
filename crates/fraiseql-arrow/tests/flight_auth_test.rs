@@ -66,7 +66,8 @@ fn create_test_session_token(user: &AuthenticatedUser) -> String {
         source:       serde_json::json!({"jti": null, "iat": null}),
     };
 
-    let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+    let key =
+        EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()).expect("a non-empty test secret");
     let header = Header::new(Algorithm::HS256);
 
     encode(&header, &claims, &key).expect("Failed to create test session token")
@@ -202,7 +203,8 @@ async fn test_do_get_with_expired_session_token() {
             source:       serde_json::json!({"jti": null, "iat": null}),
         };
 
-        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes())
+            .expect("a non-empty test secret");
         let header = Header::new(Algorithm::HS256);
         let expired_token = encode(&header, &claims, &key).expect("Failed to encode expired token");
 

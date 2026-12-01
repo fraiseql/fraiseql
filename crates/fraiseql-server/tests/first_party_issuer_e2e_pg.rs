@@ -406,7 +406,8 @@ async fn an_hs256_token_is_refused() {
             "sub": "someone", "iss": ISSUER, "aud": [AUDIENCE],
             "iat": now, "nbf": now, "exp": now + 600,
         }),
-        &jsonwebtoken::EncodingKey::from_secret(b"any-hs256-secret-of-thirty-two-b"),
+        &jsonwebtoken::EncodingKey::from_secret(b"any-hs256-secret-of-thirty-two-b")
+            .expect("a non-empty test secret"),
     )
     .expect("sign");
 

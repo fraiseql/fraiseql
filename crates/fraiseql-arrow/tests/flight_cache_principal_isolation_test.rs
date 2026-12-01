@@ -73,7 +73,7 @@ fn session_token_for(user: &str) -> String {
     encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(TEST_SECRET.as_bytes()),
+        &EncodingKey::from_secret(TEST_SECRET.as_bytes()).expect("a non-empty test secret"),
     )
     .expect("token must encode")
 }

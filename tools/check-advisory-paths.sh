@@ -248,7 +248,12 @@ done < <(awk -F'|' '
 
 if [ "$checked" -eq 0 ]; then
   # A parser that silently matches nothing reports success for an empty check — the
-  # fabricated-success shape this whole family of gates exists to close.
+  # fabricated-success shape this whole family of gates exists to close. No rows is a
+  # true answer only under the table's own header, the one this parser reads columns by.
+  if grep -qE '^\| *[A-Za-z]+ *\| *Crate *\| *Path *\| *[A-Za-z]+ *\| *Mitigation *\| *Deadline *\|' "$doc_file"; then
+    echo "OK: the acceptance table in $doc_file has no rows; nothing is accepted."
+    exit 0
+  fi
   echo "ERROR: no accepted-advisory rows found in $doc_file — the table format changed" >&2
   exit 1
 fi

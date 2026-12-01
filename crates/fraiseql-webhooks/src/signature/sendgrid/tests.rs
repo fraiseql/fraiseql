@@ -89,10 +89,9 @@ fn test_expired_timestamp_rejected() {
 /// so `from_public_key_pem` rejected it and this test never reached the signature
 /// decode it is named for. Generating the key is what makes the name true (#1174).
 fn valid_public_key_pem() -> String {
-    use p256::{ecdsa::SigningKey, pkcs8::EncodePublicKey as _};
-    use rand_core::OsRng;
+    use p256::pkcs8::EncodePublicKey as _;
 
-    SigningKey::random(&mut OsRng)
+    random_signing_key()
         .verifying_key()
         .to_public_key_pem(p256::pkcs8::der::pem::LineEnding::default())
         .expect("P-256 VerifyingKey serializes to SPKI PEM")
@@ -139,12 +138,11 @@ fn test_empty_secret_rejected() {
 #[test]
 fn test_valid_signature_round_trip() {
     use p256::{
-        ecdsa::{DerSignature, Signature, SigningKey, signature::Signer as _},
+        ecdsa::{DerSignature, Signature, signature::Signer as _},
         pkcs8::EncodePublicKey,
     };
-    use rand_core::OsRng;
 
-    let signing_key = SigningKey::random(&mut OsRng);
+    let signing_key = random_signing_key();
     let verifying_key = *signing_key.verifying_key();
 
     // Export as SPKI PEM — same format SendGrid public keys use
@@ -170,4 +168,15 @@ fn test_valid_signature_round_trip() {
         matches!(result, Ok(Verified::Body)),
         "valid ECDSA P-256 signature must verify successfully"
     );
+}
+
+/// A fresh P-256 signing key.
+fn random_signing_key() -> p256::ecdsa::SigningKey {
+    loop {
+        // A random 32-byte string is a valid scalar unless it is zero or not below the
+        // group order; both are vanishingly rare, but retry rather than assume.
+        if let Ok(key) = p256::ecdsa::SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
+            break key;
+        }
+    }
 }

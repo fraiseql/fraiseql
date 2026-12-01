@@ -54,7 +54,9 @@ pub fn create_session_token(
         source,
     };
 
-    let key = EncodingKey::from_secret(secret.as_bytes());
+    // An empty secret is not a key: it is refused, never used to sign.
+    let key = EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| Status::internal(format!("Flight session secret is not usable: {e}")))?;
     let header = Header::new(Algorithm::HS256);
 
     encode(&header, &claims, &key)
@@ -84,7 +86,8 @@ pub fn validate_session(
     (fraiseql_core::security::auth_middleware::AuthenticatedUser, SessionSource),
     Status,
 > {
-    let key = DecodingKey::from_secret(secret.as_bytes());
+    let key = DecodingKey::from_secret(secret.as_bytes())
+        .map_err(|e| Status::internal(format!("Flight session secret is not usable: {e}")))?;
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true; // Check expiration
     // A token is not accepted before its `nbf`; jsonwebtoken checks it only when asked.
@@ -163,5 +166,7 @@ pub fn extract_session_token<T>(request: &Request<T>) -> std::result::Result<Str
 #[cfg(test)]
 mod not_before_tests;
 
+#[cfg(test)]
+mod empty_secret_tests;
 #[cfg(test)]
 mod exp_bound_tests;

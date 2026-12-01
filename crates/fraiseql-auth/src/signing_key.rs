@@ -21,7 +21,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use p256::{
     SecretKey,
-    elliptic_curve::sec1::ToEncodedPoint as _,
+    elliptic_curve::sec1::ToSec1Point as _,
     pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, LineEnding},
 };
 use serde::Serialize;
@@ -179,7 +179,7 @@ impl SigningKey {
         let secret = SecretKey::from_pkcs8_pem(pem).map_err(|e| internal("decode", &e))?;
         let encoding =
             EncodingKey::from_ec_pem(pem.as_bytes()).map_err(|e| internal("load", &e))?;
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         let (Some(x), Some(y)) = (point.x(), point.y()) else {
             return Err(internal("publish", &"an uncompressed point has no coordinates"));
         };

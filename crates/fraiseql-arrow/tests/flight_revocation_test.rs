@@ -70,7 +70,8 @@ fn session(source: &serde_json::Value) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes())
+            .expect("a non-empty test secret"),
     )
     .unwrap()
 }
@@ -248,7 +249,8 @@ async fn a_session_without_its_source_is_refused() {
     let legacy = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes())
+            .expect("a non-empty test secret"),
     )
     .unwrap();
     let action = Action {

@@ -47,7 +47,8 @@ fn create_test_session_token() -> String {
         source:       serde_json::json!({"jti": null, "iat": null}),
     };
 
-    let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+    let key =
+        EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()).expect("a non-empty test secret");
     let header = Header::new(Algorithm::HS256);
 
     encode(&header, &claims, &key).expect("Failed to encode token")

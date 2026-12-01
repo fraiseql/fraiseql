@@ -38,6 +38,10 @@ impl JwksKeys for PublishedKeys {
 pub(super) const LEEWAY_SECS: u64 = 60;
 
 /// A validator trusting `issuer`, with `clock_skew_secs` as its leeway.
+pub(super) fn validator_for(issuer: &TestIssuer, clock_skew_secs: u64) -> OidcValidator {
+    validator(issuer, clock_skew_secs)
+}
+
 fn validator(issuer: &TestIssuer, clock_skew_secs: u64) -> OidcValidator {
     let config = OidcConfig {
         issuer: Some(issuer.issuer().to_string()),

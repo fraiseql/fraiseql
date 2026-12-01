@@ -67,66 +67,31 @@ that reason.
 
 | Advisory | Crate | Path | Exposure | Mitigation | Deadline |
 |----------|-------|------|----------|------------|---------|
-| RUSTSEC-2023-0071 | `rsa@0.9.10` | `jsonwebtoken` 10.4 (`rust_crypto`) → `fraiseql-auth` | `default-build` | Used to VERIFY RS256/384/512 tokens, a public-key operation the advisory does not affect. The one private-key operation is the opt-in `gcs` backend signing its own service-account assertion (Google requires RS256): server-initiated, cached, neither triggerable nor timeable by a caller. `tools/check-crypto-providers.sh` fails on any RSA private key outside `gcs.rs` (#1110) | 2027-01-31 |
-| RUSTSEC-2026-0387 | `crypto-bigint@0.5.5` | `elliptic-curve` 0.13 (`ecdsa`, `p256`, `p384`) → `jsonwebtoken` 10.4, `fraiseql-webhooks` | `default-build` | Verifying ES256/384 tokens and SendGrid webhook signatures works on public values, which RUSTSEC-2026-0387 does not affect. The one secret-key use is Apple sign-in's `client_secret` (server-initiated, cached for an hour, neither triggerable nor timeable by a caller). `aws-sdk-s3` is built without `sigv4a`, so no S3 request signs with an EC key (#1711). Fixed only in 0.7.6, which no elliptic-curve 0.13 release accepts | 2027-01-31 |
-
-⚠ This row was corrected twice. On 2026-08-16 it claimed `sqlx-mysql` (gone since #374); `rsa`
-in fact arrives via `jsonwebtoken` in the **default** build. That correction then claimed an
-unauthenticated login triggers RS256 signing. No shipped path ever did: every session store the
-server builds signs HS256. It was re-argued on 2026-10-04 (#1110), and the unused RS256 signing
-API was removed.
 
 ## Resolution Tracking
 
-### RUSTSEC-2026-0387 (crypto-bigint constant-time operations)
-
-**Root cause**: in `crypto-bigint` before 0.7.6, subtraction, zero counting, division and
-Montgomery multiplication can compile to secret-dependent branches.
-
-**Status** (2026-10-24): `crypto-bigint@0.5.5` is in the default build through
-`elliptic-curve 0.13`, which no release moves to 0.7. FraiseQL verifies ES256/384 tokens and
-SendGrid webhook signatures, both public-key operations. It signs with an EC private key in one
-place: Apple sign-in's `client_secret`, which the server mints and caches for an hour. The
-per-request site went with #1711: `aws-sdk-s3` is built without `sigv4a`, which signed each
-request to an S3 Multi-Region Access Point, so those are no longer supported.
-
-**Exit**: an `elliptic-curve` / `ecdsa` / `p256` release on `crypto-bigint` 0.7.6 or later,
-picked up by `jsonwebtoken` and by the `p256` that `fraiseql-auth` and `fraiseql-webhooks` use.
-
-### RUSTSEC-2023-0071 (RSA Marvin Attack)
-
-**Root cause**: the `rsa` crate has a timing sidechannel in its **private**-key operations.
-
-**Status** (re-argued 2026-10-04, #1110): `rsa@0.9.10` is in the default build, reached as
-`jsonwebtoken 10.4 (rust_crypto) → fraiseql-auth`. What FraiseQL does with it:
-
-- **Verifies** RS256/384/512 tokens (OIDC, JWKS, configured public keys). These are public-key
-  operations, and Marvin does not apply to them.
-- **Signs** one thing: the opt-in `gcs` storage backend's service-account assertion
-  (`crates/fraiseql-storage/src/backend/gcs.rs`), because Google requires RS256 there. The
-  server initiates it and caches the token. A caller can neither trigger it on demand nor observe
-  its timing.
-
-The earlier text named `PostgresSessionStore::generate_access_token` as an attacker-triggerable
-signing path. No shipped path reached it: the server then built every session store with
-a shared secret, and now signs sessions with its own ES256 keys. The RS256 signing API (`with_rs256_key`, `generate_rs256_token`) had no
-production caller and was removed.
-
-**Kept true by a gate**: `tools/check-crypto-providers.sh` fails on any RSA private key
-(`EncodingKey::from_rsa_*`, `RsaPrivateKey`) outside `gcs.rs` and test files. A new RS256
-signer therefore cannot quietly make this acceptance false.
-
-**Why not `jsonwebtoken`'s `aws_lc_rs` backend**: it would remove `rsa` outright, but
-M-dual-crypto keeps the default build on a single crypto provider (`ring`), and aws-lc-rs is the
-second one.
-
-**Review action by 2027-01-31**: check for a constant-time `rsa` release (0.10, built on
-`crypto-bigint`) and move to it.
+No acceptance is open.
 
 ## Resolved acceptances
 
 Kept as a record, not as acceptances. Nothing below is ignored in `deny.toml` or
 `.cargo/audit.toml` any more.
+
+### RUSTSEC-2023-0071 (rsa 0.9) and RUSTSEC-2026-0387 (crypto-bigint 0.5) — resolved 2026-12-01
+
+Both were accepted on the default build: `rsa@0.9.10` through `jsonwebtoken` 10.4's
+`rust_crypto` backend, and `crypto-bigint@0.5.5` through `elliptic-curve` 0.13 (`p256` 0.13
+under `jsonwebtoken`, `fraiseql-auth`, `fraiseql-webhooks` and `fraiseql-test-support`).
+
+- `jsonwebtoken` moved to 12, whose `rust_crypto` backend is on `rsa` 0.10, `p256` 0.14 and
+  `ed25519-dalek` 3.
+- `fraiseql-auth`, `fraiseql-webhooks` and `fraiseql-test-support` moved their own `p256` to
+  0.14, which is on `elliptic-curve` 0.14 and `crypto-bigint` 0.7.
+
+`Cargo.lock` carries `rsa 0.10.0`, `p256 0.14.0`, `elliptic-curve 0.14.3` and
+`crypto-bigint 0.7.11` only. `tools/check-crypto-providers.sh` still confines RSA private
+keys to the `gcs` backend: it was written to keep the `rsa` 0.9 acceptance true, and is kept
+so that a new RSA signer remains a reviewed change.
 
 ### RUSTSEC-2026-0391, -0398, -0403 (zstd 0.13) — resolved 2026-11-26
 

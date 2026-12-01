@@ -25,7 +25,7 @@ futures = "0.3"
 # HTTP client (for SSRF-safe URL parsing)
 reqwest = { workspace = true }
 # JWT handling (for session token creation and validation)
-jsonwebtoken = "10"
+jsonwebtoken = "12"
 parquet = { version = "60", optional = true }
 prost = "0.14"
 # Serialization

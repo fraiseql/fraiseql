@@ -1240,3 +1240,69 @@ fn the_generic_scheme_must_be_told_where_the_token_is() {
         .unwrap_or_else(|error| panic!("{provider} fixes its own token location: {error}"));
     }
 }
+
+// ============================================================================
+// The token's header and the types of its registered claims
+// ============================================================================
+
+/// A Hanko webhook token for `my-app`, live, with `aud` set to `aud`.
+fn hanko_token_with_aud(aud: &Value) -> Value {
+    let issued = now();
+    json!({
+        "sub": "hanko webhooks", "aud": aud, "iat": issued, "exp": issued + 300,
+        "evt": "user.create", "data": { "id": "u1" },
+    })
+}
+
+/// RFC 7515 §4.1.11: a critical header parameter the verifier does not understand
+/// refuses the delivery, as an empty `crit` does. The same token without `crit` is
+/// accepted, so the refusal is the header's.
+#[tokio::test]
+async fn a_token_with_a_critical_header_the_verifier_does_not_understand_is_refused() {
+    let scheme = scheme_for("hanko", &with_audience("my-app"));
+    let claims = hanko_token_with_aud(&json!(["my-app"]));
+    let signed_with = |crit: Option<Vec<String>>| {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(PUBLISHED_KID.to_string());
+        header.crit = crit;
+        let key = EncodingKey::from_rsa_pem(RSA_PRIVATE_PEM.as_bytes()).unwrap();
+        json!({ "token": jsonwebtoken::encode(&header, &claims, &key).unwrap() }).to_string()
+    };
+
+    receive(&*scheme, &no_headers(), signed_with(None).as_bytes())
+        .await
+        .expect("the same token without `crit` is a genuine delivery");
+    let mut accepted = Vec::new();
+    for (what, crit) in [
+        ("an unknown parameter", vec!["urn:example:policy".to_string()]),
+        ("an empty list", Vec::new()),
+    ] {
+        if receive(&*scheme, &no_headers(), signed_with(Some(crit)).as_bytes())
+            .await
+            .is_ok()
+        {
+            accepted.push(what);
+        }
+    }
+    assert!(accepted.is_empty(), "crit with {accepted:?} was accepted");
+}
+
+/// With an audience configured, an `aud` that is not a string or an array of strings is
+/// refused, even when it contains the configured audience.
+#[tokio::test]
+async fn with_an_audience_configured_an_aud_of_another_type_is_refused() {
+    let scheme = scheme_for("hanko", &with_audience("my-app"));
+    let mut accepted = Vec::new();
+    for (what, aud) in [
+        ("a number", json!(1)),
+        ("an object naming the audience", json!({ "aud": "my-app" })),
+        ("an array of numbers", json!([1])),
+        ("an array mixing the audience and a number", json!(["my-app", 1])),
+    ] {
+        let body = json!({ "token": sign(&hanko_token_with_aud(&aud)) }).to_string();
+        if receive(&*scheme, &no_headers(), body.as_bytes()).await.is_ok() {
+            accepted.push(what);
+        }
+    }
+    assert!(accepted.is_empty(), "aud as {accepted:?} was accepted");
+}

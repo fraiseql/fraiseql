@@ -273,7 +273,7 @@ async fn batched_queries_with_heterogeneous_schemas_error_loudly() {
         encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).expect("a non-empty test secret"),
         )
         .unwrap()
     }

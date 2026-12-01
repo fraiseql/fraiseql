@@ -19,29 +19,7 @@
 
 [advisories]
 db-path = "~/.cargo/advisory-db"
-ignore = [
-  # rsa 0.9.10: Marvin Attack — a timing sidechannel in RSA PRIVATE-key operations. No fixed
-  # release. Re-argued on the real path (#1110), 2026-10-04: rsa is in the default build via
-  # jsonwebtoken 10.4's `rust_crypto` backend, where FraiseQL uses it to VERIFY RS256/384/512
-  # tokens (OIDC, JWKS, `[auth]` public keys) — public-key work the advisory does not affect.
-  # The one private-key operation left is the opt-in `gcs` storage backend signing its own
-  # service-account assertion (Google requires RS256): server-initiated, cached, neither
-  # triggerable nor timeable by a caller. The RS256 *signing* API (`with_rs256_key`,
-  # `generate_rs256_token`), which no shipped path called, was removed so that no new
-  # private-key path exists; tools/check-crypto-providers.sh fails on any RSA private key
-  # outside gcs.rs. Not fixed by switching jsonwebtoken to `aws_lc_rs`: M-dual-crypto keeps
-  # the default build on ring alone.
-  # deadline: 2027-01-31 — check for a constant-time rsa release (0.10, crypto-bigint) and move to it.
-  # crypto-bigint 0.5.5: operations meant to be constant-time can branch on secrets. Fixed
-  # only in 0.7.6; 0.5.5 is pinned by elliptic-curve 0.13 (ecdsa 0.16, p256, p384) under
-  # jsonwebtoken 10.4 and fraiseql-webhooks. Verifying ES256/384 tokens and SendGrid
-  # signatures works on public values only. The one secret-key site is Apple sign-in's
-  # client_secret (server-initiated, cached an hour, not caller-triggerable or timeable).
-  # aws-sdk-s3 is built without `sigv4a`, so no S3 request signs with an EC key (#1711).
-  # deadline: 2027-01-31 — move to an elliptic-curve release on crypto-bigint 0.7.
-  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 under elliptic-curve 0.13: ES256/384 and webhook verification are public-key; the one secret-key use is Apple's cached client_secret; S3 is built without sigv4a (#1711). No 0.5-series fix. Deadline 2027-01-31." },
-  { id = "RUSTSEC-2023-0071", reason = "rsa used for RS256 public-key verification (unaffected) and GCS service-account signing only; no caller-triggerable private-key operation (#1110, gated by check-crypto-providers.sh). Deadline 2027-01-31." },
-]
+ignore = []
 unmaintained = "workspace"
 
 [bans]
@@ -88,7 +66,7 @@ version = "^0.20"
 
 [[bans.skip]]
 name = "num-bigint"
-reason = "jsonwebtoken 10 → simple_asn1 0.6 → num-bigint 0.4; arrow-buffer 59.3 is on 0.5"
+reason = "jsonwebtoken 12 → simple_asn1 0.6, the swc/deno stack and redis → num-bigint 0.4; arrow-buffer 60 is on 0.5"
 version = "^0.4"
 
 [[bans.skip]]
@@ -242,19 +220,61 @@ reason = "transitive via rustix 1.x chain"
 version = "^0.12"
 
 [[bans.skip]]
-name = "hkdf"
-reason = "hkdf 0.12 under elliptic-curve 0.13 (p256, ecdsa: jsonwebtoken ES256 and webhook verification); sqlx-postgres 0.9 uses hkdf 0.13 for SCRAM"
-version = "^0.12"
-
-[[bans.skip]]
 name = "hmac"
-reason = "transitive via jsonwebtoken, totp-rs and the elliptic-curve 0.13 chain (hkdf 0.12, rfc6979); workspace direct on hmac 0.13"
+reason = "transitive via totp-rs 5; workspace direct on hmac 0.13"
 version = "^0.12"
 
+# The RustCrypto 0.10/0.11 line (der 0.8, pkcs8 0.11, ed25519-dalek 3) that jsonwebtoken 12
+# and p256 0.14 are on, beside the older line its remaining users have not left.
 [[bans.skip]]
-name = "spin"
-reason = "transitive via aws-sdk-s3 1.137 → crc-fast (spin 0.10.x); lazy_static pins spin 0.9"
+name = "curve25519-dalek"
+reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+version = "^4"
+
+[[bans.skip]]
+name = "ed25519-dalek"
+reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+version = "^2"
+
+[[bans.skip]]
+name = "ed25519"
+reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+version = "^2"
+
+[[bans.skip]]
+name = "signature"
+reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3; signatory 0.27 too"
+version = "^2"
+
+[[bans.skip]]
+name = "fiat-crypto"
+reason = "curve25519-dalek 4: ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+version = "^0.2"
+
+[[bans.skip]]
+name = "pkcs8"
+reason = "nkeys 0.4 → signatory 0.27; p256 0.14 and jsonwebtoken 12 are on pkcs8 0.11"
 version = "^0.10"
+
+[[bans.skip]]
+name = "der"
+reason = "tokio-postgres-rustls 0.14 → x509-cert 0.2, and nkeys 0.4 → signatory 0.27 (pkcs8 0.10); jsonwebtoken 12 and p256 0.14 are on der 0.8"
+version = "^0.7"
+
+[[bans.skip]]
+name = "spki"
+reason = "tokio-postgres-rustls 0.14 → x509-cert 0.2, and nkeys 0.4 → signatory 0.27 (pkcs8 0.10); jsonwebtoken 12 and p256 0.14 are on der 0.8"
+version = "^0.7"
+
+[[bans.skip]]
+name = "const-oid"
+reason = "tokio-postgres-rustls 0.14 → x509-cert 0.2, and nkeys 0.4 → signatory 0.27 (pkcs8 0.10); jsonwebtoken 12 and p256 0.14 are on der 0.8"
+version = "^0.9"
+
+[[bans.skip]]
+name = "pem-rfc7468"
+reason = "tokio-postgres-rustls 0.14 → x509-cert 0.2, and nkeys 0.4 → signatory 0.27 (pkcs8 0.10); jsonwebtoken 12 and p256 0.14 are on der 0.8"
+version = "^0.7"
 
 [[bans.skip]]
 name = "outref"

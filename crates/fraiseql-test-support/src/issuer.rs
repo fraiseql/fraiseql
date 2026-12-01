@@ -35,7 +35,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use p256::{
     SecretKey,
-    elliptic_curve::sec1::ToEncodedPoint,
+    elliptic_curve::sec1::ToSec1Point,
     pkcs8::{EncodePrivateKey, LineEnding},
 };
 use serde_json::{Map, Value, json};
@@ -78,7 +78,7 @@ impl SigningKey {
         let pem = secret.to_pkcs8_pem(LineEnding::LF).expect("a P-256 key encodes as PKCS#8");
         let encoding =
             EncodingKey::from_ec_pem(pem.as_bytes()).expect("a PKCS#8 P-256 key is an ES256 key");
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         let coordinate = |c: Option<&p256::FieldBytes>| {
             URL_SAFE_NO_PAD.encode(c.expect("an uncompressed point has both coordinates"))
         };
@@ -100,9 +100,19 @@ impl SigningKey {
     }
 
     fn sign(&self, kid: Option<&str>, claims: &Claims) -> String {
+        self.sign_with(kid, claims, |_| {})
+    }
+
+    fn sign_with(
+        &self,
+        kid: Option<&str>,
+        claims: &Claims,
+        edit: impl FnOnce(&mut Header),
+    ) -> String {
         let mut header = Header::new(Algorithm::ES256);
         header.typ = Some("at+jwt".to_string());
         header.kid = kid.map(str::to_string);
+        edit(&mut header);
         jsonwebtoken::encode(&header, &claims.0, &self.encoding).expect("ES256 signing")
     }
 }
@@ -305,6 +315,16 @@ impl TestIssuer {
     #[must_use]
     pub fn mint_naming(&self, kid: Option<&str>, claims: &Claims) -> String {
         lock(&self.ring).active().sign(kid, claims)
+    }
+
+    /// A token carrying `claims`, signed by the active key and naming it, its header
+    /// changed by `edit` before signing: a header field the validator must answer for,
+    /// such as `crit`.
+    #[must_use]
+    pub fn mint_with_header(&self, claims: &Claims, edit: impl FnOnce(&mut Header)) -> String {
+        let ring = lock(&self.ring);
+        let key = ring.active();
+        key.sign_with(Some(&key.kid), claims, edit)
     }
 
     /// A token carrying the default [`claims`](Self::claims).

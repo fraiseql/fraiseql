@@ -286,7 +286,8 @@ async fn test_do_action_health_check() {
             source:       super::SessionSource::default(),
         };
 
-        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes())
+            .expect("a non-empty test secret");
         let header = Header::new(Algorithm::HS256);
 
         let session_token = encode(&header, &claims, &key).expect("Failed to encode token");
@@ -339,7 +340,8 @@ async fn test_do_action_unknown_action() {
             source:       super::SessionSource::default(),
         };
 
-        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes())
+            .expect("a non-empty test secret");
         let header = Header::new(Algorithm::HS256);
 
         let session_token = encode(&header, &claims, &key).expect("Failed to encode token");
@@ -778,7 +780,8 @@ mod principal_parity {
         let resigned = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(b"another-key-another-key-another-k"),
+            &jsonwebtoken::EncodingKey::from_secret(b"another-key-another-key-another-k")
+                .expect("a non-empty test secret"),
         )
         .unwrap();
         assert!(validate_session(&resigned, SECRET).is_err(), "signed with another key");

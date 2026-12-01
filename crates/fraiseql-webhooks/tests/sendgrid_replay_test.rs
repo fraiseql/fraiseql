@@ -22,7 +22,6 @@ use p256::{
     ecdsa::{DerSignature, SigningKey, signature::Signer as _},
     pkcs8::{EncodePublicKey as _, LineEnding},
 };
-use rand_core::OsRng;
 
 /// Drive the scheme the way the route does: put the credential under the header
 /// the scheme reads, and hand it the whole request.
@@ -57,7 +56,13 @@ fn check(
 /// Generate a fresh P-256 signing key pair and return
 /// `(signing_key, pem_public_key)`.
 fn generate_p256_key() -> (SigningKey, String) {
-    let signing_key = SigningKey::random(&mut OsRng);
+    let signing_key = loop {
+        // A random 32-byte string is a valid scalar unless it is zero or not below the
+        // group order; both are vanishingly rare, but retry rather than assume.
+        if let Ok(key) = SigningKey::from_slice(&rand::random::<[u8; 32]>()) {
+            break key;
+        }
+    };
     let pem = signing_key
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)

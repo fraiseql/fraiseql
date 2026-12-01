@@ -35,7 +35,7 @@ fn authorized<T>(message: T) -> tonic::Request<T> {
             "session_type": "flight",
             "source": { "jti": null, "iat": null },
         }),
-        &EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()).expect("a non-empty test secret"),
     )
     .unwrap();
     let mut request = tonic::Request::new(message);
@@ -215,7 +215,7 @@ async fn test_do_get_returns_empty_stream() {
             source: serde_json::json!({"jti": null, "iat": null}),
         };
 
-        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()).expect("a non-empty test secret");
         let header = Header::new(Algorithm::HS256);
 
         let session_token = encode(&header, &claims, &key).expect("Failed to encode token");
@@ -295,7 +295,8 @@ async fn test_invalid_ticket_returns_error() {
             source:       serde_json::json!({"jti": null, "iat": null}),
         };
 
-        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes());
+        let key = EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes())
+            .expect("a non-empty test secret");
         let header = Header::new(Algorithm::HS256);
 
         let session_token = encode(&header, &claims, &key).expect("Failed to encode token");

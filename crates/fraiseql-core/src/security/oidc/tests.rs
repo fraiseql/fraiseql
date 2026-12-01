@@ -1507,7 +1507,8 @@ mod jwks_refetch_bound {
     fn hs256_token(kid: &str) -> String {
         let mut header = Header::new(Algorithm::HS256);
         header.kid = Some(kid.to_string());
-        let key = EncodingKey::from_secret(b"not a key this server would ever accept");
+        let key = EncodingKey::from_secret(b"not a key this server would ever accept")
+            .expect("a non-empty test secret");
         jsonwebtoken::encode(&header, &claims(), &key).expect("the fixture token encodes")
     }
 

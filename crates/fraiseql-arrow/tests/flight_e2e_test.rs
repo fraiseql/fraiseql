@@ -230,7 +230,7 @@ fn session_token() -> String {
             session_type: "flight".to_string(),
             source:       serde_json::json!({"jti": null, "iat": null}),
         },
-        &EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(TEST_FLIGHT_SECRET.as_bytes()).expect("a non-empty test secret"),
     )
     .unwrap()
 }

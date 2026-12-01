@@ -13,19 +13,7 @@
 # still in date (#1103). The date is the first day the acceptance is invalid.
 
 [advisories]
-ignore = [
-  # rsa: Marvin Attack timing sidechannel in PRIVATE-key operations; no fixed release.
-  # Re-argued (#1110, 2026-10-04): rsa verifies RS256 tokens (public key, unaffected); the
-  # only private-key site is the opt-in GCS service-account signer. The unused RS256 signing
-  # API was removed; tools/check-crypto-providers.sh confines RSA private keys to gcs.rs.
-  # deadline: 2027-01-31 — matches deny.toml.
-  "RUSTSEC-2023-0071",
-  # crypto-bigint 0.5.5: constant-time operations can branch on secrets; fixed only in 0.7.6,
-  # pinned by elliptic-curve 0.13. Verification is public-key; the one secret-key site is
-  # Apple's cached client_secret. S3 is built without `sigv4a` (#1711).
-  # deadline: 2027-01-31 — matches deny.toml.
-  "RUSTSEC-2026-0387",
-]
+ignore = []
 # Surface unsound + unmaintained advisories as warnings so new soundness issues are visible
 # in `cargo audit` output.
 informational_warnings = ["unmaintained", "unsound"]

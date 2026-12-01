@@ -3699,6 +3699,21 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **jsonwebtoken 12 (#3003).** jsonwebtoken moves from 10.4 to 12.0, still on its
+  `rust_crypto` backend. Tokens carrying an unrecognised critical header, or an empty
+  `crit`, are now refused: by the OIDC validator and by `jwt-jwks` webhook routes, which
+  accepted both before. Both already refused an `aud` that is not a string or an array of
+  strings, and the OIDC validator an `iss` or `sub` of another type; tests now hold all
+  three. A Flight service given an empty session secret neither
+  signs nor verifies a session token with it; the `FLIGHT_SESSION_SECRET` reader already
+  refused one, and `with_session_secret("")` now fails at use, as the server's error. The
+  lock moves to rsa 0.10, and `fraiseql-auth`, `fraiseql-webhooks` and
+  `fraiseql-test-support` move to p256 0.14, so elliptic-curve 0.14 and crypto-bigint 0.7
+  replace 0.13 and 0.5. RUSTSEC-2023-0071 and RUSTSEC-2026-0387 match nothing any more and
+  leave `deny.toml`, `.cargo/audit.toml` and `docs/dependency-risk-policy.md`.
+  `tools/check-advisory-paths.sh` passes an empty acceptance table under its header. The
+  minimum Rust version stays 1.100.0.
+
 - **zstd 0.14.5 (RUSTSEC-2026-0391, -0398, -0403) (#1747).** The lock carries one zstd
   stack: zstd 0.14.5, zstd-safe 8.4.0 and zstd-sys 2.2.0+zstd.1.6.0, replacing 0.13.3, 7.2.4
   and 2.1.2. Its three consumers moved: compression-codecs 0.4.49 (with async-compression

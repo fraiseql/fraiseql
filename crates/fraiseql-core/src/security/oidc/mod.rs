@@ -55,6 +55,8 @@ pub(crate) mod token;
 #[cfg(test)]
 mod exp_bound_tests;
 #[cfg(test)]
+mod header_and_claim_type_tests;
+#[cfg(test)]
 mod in_process_keys_tests;
 #[cfg(test)]
 mod temporal_claims_tests;

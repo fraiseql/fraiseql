@@ -48,13 +48,12 @@ fi
 
 # RSA private-key operations stay confined to GCS service-account signing (#1110).
 #
-# RUSTSEC-2023-0071 (rsa, Marvin) is accepted because the `rsa` crate is reached only
-# through jsonwebtoken's `rust_crypto` backend for PUBLIC-key verification — which the
-# advisory does not affect — plus one private-key site: the opt-in `gcs` storage backend
-# signing its own service-account assertion, which Google requires to be RS256 and which
-# no caller can trigger or time. A new RSA private key anywhere else (an RS256 token
-# signer, a decryptor) would make that acceptance false while every other gate stayed
-# green, so it fails here. Test files are exempt: they sign tokens as an external issuer.
+# `rsa` is reached through jsonwebtoken's `rust_crypto` backend for PUBLIC-key
+# verification, plus one private-key site: the opt-in `gcs` storage backend signing its
+# own service-account assertion, which Google requires to be RS256 and which no caller can
+# trigger or time. A new RSA private key anywhere else (an RS256 token signer, a
+# decryptor) is a new private-key path on every request that reaches it, so it fails here
+# and is a reviewed change. Test files are exempt: they sign tokens as an external issuer.
 # Scanned with grep, not git: the container this leg runs in has no `.git`.
 allowed_rsa_signers="crates/fraiseql-storage/src/backend/gcs.rs"
 # Test helpers under src/ that a path cannot mark as tests. Each is exempt only while
@@ -77,9 +76,8 @@ rsa_private="$(grep -rlE 'EncodingKey::from_rsa_(pem|der|raw_components)|RsaPriv
 if [ -n "$rsa_private" ]; then
   echo "FAIL (#1110): RSA private-key operations outside ${allowed_rsa_signers}:"
   printf '    %s\n' $rsa_private
-  echo "    RUSTSEC-2023-0071 is accepted only while rsa does public-key work (plus GCS"
-  echo "    signing). Sign with HS256/ES256/EdDSA instead, or re-argue the acceptance in"
-  echo "    docs/dependency-risk-policy.md before allowing a new site."
+  echo "    rsa does public-key work only (plus GCS signing). Sign with ES256/EdDSA"
+  echo "    instead, or argue the new private-key site in review before allowing it."
   rc=1
 fi
 
