@@ -17,21 +17,18 @@ re-migrated for either consumer.
 The table is a **hard runtime dependency** of every default (`changelog = true`) mutation:
 the executor wraps the mutation function in a transactional-outbox CTE that writes
 `core.tb_entity_change_log`, so **without the table the first mutation fails at prepare
-time** with `relation "core.tb_entity_change_log" does not exist` (#569). Install it via
-either path — both apply the same idempotent DDL:
-
-- **`fraiseql setup --database <url>`** — installs the mutation helpers **and** the
-  change-log contract table. The paved path for a freshly authored stack.
-- **`fraiseql migrate up`** — applies the full observers migration set (including RLS,
-  migration 12) for a complete change-capture deployment.
+time** with `relation "core.tb_entity_change_log" does not exist` (#569). Install it with
+**`fraiseql setup --database <url>`**, which installs the mutation helpers **and** the
+change-log contract table (idempotent DDL, safe to re-run).
 
 `fraiseql doctor --against-db <url>` reports the table as missing (with the remedy above)
 and flags contract drift on an existing one.
 
-**Row-Level Security** (`12_enable_change_log_rls.sql`) is **not** installed by `fraiseql
-setup` — it is a separate hardening step for cross-tenant fail-closed reads. Apply it (via
-`fraiseql migrate up`) in a multi-tenant deployment; the trusted consumers must run as
-`BYPASSRLS`/owner.
+**Row-Level Security** (`12_enable_change_log_rls.sql`) is opt-in: no command applies it
+unless asked. `fraiseql setup --change-log-rls` installs the contract table and then turns
+it on, with its read and write policies; running it again changes nothing. Turn it on in a
+multi-tenant deployment; the trusted consumers must then run as `BYPASSRLS`/owner.
+`fraiseql doctor --against-db <url>` reports whether it is on.
 
 **Mutation function shape.** The outbox CTE reads the v2.2 `mutation_response` shape
 (`r.entity_type`, `r.succeeded`, `r.state_changed`, …) from the function's result, so a

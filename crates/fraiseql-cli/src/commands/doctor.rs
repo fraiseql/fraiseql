@@ -1672,7 +1672,8 @@ async fn changelog_rls_checks(db_url: &str, tls: &PostgresTlsConfig) -> Vec<Doct
 /// connecting role neither owns the table nor has `BYPASSRLS`, so the change-log
 /// poller, the NATS bridges, and the admin change-log query read **zero** rows
 /// without any error. That is a `Warn`. An absent table or RLS-disabled posture is
-/// an informational `Pass` (single-tenant or pre-migration-12 deployments).
+/// an informational `Pass` (single-tenant deployments, or RLS not turned on), naming the
+/// command that turns it on.
 pub(crate) fn changelog_rls_check(status: Option<&ChangeLogRlsStatus>) -> DoctorCheck {
     let Some(s) = status else {
         return DoctorCheck::pass(
@@ -1683,8 +1684,9 @@ pub(crate) fn changelog_rls_check(status: Option<&ChangeLogRlsStatus>) -> Doctor
     if !s.rls_enabled {
         return DoctorCheck::pass(
             CHANGELOG_RLS_NAME,
-            "Row-Level Security is not enabled on core.tb_entity_change_log (single-tenant or \
-             pre-migration-12). Apply 12_enable_change_log_rls.sql to fail-close cross-tenant reads.",
+            "Row-Level Security is not enabled on core.tb_entity_change_log (single-tenant, or not \
+             turned on). `fraiseql setup --change-log-rls` turns it on, so a role reads only its \
+             own tenant's rows.",
         );
     }
     if s.can_bypass || s.is_owner {
@@ -1896,8 +1898,8 @@ pub(crate) fn changelog_public_grants_check(grants: &[PublicGrant]) -> DoctorChe
              world-readable: {}",
             exposed.join("; ")
         ),
-        "REVOKE ALL ON <relation> FROM PUBLIC (or re-run migration \
-         12_enable_change_log_rls.sql) so only explicitly granted roles read the change-log.",
+        "REVOKE ALL ON <relation> FROM PUBLIC (or run `fraiseql setup --change-log-rls`) so \
+         only explicitly granted roles read the change-log.",
     )
 }
 

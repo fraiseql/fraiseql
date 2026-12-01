@@ -30,6 +30,16 @@ const CASCADE_SQL: &str = include_str!("../../../sql/helpers/cascade.sql");
 const CHANGELOG_CONTRACT_SQL: &str =
     include_str!("../../../sql/helpers/entity_change_log_contract.sql");
 
+/// What `fraiseql setup` does besides installing the helpers and the change-log table.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SetupOptions {
+    /// Print what would be installed and change nothing.
+    pub dry_run:        bool,
+    /// Also turn on Row-Level Security for `core.tb_entity_change_log`, with its tenant
+    /// read policy and its write policy (observers migration 12), after the table.
+    pub change_log_rls: bool,
+}
+
 /// Run the setup command to install helpers to a database.
 ///
 /// # Errors
@@ -38,13 +48,13 @@ const CHANGELOG_CONTRACT_SQL: &str =
 /// or the URL cannot be resolved.
 pub async fn run(
     database_url: Option<&str>,
-    dry_run: bool,
+    options: SetupOptions,
     formatter: &OutputFormatter,
 ) -> Result<()> {
-    if dry_run {
+    if options.dry_run {
         // For dry-run, use provided URL or a placeholder
         let db_url = database_url.unwrap_or("postgres://user:pass@localhost/db");
-        print_dry_run(db_url, formatter);
+        print_dry_run(db_url, options, formatter);
         return Ok(());
     }
 
@@ -64,6 +74,11 @@ pub async fn run(
 
     // Apply the SQL helpers
     apply_helpers(&pool, formatter).await.context("Failed to apply helpers")?;
+    if options.change_log_rls {
+        apply_change_log_rls(&pool, formatter)
+            .await
+            .context("Failed to turn on Row-Level Security for the change-log")?;
+    }
 
     // Report success
     formatter.progress(&format!(
@@ -77,12 +92,16 @@ pub async fn run(
     formatter.progress("  - fraiseql.mutation_err(...)");
     formatter.progress("Installed tables:");
     formatter.progress("  - core.tb_entity_change_log (mutation change-log outbox — #569)");
+    if options.change_log_rls {
+        formatter.progress("Row-Level Security on core.tb_entity_change_log:");
+        formatter.progress("  - p_change_log_tenant_read, p_change_log_insert");
+    }
 
     Ok(())
 }
 
 /// Print what would be done (dry run mode)
-fn print_dry_run(db_url: &str, formatter: &OutputFormatter) {
+fn print_dry_run(db_url: &str, options: SetupOptions, formatter: &OutputFormatter) {
     formatter.progress("📋 DRY RUN MODE (no changes will be made)");
     formatter.progress("");
     formatter.progress(&format!("Database URL: {}", fraiseql_guard::redact::Url(db_url)));
@@ -91,6 +110,9 @@ fn print_dry_run(db_url: &str, formatter: &OutputFormatter) {
     formatter.progress("  - fraiseql.mutation_ok/err/library_version helpers");
     formatter.progress("  - fraiseql.build_cascade cascade builders");
     formatter.progress("  - core.tb_entity_change_log change-log contract table (#569)");
+    if options.change_log_rls {
+        formatter.progress("  - Row-Level Security on core.tb_entity_change_log");
+    }
     formatter.progress("");
     formatter.progress("Mutation-helper SQL that will be executed:");
     formatter.progress("");
@@ -144,8 +166,7 @@ async fn apply_helpers(pool: &deadpool_postgres::Pool, formatter: &OutputFormatt
     // mutation in a transactional-outbox CTE that writes `core.tb_entity_change_log`, so
     // without this table the first mutation fails at prepare with a bare
     // `relation "core.tb_entity_change_log" does not exist`. Idempotent DDL — safe to
-    // re-run. Row-Level Security on the change-log is a separate operator step (observers
-    // migration 12), intentionally not installed here.
+    // re-run. Row-Level Security on the change-log is opt-in: `--change-log-rls`.
     client
         .batch_execute(&lock_prefixed(CHANGELOG_CONTRACT_SQL))
         .await
@@ -170,6 +191,22 @@ async fn apply_helpers(pool: &deadpool_postgres::Pool, formatter: &OutputFormatt
         ));
     }
 
+    Ok(())
+}
+
+/// Turn on Row-Level Security for `core.tb_entity_change_log` (observers migration 12):
+/// `ENABLE` (not `FORCE`), the tenant read policy and the write policy, and no `PUBLIC`
+/// grant on the table or its views. Idempotent, so running setup again changes nothing.
+/// Runs after [`apply_helpers`], which creates the table.
+async fn apply_change_log_rls(
+    pool: &deadpool_postgres::Pool,
+    formatter: &OutputFormatter,
+) -> Result<()> {
+    let client = pool.get().await.context("Failed to acquire database connection")?;
+    client
+        .batch_execute(&lock_prefixed(fraiseql_observers::migrations::entity_change_log_rls_sql()))
+        .await?;
+    formatter.progress("✓ Row-Level Security on core.tb_entity_change_log");
     Ok(())
 }
 

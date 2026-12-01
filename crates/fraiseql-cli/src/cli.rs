@@ -672,6 +672,7 @@ EXAMPLES:
 EXAMPLES:
     fraiseql setup --database postgres://localhost/mydb
     fraiseql setup --dry-run
+    fraiseql setup --change-log-rls  # Also turn on Row-Level Security for the change-log
     fraiseql setup  # Uses [database].url from fraiseql.toml, else DATABASE_URL")]
     Setup {
         /// Database connection URL (else [database].url in fraiseql.toml, else the
@@ -682,6 +683,12 @@ EXAMPLES:
         /// Print SQL without applying changes
         #[arg(long)]
         dry_run: bool,
+
+        /// Also turn on Row-Level Security for core.tb_entity_change_log: a role that is
+        /// neither its owner nor BYPASSRLS, and has not set fraiseql.tenant_id, then reads
+        /// none of its rows. The server's role must own the table or have BYPASSRLS.
+        #[arg(long)]
+        change_log_rls: bool,
     },
 
     /// Inspect schema metadata from a running FraiseQL server

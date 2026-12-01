@@ -1341,7 +1341,14 @@ mod doctor_tests {
     #[test]
     fn changelog_rls_disabled_is_informational_pass() {
         let s = rls_status(false, false, false);
-        assert_eq!(changelog_rls_check(Some(&s)).status, CheckStatus::Pass);
+        let c = changelog_rls_check(Some(&s));
+        assert_eq!(c.status, CheckStatus::Pass);
+        assert!(c.detail.contains("not enabled"), "{}", c.detail);
+        assert!(
+            c.detail.contains("fraiseql setup --change-log-rls"),
+            "names the command that turns it on: {}",
+            c.detail
+        );
     }
 
     #[test]

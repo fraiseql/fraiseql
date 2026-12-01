@@ -491,3 +491,199 @@ async fn the_fourteen_column_forms_add_result_to_their_builders_row() {
     }
     tx.rollback().await.unwrap();
 }
+
+/// A database of the test's own on the server `url` names, so turning Row-Level Security
+/// on for the change-log reaches no other suite. Dropped by [`OwnDatabase::drop`], which a
+/// test calls before it asserts.
+struct OwnDatabase {
+    admin_url: String,
+    name:      String,
+    url:       String,
+}
+
+impl OwnDatabase {
+    async fn create(admin_url: &str, tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let name = format!("fq_setup_{tag}_{}_{nanos}", std::process::id());
+        connect(admin_url)
+            .await
+            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .await
+            .unwrap();
+        let authority = admin_url.find("://").unwrap() + 3;
+        let path = admin_url[authority..].find('/').map_or(admin_url.len(), |s| authority + s);
+        let query = admin_url[path..].find('?').map_or("", |q| &admin_url[path + q..]);
+        let url = format!("{}/{name}{query}", &admin_url[..path]);
+        Self {
+            admin_url: admin_url.to_string(),
+            name,
+            url,
+        }
+    }
+
+    async fn drop(self) {
+        connect(&self.admin_url)
+            .await
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name))
+            .await
+            .unwrap();
+    }
+}
+
+async fn connect(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, NoTls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client
+}
+
+/// Run `fraiseql setup` on `url` with `extra` arguments; its exit status and stderr.
+fn setup(url: &str, extra: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"))
+        .args(["setup", "--database", url])
+        .args(extra)
+        .output()
+        .unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// The change-log's Row-Level Security as the catalog states it: whether it is on, forced,
+/// and each policy's name, command, roles and expressions, in name order.
+async fn change_log_rls(client: &tokio_postgres::Client) -> (bool, bool, Vec<String>) {
+    let row = client
+        .query_one(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+             WHERE oid = 'core.tb_entity_change_log'::regclass",
+            &[],
+        )
+        .await
+        .unwrap();
+    let policies = client
+        .query(
+            "SELECT format('%s %s %s %s %s', policyname, cmd, roles, qual, with_check) \
+             FROM pg_policies WHERE schemaname = 'core' AND tablename = 'tb_entity_change_log' \
+             ORDER BY policyname",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    (row.get(0), row.get(1), policies)
+}
+
+/// The rows of the change-log a role that is neither its owner nor `BYPASSRLS`, and has
+/// not set `fraiseql.tenant_id`, reads, after one row is written for a tenant.
+async fn rows_a_tenantless_reader_sees(client: &tokio_postgres::Client) -> i64 {
+    client
+        .batch_execute(
+            "DO $$ BEGIN CREATE ROLE fq_setup_rls_reader NOLOGIN NOSUPERUSER NOBYPASSRLS;
+               EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+             GRANT USAGE ON SCHEMA core TO fq_setup_rls_reader;
+             GRANT SELECT ON core.tb_entity_change_log TO fq_setup_rls_reader;
+             INSERT INTO core.tb_entity_change_log
+               (object_type, modification_type, object_id, object_data, tenant_id)
+             VALUES ('Post', 'INSERT', gen_random_uuid(), '{}'::jsonb, gen_random_uuid());",
+        )
+        .await
+        .unwrap();
+    let all: i64 = client
+        .query_one("SELECT count(*) FROM core.tb_entity_change_log", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(all, 1, "the owner reads the row it wrote");
+    client.batch_execute("SET ROLE fq_setup_rls_reader").await.unwrap();
+    let seen: i64 = client
+        .query_one("SELECT count(*) FROM core.tb_entity_change_log", &[])
+        .await
+        .unwrap()
+        .get(0);
+    client.batch_execute("RESET ROLE").await.unwrap();
+    seen
+}
+
+/// `--change-log-rls` turns Row-Level Security on for the change-log, with its read and
+/// write policies, and a reader without the tenant setting reads none of its rows.
+#[tokio::test]
+async fn setup_with_change_log_rls_turns_it_on() {
+    let Some(admin_url) = fraiseql_test_support::try_database_url() else {
+        eprintln!("skipping setup --change-log-rls test: DATABASE_URL not set");
+        return;
+    };
+    let db = OwnDatabase::create(&admin_url, "rls_on").await;
+    let (ok, stderr) = setup(&db.url, &["--change-log-rls"]);
+    let (rls, seen) = if ok {
+        let client = connect(&db.url).await;
+        (
+            Some(change_log_rls(&client).await),
+            Some(rows_a_tenantless_reader_sees(&client).await),
+        )
+    } else {
+        (None, None)
+    };
+    db.drop().await;
+
+    assert!(ok, "fraiseql setup --change-log-rls must succeed:\n{stderr}");
+    let (enabled, forced, policies) = rls.unwrap();
+    assert!(enabled, "Row-Level Security must be on for core.tb_entity_change_log");
+    assert!(!forced, "it is enabled, not forced: the owner and BYPASSRLS roles read all");
+    let names: Vec<&str> = policies.iter().map(|p| p.split(' ').next().unwrap()).collect();
+    assert_eq!(names, ["p_change_log_insert", "p_change_log_tenant_read"], "{policies:#?}");
+    assert_eq!(seen, Some(0), "a reader without fraiseql.tenant_id reads no row");
+}
+
+/// Running `setup --change-log-rls` again leaves the change-log's security as it was.
+#[tokio::test]
+async fn setup_with_change_log_rls_twice_changes_nothing() {
+    let Some(admin_url) = fraiseql_test_support::try_database_url() else {
+        eprintln!("skipping setup --change-log-rls test: DATABASE_URL not set");
+        return;
+    };
+    let db = OwnDatabase::create(&admin_url, "rls_twice").await;
+    let first = setup(&db.url, &["--change-log-rls"]);
+    let after_first = if first.0 {
+        Some(change_log_rls(&connect(&db.url).await).await)
+    } else {
+        None
+    };
+    let second = setup(&db.url, &["--change-log-rls"]);
+    let after_second = if second.0 {
+        Some(change_log_rls(&connect(&db.url).await).await)
+    } else {
+        None
+    };
+    db.drop().await;
+
+    assert!(first.0, "the first run must succeed:\n{}", first.1);
+    assert!(second.0, "the second run must succeed:\n{}", second.1);
+    assert!(after_first.as_ref().unwrap().0, "the first run turns Row-Level Security on");
+    assert_eq!(after_second, after_first, "the second run changes nothing");
+}
+
+/// Without `--change-log-rls`, setup leaves Row-Level Security off on the change-log.
+#[tokio::test]
+async fn setup_without_change_log_rls_leaves_it_off() {
+    let Some(admin_url) = fraiseql_test_support::try_database_url() else {
+        eprintln!("skipping setup --change-log-rls test: DATABASE_URL not set");
+        return;
+    };
+    let db = OwnDatabase::create(&admin_url, "rls_off").await;
+    let (ok, stderr) = setup(&db.url, &[]);
+    let rls = if ok {
+        Some(change_log_rls(&connect(&db.url).await).await)
+    } else {
+        None
+    };
+    db.drop().await;
+
+    assert!(ok, "fraiseql setup must succeed:\n{stderr}");
+    let (enabled, _, policies) = rls.unwrap();
+    assert!(!enabled, "setup alone must leave Row-Level Security off");
+    assert!(policies.is_empty(), "setup alone installs no policy: {policies:#?}");
+}

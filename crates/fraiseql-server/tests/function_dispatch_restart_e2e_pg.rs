@@ -161,7 +161,7 @@ async fn prepare_database(admin_url: &str, db: &str) -> String {
     let url = with_database(admin_url, db);
     fraiseql_cli::commands::setup::run(
         Some(&url),
-        false,
+        fraiseql_cli::commands::setup::SetupOptions::default(),
         &fraiseql_cli::output::OutputFormatter::new(false, true),
     )
     .await

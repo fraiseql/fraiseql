@@ -1923,6 +1923,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **`fraiseql setup --change-log-rls` turns on Row-Level Security for the change-log.**
+  After installing `core.tb_entity_change_log`, setup enables Row-Level Security on it (not
+  forced) with a tenant read policy and a write policy, and removes any `PUBLIC` grant on
+  the table and its two views: a role that is neither the table's owner nor `BYPASSRLS`, and
+  has not set `fraiseql.tenant_id`, reads none of its rows. Running it again changes
+  nothing; without the option, setup leaves Row-Level Security as it is. The server's role
+  must own the table or have `BYPASSRLS`. `fraiseql doctor --against-db` reports whether it
+  is on, and names the option when it is not. See
+  `docs/architecture/change-log-contract.md`.
+
 - **`[security.rate_limiting]` sizes the two budgets that were fixed in code (#1777).**
   `auth_mfa_verify_max_requests` / `auth_mfa_verify_window_secs` set how many MFA
   verification attempts a client may make per window (default 50 a minute), and

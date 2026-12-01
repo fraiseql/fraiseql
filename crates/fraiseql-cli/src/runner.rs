@@ -504,9 +504,17 @@ pub async fn run() {
             }
         },
 
-        Commands::Setup { database, dry_run } => {
+        Commands::Setup {
+            database,
+            dry_run,
+            change_log_rls,
+        } => {
             let formatter = output::OutputFormatter::new(cli.json, cli.quiet);
-            commands::setup::run(database.as_deref(), dry_run, &formatter).await
+            let options = commands::setup::SetupOptions {
+                dry_run,
+                change_log_rls,
+            };
+            commands::setup::run(database.as_deref(), options, &formatter).await
         },
 
         Commands::Schema { command } => match command {

@@ -592,7 +592,7 @@ async fn prepare_database(
     if fraiseql_setup {
         fraiseql_cli::commands::setup::run(
             Some(&url),
-            false,
+            fraiseql_cli::commands::setup::SetupOptions::default(),
             &fraiseql_cli::output::OutputFormatter::new(false, true),
         )
         .await
