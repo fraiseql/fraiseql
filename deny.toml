@@ -19,7 +19,17 @@
 
 [advisories]
 db-path = "~/.cargo/advisory-db"
-ignore = []
+ignore = [
+  # curve25519-dalek 4.1.3: scalar multiplication on the AVX-512 backend can return a wrong
+  # result. Fixed in 5.1.0, which the default build uses (jsonwebtoken 12, fraiseql-webhooks;
+  # held by tools/check-default-build-minimums.sh). 4.1.3 remains only under nkeys 0.4, which
+  # async-nats 0.49 requires, behind the opt-in nats features (fraiseql-server
+  # `observers-nats`, `observers-enterprise`, `cdc-outbound`). A fix exists; async-nats cannot
+  # reach it. 4.x selects the AVX-512 backend only when built with nightly, and every build
+  # uses the pinned stable toolchain (rust-toolchain.toml).
+  # deadline: 2027-05-31 — move when async-nats accepts nkeys >= 0.5.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 under nkeys 0.4 (async-nats, opt-in nats features) only; its AVX-512 backend needs nightly, and builds use the pinned stable toolchain. Default build on 5.1.0, held by check-default-build-minimums.sh. Deadline 2027-05-31." },
+]
 unmaintained = "workspace"
 
 [bans]
@@ -228,27 +238,27 @@ version = "^0.12"
 # and p256 0.14 are on, beside the older line its remaining users have not left.
 [[bans.skip]]
 name = "curve25519-dalek"
-reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+reason = "ed25519-dalek 2 under nkeys 0.4 (async-nats: the opt-in nats features); jsonwebtoken 12 and fraiseql-webhooks are on ed25519-dalek 3"
 version = "^4"
 
 [[bans.skip]]
 name = "ed25519-dalek"
-reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+reason = "ed25519-dalek 2 under nkeys 0.4 (async-nats: the opt-in nats features); jsonwebtoken 12 and fraiseql-webhooks are on ed25519-dalek 3"
 version = "^2"
 
 [[bans.skip]]
 name = "ed25519"
-reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+reason = "ed25519-dalek 2 under nkeys 0.4 (async-nats: the opt-in nats features); jsonwebtoken 12 and fraiseql-webhooks are on ed25519-dalek 3"
 version = "^2"
 
 [[bans.skip]]
 name = "signature"
-reason = "ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3; signatory 0.27 too"
+reason = "ed25519-dalek 2 under nkeys 0.4 (async-nats: the opt-in nats features); jsonwebtoken 12 and fraiseql-webhooks are on ed25519-dalek 3; signatory 0.27 too"
 version = "^2"
 
 [[bans.skip]]
 name = "fiat-crypto"
-reason = "curve25519-dalek 4: ed25519-dalek 2 under fraiseql-webhooks and nkeys 0.4 (async-nats: the nats features); jsonwebtoken 12 is on ed25519-dalek 3"
+reason = "curve25519-dalek 4: ed25519-dalek 2 under nkeys 0.4 (async-nats: the opt-in nats features); jsonwebtoken 12 and fraiseql-webhooks are on ed25519-dalek 3"
 version = "^0.2"
 
 [[bans.skip]]

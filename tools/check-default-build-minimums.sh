@@ -53,6 +53,11 @@ DEFAULT_MINIMUMS=(
   # stands on its own — `axum::serve` speaks HTTP/2 by prior knowledge, so an h2 below
   # 0.4.16 in the default build is remotely triggerable.
   "h2@0.4.16"
+  # RUSTSEC-2026-0620 (scalar multiplication on curve25519-dalek's AVX-512 backend),
+  # fixed in 5.1.0. deny.toml accepts it for the 4.1.3 that nkeys brings under the opt-in
+  # nats features. An ignore by id cannot be scoped to that version, so the copy the
+  # default build verifies EdDSA with (jsonwebtoken, Discord webhooks) is held here.
+  "curve25519-dalek@5.1.0"
 )
 
 if [ -n "${DEFAULT_BUILD_MINIMUMS:-}" ]; then
@@ -80,7 +85,30 @@ resolved_version() {
   set -e
 
   if [[ "$out" == *"is ambiguous"* ]]; then
-    printf 'error:%s resolves to multiple versions in the default build — this gate cannot tell which one ships' "$name"
+    # The spec is ambiguous in Cargo.lock, which also holds the versions opt-in features
+    # resolve. Ask the default graph itself which of them it contains: exactly one is
+    # the answer, two are the error this gate exists to report.
+    local graph versions=() v
+    set +e
+    graph="$(cargo tree -e normal --prefix none --format '{p}' 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+      printf 'error:cargo tree exited %s listing the default build' "$rc"
+      return
+    fi
+    while IFS= read -r line; do
+      if [[ "$line" == "$name v"[0-9]* ]]; then
+        line="${line#"$name" v}"
+        v="${line%% *}"
+        [[ " ${versions[*]} " == *" $v "* ]] || versions+=("$v")
+      fi
+    done <<<"$graph"
+    case "${#versions[@]}" in
+      0) printf 'absent' ;;
+      1) printf '%s' "${versions[0]}" ;;
+      *) printf 'error:%s resolves to %s in the default build — this gate cannot tell which one ships' "$name" "${versions[*]}" ;;
+    esac
     return
   fi
   if [ "$rc" -ne 0 ]; then

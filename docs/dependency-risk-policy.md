@@ -44,8 +44,9 @@ one of them is acceptable, ignoring it by id silences both. Where that happens, 
 default-build half must be pinned by `tools/check-default-build-minimums.sh`, which fails when
 a crate in the default build falls below a declared floor. RUSTSEC-2026-0258 was the case on
 record — `h2@0.3.27` accepted for the opt-in aws-* path while `h2` under hyper/axum was held at
-≥ 0.4.16 by that gate. That acceptance is **resolved** (see *Resolved acceptances* below) and no
-current row has this shape, but the `h2@0.4.16` floor is kept: it was verified load-bearing
+≥ 0.4.16 by that gate. That acceptance is **resolved** (see *Resolved acceptances* below). RUSTSEC-2026-0620 is the
+current case: `curve25519-dalek@4.1.3` is accepted for the opt-in nats path, while the
+default build's `curve25519-dalek` is held at ≥ 5.1.0 by the same gate. The `h2@0.4.16` floor is kept: it was verified load-bearing
 (restoring 0.4.15 left `cargo deny check advisories` reporting `advisories ok` and only the
 floor gate red), and a security floor on the shipped listener is worth holding on its own.
 
@@ -67,10 +68,24 @@ that reason.
 
 | Advisory | Crate | Path | Exposure | Mitigation | Deadline |
 |----------|-------|------|----------|------------|---------|
+| RUSTSEC-2026-0620 | `curve25519-dalek@4.1.3` | `ed25519-dalek` 2 → `nkeys` 0.4 → `async-nats` 0.49 → `fraiseql-observers` (`nats`) and `fraiseql-cdc-sinks` (`cdc-nats-jetstream`); on `fraiseql-server` through `observers-nats`, `observers-enterprise` and `cdc-outbound` | `feature-gated:observers-nats` | The flaw is in the AVX-512 backend, which 4.x selects only when built with nightly; every build uses the pinned stable toolchain (`rust-toolchain.toml`). A fix exists (5.1.0) but `async-nats` cannot reach it: it requires `nkeys` 0.4, which is on `ed25519-dalek` 2. The gate verifies `observers-nats`; `observers-enterprise` and `cdc-outbound` reach the same crate by the path shown. The default build is on 5.1.0, held by `tools/check-default-build-minimums.sh` | 2027-05-31 |
 
 ## Resolution Tracking
 
-No acceptance is open.
+### RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend)
+
+**Root cause**: on the AVX-512 backend, a scalar multiplication involving a chosen Edwards or
+Ristretto point can return a wrong result. The other backends (`serial`, `fiat`, `simd`) are
+unaffected. Fixed in 5.1.0.
+
+**Status** (2026-12-01): the default build is on 5.1.0, through `jsonwebtoken` 12 and
+`fraiseql-webhooks` (`ed25519-dalek` 3). 4.1.3 remains only under `nkeys` 0.4, which
+`async-nats` 0.49 requires, behind the opt-in nats features. 4.x uses the AVX-512 backend only
+when compiled with nightly on a CPU with `avx512ifma` and `avx512vl`, and FraiseQL is built with
+the stable toolchain `rust-toolchain.toml` pins. A fix exists; this path cannot take it until
+`async-nats` does.
+
+**Exit**: an `async-nats` release accepting `nkeys` >= 0.5, which is on `ed25519-dalek` 3.
 
 ## Resolved acceptances
 

@@ -13,7 +13,17 @@
 # still in date (#1103). The date is the first day the acceptance is invalid.
 
 [advisories]
-ignore = []
+ignore = [
+  # curve25519-dalek 4.1.3: scalar multiplication on the AVX-512 backend can return a wrong
+  # result. Fixed in 5.1.0, which the default build uses (jsonwebtoken 12, fraiseql-webhooks;
+  # held by tools/check-default-build-minimums.sh). 4.1.3 remains only under nkeys 0.4, which
+  # async-nats 0.49 requires, behind the opt-in nats features (fraiseql-server
+  # `observers-nats`, `observers-enterprise`, `cdc-outbound`). A fix exists; async-nats cannot
+  # reach it. 4.x selects the AVX-512 backend only when built with nightly, and every build
+  # uses the pinned stable toolchain (rust-toolchain.toml).
+  # deadline: 2027-05-31 — matches deny.toml.
+  "RUSTSEC-2026-0620",
+]
 # Surface unsound + unmaintained advisories as warnings so new soundness issues are visible
 # in `cargo audit` output.
 informational_warnings = ["unmaintained", "unsound"]
