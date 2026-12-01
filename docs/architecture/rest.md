@@ -130,6 +130,11 @@ so it answers the buffered read's `500` itself.
 - `GET /{resource}/stream` is a server-sent event stream of the resource's changes (it
   needs the `observers` feature). A client that reconnects with `Last-Event-ID` resumes
   where it left off: see [REST stream resumption](../operations/rest-stream-resumption.md).
+  Each event and each heartbeat is checked before it is sent, as a new request from the
+  same reader would be: the token's expiry and revocation, and `[identity.enrichment]`.
+  Once the reader no longer passes, the stream sends one `error` event carrying the code
+  `/graphql` would answer with (`UNAUTHENTICATED`, `FORBIDDEN` or `SERVICE_UNAVAILABLE`)
+  and ends.
 - With the `export-csv` and `export-xlsx` features, `Accept: text/csv` and the XLSX
   media type export a collection. The server's `[export]` table sets the CSV delimiter
   and byte-order mark, the row limits and the formats offered:

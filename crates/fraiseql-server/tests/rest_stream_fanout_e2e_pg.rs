@@ -42,16 +42,20 @@ use fraiseql_core::{
     db::postgres::PostgresAdapter,
     runtime::{Executor, subscription::SubscriptionManager},
     schema::RestConfig,
+    security::{OidcConfig, OidcValidator},
 };
 use fraiseql_server::{
+    identity::{EnrichmentQueryConfig, IdentityResolver},
+    middleware::{OidcAuthState, TenantClaim, oidc_auth_middleware},
     observers::runtime::{ObserverRuntime, ObserverRuntimeConfig, decimal_documents},
     routes::{
         graphql::AppState,
         rest::{RestMountConfig, resource::RestRouteTable, rest_query_router},
     },
     subscriptions::{EntityEventFanout, EventBridge, EventBridgeConfig},
+    token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager},
 };
-use fraiseql_test_support::try_database_url;
+use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use fraiseql_test_utils::schema_builder::{
     TestFieldBuilder, TestQueryBuilder, TestSchemaBuilder, TestTypeBuilder,
 };
@@ -75,11 +79,61 @@ struct Rig {
     /// 404 if the derivation ever renamed it, and a 404 is not distinguishable from
     /// "the stream delivered nothing" by a test that only waits for a frame.
     resource:      String,
+    /// The bearer each request carries, on a rig mounted behind the auth layer.
+    bearer:        Option<String>,
 }
+
+/// A rig mounted behind the auth layer the server puts in front of the REST mount: an
+/// issuer it trusts, and the revocation manager both the layer and the handlers consult.
+struct SignIn {
+    issuer:      TestIssuer,
+    revocation:  Arc<TokenRevocationManager>,
+    /// The actor table `[identity.enrichment]` resolves the reader from, when enabled. Its
+    /// answer is never cached, so each check reads the table.
+    actor_table: Option<String>,
+}
+
+/// The subject the signed-in rig's bearer names.
+const SUBJECT: &str = "stream-reader";
 
 impl Rig {
     async fn start(pool: &sqlx::PgPool, entity_type: &str) -> Self {
         Self::start_with(pool, entity_type, |_| {}).await
+    }
+
+    /// [`start_with`](Self::start_with), mounted behind the auth layer as the server
+    /// mounts it, with a bearer for [`SUBJECT`] issued ten seconds ago.
+    async fn start_signed_in(
+        pool: &sqlx::PgPool,
+        entity_type: &str,
+        actor_table: Option<&str>,
+        adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
+    ) -> (Self, SignIn) {
+        let issuer = TestIssuer::start().await;
+        let store: Arc<dyn RevocationStore> = Arc::new(InMemoryRevocationStore::new());
+        let revocation = Arc::new(TokenRevocationManager::new(store, false, false, 86_400));
+        let sign_in = SignIn {
+            issuer,
+            revocation,
+            actor_table: actor_table.map(str::to_string),
+        };
+        let mut rig = Self::mount(pool, entity_type, adjust, Some(&sign_in)).await;
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        let claims = sign_in
+            .issuer
+            .claims()
+            .set("sub", SUBJECT)
+            .set("jti", "stream-bearer")
+            .set("iat", now - 10)
+            .set("exp", now + 3600);
+        rig.bearer = Some(sign_in.issuer.mint(&claims));
+        (rig, sign_in)
     }
 
     /// [`start`](Self::start), with `adjust` applied to the schema before anything reads it.
@@ -87,6 +141,16 @@ impl Rig {
         pool: &sqlx::PgPool,
         entity_type: &str,
         adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
+    ) -> Self {
+        Self::mount(pool, entity_type, adjust, None).await
+    }
+
+    /// The rig, behind the auth layer when `sign_in` is given.
+    async fn mount(
+        pool: &sqlx::PgPool,
+        entity_type: &str,
+        adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
+        sign_in: Option<&SignIn>,
     ) -> Self {
         // A REST-enabled schema whose one type is named for the change-log rows this
         // test writes. The stream filters on the GraphQL TYPE name, so these must be
@@ -166,8 +230,21 @@ impl Rig {
         let state = AppState::new(executor)
             .with_entity_event_fanout(fanout)
             .with_stream_replay(replay);
-        let router =
+        let (state, auth_state) = match sign_in {
+            Some(sign_in) => {
+                let (state, auth_state) = signed_in(state, sign_in, pool).await;
+                (state, Some(auth_state))
+            },
+            None => (state, None),
+        };
+        let mut router =
             rest_query_router(&state, &RestMountConfig::default()).expect("REST query router");
+        if let Some(auth_state) = auth_state {
+            router = router.route_layer(axum::middleware::from_fn_with_state(
+                auth_state,
+                oidc_auth_middleware,
+            ));
+        }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().unwrap();
@@ -180,6 +257,7 @@ impl Rig {
             bridge_handle,
             base_url: format!("http://{addr}/rest/v1"),
             resource,
+            bearer: None,
         }
     }
 
@@ -224,6 +302,9 @@ impl Rig {
         if let Some(id) = last_event_id {
             request = request.header("last-event-id", id);
         }
+        if let Some(bearer) = &self.bearer {
+            request = request.bearer_auth(bearer);
+        }
         request.send().await.expect("stream request")
     }
 
@@ -231,6 +312,42 @@ impl Rig {
         let _ = self.runtime.stop().await;
         self.bridge_handle.abort();
     }
+}
+
+/// `state` and the auth layer in front of it, as `server/routing` mounts them for
+/// `sign_in`: the revocation manager on the state the handlers read and on the layer, and
+/// the identity resolver when the rig enables `[identity.enrichment]`.
+async fn signed_in(
+    mut state: AppState,
+    sign_in: &SignIn,
+    pool: &sqlx::PgPool,
+) -> (AppState, OidcAuthState) {
+    state = state.with_revocation_manager(Arc::clone(&sign_in.revocation));
+    if let Some(table) = &sign_in.actor_table {
+        let enrichment: EnrichmentQueryConfig = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "query": format!("SELECT org_id FROM {table} WHERE sub = $sub"),
+            "map": {"org_id": "org_id"},
+            "cache_ttl_secs": 0,
+        }))
+        .expect("[identity.enrichment] profile");
+        state = state.with_identity_resolver(Arc::new(IdentityResolver::postgres(
+            enrichment,
+            pool.clone(),
+            "tenant_id",
+        )));
+    }
+    let config = OidcConfig {
+        issuer: Some(sign_in.issuer.issuer().to_string()),
+        audience: Some(sign_in.issuer.audience().to_string()),
+        required: true,
+        allowed_algorithms: vec!["ES256".to_string()],
+        ..OidcConfig::default()
+    };
+    let validator = OidcValidator::new(config).await.expect("the test issuer's validator");
+    let auth_state = OidcAuthState::new(Arc::new(validator), TenantClaim(Arc::from("tenant_id")))
+        .with_revocation(Some(Arc::clone(&sign_in.revocation)));
+    (state, auth_state)
 }
 
 /// Reads an open SSE response, accumulating raw bytes until a predicate is satisfied.
@@ -267,6 +384,24 @@ impl StreamReader {
             self.buffer.push_str(&String::from_utf8_lossy(&chunk));
         }
         self.buffer.clone()
+    }
+
+    /// Read until the server ends the stream, or the deadline passes; everything read.
+    async fn read_to_end(&mut self, timeout: Duration) -> String {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let chunk = tokio::time::timeout(remaining, self.response.chunk())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("the stream did not end.\n--- received ---\n{}\n---", self.buffer)
+                })
+                .expect("stream read");
+            match chunk {
+                Some(chunk) => self.buffer.push_str(&String::from_utf8_lossy(&chunk)),
+                None => return self.buffer.clone(),
+            }
+        }
     }
 }
 
@@ -1124,4 +1259,174 @@ async fn a_stop_that_cancels_the_fan_outs_transaction_start_leaves_the_pool_clea
     runtime.start().await.expect("the runtime starts again");
     assert_the_fan_out_delivers(&pool, &mut received).await;
     runtime.stop().await.expect("stop");
+}
+
+/// The frame a stream ends with once its reader is no longer authenticated.
+fn assert_ended_unauthenticated(frames: &str) {
+    assert_ended_with(frames, "UNAUTHENTICATED");
+}
+
+/// The stream ends with one `error` frame carrying `code`, the code `/graphql` answers the
+/// same refusal with.
+fn assert_ended_with(frames: &str, code: &str) {
+    let (_, refusal) = frames
+        .split_once("event: error")
+        .unwrap_or_else(|| panic!("the stream must end with an `error` frame:\n{frames}"));
+    assert!(refusal.contains(code), "the `error` frame must carry {code}:\n{frames}");
+}
+
+/// A stream outlives the request that opened it: once its reader's sessions are ended
+/// ("log out everywhere"), the next event is not delivered. The stream sends one `error`
+/// frame and ends, so the client sees why and does not carry on as if connected.
+///
+/// The heartbeat is an hour, so only the event can end this stream.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stream_stops_at_the_next_event_once_its_reader_is_logged_out_everywhere() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+
+    let (rig, sign_in) = Rig::start_signed_in(&pool, &entity_type, None, |schema| {
+        schema.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 3600;
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    let before = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &before,
+        serde_json::json!({"id": before, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    stream.read_until(&before, FRAME_TIMEOUT).await;
+
+    sign_in.revocation.revoke_all_for_user(SUBJECT).await.expect("revoke-all");
+    let after = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &after,
+        serde_json::json!({"id": after, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    let frames = stream.read_to_end(FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    cleanup_test_data(&pool, &test_id).await.ok();
+    assert!(
+        !frames.contains(&after),
+        "no event is delivered once the reader is logged out:\n{frames}"
+    );
+    assert_ended_unauthenticated(&frames);
+}
+
+/// A stream with no event to deliver stops at its next heartbeat once its reader is
+/// logged out everywhere, rather than staying open until an event comes.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_quiet_stream_stops_at_its_next_heartbeat_once_its_reader_is_logged_out() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+
+    let (rig, sign_in) = Rig::start_signed_in(&pool, &entity_type, None, |schema| {
+        schema.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 1;
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+    stream.read_until("event: ping", FRAME_TIMEOUT).await;
+
+    sign_in.revocation.revoke_all_for_user(SUBJECT).await.expect("revoke-all");
+    let frames = stream.read_to_end(FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    cleanup_test_data(&pool, &test_id).await.ok();
+    let after_refusal = frames.split_once("event: error").map_or("", |(_, rest)| rest);
+    assert!(
+        !after_refusal.contains("event: ping"),
+        "nothing is written after the refusal:\n{frames}"
+    );
+    assert_ended_unauthenticated(&frames);
+}
+
+/// A stream's reader is resolved again before each frame, as a new request would be: once
+/// `[identity.enrichment]` no longer resolves the reader (removed from the actor table),
+/// the next event is not delivered and the stream ends with `FORBIDDEN`.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stream_stops_at_the_next_event_once_its_reader_no_longer_resolves() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+    let actors = format!("tf_stream_actor_{test_id}");
+    // Reason: the table name is one the test made from a UUID, and the subject a constant.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {actors} (sub text PRIMARY KEY, org_id text NOT NULL);
+         INSERT INTO {actors} VALUES ('{SUBJECT}', 'org-a');"
+    )))
+    .execute(&pool)
+    .await
+    .expect("actor table");
+
+    let (rig, _sign_in) = Rig::start_signed_in(&pool, &entity_type, Some(&actors), |schema| {
+        schema.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 3600;
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    let before = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &before,
+        serde_json::json!({"id": before, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    stream.read_until(&before, FRAME_TIMEOUT).await;
+
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DELETE FROM {actors}")))
+        .execute(&pool)
+        .await
+        .expect("remove the reader");
+    let after = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &after,
+        serde_json::json!({"id": after, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    let frames = stream.read_to_end(FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE {actors}")))
+        .execute(&pool)
+        .await
+        .ok();
+    cleanup_test_data(&pool, &test_id).await.ok();
+    assert!(
+        !frames.contains(&after),
+        "no event is delivered to a reader who no longer resolves:\n{frames}"
+    );
+    assert_ended_with(&frames, "FORBIDDEN");
 }

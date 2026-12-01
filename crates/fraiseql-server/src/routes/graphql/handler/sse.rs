@@ -51,7 +51,7 @@ use super::{
 use crate::{
     admission,
     error::{ErrorResponse, GraphQLError},
-    middleware::stream_auth::{StreamAuthGuard, StreamRefusal},
+    middleware::stream_auth::StreamAuthGuard,
 };
 
 /// A validated plan for one `@stream` delivery.
@@ -554,16 +554,10 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
             if let Err(refusal) = st.auth_guard.check().await {
                 warn!(?refusal, "@stream delivery terminated: principal no longer valid");
                 st.phase = Phase::Complete;
-                // The code `/graphql` answers the same refusal with.
-                let code = match refusal {
-                    StreamRefusal::Unauthenticated(_) => "UNAUTHENTICATED",
-                    StreamRefusal::Forbidden(_) => "FORBIDDEN",
-                    StreamRefusal::Unavailable(_) => "SERVICE_UNAVAILABLE",
-                };
                 let payload = json!({
                     "errors": [{
                         "message": format!("{} during streaming delivery", refusal.reason()),
-                        "extensions": {"code": code}
+                        "extensions": {"code": refusal.code()}
                     }],
                     "hasNext": false,
                 });

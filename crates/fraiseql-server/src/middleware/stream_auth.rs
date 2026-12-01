@@ -45,6 +45,16 @@ impl StreamRefusal {
             },
         }
     }
+
+    /// The error code `/graphql` answers the same refusal with.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Unauthenticated(_) => "UNAUTHENTICATED",
+            Self::Forbidden(_) => "FORBIDDEN",
+            Self::Unavailable(_) => "SERVICE_UNAVAILABLE",
+        }
+    }
 }
 
 /// What re-identifies a subject: the principal as the auth layer produced it, before

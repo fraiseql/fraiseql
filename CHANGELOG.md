@@ -3769,6 +3769,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **`GET /rest/v1/{resource}/stream` checks its reader before each event and heartbeat.**
+  An open stream now stops once its token expires or is revoked (including "log out
+  everywhere"), or once `[identity.enrichment]` no longer resolves its reader, as a new
+  request from that reader would be refused. The event is not sent; the stream sends one
+  `error` event carrying the code `/graphql` answers with, and ends.
+
 - **Ending sessions also ends the session a refresh in progress is producing.** Logging out
   everywhere, ending a session family when a rotated refresh token is used again, and
   logging out of one session each end every row they name, including the next row of a

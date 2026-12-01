@@ -1278,6 +1278,33 @@ async fn rest_sse_handler_in_scope(
                 },
             };
 
+            // The stream outlives the request that opened it, so each frame is checked
+            // before it is written, as a new request from the same reader would be: the
+            // token's expiry and revocation, then the reader's identity, as the guard
+            // GraphQL's `@stream` and the subscription transports share does it. The
+            // identity is resolved again from the principal the auth layer produced,
+            // before enrichment.
+            let mut parts = parts;
+            let authenticated =
+                match OptionalSecurityContext::from_request_parts(&mut parts, &()).await {
+                    Ok(OptionalSecurityContext(authenticated)) => authenticated,
+                    Err(rejection) => return IntoResponse::into_response(rejection),
+                };
+            let guard = crate::middleware::stream_auth::StreamAuthGuard::new(
+                security_ctx.as_ref(),
+                parts
+                    .extensions
+                    .get::<crate::middleware::oidc_auth::SessionTokenClaims>()
+                    .cloned(),
+                rest.app.revocation_manager.clone(),
+            )
+            .with_identity(
+                Some(&rest.app),
+                &parts.headers,
+                authenticated,
+                AdmissionPolicy::REST,
+            );
+
             let entity_events = super::resumable_stream::resumable_event_stream(
                 receiver,
                 entity_type,
@@ -1293,8 +1320,11 @@ async fn rest_sse_handler_in_scope(
                 Some((event, ()))
             });
 
-            let merged = futures::stream::select(entity_events, heartbeat)
-                .map(Ok::<_, std::convert::Infallible>);
+            let merged = super::sse::checked_frames(
+                futures::stream::select(entity_events, heartbeat),
+                guard,
+            )
+            .map(Ok::<_, std::convert::Infallible>);
 
             let sse = axum::response::sse::Sse::new(merged).keep_alive(
                 axum::response::sse::KeepAlive::new().interval(heartbeat_interval).text(""),

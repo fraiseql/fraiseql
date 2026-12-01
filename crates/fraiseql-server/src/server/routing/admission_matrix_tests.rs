@@ -556,14 +556,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
                  and a write calls its mutation by name; page size, response bytes, cost \
                  and the embedding depth bound it",
             ),
-            ExecutionRecheck => Different(
-                Some(at(
-                    "fraiseql-server/src/routes/rest/router/mod.rs",
-                    "rest_sse_handler_in_scope",
-                    "StreamAuthGuard::new",
-                )),
-                "re-check: not applied after the stream opens",
-            ),
+            // Each frame of an open `/stream` is checked before it is written.
+            ExecutionRecheck => {
+                Applied(at("fraiseql-server/src/routes/rest/sse.rs", "checked_frames", ".check"))
+            },
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::Mcp => match check {

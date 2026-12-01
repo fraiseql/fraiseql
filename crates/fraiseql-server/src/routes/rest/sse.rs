@@ -436,6 +436,44 @@ pub fn operation_kind(
     }
 }
 
+/// `frames`, each checked by `guard` before it is written.
+///
+/// A frame the guard refuses is not written: the stream writes one `error` frame naming
+/// why, with the code `/graphql` answers the same refusal with, and ends. A browser
+/// `EventSource` fires its `error` handler for it, and reconnecting asks again as a new
+/// request.
+#[cfg(feature = "observers")]
+pub fn checked_frames<S>(
+    frames: S,
+    guard: crate::middleware::stream_auth::StreamAuthGuard,
+) -> impl futures::Stream<Item = axum::response::sse::Event> + Send + 'static
+where
+    S: futures::Stream<Item = axum::response::sse::Event> + Send + 'static,
+{
+    use futures::StreamExt as _;
+
+    futures::stream::unfold(Some((Box::pin(frames), guard)), |state| async move {
+        let (mut frames, guard) = state?;
+        let frame = frames.next().await?;
+        match guard.check().await {
+            Ok(()) => Some((frame, Some((frames, guard)))),
+            Err(refusal) => {
+                tracing::warn!(?refusal, "REST stream ended: its reader is no longer admitted");
+                let refused = axum::response::sse::Event::default()
+                    .event("error")
+                    .json_data(serde_json::json!({
+                        "errors": [{
+                            "message": format!("{} during streaming delivery", refusal.reason()),
+                            "extensions": {"code": refusal.code()},
+                        }],
+                    }))
+                    .unwrap_or_else(|_| axum::response::sse::Event::default().event("error"));
+                Some((refused, None))
+            },
+        }
+    })
+}
+
 /// The SSE `event:` name for the one frame a lagging stream receives.
 ///
 /// `error` rather than a name of its own: a browser `EventSource` fires its `error`
