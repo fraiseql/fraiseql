@@ -619,7 +619,8 @@ fn cell(surface: Surface, check: Check) -> Cell {
         Surface::Explain => match check {
             TrustedDocuments => Different(
                 Some(at(EXPLAIN, "explain_handler", "trusted_documents::admit")),
-                "the text is planned without admission",
+                "an operator surface behind the admin read token, outside the trusted-document \
+                 policy: it plans an operator's text and runs none",
             ),
             StructuralLimits => Different(
                 Some(at(EXPLAIN, "explain_handler", "document_refusal")),

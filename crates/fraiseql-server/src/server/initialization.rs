@@ -1177,6 +1177,46 @@ fn rate_limit_config_checked(
     Ok(config)
 }
 
+/// Refuse `[debug] database_explain` in production.
+///
+/// With it, the explain endpoint runs `EXPLAIN` against the database for any text an
+/// operator token sends it: a development aid, not a production surface. It takes effect
+/// only with `[debug] enabled`, so that is what is judged. Development downgrades the
+/// refusal to a warning.
+///
+/// # Errors
+///
+/// `ServerError::ConfigError` when both keys are on and `deployment` is production.
+pub(super) fn database_explain_check(
+    debug: Option<&fraiseql_core::schema::DebugConfig>,
+    deployment: Deployment,
+) -> crate::Result<()> {
+    if !debug.is_some_and(|debug| debug.enabled && debug.database_explain) {
+        return Ok(());
+    }
+    if deployment.is_production() {
+        return Err(crate::ServerError::ConfigError(
+            concat!(
+                "FraiseQL failed to start\n\n",
+                "  [debug] enabled = true and database_explain = true: the explain endpoint\n",
+                "  would run EXPLAIN against the database for any text it is sent. It is a\n",
+                "  development aid.\n\n",
+                "  To fix, turn it off for this deployment:\n",
+                "    [debug]\n",
+                "    database_explain = false\n\n",
+                "  For local development only:\n",
+                "    Set FRAISEQL_ENV=development to downgrade this to a warning.",
+            )
+            .into(),
+        ));
+    }
+    warn!(
+        "[debug] database_explain is on: the explain endpoint runs EXPLAIN against the \
+         database. A production deployment refuses to start with it."
+    );
+    Ok(())
+}
+
 /// [`proxy_trust_check`] over the parsed CIDR list the middleware will actually use.
 pub(super) fn proxy_trust_check_parsed(
     trust_proxy_headers: bool,

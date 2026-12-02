@@ -3105,6 +3105,15 @@ killers = ["every_boot_guard_judges_the_deployment_the_server_was_built_for"]
 shard = "server-lib-boot"
 
 [[site]]
+id = "deployment.database-explain"
+file = "crates/fraiseql-server/src/server/initialization.rs"
+function = "database_explain_check"
+anchor = "if deployment.is_production() {"
+mutant = "if false {"
+killers = ["a_production_server_refuses_database_explain"]
+shard = "server-lib-boot"
+
+[[site]]
 id = "deployment.redis-unavailable"
 file = "crates/fraiseql-server/src/server/initialization.rs"
 function = "redis_backend_unavailable_check"

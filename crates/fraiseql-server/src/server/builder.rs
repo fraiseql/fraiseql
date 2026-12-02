@@ -371,6 +371,7 @@ impl Server {
             crate::federation::circuit_breaker::FederationCircuitBreakerManager::from_config,
         );
         let error_sanitizer = Self::error_sanitizer_from_schema(schema, deployment);
+        super::initialization::database_explain_check(schema.debug_config.as_ref(), deployment)?;
         #[cfg(feature = "auth")]
         let state_encryption = Self::state_encryption_from_schema(schema)?;
         #[cfg(feature = "auth")]

@@ -3799,7 +3799,7 @@
           "default": false
         },
         "database_explain": {
-          "description": "When `true`, the explain endpoint will also run `EXPLAIN` against the\ndatabase and include the query plan in the response.",
+          "description": "When `true`, the explain endpoint will also run `EXPLAIN` against the\ndatabase and include the query plan in the response. A production\ndeployment refuses to start with it and `enabled` both on: turn it off\nthere, or run that environment as development (`FRAISEQL_ENV=development`).",
           "type": "boolean",
           "default": false
         },

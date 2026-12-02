@@ -338,7 +338,8 @@ impl Default for ChangelogConfig {
 pub struct DebugConfig {
     /// Master switch — all debug features require this to be `true`.
     pub enabled:          bool,
-    /// When `true`, the explain endpoint also runs `EXPLAIN` against the database.
+    /// When `true`, the explain endpoint also runs `EXPLAIN` against the database. A
+    /// production deployment refuses to start with it and `enabled` both on.
     pub database_explain: bool,
     /// When `true`, the explain endpoint includes the generated SQL in the response.
     pub expose_sql:       bool,

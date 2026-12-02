@@ -2416,3 +2416,77 @@ mod revoke_all_retention_tests {
         );
     }
 }
+
+/// `[debug] database_explain` runs `EXPLAIN` against the database for any text the explain
+/// endpoint is sent. A production server refuses to build with it; development warns.
+mod database_explain_boot_tests {
+    use fraiseql_core::schema::{CompiledSchema, DebugConfig};
+    use fraiseql_guard::deployment::Deployment;
+
+    use crate::{ServerConfig, server::Server};
+
+    fn schema(database_explain: bool) -> CompiledSchema {
+        let mut schema = CompiledSchema::new();
+        schema.debug_config = Some(DebugConfig {
+            enabled: true,
+            database_explain,
+            ..DebugConfig::default()
+        });
+        schema
+    }
+
+    async fn built(database_explain: bool, deployment: Deployment) -> crate::Result<()> {
+        Server::schema_subsystems(&schema(database_explain), &ServerConfig::default(), deployment)
+            .await
+            .map(drop)
+    }
+
+    #[tokio::test]
+    async fn a_production_server_refuses_database_explain() {
+        let refused = built(true, Deployment::Production).await;
+        assert!(
+            matches!(&refused, Err(crate::ServerError::ConfigError(message))
+                if message.contains("database_explain")),
+            "{:?}",
+            refused.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_rest_of_debug_still_builds_in_production() {
+        built(false, Deployment::Production)
+            .await
+            .expect("debug without database_explain");
+    }
+
+    #[tokio::test]
+    async fn a_development_server_builds_with_database_explain() {
+        built(true, Deployment::Development).await.expect("a warning in development");
+    }
+
+    /// The refusal says what to do instead: turn the key off, or run as development.
+    #[test]
+    fn the_refusal_names_both_ways_out() {
+        let debug = schema(true).debug_config;
+        let message = super::super::initialization::database_explain_check(
+            debug.as_ref(),
+            Deployment::Production,
+        )
+        .expect_err("refused")
+        .to_string();
+        assert!(message.contains("database_explain = false"), "{message}");
+        assert!(message.contains("FRAISEQL_ENV=development"), "{message}");
+    }
+
+    /// `database_explain` does nothing without `[debug] enabled`, so it alone is not refused.
+    #[test]
+    fn database_explain_without_debug_enabled_is_not_judged() {
+        let debug = DebugConfig {
+            enabled: false,
+            database_explain: true,
+            ..DebugConfig::default()
+        };
+        super::super::initialization::database_explain_check(Some(&debug), Deployment::Production)
+            .expect("no effect, no refusal");
+    }
+}

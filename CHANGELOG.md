@@ -18,6 +18,15 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A production server refuses `[debug] database_explain`.** With `[debug] enabled` and
+  `database_explain` both on, the explain endpoint (`/api/v1/query/explain`, behind the
+  admin read token) runs `EXPLAIN` against the database for any text it is sent. A
+  production deployment now stops at boot with a configuration error; a development one
+  (`FRAISEQL_ENV=development`) starts with a warning. Turn `database_explain` off in
+  production, or run that environment as development. The explain endpoint stays an
+  operator surface outside the trusted-document policy: it plans the text it is sent and
+  runs none.
+
 - **`QueryResultCache::clear` returns `()`.** It could not fail, and its callers discarded
   the `Result` it returned. An embedder that wrote `cache.clear()?` writes
   `cache.clear();`.

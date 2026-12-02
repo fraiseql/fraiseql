@@ -95,7 +95,9 @@ pub struct DebugConfig {
     pub enabled: bool,
 
     /// When `true`, the explain endpoint will also run `EXPLAIN` against the
-    /// database and include the query plan in the response.
+    /// database and include the query plan in the response. A production
+    /// deployment refuses to start with it and `enabled` both on: turn it off
+    /// there, or run that environment as development (`FRAISEQL_ENV=development`).
     pub database_explain: bool,
 
     /// When `true`, the explain endpoint includes the generated SQL in the
