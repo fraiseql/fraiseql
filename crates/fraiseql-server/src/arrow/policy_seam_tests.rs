@@ -26,6 +26,8 @@ const PERSISTED_DOC: &str = "{ users { id } }";
 /// A document the manifest does not contain — what every Flight client must send,
 /// since the transport has no persisted-document channel.
 const ADHOC_DOC: &str = "{ adhoc { id } }";
+/// How `/graphql`, and so Flight, words the refusal of text the store does not allow.
+const REFUSED: &str = "Raw queries are not permitted";
 
 /// A server in `persisted_queries_only` mode with a real manifest file, exactly as
 /// an operator would ship it (the same fixture as the HTTP transport tests).
@@ -104,7 +106,7 @@ async fn an_adhoc_document_is_refused_by_the_persisted_only_policy() {
     );
     let message = error.to_string();
     assert!(
-        message.contains("persisted queries only"),
+        message.contains(REFUSED),
         "the refusal must name the policy that refused, got: {message}"
     );
     assert!(
@@ -138,7 +140,7 @@ async fn under_persisted_only_even_the_allow_listed_text_is_refused_over_flight(
         "a policy refusal is an authorization decision, got: {error:?}"
     );
     assert!(
-        error.to_string().contains("persisted queries only"),
+        error.to_string().contains(REFUSED),
         "the refusal must name the policy, got: {error}"
     );
 }
@@ -170,7 +172,7 @@ async fn without_a_trusted_document_store_the_query_reaches_execution() {
     if let Err(error) = outcome {
         let message = error.to_string();
         assert!(
-            !message.contains("persisted queries only"),
+            !message.contains(REFUSED),
             "with no store configured nothing may be refused as unpersisted, got: {message}"
         );
         // #1201 removed the `Tenant resolution failed:` / `Tenant dispatch
@@ -304,4 +306,34 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
         .await
         .expect_err("the default executor's adapter fails");
     assert!(unbound.to_string().contains("internal_audit_shadow"), "{unbound}");
+}
+
+/// Flight admits a document through the admission `/graphql` uses, so it refuses the same
+/// document with the same refusal: an authorization decision, worded as `/graphql` words
+/// it, and counted as `/graphql` counts it.
+#[tokio::test]
+async fn a_flight_refusal_of_adhoc_text_is_the_one_graphql_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = persisted_only_server(&dir).await;
+    let state = server.build_app_state();
+    let graphql =
+        crate::trusted_documents::admit(state.trusted_docs.as_deref(), None, Some(ADHOC_DOC))
+            .expect_err("`/graphql` refuses ad-hoc text under persisted-only");
+    let rejected_before = crate::trusted_documents::rejected_total();
+    let seam = PolicyGatedExecutor::new(state);
+
+    let error = seam
+        .execute_with_security(ADHOC_DOC, None, &flight_session_context())
+        .await
+        .expect_err("Flight refuses it too");
+
+    assert!(
+        matches!(error, fraiseql_core::error::FraiseQLError::Authorization { ref message, .. } if *message == graphql.message),
+        "Flight's refusal must be `/graphql`'s ({:?}), got: {error:?}",
+        graphql.message
+    );
+    assert!(
+        crate::trusted_documents::rejected_total() > rejected_before,
+        "the refusal is counted as a rejected document"
+    );
 }

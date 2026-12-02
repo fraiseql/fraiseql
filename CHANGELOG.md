@@ -2431,6 +2431,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **Arrow Flight admits GraphQL documents through the trusted-document admission
+  `/graphql` uses.** A document the store does not allow is refused with `/graphql`'s
+  refusal ("Raw queries are not permitted. Send a documentId instead.",
+  `PERMISSION_DENIED`) and counted with the other rejected documents.
+  `TrustedDocumentStore::resolve` is no longer public: `trusted_documents::admit` is
+  how a transport admits a document.
+
 - **pg_tviews 0.1.0-beta.41 is the supported release.** The test image builds it at the
   tag's commit, 1d30fa2a; jsonb_delta stays at v0.3.0. Only beta.40 updates to beta.41, and
   writes to the tables a TVIEW reads fail from installing the library until `ALTER EXTENSION

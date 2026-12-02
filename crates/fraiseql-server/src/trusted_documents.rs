@@ -159,7 +159,7 @@ impl TrustedDocumentStore {
     /// Returns `TrustedDocumentError::DocumentNotFound` if a `document_id` is given but not in the
     /// store. Returns `TrustedDocumentError::ForbiddenRawQuery` if no `document_id` is provided
     /// in strict mode, or if `raw_query` is also absent in permissive mode.
-    pub fn resolve(
+    fn resolve(
         &self,
         document_id: Option<&str>,
         raw_query: Option<&str>,
@@ -347,3 +347,6 @@ pub fn misses_total() -> u64 {
 pub fn rejected_total() -> u64 {
     TRUSTED_DOC_REJECTED.load(Ordering::Relaxed)
 }
+
+#[cfg(test)]
+mod tests;

@@ -80,6 +80,10 @@ A ticket is a JSON object tagged by `type`:
 | `{"type":"OptimizedView","view":"…"}` | A view named in `flight_views` (above) |
 | `{"type":"BatchedQueries",…}`, `{"type":"BulkExport",…}`, `{"type":"ObserverEvents",…}` | Several queries, a table export, and observer events |
 
+A Flight request carries no document id, so under `persisted_queries_only` or strict
+trusted documents every `GraphQLQuery` ticket and exchange query is refused, with the
+refusal `/graphql` gives raw text (`PERMISSION_DENIED`, "Raw queries are not permitted").
+
 - **`DoGet`** streams a ticket's batches. By default 50 streams run at once; the next
   one answers `RESOURCE_EXHAUSTED`.
 - **`GetFlightInfo`** and **`GetSchema`** take the ticket in the descriptor's path.

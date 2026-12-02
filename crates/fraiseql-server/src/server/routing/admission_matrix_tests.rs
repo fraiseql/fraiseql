@@ -582,10 +582,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::Flight => match check {
-            TrustedDocuments => Different(
-                Some(at(FLIGHT, "execute_with_security", "trusted_documents::admit")),
-                "the store resolves the text directly, without the shared admission",
-            ),
+            TrustedDocuments => {
+                Applied(at(FLIGHT, "execute_with_security", "trusted_documents::admit"))
+            },
             StructuralLimits => Applied(at(FLIGHT, "execute_with_security", "document_refusal")),
             SingleRootField => NotApplicable(
                 "a ticket or message names what it runs; no route names an operation to match",

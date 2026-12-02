@@ -41,6 +41,27 @@ impl PolicyGatedExecutor {
     }
 }
 
+/// A trusted-document refusal, in the Flight protocol's error channel, keeping its class:
+/// a forbidden document is an authorization decision (gRPC `PERMISSION_DENIED`), not a
+/// fault a client should retry; a store that cannot answer is the server's (`INTERNAL`).
+fn trusted_document_refusal(
+    refusal: crate::error::GraphQLError,
+) -> fraiseql_core::error::FraiseQLError {
+    use crate::error::ErrorCode;
+    match refusal.code {
+        ErrorCode::ForbiddenQuery => fraiseql_core::error::FraiseQLError::Authorization {
+            message:  refusal.message,
+            resource: None,
+            action:   None,
+        },
+        ErrorCode::InternalServerError => {
+            fraiseql_core::error::FraiseQLError::internal(refusal.message)
+        },
+        // An unknown document id or a request with no text: the request is wrong as sent.
+        _ => fraiseql_core::error::FraiseQLError::validation(refusal.message),
+    }
+}
+
 // Reason: QueryExecutor is defined with #[async_trait]; all implementations must match
 // its transformed method signatures to satisfy the trait contract
 // async_trait: dyn-dispatch required; remove when RTN + Send is stable (RFC 3425)
@@ -62,29 +83,11 @@ impl QueryExecutor for PolicyGatedExecutor {
         // 1. Trusted documents / `persisted_queries_only`. Flight carries no `documentId`, so every
         //    Flight GraphQL request is ad-hoc text by construction — which is exactly what a store
         //    in strict mode must refuse. Passing `None` as the document ID is not a shortcut: it is
-        //    the honest statement that this transport has no persisted-document channel.
-        if let Some(ref store) = self.state.trusted_docs {
-            // #1201: typed, so the transport can say *which* refusal this is. A
-            // forbidden ad-hoc document is an authorization decision — the caller
-            // is not allowed to ask this way — not a server fault the client
-            // should retry.
-            store.resolve(None, Some(query)).map_err(|e| match e {
-                crate::trusted_documents::TrustedDocumentError::ForbiddenRawQuery => {
-                    crate::trusted_documents::record_rejected();
-                    fraiseql_core::error::FraiseQLError::Authorization {
-                        message:  "Ad-hoc GraphQL documents are forbidden (persisted queries \
-                                  only). The Arrow Flight transport cannot supply a persisted \
-                                  document ID."
-                            .to_string(),
-                        resource: None,
-                        action:   None,
-                    }
-                },
-                other => fraiseql_core::error::FraiseQLError::validation(format!(
-                    "Trusted document rejection: {other}"
-                )),
-            })?;
-        }
+        //    the honest statement that this transport has no persisted-document channel. Admitted
+        //    through the admission `/graphql` uses, so the refusal is the same one, worded and
+        //    counted as `/graphql` words and counts it.
+        crate::trusted_documents::admit(self.state.trusted_docs.as_deref(), None, Some(query))
+            .map_err(trusted_document_refusal)?;
 
         // 1b. The introspection policy and the structural limits, asked through the functions
         //     `/graphql` asks, so a document one transport refuses the other refuses with the
