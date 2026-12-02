@@ -840,6 +840,77 @@ async fn a_tenant_administrator_manages_only_its_own_roles_and_assignments() {
     rig.shutdown().await;
 }
 
+/// A tenant administrator's removal of an assignment removes it only while it is in that
+/// tenant. The platform moves the assignment of a global role to another tenant after the
+/// removal checked the tenant and before it deleted: the other tenant's assignment stays.
+///
+/// The test holds the assignment row locked, starts the removal, waits until PostgreSQL
+/// shows its delete blocked behind the lock, moves the row in the held transaction and
+/// commits. Nothing depends on timing.
+#[tokio::test]
+async fn a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant() {
+    let Some(rig) = Rig::boot("rbac_move", "fraiseql_tenant_admin_rbac_move").await else {
+        return;
+    };
+    let role = json!({ "name": "global", "permissions": [] });
+    let (_, global) = rig.call(ADMIN_TOKEN, Method::POST, "/api/roles", Some(role)).await;
+    let role_id = global["id"].as_str().unwrap().to_string();
+    let assign = json!({ "user_id": "u-1", "role_id": role_id, "tenant_id": TENANT_A });
+    let (status, body) = rig.call(ADMIN_TOKEN, Method::POST, "/api/user-roles", Some(assign)).await;
+    assert_eq!(status, StatusCode::CREATED, "the platform assigns a global role in A: {body}");
+
+    let pool = PgPool::connect(&with_database(&rig.url, &rig.db)).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM fraiseql_user_roles WHERE user_id = 'u-1' FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let removal = rig
+        .client
+        .delete(format!("{}/api/user-roles/u-1/{role_id}", rig.base))
+        .bearer_auth(&rig.a)
+        .send();
+    let removal = tokio::spawn(async move { removal.await.unwrap().status() });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND wait_event IN ('transactionid', 'tuple')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting >= 1 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the removal never came to wait");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Reason: the tenant id is a constant.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE fraiseql_user_roles SET tenant_id = '{TENANT_B}' WHERE user_id = 'u-1'"
+    )))
+    .execute(&mut *held)
+    .await
+    .unwrap();
+    held.commit().await.unwrap();
+    let status = removal.await.unwrap();
+    // Reason: the tenant id is a constant.
+    let in_b: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM fraiseql_user_roles WHERE user_id = 'u-1' AND tenant_id = \
+         '{TENANT_B}'"
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    rig.shutdown().await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "the assignment is no longer in A");
+    assert_eq!(in_b, 1, "tenant B's assignment stays");
+}
+
 /// The platform keeps naming the tenant, but a tenant's role can be held only in that tenant.
 #[tokio::test]
 async fn a_tenants_role_cannot_be_assigned_in_another_tenant() {

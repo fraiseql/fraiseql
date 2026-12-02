@@ -918,17 +918,21 @@ impl RbacDbBackend {
         .map_err(|e| RbacDbError::QueryError(e.to_string()))
     }
 
-    /// Revoke a role from a user.
+    /// Remove a role from a user: the assignment held in `tenant_id` (`None`: the global
+    /// assignment), and only that one. A caller checks the assignment's tenant before
+    /// calling; an assignment moved to another tenant since is not removed.
     ///
     /// # Errors
     ///
     /// Returns `RbacDbError::InvalidInput` if `role_id` is not a valid UUID.
-    /// Returns `RbacDbError::AssignmentNotFound` if the user does not have this role assigned.
+    /// Returns `RbacDbError::AssignmentNotFound` if the user does not hold this role in
+    /// `tenant_id`.
     /// Returns `RbacDbError::QueryError` if the query fails.
     pub async fn revoke_role_from_user(
         &self,
         user_id: &str,
         role_id: &str,
+        tenant_id: Option<Uuid>,
     ) -> Result<(), RbacDbError> {
         let role_uuid = parse_uuid("role ID", role_id)?;
 
@@ -938,13 +942,16 @@ impl RbacDbBackend {
             .await
             .map_err(|e| RbacDbError::ConnectionError(e.to_string()))?;
 
-        let result =
-            sqlx::query("DELETE FROM fraiseql_user_roles WHERE user_id = $1 AND role_id = $2")
-                .bind(user_id)
-                .bind(role_uuid)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
+        let result = sqlx::query(
+            "DELETE FROM fraiseql_user_roles
+             WHERE user_id = $1 AND role_id = $2 AND tenant_id IS NOT DISTINCT FROM $3",
+        )
+        .bind(user_id)
+        .bind(role_uuid)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
 
         if result.rows_affected() == 0 {
             return Err(RbacDbError::AssignmentNotFound);

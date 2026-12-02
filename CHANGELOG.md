@@ -3776,6 +3776,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **Removing a role assignment removes it only in the tenant it was checked in.**
+  `DELETE /api/user-roles/{user_id}/{role_id}` and SCIM group member removal delete the
+  assignment held in the caller's tenant; an assignment moved to another tenant in the
+  meantime is left in place and the request answers `404`.
+  The RBAC store's role-removal method takes the tenant the assignment must be held in.
+
 - **An email one-time code and an MFA challenge verify once, however many correct
   verifications present them at once.** Only the verification whose delete removes the
   code or challenge succeeds; one that finds it already removed is refused. A

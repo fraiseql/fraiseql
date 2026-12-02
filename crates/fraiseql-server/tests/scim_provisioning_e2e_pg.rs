@@ -615,6 +615,82 @@ async fn mint_for_tenant(rig: &Rig, idp_name: &str, tenant: &str) -> String {
     minted["token"].as_str().expect("the token is shown once").to_string()
 }
 
+/// `user_id`'s role assignments in every tenant, as the platform lists them.
+async fn assignments_of(rig: &Rig, user_id: &str) -> Vec<Value> {
+    let page: Value = rig
+        .client
+        .get(format!("{}/api/user-roles", rig.base))
+        .query(&[("user_id", user_id)])
+        .bearer_auth(ADMIN_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    page["items"].as_array().cloned().unwrap_or_default()
+}
+
+/// A tenant credential's group membership lands as an assignment in its tenant, and removing
+/// the member removes that assignment: the removal is of the assignment in the
+/// credential's own tenant.
+#[tokio::test]
+async fn a_tenant_credentials_member_removal_removes_its_tenants_assignment() {
+    let Some(url) = database_url_or_skip("tenant_member_removal") else {
+        return;
+    };
+    let db = "fraiseql_scim_tenant_member_removal";
+    let rig = boot(&url, db).await;
+    let tenant = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let token = mint_for_tenant(&rig, "acme-okta", tenant).await;
+    let as_tenant = |method: reqwest::Method, path: &str| {
+        rig.client
+            .request(method, format!("{}{path}", rig.base))
+            .bearer_auth(token.clone())
+    };
+
+    let user: Value = as_tenant(reqwest::Method::POST, "/scim/v2/Users")
+        .json(&json!({ "userName": "eng@acme.example", "active": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let user_id = user["id"].as_str().unwrap().to_string();
+    let group: Value = as_tenant(reqwest::Method::POST, "/scim/v2/Groups")
+        .json(&json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+            "displayName": "Engineering",
+            "members": [{ "value": user_id }],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let held = assignments_of(&rig, &user_id).await;
+    let group_id = group["id"].as_str().unwrap();
+    let resp = as_tenant(reqwest::Method::PATCH, &format!("/scim/v2/Groups/{group_id}"))
+        .json(&json!({
+            "schemas": [PATCH_OP],
+            "Operations": [{ "op": "remove", "path": format!("members[value eq \"{user_id}\"]") }],
+        }))
+        .send()
+        .await
+        .unwrap();
+    let removed = resp.status();
+    let left = assignments_of(&rig, &user_id).await;
+    rig.shutdown().await;
+    drop_scratch(&url, db).await;
+
+    assert_eq!(held.len(), 1, "the membership is an assignment: {held:?}");
+    assert_eq!(held[0]["tenant_id"], tenant, "in the credential's tenant: {held:?}");
+    assert_eq!(removed, 200);
+    assert!(left.is_empty(), "the member's removal removes the assignment: {left:?}");
+}
+
 /// Two IdPs, two tenants, one server. Neither credential reaches the other tenant's users,
 /// and a group cannot enlist one: the refusal is SCIM's `invalidValue`, and no role is
 /// granted to the foreign user.

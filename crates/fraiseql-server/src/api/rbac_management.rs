@@ -644,13 +644,14 @@ async fn revoke_role(
     Extension(principal): Extension<AdminPrincipal>,
     Path((user_id, role_id)): Path<(String, String)>,
 ) -> Response {
-    // Another tenant's assignment is a 404, exactly like a missing one.
-    match state.db.assignment_tenant(&user_id, &role_id).await {
-        Ok(Some(tenant)) if principal.may_see(tenant) => {},
+    // Another tenant's assignment is a 404, exactly like a missing one. The removal is of
+    // the assignment in the tenant checked here: one moved to another tenant since is a 404.
+    let tenant = match state.db.assignment_tenant(&user_id, &role_id).await {
+        Ok(Some(tenant)) if principal.may_see(tenant) => tenant,
         Ok(_) => return RbacDbError::AssignmentNotFound.into_response(),
         Err(e) => return e.into_response(),
-    }
-    match state.db.revoke_role_from_user(&user_id, &role_id).await {
+    };
+    match state.db.revoke_role_from_user(&user_id, &role_id, tenant).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }

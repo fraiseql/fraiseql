@@ -1121,6 +1121,17 @@ killers = ["a_users_role_assignments_are_listed_per_tenant"]
 shard = "server-tenant-admin"
 
 [[site]]
+id = "tenant-sql.api.rbac_management.db_backend.revoke_role_from_user"
+file = "crates/fraiseql-server/src/api/rbac_management/db_backend.rs"
+function = "revoke_role_from_user"
+anchor = "tenant_id IS NOT DISTINCT FROM $3"
+mutant = "(tenant_id IS NOT DISTINCT FROM $3 OR TRUE)"
+killers = [
+  "a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant",
+]
+shard = "tenant-admin"
+
+[[site]]
 id = "tenant-sql.async_operations.store.cancel_queued"
 file = "crates/fraiseql-server/src/async_operations/store.rs"
 function = "cancel_queued"

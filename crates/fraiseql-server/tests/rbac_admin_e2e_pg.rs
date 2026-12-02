@@ -286,7 +286,7 @@ async fn rbac_store_round_trips_against_real_postgres() {
 
     // Revoke, then delete.
     backend
-        .revoke_role_from_user("user-1", &role.id)
+        .revoke_role_from_user("user-1", &role.id, None)
         .await
         .expect("revoke_role_from_user");
     assert_eq!(

@@ -1165,7 +1165,9 @@ async fn mirror_group_to_rbac(
         }
     }
     for user_id in remove {
-        if let Err(e) = state.rbac.revoke_role_from_user(user_id, &role_id).await {
+        if let Err(e) =
+            state.rbac.revoke_role_from_user(user_id, &role_id, principal.tenant_id).await
+        {
             tracing::error!(
                 user_id = %user_id, group = %display_name, error = %e,
                 "SCIM group removal could not be mirrored onto the RBAC role"
