@@ -132,7 +132,8 @@ pub struct RateLimitConfig {
     /// Cleanup interval in seconds (remove stale entries)
     pub cleanup_interval_secs: u64,
 
-    /// Trust `X-Real-IP` / `X-Forwarded-For` headers for client IP extraction.
+    /// Read the client address of a request from a trusted proxy from `X-Forwarded-For`.
+    /// `X-Real-IP` is never read.
     ///
     /// Must only be enabled when behind a trusted reverse proxy.
     pub trust_proxy_headers: bool,
@@ -142,6 +143,9 @@ pub struct RateLimitConfig {
     /// When non-empty, X-Forwarded-For is only trusted if the direct connection IP
     /// falls within one of these ranges.  An empty `Vec` with `trust_proxy_headers = true`
     /// means all direct IPs are treated as trusted proxies (less secure).
+    ///
+    /// The same ranges mark the deployment's own proxies inside `X-Forwarded-For`: the
+    /// header is read from the right, and the client is the first entry outside them.
     pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
 
     /// Maximum tracked buckets per map — a memory ceiling, not a security control.

@@ -180,7 +180,8 @@ impl PathRateLimit {
 pub(super) fn normalise_ip_key(candidate: &str) -> Option<String> {
     use std::net::IpAddr;
 
-    match candidate.trim().parse::<IpAddr>().ok()? {
+    // An IPv4-mapped IPv6 address is keyed as the IPv4 address it is, not under `::/64`.
+    match candidate.trim().parse::<IpAddr>().ok()?.to_canonical() {
         IpAddr::V4(v4) => Some(v4.to_string()),
         IpAddr::V6(v6) => {
             let mut octets = v6.octets();

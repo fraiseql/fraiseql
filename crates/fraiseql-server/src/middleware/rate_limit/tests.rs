@@ -841,27 +841,120 @@ fn test_extract_real_ip_without_proxy_returns_peer() {
     assert_eq!(extract_real_ip(req.headers(), false, &[], Some(addr.ip())), "1.2.3.4");
 }
 
-#[test]
-fn test_extract_real_ip_with_proxy_prefers_x_real_ip() {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+/// The client behind a chain of trusted proxies, read from `X-Forwarded-For` as
+/// `extract_real_ip` reads it: from `peer`, with `10.0.0.0/8` trusted.
+mod forwarded_client_tests {
+    use std::net::{IpAddr, Ipv4Addr};
 
-    use axum::{body::Body, http::Request};
-    let req = Request::builder()
-        .header("x-real-ip", "10.20.30.40")
-        .header("x-forwarded-for", "5.5.5.5")
-        .body(Body::empty())
-        .unwrap();
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80);
-    assert_eq!(extract_real_ip(req.headers(), true, &[], Some(addr.ip())), "10.20.30.40");
+    use axum::http::HeaderMap;
+
+    use super::extract_real_ip;
+
+    const PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+
+    fn client(lines: &[&str], real_ip: Option<&str>) -> String {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append("x-forwarded-for", line.parse().unwrap());
+        }
+        if let Some(real_ip) = real_ip {
+            headers.insert("x-real-ip", real_ip.parse().unwrap());
+        }
+        extract_real_ip(&headers, true, &["10.0.0.0/8".parse().unwrap()], Some(PROXY))
+    }
+
+    /// The proxy appends the address it received the request from; whatever the client
+    /// put before it does not choose the bucket.
+    #[test]
+    fn the_entries_a_client_sends_before_the_proxys_do_not_choose_the_key() {
+        for sent in [
+            "198.51.100.1",
+            "198.51.100.2",
+            "192.0.2.77",
+            "not-an-address",
+        ] {
+            assert_eq!(client(&[&format!("{sent}, 203.0.113.7")], None), "203.0.113.7", "{sent}");
+        }
+    }
+
+    #[test]
+    fn x_real_ip_is_never_read() {
+        assert_eq!(client(&["203.0.113.7"], Some("198.51.100.9")), "203.0.113.7");
+        assert_eq!(client(&[], Some("198.51.100.9")), "10.0.0.1", "the peer, not the header");
+    }
+
+    #[test]
+    fn the_deployments_own_proxies_are_skipped() {
+        assert_eq!(client(&["198.51.100.1, 203.0.113.7, 10.0.0.9, 10.0.0.8"], None), "203.0.113.7");
+    }
+
+    #[test]
+    fn when_every_entry_is_a_trusted_proxy_the_leftmost_is_the_client() {
+        assert_eq!(client(&["10.0.0.9, 10.0.0.8"], None), "10.0.0.9");
+    }
+
+    /// A client can send its own `X-Forwarded-For` line; a proxy that adds a line rather
+    /// than appending to the client's adds it after. The lines are one list, in order.
+    #[test]
+    fn every_line_of_the_header_is_read_in_order() {
+        assert_eq!(client(&["198.51.100.1", "203.0.113.7"], None), "203.0.113.7");
+    }
+
+    #[test]
+    fn an_entry_that_is_not_an_address_ends_the_walk() {
+        assert_eq!(client(&["203.0.113.7, junk"], None), "10.0.0.1", "the peer");
+        assert_eq!(client(&["203.0.113.7, junk, 10.0.0.9"], None), "10.0.0.9");
+    }
+
+    // A dual-stack proxy writes an IPv4 hop as `::ffff:a.b.c.d`: it is the IPv4 address,
+    // matched against the IPv4 ranges and keyed as IPv4.
+    #[test]
+    fn an_ipv4_hop_written_as_ipv6_is_the_ipv4_address() {
+        assert_eq!(client(&["203.0.113.7, ::ffff:10.0.0.9"], None), "203.0.113.7", "a proxy");
+        assert_eq!(client(&["::ffff:203.0.113.7, 10.0.0.9"], None), "203.0.113.7", "a client");
+        assert_ne!(
+            client(&["::ffff:203.0.113.7"], None),
+            client(&["::ffff:198.51.100.1"], None),
+            "two clients are two keys"
+        );
+    }
+
+    // A dual-stack listener reports an IPv4 peer as `::ffff:a.b.c.d`: it is the IPv4
+    // address, matched against the IPv4 ranges and keyed as IPv4.
+    #[test]
+    fn an_ipv4_peer_reported_as_ipv6_is_the_ipv4_address() {
+        let mapped = |v4: &str| -> std::net::IpAddr { format!("::ffff:{v4}").parse().unwrap() };
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", "203.0.113.7".parse().unwrap());
+        let cidrs = ["10.0.0.0/8".parse().unwrap()];
+        assert_eq!(
+            extract_real_ip(&headers, true, &cidrs, Some(mapped("10.0.0.1"))),
+            "203.0.113.7",
+            "a proxy inside the ranges is trusted"
+        );
+        let none = HeaderMap::new();
+        assert_eq!(
+            extract_real_ip(&none, false, &[], Some(mapped("198.51.100.1"))),
+            "198.51.100.1",
+            "a peer is keyed as IPv4"
+        );
+        assert_ne!(
+            extract_real_ip(&none, false, &[], Some(mapped("198.51.100.1"))),
+            extract_real_ip(&none, false, &[], Some(mapped("198.51.100.2"))),
+            "two peers are two keys"
+        );
+    }
 }
 
+/// With no proxy ranges configured, every peer is a trusted proxy and no entry of the
+/// header is: the client is the last entry, the one the proxy in front appended.
 #[test]
-fn test_extract_real_ip_with_proxy_falls_back_to_xff() {
+fn test_extract_real_ip_without_cidrs_reads_the_last_forwarded_entry() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use axum::{body::Body, http::Request};
     let req = Request::builder()
-        .header("x-forwarded-for", "203.0.113.7, 10.0.0.1")
+        .header("x-forwarded-for", "198.51.100.1, 203.0.113.7")
         .body(Body::empty())
         .unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80);
@@ -1559,5 +1652,61 @@ mod global_off_middleware_tests {
         assert_eq!(post_to(&app, "/graphql").await.status(), StatusCode::OK);
         assert_eq!(post_to(&app, "/auth/v1/otp").await.status(), StatusCode::OK);
         assert_eq!(post_to(&app, "/auth/v1/otp").await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+/// Through the middleware: requests from a trusted proxy, each with a client-chosen
+/// `X-Forwarded-For` entry before the proxy's and its own `X-Real-IP`, are one client.
+mod forwarded_client_bucket_tests {
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::Arc,
+    };
+
+    use axum::{
+        Extension, Router,
+        body::Body,
+        extract::ConnectInfo,
+        http::{Request, StatusCode},
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    use super::super::{
+        RateLimitConfig, dispatch::RateLimiter, middleware_fn::rate_limit_middleware,
+    };
+
+    #[tokio::test]
+    async fn a_client_varying_what_it_forwards_stays_in_one_bucket() {
+        let limiter = Arc::new(RateLimiter::new(RateLimitConfig {
+            enabled: true,
+            rps_per_ip: 1,
+            burst_size: 1,
+            trust_proxy_headers: true,
+            trusted_proxy_cidrs: vec!["127.0.0.0/8".parse().unwrap()],
+            ..RateLimitConfig::default()
+        }));
+        let app = Router::new()
+            .route("/graphql", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(rate_limit_middleware))
+            .layer(Extension(limiter));
+        let mut statuses = Vec::new();
+        for n in 1..=5_u8 {
+            let mut request = Request::builder()
+                .uri("/graphql")
+                .header("x-forwarded-for", format!("198.51.100.{n}, 203.0.113.7"))
+                .header("x-real-ip", format!("192.0.2.{n}"))
+                .body(Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000)));
+            statuses.push(app.clone().oneshot(request).await.unwrap().status());
+        }
+        assert_eq!(statuses[0], StatusCode::OK, "{statuses:?}");
+        assert!(
+            statuses[1..].iter().all(|status| *status == StatusCode::TOO_MANY_REQUESTS),
+            "one client, one bucket of one: {statuses:?}"
+        );
     }
 }

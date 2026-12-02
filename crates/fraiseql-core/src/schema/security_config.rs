@@ -484,10 +484,11 @@ pub struct RateLimitingSecurityConfig {
     /// credential belongs here rather than in `redis_url`. At most one of the two is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redis_url_env: Option<String>,
-    /// Trust `X-Real-IP` / `X-Forwarded-For` headers for client IP extraction.
+    /// Read the client address of a request from a trusted proxy from
+    /// `X-Forwarded-For`. `X-Real-IP` is never read.
     ///
     /// Set to `true` only when FraiseQL is deployed behind a trusted reverse
-    /// proxy that sets these headers. Enabling without a trusted proxy allows
+    /// proxy that appends to that header. Enabling without a trusted proxy allows
     /// clients to spoof their IP address.
     pub trust_proxy_headers: bool,
     /// CIDR ranges trusted as proxy IPs (e.g. `["10.0.0.0/8"]`).
@@ -496,6 +497,9 @@ pub struct RateLimitingSecurityConfig {
     /// honoured when the direct connection IP falls within one of these ranges.
     /// When omitted with `trust_proxy_headers = true`, all proxy IPs are trusted
     /// (less secure — the server emits a startup warning).
+    ///
+    /// The same ranges mark the deployment's own proxies inside `X-Forwarded-For`: the
+    /// header is read from the right, and the client is the first entry outside them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_proxy_cidrs: Option<Vec<String>>,
     /// Maximum tracked buckets per map — a **memory ceiling, not a security control**.

@@ -73,9 +73,8 @@ pub struct ClientAddress {
 }
 
 impl ClientAddress {
-    /// The rule `[security.rate_limiting]` configures: trust `X-Real-IP` and
-    /// `X-Forwarded-For` only when `trust_proxy_headers` is set and the peer is in
-    /// `trusted_proxy_cidrs`.
+    /// The rule `[security.rate_limiting]` configures: read `X-Forwarded-For` only when
+    /// `trust_proxy_headers` is set and the peer is in `trusted_proxy_cidrs`.
     #[must_use]
     pub fn new(trust_proxy_headers: bool, trusted_proxy_cidrs: &[ipnet::IpNet]) -> Self {
         Self {
@@ -95,9 +94,11 @@ impl ClientAddress {
 /// The client IP a request is rate-limited as: the forwarded client when the peer is a
 /// trusted proxy, the peer otherwise.
 ///
-/// Checks `X-Real-IP` first, then the first address in `X-Forwarded-For` (set by
-/// the proxy to the original client).  Falls back to the TCP peer address when
-/// neither header is present or `trust_proxy` is false.
+/// From a trusted proxy, the client is the one [`forwarded_client`] reads from
+/// `X-Forwarded-For`. Falls back to the TCP peer address when the header names none or
+/// `trust_proxy` is false. `X-Real-IP` is never read: a proxy that sets it overwrites
+/// it, one that does not passes the client's own value through, and nothing here can
+/// tell which one is in front.
 ///
 /// Every transport keys its IP limit by this one rule (#1638): it takes the headers
 /// and the peer rather than an axum request so gRPC, which never has one, can call it.
@@ -123,8 +124,11 @@ pub fn extract_real_ip(
     if trust_proxy {
         // If trusted_cidrs is non-empty, verify the direct connection IP is a known proxy.
         if !trusted_cidrs.is_empty() {
-            let from_trusted_proxy =
-                peer.is_some_and(|direct| trusted_cidrs.iter().any(|cidr| cidr.contains(&direct)));
+            let from_trusted_proxy = peer.is_some_and(|direct| {
+                // A dual-stack listener reports an IPv4 peer as `::ffff:a.b.c.d`.
+                let direct = direct.to_canonical();
+                trusted_cidrs.iter().any(|cidr| cidr.contains(&direct))
+            });
             if !from_trusted_proxy {
                 tracing::debug!(
                     direct = ?peer,
@@ -134,22 +138,8 @@ pub fn extract_real_ip(
             }
         }
 
-        if let Some(real_ip) = headers
-            .get("x-real-ip")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(key) = normalise_ip_key(real_ip) {
-                return key;
-            }
-        }
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(key) = normalise_ip_key(first) {
-                    return key;
-                }
-            }
+        if let Some(key) = forwarded_client(headers, trusted_cidrs) {
+            return key;
         }
     } else if peer.is_some_and(is_private_or_loopback)
         && !PROXY_WARNING_LOGGED.load(std::sync::atomic::Ordering::Relaxed)
@@ -171,6 +161,45 @@ pub fn extract_real_ip(
         );
     }
     peer_key()
+}
+
+/// The client `X-Forwarded-For` names, as seen by the proxies in `trusted_cidrs`.
+///
+/// Every proxy appends the address it received the request from, so the entries a
+/// client sends come first and the ones the proxies add come last. The chain is read
+/// from the right: each entry inside `trusted_cidrs` is a proxy of this deployment and is
+/// skipped, and the first one outside them is the client. Every line of the header is
+/// read, in order, as one list. When every entry is a trusted proxy the leftmost is the
+/// client; an entry that is not an address ends the walk, with the leftmost trusted
+/// entry before it, if any, as the client. `None` when the header names no client.
+fn forwarded_client(
+    headers: &axum::http::HeaderMap,
+    trusted_cidrs: &[ipnet::IpNet],
+) -> Option<String> {
+    let hops: Vec<Option<&str>> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .flat_map(|line| match line.to_str() {
+            Ok(line) => line.split(',').map(Some).collect::<Vec<_>>(),
+            Err(_) => vec![None],
+        })
+        .collect();
+    let mut leftmost_trusted = None;
+    for hop in hops.into_iter().rev() {
+        // A dual-stack proxy writes an IPv4 hop as `::ffff:a.b.c.d`: it is matched and
+        // keyed as the IPv4 address it is.
+        let Some(ip) = hop
+            .and_then(|hop| hop.trim().parse::<IpAddr>().ok())
+            .map(|ip| ip.to_canonical())
+        else {
+            break;
+        };
+        if !trusted_cidrs.iter().any(|cidr| cidr.contains(&ip)) {
+            return normalise_ip_key(&ip.to_string());
+        }
+        leftmost_trusted = Some(ip);
+    }
+    leftmost_trusted.and_then(|ip| normalise_ip_key(&ip.to_string()))
 }
 
 /// Rate limiting middleware for GraphQL requests.

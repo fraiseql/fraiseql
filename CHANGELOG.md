@@ -3776,6 +3776,24 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **Behind a trusted proxy, the rate limiter keys on the client the proxies saw.** With
+  `trust_proxy_headers = true`, a request from a trusted proxy was keyed on `X-Real-IP`,
+  else on the first `X-Forwarded-For` entry: values the client sends and an appending
+  proxy passes on, so each request could choose its own bucket. `X-Forwarded-For` is now
+  read from the right, every line of it in order, skipping the entries inside
+  `trusted_proxy_cidrs`; the first entry outside them is the client. When every entry
+  is inside them the leftmost is the client, and with no ranges configured the last
+  entry is. The same address keys a WebSocket's connection caps and gRPC's limit.
+  `X-Real-IP` is no longer read: a proxy that sets only `X-Real-IP` and does not append
+  to `X-Forwarded-For` now leaves every request keyed on the proxy's own address. List
+  every proxy a request passes through in `trusted_proxy_cidrs`. Without
+  `trusted_proxy_cidrs` (allowed outside production), the key is the rightmost entry,
+  the address the proxy in front saw: clients behind a chain of several proxies then
+  share one bucket. An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`), as an entry or as
+  the peer a dual-stack listener reports, is read as the IPv4 address, both against the
+  ranges and as the key: such peers no longer all share one bucket, and a proxy inside an
+  IPv4 range is trusted.
+
 - **A tenant suspended or removed while its registration is updated stays so.**
   `PUT /api/v1/admin/tenants/{key}` on a registered tenant read its status, then
   replaced its entry: a suspension that landed in between was dropped and the tenant

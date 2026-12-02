@@ -42,9 +42,10 @@ A connection with no principal names its tenant only through a request hint, suc
 `X-Tenant-ID` or `Host`, which any client can write. It is never counted against that
 tenant, so clients with no credentials cannot use up the connections a tenant's
 principals hold. It counts against `max_anonymous_connections` and against its client
-address. The address is read the way the rate limiter reads it: `X-Real-IP` and
-`X-Forwarded-For` count only when `[security.rate_limiting] trust_proxy_headers = true`
-and the peer is in `trusted_proxy_cidrs`. Otherwise the address is the TCP peer, and an
+address. The address is read the way the rate limiter reads it: `X-Forwarded-For`
+counts only when `[security.rate_limiting] trust_proxy_headers = true` and the peer is in
+`trusted_proxy_cidrs`, and it is read from the right, past the entries in those ranges.
+`X-Real-IP` is never read. Otherwise the address is the TCP peer, and an
 IPv6 address is keyed by its /64. Behind a proxy without that trust, every
 unauthenticated client shares the proxy's address and its 32 connections.
 

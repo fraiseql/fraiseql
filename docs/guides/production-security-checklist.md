@@ -25,7 +25,7 @@ A checklist for hardening FraiseQL deployments. Review each item before going li
 ## Network
 
 - [ ] Terminate TLS at a reverse proxy / load balancer — FraiseQL serves plaintext and **refuses to boot** if the `[tls]` section is set
-- [ ] Configure trusted proxy headers for accurate client IP extraction — set `trust_proxy_headers = true` **and** `trusted_proxy_cidrs` to your proxy ranges (e.g. `["10.0.0.0/8"]`) in `[security.rate_limiting]`. Without the CIDR restriction any client can spoof `X-Forwarded-For` to bypass per-IP rate limiting; use `["0.0.0.0/0"]` only to trust every proxy on purpose
+- [ ] Configure trusted proxy headers for accurate client IP extraction — set `trust_proxy_headers = true` **and** `trusted_proxy_cidrs` to the ranges of every proxy of yours a request passes through (e.g. `["10.0.0.0/8"]`) in `[security.rate_limiting]`, with each proxy appending to `X-Forwarded-For`. FraiseQL reads that header from the right and keys on the first address outside those ranges; `X-Real-IP` is never read. Without the CIDR restriction any client connecting directly can set `X-Forwarded-For` itself and choose its rate-limit bucket. `["0.0.0.0/0"]` marks every address in the header as a proxy of yours, so the client is the leftmost entry, which the client writes: use it only when no request reaches the server without passing your proxies, and those proxies overwrite the header
 - [ ] Restrict admin endpoints to internal networks or VPN
 - [ ] Behind a federation gateway, follow the [gateway deployment guide](federation-gateway-deployment.md): a supergraph composed without a contract lists every `requires_role` operation to every client
 - [ ] Set CORS origins explicitly (avoid `*` in production)

@@ -1795,12 +1795,12 @@
           ]
         },
         "trust_proxy_headers": {
-          "description": "Trust `X-Real-IP` / `X-Forwarded-For` headers for client IP extraction.\n\nSet to `true` only when FraiseQL is deployed behind a trusted reverse\nproxy that sets these headers. Enabling without a trusted proxy allows\nclients to spoof their IP address.",
+          "description": "Read the client address of a request from a trusted proxy from\n`X-Forwarded-For`. `X-Real-IP` is never read.\n\nSet to `true` only when FraiseQL is deployed behind a trusted reverse\nproxy that appends to that header. Enabling without a trusted proxy allows\nclients to spoof their IP address.",
           "type": "boolean",
           "default": false
         },
         "trusted_proxy_cidrs": {
-          "description": "CIDR ranges trusted as proxy IPs (e.g. `[\"10.0.0.0/8\"]`).\n\nWhen set and `trust_proxy_headers = true`, `X-Forwarded-For` is only\nhonoured when the direct connection IP falls within one of these ranges.\nWhen omitted with `trust_proxy_headers = true`, all proxy IPs are trusted\n(less secure — the server emits a startup warning).",
+          "description": "CIDR ranges trusted as proxy IPs (e.g. `[\"10.0.0.0/8\"]`).\n\nWhen set and `trust_proxy_headers = true`, `X-Forwarded-For` is only\nhonoured when the direct connection IP falls within one of these ranges.\nWhen omitted with `trust_proxy_headers = true`, all proxy IPs are trusted\n(less secure — the server emits a startup warning).\n\nThe same ranges mark the deployment's own proxies inside `X-Forwarded-For`: the\nheader is read from the right, and the client is the first entry outside them.",
           "type": [
             "array",
             "null"
