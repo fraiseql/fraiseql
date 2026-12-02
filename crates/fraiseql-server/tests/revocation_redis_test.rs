@@ -144,3 +144,56 @@ async fn a_revoke_all_epoch_recorded_on_one_replica_holds_on_every_replica() {
         "rejection must be Revoked, got {rejection:?}"
     );
 }
+
+/// Two replicas on clocks a minute apart: a sign-out-everywhere from the one behind, after
+/// one from the one ahead, does not move the epoch back or shorten what either recorded.
+#[tokio::test]
+async fn a_replica_behind_never_moves_an_epoch_or_an_expiry_back() {
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
+
+    use fraiseql_core::utils::clock::{Clock, ManualClock};
+    use fraiseql_server::token_revocation::{RedisRevocationStore, RevocationStore};
+    use redis::AsyncCommands;
+
+    let Ok(url) = std::env::var("REDIS_URL") else {
+        eprintln!(
+            "skipping a_replica_behind_never_moves_an_epoch_or_an_expiry_back: REDIS_URL unset"
+        );
+        return;
+    };
+    let ahead_clock = Arc::new(ManualClock::new());
+    ahead_clock.set(SystemTime::now() + Duration::from_secs(30));
+    let behind_clock = Arc::new(ManualClock::new());
+    behind_clock.set(SystemTime::now() - Duration::from_secs(30));
+    let ahead = RedisRevocationStore::new(&url).await.unwrap().with_clock(ahead_clock.clone());
+    let behind = RedisRevocationStore::new(&url).await.unwrap().with_clock(behind_clock);
+    let sub = unique("mono-sub");
+    let jti = unique("mono-jti");
+
+    ahead.revoke_all_for_user(&sub, 3_600).await.unwrap();
+    ahead.revoke(&jti, 3_600).await.unwrap();
+    behind.revoke_all_for_user(&sub, 60).await.unwrap();
+    behind.revoke(&jti, 60).await.unwrap();
+
+    assert_eq!(
+        behind.user_revoked_after(&sub).await.unwrap(),
+        Some(ahead_clock.now_secs_i64()),
+        "the epoch stays at the later second"
+    );
+    let mut raw = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    for (what, key) in [
+        ("the epoch", format!("fraiseql:revoked:user:{sub}")),
+        ("the jti", format!("fraiseql:revoked:{jti}")),
+    ] {
+        let left: i64 = raw.ttl(&key).await.unwrap();
+        assert!(left > 3_000, "{what} keeps the longer retention, {left}s left");
+        let _: () = raw.del(&key).await.unwrap();
+    }
+}

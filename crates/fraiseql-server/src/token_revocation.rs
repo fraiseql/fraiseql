@@ -25,6 +25,7 @@ use dashmap::DashMap;
 /// The compiled `[security.token_revocation]` shape — the schema seam owns it
 /// (#977), so the CLI, the compiled artefact and this server share one type.
 pub use fraiseql_core::schema::TokenRevocationSecurityConfig as TokenRevocationConfig;
+use fraiseql_core::utils::clock::{Clock, SystemClock};
 use fraiseql_guard::deployment::Deployment;
 use fraiseql_time::Timestamp;
 use tracing::{debug, info, warn};
@@ -78,6 +79,17 @@ pub enum RevocationError {
     Backend(String),
 }
 
+/// `clock`'s time as a [`Timestamp`]; the last representable one past its range.
+fn now_on(clock: &dyn Clock) -> Timestamp {
+    let since = clock.now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(since.as_secs())
+        .ok()
+        .and_then(|second| {
+            Timestamp::new(second, i32::try_from(since.subsec_nanos()).unwrap_or(0)).ok()
+        })
+        .unwrap_or_else(crate::time_text::last)
+}
+
 // ───────────────────────────────────────────────────────────────
 // In-memory backend
 // ───────────────────────────────────────────────────────────────
@@ -88,6 +100,7 @@ pub struct InMemoryRevocationStore {
     pub(crate) entries:     DashMap<String, (String, Timestamp)>,
     /// Per-user `revoke-all` epochs: `sub` → (`revoked_after` unix seconds, entry expiry).
     pub(crate) user_epochs: DashMap<String, (i64, Timestamp)>,
+    clock:                  Arc<dyn Clock>,
 }
 
 impl InMemoryRevocationStore {
@@ -97,12 +110,20 @@ impl InMemoryRevocationStore {
         Self {
             entries:     DashMap::new(),
             user_epochs: DashMap::new(),
+            clock:       Arc::new(SystemClock),
         }
+    }
+
+    /// This store on `clock`: every instant it records or compares is read from it.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Remove expired entries (single-JTI revocations and per-user epochs).
     pub fn cleanup_expired(&self) {
-        let now = Timestamp::now();
+        let now = now_on(&*self.clock);
         self.entries.retain(|_, (_, exp)| *exp > now);
         self.user_epochs.retain(|_, (_, exp)| *exp > now);
     }
@@ -122,7 +143,7 @@ impl RevocationStore for InMemoryRevocationStore {
     async fn is_revoked(&self, jti: &str) -> Result<bool, RevocationError> {
         if let Some(entry) = self.entries.get(jti) {
             let (_, expires_at) = entry.value();
-            if *expires_at > Timestamp::now() {
+            if *expires_at > now_on(&*self.clock) {
                 return Ok(true);
             }
             // Expired — remove lazily.
@@ -133,9 +154,13 @@ impl RevocationStore for InMemoryRevocationStore {
     }
 
     async fn revoke(&self, jti: &str, ttl_secs: u64) -> Result<(), RevocationError> {
-        let expires_at = crate::time_text::later_by(Timestamp::now(), ttl_secs);
-        // We store an empty sub — single-JTI revocation doesn't need sub.
-        self.entries.insert(jti.to_string(), (String::new(), expires_at));
+        let expires_at = crate::time_text::later_by(now_on(&*self.clock), ttl_secs);
+        // We store an empty sub — single-JTI revocation doesn't need sub. A shorter
+        // lifetime recorded later does not shorten the one already held.
+        self.entries
+            .entry(jti.to_string())
+            .and_modify(|(_, held)| *held = (*held).max(expires_at))
+            .or_insert((String::new(), expires_at));
         Ok(())
     }
 
@@ -144,16 +169,24 @@ impl RevocationStore for InMemoryRevocationStore {
         // This catches tokens that were never individually revoked (and tokens with no
         // jti) — unlike the previous sub-keyed delete, which only ever matched the empty
         // sub written by `revoke`, so it removed nothing.
-        let now = Timestamp::now();
+        // The epoch and its retention only move forward: a call on a clock stepped back
+        // does not end fewer tokens than an earlier one did.
+        let now = now_on(&*self.clock);
         let expires_at = crate::time_text::later_by(now, ttl_secs);
-        self.user_epochs.insert(sub.to_string(), (now.as_second(), expires_at));
+        self.user_epochs
+            .entry(sub.to_string())
+            .and_modify(|(after, held)| {
+                *after = (*after).max(now.as_second());
+                *held = (*held).max(expires_at);
+            })
+            .or_insert((now.as_second(), expires_at));
         Ok(())
     }
 
     async fn user_revoked_after(&self, sub: &str) -> Result<Option<i64>, RevocationError> {
         if let Some(entry) = self.user_epochs.get(sub) {
             let (revoked_after, expires_at) = *entry.value();
-            if expires_at > Timestamp::now() {
+            if expires_at > now_on(&*self.clock) {
                 return Ok(Some(revoked_after));
             }
             // Expired — remove lazily.
@@ -176,10 +209,43 @@ impl RevocationStore for InMemoryRevocationStore {
 pub struct RedisRevocationStore {
     pool:       redis::aio::ConnectionManager,
     key_prefix: String,
+    clock:      Arc<dyn Clock>,
 }
+
+/// Write `ARGV[1]` under `KEYS[1]` for `ARGV[2]` seconds unless the key already holds a
+/// larger value or a longer time to live: each only moves forward, in one step.
+#[cfg(feature = "redis-rate-limiting")]
+const KEEP_LATEST: &str = r"
+local value = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+local held = tonumber(redis.call('GET', KEYS[1]))
+if held and held > value then value = held end
+local left = redis.call('TTL', KEYS[1])
+if left > ttl then ttl = left end
+redis.call('SET', KEYS[1], value, 'EX', ttl)
+return value
+";
 
 #[cfg(feature = "redis-rate-limiting")]
 impl RedisRevocationStore {
+    /// [`KEEP_LATEST`] on `key`.
+    async fn keep_latest(
+        &self,
+        key: &str,
+        value: i64,
+        ttl_secs: u64,
+    ) -> Result<(), RevocationError> {
+        let mut conn = self.pool.clone();
+        let _: i64 = redis::Script::new(KEEP_LATEST)
+            .key(key)
+            .arg(value)
+            .arg(ttl_secs)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|e| RevocationError::Backend(format!("Redis SET EX: {e}")))?;
+        Ok(())
+    }
+
     /// Connect to Redis and prepare the revocation store.
     ///
     /// Connects eagerly: `redis::Client::open` only validates the URL, so a
@@ -202,7 +268,16 @@ impl RedisRevocationStore {
         Ok(Self {
             pool,
             key_prefix: "fraiseql:revoked:".into(),
+            clock: Arc::new(SystemClock),
         })
+    }
+
+    /// This store on `clock`: the sign-out-everywhere epoch it records is read from it. Entry
+    /// expiry is Redis's own TTL.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 }
 
@@ -228,29 +303,19 @@ impl RevocationStore for RedisRevocationStore {
     }
 
     async fn revoke(&self, jti: &str, ttl_secs: u64) -> Result<(), RevocationError> {
-        use redis::AsyncCommands;
-        let mut conn = self.pool.clone();
+        // A shorter lifetime recorded later does not shorten the one already held.
         let key = format!("{}{jti}", self.key_prefix);
-        let _: () = conn
-            .set_ex(&key, "1", ttl_secs)
-            .await
-            .map_err(|e| RevocationError::Backend(format!("Redis SET EX: {e}")))?;
-        Ok(())
+        self.keep_latest(&key, 1, ttl_secs).await
     }
 
     async fn revoke_all_for_user(&self, sub: &str, ttl_secs: u64) -> Result<(), RevocationError> {
-        use redis::AsyncCommands;
-        let mut conn = self.pool.clone();
         // Record a per-user epoch under a single key (`…:user:{sub}`) with TTL. The old
         // implementation SCANned `…:user:{sub}:*`, a namespace `revoke` never wrote, so it
-        // always matched nothing. The epoch is checked against each token's `iat`.
+        // always matched nothing. The epoch is checked against each token's `iat`. It and
+        // its retention only move forward: a replica whose clock is behind does not end
+        // fewer tokens than an earlier call did.
         let key = format!("{}user:{sub}", self.key_prefix);
-        let now = Timestamp::now().as_second();
-        let _: () = conn
-            .set_ex(&key, now, ttl_secs)
-            .await
-            .map_err(|e| RevocationError::Backend(format!("Redis SET EX: {e}")))?;
-        Ok(())
+        self.keep_latest(&key, now_on(&*self.clock).as_second(), ttl_secs).await
     }
 
     async fn user_revoked_after(&self, sub: &str) -> Result<Option<i64>, RevocationError> {
@@ -316,7 +381,8 @@ $revoked_tokens_shape$;";
 /// the JWT's remaining lifetime; `is_revoked` ignores expired rows and
 /// [`cleanup_expired`](Self::cleanup_expired) prunes them.
 pub struct PostgresRevocationStore {
-    pool: sqlx::PgPool,
+    pool:  sqlx::PgPool,
+    clock: Arc<dyn Clock>,
 }
 
 impl PostgresRevocationStore {
@@ -330,7 +396,18 @@ impl PostgresRevocationStore {
         crate::migration_lock::run_migration(&pool, REVOKED_TOKENS_SCHEMA_SQL)
             .await
             .map_err(|e| RevocationError::Backend(format!("schema creation failed: {e}")))?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            clock: Arc::new(SystemClock),
+        })
+    }
+
+    /// This store on `clock`: every instant it records or compares is read from it, not
+    /// from the database's `NOW()`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Delete expired revocation rows. Optional housekeeping; `is_revoked` already
@@ -340,11 +417,14 @@ impl PostgresRevocationStore {
     ///
     /// Returns [`RevocationError::Backend`] if the delete fails.
     pub async fn cleanup_expired(&self) -> Result<u64, RevocationError> {
-        let tokens = sqlx::query("DELETE FROM fraiseql_revoked_tokens WHERE expires_at <= NOW()")
+        let now = now_on(&*self.clock);
+        let tokens = sqlx::query("DELETE FROM fraiseql_revoked_tokens WHERE expires_at <= $1")
+            .bind(now)
             .execute(&self.pool)
             .await
             .map_err(|e| RevocationError::Backend(format!("cleanup failed: {e}")))?;
-        let users = sqlx::query("DELETE FROM fraiseql_revoked_users WHERE expires_at <= NOW()")
+        let users = sqlx::query("DELETE FROM fraiseql_revoked_users WHERE expires_at <= $1")
+            .bind(now)
             .execute(&self.pool)
             .await
             .map_err(|e| RevocationError::Backend(format!("cleanup failed: {e}")))?;
@@ -365,10 +445,11 @@ impl RevocationStore for PostgresRevocationStore {
     async fn is_revoked(&self, jti: &str) -> Result<bool, RevocationError> {
         let revoked: bool = sqlx::query_scalar(
             "SELECT EXISTS (
-                 SELECT 1 FROM fraiseql_revoked_tokens WHERE jti = $1 AND expires_at > NOW()
+                 SELECT 1 FROM fraiseql_revoked_tokens WHERE jti = $1 AND expires_at > $2
              )",
         )
         .bind(jti)
+        .bind(now_on(&*self.clock))
         .fetch_one(&self.pool)
         .await
         .map_err(|e| RevocationError::Backend(format!("is_revoked query failed: {e}")))?;
@@ -376,13 +457,14 @@ impl RevocationStore for PostgresRevocationStore {
     }
 
     async fn revoke(&self, jti: &str, ttl_secs: u64) -> Result<(), RevocationError> {
-        let expires_at = crate::time_text::later_by(Timestamp::now(), ttl_secs);
+        let expires_at = crate::time_text::later_by(now_on(&*self.clock), ttl_secs);
         // Single-JTI revocation does not carry a `sub` (the trait signature has none);
         // it is recorded NULL, matching the in-memory backend.
         sqlx::query(
             "INSERT INTO fraiseql_revoked_tokens (jti, sub, expires_at)
              VALUES ($1, NULL, $2)
-             ON CONFLICT (jti) DO UPDATE SET expires_at = EXCLUDED.expires_at",
+             ON CONFLICT (jti) DO UPDATE
+                 SET expires_at = GREATEST(fraiseql_revoked_tokens.expires_at, EXCLUDED.expires_at)",
         )
         .bind(jti)
         .bind(expires_at)
@@ -395,16 +477,22 @@ impl RevocationStore for PostgresRevocationStore {
     async fn revoke_all_for_user(&self, sub: &str, ttl_secs: u64) -> Result<(), RevocationError> {
         // Upsert a per-user epoch. The previous `DELETE … WHERE sub = $1` removed nothing
         // because `revoke` records sub = NULL; this records "all of sub's tokens issued at
-        // or before now are revoked", checked against each token's `iat`.
-        let expires_at = crate::time_text::later_by(Timestamp::now(), ttl_secs);
+        // or before now are revoked", checked against each token's `iat`. "Now" is the
+        // store's clock, as for the other stores, not the database's. The epoch and its
+        // retention only move forward: a replica whose clock is behind does not end fewer
+        // tokens than an earlier call did.
+        let now = now_on(&*self.clock);
+        let expires_at = crate::time_text::later_by(now, ttl_secs);
         sqlx::query(
             "INSERT INTO fraiseql_revoked_users (sub, revoked_after, expires_at)
-             VALUES ($1, EXTRACT(EPOCH FROM NOW())::BIGINT, $2)
+             VALUES ($1, $2, $3)
              ON CONFLICT (sub) DO UPDATE
-                 SET revoked_after = EXTRACT(EPOCH FROM NOW())::BIGINT,
-                     expires_at = EXCLUDED.expires_at",
+                 SET revoked_after = GREATEST(fraiseql_revoked_users.revoked_after,
+                                              EXCLUDED.revoked_after),
+                     expires_at = GREATEST(fraiseql_revoked_users.expires_at, EXCLUDED.expires_at)",
         )
         .bind(sub)
+        .bind(now.as_second())
         .bind(expires_at)
         .execute(&self.pool)
         .await
@@ -415,9 +503,10 @@ impl RevocationStore for PostgresRevocationStore {
     async fn user_revoked_after(&self, sub: &str) -> Result<Option<i64>, RevocationError> {
         let epoch: Option<i64> = sqlx::query_scalar(
             "SELECT revoked_after FROM fraiseql_revoked_users
-             WHERE sub = $1 AND expires_at > NOW()",
+             WHERE sub = $1 AND expires_at > $2",
         )
         .bind(sub)
+        .bind(now_on(&*self.clock))
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| RevocationError::Backend(format!("user_revoked_after query failed: {e}")))?;

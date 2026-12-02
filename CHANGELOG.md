@@ -3801,6 +3801,15 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **Sign-out-everywhere is dated on the server's clock with every revocation store.**
+  With `backend = "postgres"`, the time of a `POST /auth/revoke-all` was the database's
+  clock, while the token's `iat` it is compared with is the clock of the server that signed
+  it. A database clock behind the server's let a token signed just before the call
+  through. Every store now reads the time from the server, as the memory and Redis stores
+  did; the PostgreSQL store's expiry checks do too. The time a store keeps only moves
+  forward: a later call from a replica whose clock is behind no longer writes an earlier
+  time over a later one, and no call shortens how long a refusal is kept.
+
 - **An invalidation of the first-party signing keys is not undone by a read in flight.**
   A re-read of `auth.signing_key` that started before the issuer's keys were invalidated
   became the held key set when it landed, and cleared the request to re-read: lookups

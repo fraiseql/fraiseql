@@ -245,3 +245,66 @@ async fn an_unreachable_redis_url_downgrades_with_a_warning_in_development() {
         .expect("development boots on the in-memory fallback with a warning");
     assert!(mgr.is_some(), "the development fallback still builds a manager");
 }
+
+// ── One clock: the store's ───────────────────────────────────────────────────
+
+/// The in-memory store records a sign-out-everywhere epoch, and judges expiry, on its own
+/// clock.
+#[tokio::test]
+async fn the_in_memory_store_reads_every_instant_from_its_clock() {
+    use std::{sync::Arc, time::Duration};
+
+    use fraiseql_core::utils::clock::{Clock, ManualClock};
+
+    use super::{InMemoryRevocationStore, RevocationStore};
+
+    let clock = Arc::new(ManualClock::new());
+    let store = InMemoryRevocationStore::new().with_clock(clock.clone());
+    store.revoke_all_for_user("alice", 3_600).await.unwrap();
+    store.revoke("jti-1", 60).await.unwrap();
+    store.cleanup_expired();
+    assert_eq!(store.user_revoked_after("alice").await.unwrap(), Some(clock.now_secs_i64()));
+    assert!(store.is_revoked("jti-1").await.unwrap());
+
+    clock.advance(Duration::from_secs(3_601));
+    assert_eq!(store.user_revoked_after("alice").await.unwrap(), None, "past its retention");
+    assert!(!store.is_revoked("jti-1").await.unwrap(), "past its lifetime");
+}
+
+/// A clock stepped back does not move an epoch or an expiry back: a sign-out-everywhere
+/// recorded later in the store's history keeps every token the earlier one ended ended.
+#[tokio::test]
+async fn the_in_memory_store_never_moves_an_epoch_or_an_expiry_back() {
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
+
+    use fraiseql_core::utils::clock::{Clock, ManualClock};
+
+    use super::{InMemoryRevocationStore, RevocationStore};
+
+    let clock = Arc::new(ManualClock::new());
+    clock.set(SystemTime::now());
+    let store = InMemoryRevocationStore::new().with_clock(clock.clone());
+    store.revoke_all_for_user("alice", 3_600).await.unwrap();
+    store.revoke("jti-1", 3_600).await.unwrap();
+    let first = clock.now_secs_i64();
+
+    clock.set(SystemTime::now() - Duration::from_secs(60));
+    store.revoke_all_for_user("alice", 60).await.unwrap();
+    store.revoke("jti-1", 60).await.unwrap();
+
+    assert_eq!(
+        store.user_revoked_after("alice").await.unwrap(),
+        Some(first),
+        "the epoch stays at the later second"
+    );
+    clock.set(SystemTime::now() + Duration::from_secs(600));
+    assert_eq!(
+        store.user_revoked_after("alice").await.unwrap(),
+        Some(first),
+        "the epoch keeps the longer retention"
+    );
+    assert!(store.is_revoked("jti-1").await.unwrap(), "the jti keeps the longer lifetime");
+}

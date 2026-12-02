@@ -114,6 +114,15 @@ A session is accepted a little longer than `[auth.session] ttl_secs`, or than se
 anonymous sign-in is on and `ttl_secs` is shorter. Tokens from another issuer are not counted:
 when `[auth]` names one, set `revoke_all_ttl_secs` above the longest its tokens are valid.
 
+"Before the call" is read on the server's clock, whichever store keeps the refusal (memory,
+Redis or PostgreSQL), and compared with the token's `iat`. For a token this server signed, both
+come from the same clock. A token from another issuer carries that issuer's clock, so a skew
+between the two moves the boundary by that skew.
+
+With several replicas, the time a store keeps only moves forward: a later sign-out-everywhere
+from a replica whose clock is behind keeps the later time already recorded, and no call
+shortens how long the store keeps a refusal.
+
 ## Migrating from `[auth_hs256]`
 
 `[auth_hs256]` validated bearer tokens signed with a shared secret. It is removed: a server
