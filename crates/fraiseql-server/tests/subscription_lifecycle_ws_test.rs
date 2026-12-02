@@ -388,8 +388,13 @@ async fn expired_token_stops_event_delivery_and_closes_4401() {
 async fn idle_expired_stream_is_closed_by_the_periodic_recheck() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
+    let live = planner::<&str>(&[]);
+    // Mounted with application state, as the server mounts it: each re-check identifies
+    // the connection's principal again, so only the token's expiry can end it here.
+    let app = fraiseql_server::routes::graphql::AppState::new((live.as_ref().unwrap())());
     let state = SubscriptionState::new(manager.clone())
-        .with_live_executor(planner::<&str>(&[]))
+        .with_live_executor(live)
+        .with_app(app)
         .with_auth_recheck_interval(std::time::Duration::from_millis(100));
 
     let url = spawn_ws_server_with_principal(

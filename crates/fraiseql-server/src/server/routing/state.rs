@@ -313,6 +313,10 @@ impl Server {
         // resolved through the single ServerConfig seam.
         state.graphql_incremental_enabled = self.config.enable_graphql_incremental;
         state.graphql_incremental_batch_size = self.config.graphql_incremental_batch_size();
+        // A long-lived response admitted by an API key looks its key up again on the
+        // subscription re-check's cadence.
+        state.stream_key_recheck_interval =
+            std::time::Duration::from_secs(self.config.subscription_auth_recheck_secs);
 
         // Derive the introspection policy from the two server-config booleans.
         // This is the single source of truth shared with the REST

@@ -1416,3 +1416,171 @@ async fn graphql_stream_rechecks_of_an_unchanged_subject_change_nothing() {
     assert_eq!(body.matches("\"hasNext\":false").count(), 1, "one completion. Body: {body}");
     assert!(!body.contains("\"errors\""), "Body: {body}");
 }
+
+// ---------------------------------------------------------------------------
+// A long `@stream` delivery admitted by an API key is served while the key is
+// ---------------------------------------------------------------------------
+
+const KEYED_TABLE: &str = "tf_p36_keyed";
+const KEYED_VIEW: &str = "v_p36_keyed";
+/// Numbers each row the keyed view reads, so the test can hold each one apart.
+const KEYED_CALLS: &str = "p36_keyed_calls";
+/// The first advisory lock key: row read `n` waits on `KEYED_BASE + n`.
+const KEYED_BASE: i64 = 8_000;
+const KEYED_KEYS: i64 = 60;
+const KEYED_ROWS: usize = 5;
+
+/// Rows whose every read takes the next number and waits on that number's advisory
+/// lock, so a test holding the locks releases the reads one at a time.
+async fn seed_keyed(adapter: &PostgresAdapter) {
+    let mut stmts = vec![
+        format!("DROP VIEW IF EXISTS {KEYED_VIEW}"),
+        "DROP FUNCTION IF EXISTS p36_keyed_gate()".to_string(),
+        format!("DROP TABLE IF EXISTS {KEYED_TABLE}"),
+        format!("DROP SEQUENCE IF EXISTS {KEYED_CALLS}"),
+        format!("CREATE SEQUENCE {KEYED_CALLS}"),
+        format!(
+            "CREATE FUNCTION p36_keyed_gate() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ \
+             BEGIN PERFORM pg_advisory_xact_lock_shared({KEYED_BASE} + nextval('{KEYED_CALLS}')); \
+             RETURN true; END $$"
+        ),
+        format!("CREATE TABLE {KEYED_TABLE} (id bigint PRIMARY KEY, data jsonb NOT NULL)"),
+    ];
+    for n in 1..=KEYED_ROWS {
+        let data = json!({"id": n, "label": format!("keyed-{n}")});
+        stmts.push(format!("INSERT INTO {KEYED_TABLE} VALUES ({n}, '{data}'::jsonb)"));
+    }
+    stmts.push(format!(
+        "CREATE VIEW {KEYED_VIEW} AS SELECT id, data FROM {KEYED_TABLE} WHERE p36_keyed_gate()"
+    ));
+    for stmt in stmts {
+        let _: Vec<std::collections::HashMap<String, Value>> =
+            adapter.execute_raw_query(&stmt).await.expect("keyed fixture setup");
+    }
+}
+
+/// A mount admitting by the Postgres-stored API keys, looked up again at every re-check,
+/// streaming `keyedRows` one row per batch; and a key it admits, with its selector.
+async fn start_with_api_keys() -> Option<(Mount, String, String)> {
+    let url = try_database_url()?;
+    let adapter = PostgresAdapter::new(&url).await.expect("connect to the test database");
+    seed_keyed(&adapter).await;
+    let store = fraiseql_server::api_key::postgres::PgApiKeyStore::new(
+        sqlx::PgPool::connect(&url).await.expect("key store pool"),
+    );
+    store.ensure_schema().await.expect("the key table");
+    let (key, record) = store
+        .create_key(&format!("p36-keyed-{}", std::process::id()), &["read:*".to_string()], None)
+        .await
+        .expect("create key");
+
+    let mut schema = build_schema_without_consumer();
+    schema.types.push(
+        TestTypeBuilder::new("P36Keyed", KEYED_VIEW)
+            .with_field(TestFieldBuilder::new("id", FieldType::Int).build())
+            .with_field(TestFieldBuilder::new("label", FieldType::String).build())
+            .build(),
+    );
+    schema.queries.push(
+        TestQueryBuilder::new("keyedRows", "P36Keyed")
+            .returns_list(true)
+            .with_sql_source(KEYED_VIEW)
+            .build(),
+    );
+    let security = fraiseql_core::schema::SecurityConfig {
+        api_keys: Some(fraiseql_core::schema::ApiKeySecurityConfig {
+            enabled:        true,
+            header:         "x-api-key".into(),
+            hash_algorithm: "sha256".into(),
+            storage:        "postgres".into(),
+            static_keys:    vec![],
+        }),
+        ..fraiseql_core::schema::SecurityConfig::default()
+    };
+    schema.security = Some(security);
+    schema.build_indexes();
+    let mount = Box::pin(start_over(schema, |config| {
+        // The key is the principal: no bearer is required and no actor table admits it.
+        config.auth = config.auth.take().map(|mut auth| {
+            auth.required = false;
+            auth
+        });
+        config.identity = serde_json::from_value(json!({})).expect("no enrichment");
+        config.graphql_incremental_batch_size = Some(1);
+        config.subscription_auth_recheck_secs = 0;
+    }))
+    .await?;
+    Some((mount, key, record.selector))
+}
+
+/// A long `@stream` delivery admitted by an API key ends once the key no longer
+/// authenticates: the next batch's re-check looks the key up again and the delivery ends
+/// with `UNAUTHENTICATED`, before every row.
+#[tokio::test]
+async fn graphql_stream_admitted_by_a_key_ends_once_the_key_is_revoked() {
+    let Some(((base, shutdown, _issuer), key, selector)) = start_with_api_keys().await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&try_database_url().unwrap()).await.unwrap();
+    let mut held = pool.acquire().await.unwrap();
+    for gate in KEYED_BASE + 1..=KEYED_BASE + KEYED_KEYS {
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(gate)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    }
+
+    let buffer = Arc::new(std::sync::Mutex::new(String::new()));
+    let url = format!("{base}/graphql");
+    let delivery = {
+        let buffer = Arc::clone(&buffer);
+        tokio::spawn(async move {
+            let mut response = reqwest::Client::new()
+                .post(url)
+                .header("x-api-key", key)
+                .header("accept", "text/event-stream")
+                .json(&json!({ "query": "{ keyedRows @stream(initialCount: 1) { id label } }" }))
+                .send()
+                .await
+                .expect("GraphQL POST negotiated to SSE");
+            let status = response.status().as_u16();
+            while let Some(chunk) = response.chunk().await.expect("event stream") {
+                buffer.lock().unwrap().push_str(&String::from_utf8_lossy(&chunk));
+            }
+            status
+        })
+    };
+    // Release row reads one at a time until the first row has arrived: the read waiting
+    // then belongs to a batch whose re-check ran before the key is revoked; the batch
+    // after it re-checks after.
+    let gate = loop {
+        let gate = next_gated_read(&pool).await;
+        if buffer.lock().unwrap().contains("keyed-1") {
+            break gate;
+        }
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(gate)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    };
+    let store = fraiseql_server::api_key::postgres::PgApiKeyStore::new(pool.clone());
+    store.revoke(&selector).await.expect("revoke the key");
+    for gate in gate..=KEYED_BASE + KEYED_KEYS {
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(gate)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    }
+    let status = delivery.await.unwrap();
+    let body = buffer.lock().unwrap().clone();
+    let _ = shutdown.send(());
+
+    assert_eq!(status, 200, "the delivery starts while the key authenticates. Body: {body}");
+    assert!(body.contains("UNAUTHENTICATED"), "it ends unauthenticated. Body: {body}");
+    let delivered = (1..=KEYED_ROWS).filter(|n| body.contains(&format!("keyed-{n}\""))).count();
+    assert!(delivered < KEYED_ROWS, "it ends before every row. Body: {body}");
+}

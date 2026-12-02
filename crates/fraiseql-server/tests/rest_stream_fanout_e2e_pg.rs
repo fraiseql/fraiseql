@@ -45,6 +45,7 @@ use fraiseql_core::{
     security::{OidcConfig, OidcValidator},
 };
 use fraiseql_server::{
+    api_key::{ApiKeyAuthenticator, ApiKeyConfig, postgres::PgApiKeyStore},
     identity::{EnrichmentQueryConfig, IdentityResolver},
     middleware::{OidcAuthState, TenantClaim, oidc_auth_middleware},
     observers::runtime::{ObserverRuntime, ObserverRuntimeConfig, decimal_documents},
@@ -81,6 +82,8 @@ struct Rig {
     resource:      String,
     /// The bearer each request carries, on a rig mounted behind the auth layer.
     bearer:        Option<String>,
+    /// The API key each request carries, on a rig that admits by key.
+    api_key:       Option<String>,
 }
 
 /// A rig mounted behind the auth layer the server puts in front of the REST mount: an
@@ -101,6 +104,30 @@ const SUBJECT: &str = "stream-reader";
 impl Rig {
     async fn start(pool: &sqlx::PgPool, entity_type: &str) -> Self {
         Self::start_with(pool, entity_type, |_| {}).await
+    }
+
+    /// [`start_with`](Self::start_with), admitting by the Postgres-stored API keys of
+    /// `store`, each looked up again at every re-check; the stream presents `key`.
+    async fn start_with_api_key(
+        pool: &sqlx::PgPool,
+        entity_type: &str,
+        store: PgApiKeyStore,
+        key: String,
+        adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
+    ) -> Self {
+        let authenticator = ApiKeyAuthenticator::from_config(&ApiKeyConfig {
+            enabled:        true,
+            header:         "x-api-key".into(),
+            hash_algorithm: "sha256".into(),
+            storage:        "postgres".into(),
+            static_keys:    vec![],
+        })
+        .expect("a postgres key store configures an authenticator")
+        .with_postgres(store);
+        let mut rig =
+            Self::mount(pool, entity_type, adjust, None, Some(Arc::new(authenticator))).await;
+        rig.api_key = Some(key);
+        rig
     }
 
     /// [`start_with`](Self::start_with), mounted behind the auth layer as the server
@@ -141,7 +168,7 @@ impl Rig {
             actor_table: actor_table.map(str::to_string),
             roles,
         };
-        let mut rig = Self::mount(pool, entity_type, adjust, Some(&sign_in)).await;
+        let mut rig = Self::mount(pool, entity_type, adjust, Some(&sign_in), None).await;
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -166,7 +193,7 @@ impl Rig {
         entity_type: &str,
         adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
     ) -> Self {
-        Self::mount(pool, entity_type, adjust, None).await
+        Self::mount(pool, entity_type, adjust, None, None).await
     }
 
     /// The rig, behind the auth layer when `sign_in` is given.
@@ -175,6 +202,7 @@ impl Rig {
         entity_type: &str,
         adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
         sign_in: Option<&SignIn>,
+        api_key: Option<Arc<ApiKeyAuthenticator>>,
     ) -> Self {
         // A REST-enabled schema whose one type is named for the change-log rows this
         // test writes. The stream filters on the GraphQL TYPE name, so these must be
@@ -251,9 +279,14 @@ impl Rig {
         // keyed on any other id would answer for a delivery order this deployment never
         // had), and reading documents as the runtime does.
         let replay = runtime.stream_replay_reader().expect("a PostgreSQL change-log runtime");
-        let state = AppState::new(executor)
+        let mut state = AppState::new(executor)
             .with_entity_event_fanout(fanout)
             .with_stream_replay(replay);
+        if let Some(api_key) = api_key {
+            state = state.with_api_key_authenticator(api_key);
+            // Each re-check looks the key up again.
+            state.stream_key_recheck_interval = Duration::ZERO;
+        }
         let (state, auth_state) = match sign_in {
             Some(sign_in) => {
                 let (state, auth_state) = signed_in(state, sign_in, pool).await;
@@ -282,6 +315,7 @@ impl Rig {
             base_url: format!("http://{addr}/rest/v1"),
             resource,
             bearer: None,
+            api_key: None,
         }
     }
 
@@ -328,6 +362,9 @@ impl Rig {
         }
         if let Some(bearer) = &self.bearer {
             request = request.bearer_auth(bearer);
+        }
+        if let Some(key) = &self.api_key {
+            request = request.header("x-api-key", key);
         }
         request.send().await.expect("stream request")
     }
@@ -1724,4 +1761,63 @@ async fn a_stream_ends_after_its_terminal_frame() {
         !after_terminal.contains("event: "),
         "nothing is written after the terminal frame:\n{frames}"
     );
+}
+
+/// A stream admitted by an API key ends once the key no longer authenticates: the next
+/// check looks the key up again, as a new request would present it, and the stream ends
+/// with one `UNAUTHENTICATED` frame. Nothing follows it.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stream_admitted_by_a_key_ends_once_the_key_is_revoked() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+    let store = PgApiKeyStore::new(pool.clone());
+    store.ensure_schema().await.expect("the key table");
+    let (key, record) = store
+        .create_key(&format!("stream-{test_id}"), &["read:*".to_string()], None)
+        .await
+        .expect("create key");
+    let rig = Rig::start_with_api_key(&pool, &entity_type, store.clone(), key, |schema| {
+        schema.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 1;
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    // The control: while the key authenticates, the stream is served.
+    let before = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &before,
+        serde_json::json!({"id": before, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    let read = stream.read_until(&before, FRAME_TIMEOUT).await;
+
+    store.revoke(&record.selector).await.expect("revoke the key");
+    let after = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &after,
+        serde_json::json!({"id": after, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    let frames = stream.read_to_end(FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    cleanup_test_data(&pool, &test_id).await.ok();
+    let ended = &frames[read.len()..];
+    assert!(!ended.contains(&after), "no event once the key is revoked:\n{frames}");
+    assert_ended_unauthenticated(ended);
+    let (_, after_refusal) = ended.split_once("event: error").unwrap();
+    assert!(!after_refusal.contains("event: "), "nothing after the refusal:\n{frames}");
 }

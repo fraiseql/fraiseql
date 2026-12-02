@@ -63,8 +63,51 @@ impl StreamRefusal {
 struct IdentityRecheck {
     app:           AppState,
     headers:       HeaderMap,
-    authenticated: SecurityContext,
+    /// `None` when the auth layer produced no principal: the subject is identified again
+    /// from the request alone, as admission identified it (an API key on its headers).
+    authenticated: Option<SecurityContext>,
     policy:        AdmissionPolicy,
+    /// For a subject the auth layer did not produce, when its key is next looked up.
+    key_lookup:    Option<KeyLookup>,
+}
+
+/// How often a subject identified from the request alone is identified again.
+///
+/// Its key is looked up in the key store, so at most once per `every`, the first one
+/// interval after the response opened; between lookups the response keeps the principal
+/// the last one identified. A zero interval looks it up at every re-check.
+#[derive(Clone)]
+struct KeyLookup {
+    every: std::time::Duration,
+    due:   tokio::time::Instant,
+    /// How many lookups ran, for the tests that pin the cadence.
+    #[cfg(test)]
+    done:  usize,
+}
+
+impl KeyLookup {
+    fn new(every: std::time::Duration) -> Self {
+        Self {
+            every,
+            due: tokio::time::Instant::now() + every,
+            #[cfg(test)]
+            done: 0,
+        }
+    }
+
+    /// Whether a lookup is due now; when it is, the next is due one interval from now.
+    fn take(&mut self) -> bool {
+        let now = tokio::time::Instant::now();
+        if now < self.due {
+            return false;
+        }
+        self.due = now + self.every;
+        #[cfg(test)]
+        {
+            self.done += 1;
+        }
+        true
+    }
 }
 
 /// The per-delivery authorization guard for a long-lived response (#771, #958).
@@ -120,7 +163,10 @@ impl StreamAuthGuard {
     ///
     /// `authenticated` is the principal the auth layer produced, **before** enrichment:
     /// an enriched principal already carries what a resolve would merge, and resolving it
-    /// again would only confirm the answer it was admitted with.
+    /// again would only confirm the answer it was admitted with. `None` when the auth
+    /// layer produced none: the subject is identified again from the request alone, as
+    /// admission identified it, its key looked up at most once per the application's
+    /// `stream_key_recheck_interval`.
     #[must_use]
     pub fn with_identity(
         mut self,
@@ -129,9 +175,12 @@ impl StreamAuthGuard {
         authenticated: Option<SecurityContext>,
         policy: AdmissionPolicy,
     ) -> Self {
-        self.identity = app.zip(authenticated).map(|(app, authenticated)| IdentityRecheck {
+        self.identity = app.map(|app| IdentityRecheck {
             app: app.clone(),
             headers: headers.clone(),
+            key_lookup: authenticated
+                .is_none()
+                .then(|| KeyLookup::new(app.stream_key_recheck_interval)),
             authenticated,
             policy,
         });
@@ -159,7 +208,7 @@ impl StreamAuthGuard {
     /// revoked, lacks a required `jti`, or could not be checked under a fail-closed
     /// revocation posture; [`StreamRefusal::Forbidden`] when the identity resolver now
     /// denies the subject; [`StreamRefusal::Unavailable`] when it cannot answer.
-    async fn reidentify(&self) -> Result<Reidentified, StreamRefusal> {
+    async fn reidentify(&mut self) -> Result<Reidentified, StreamRefusal> {
         use fraiseql_core::security::EnrichmentOutcome;
 
         use crate::admission::Refusal;
@@ -178,13 +227,16 @@ impl StreamAuthGuard {
                 .await
                 .map_err(|rejection| StreamRefusal::Unauthenticated(rejection.reason()))?;
         }
-        let Some(identity) = self.identity.as_ref() else {
-            return Ok(Reidentified::NotReidentified);
+        let Some(identity) = self.identity.as_mut() else {
+            return Ok(Reidentified::NothingToIdentify);
         };
+        if identity.key_lookup.as_mut().is_some_and(|lookup| !lookup.take()) {
+            return Ok(Reidentified::NotDue);
+        }
         match crate::admission::identify(
             &identity.app,
             &identity.headers,
-            Some(identity.authenticated.clone()),
+            identity.authenticated.clone(),
             &identity.policy,
         )
         .await
@@ -195,6 +247,10 @@ impl StreamAuthGuard {
             Err(Refusal::IdentityUnavailable) => {
                 Err(StreamRefusal::Unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
             },
+            // The key no longer authenticates: the refusal admission gives it.
+            Err(Refusal::InvalidApiKey) => {
+                Err(StreamRefusal::Unauthenticated(crate::admission::INVALID_API_KEY))
+            },
             Err(_) => Err(StreamRefusal::Forbidden(EnrichmentOutcome::DENIED_MESSAGE)),
         }
     }
@@ -203,9 +259,11 @@ impl StreamAuthGuard {
 /// What a full re-check found the subject to be.
 #[derive(Debug)]
 enum Reidentified {
-    /// The guard has nothing to identify again: the connection was opened by no
-    /// authenticated principal, or on a transport mounted without application state.
-    NotReidentified,
+    /// The guard has nothing to identify the subject again with: a transport mounted
+    /// without application state.
+    NothingToIdentify,
+    /// The subject's key is not due to be looked up again yet.
+    NotDue,
     /// The subject, identified again as the policy admitted it.
     As(Option<Box<SecurityContext>>),
 }
@@ -271,10 +329,12 @@ fn settle(held: &mut Option<SecurityContext>, found: Reidentified) -> Result<(),
             *held = Some(*now);
             Ok(())
         },
-        Reidentified::As(None) if held.is_some() => Err(StreamRefusal::Forbidden(
-            fraiseql_core::security::EnrichmentOutcome::DENIED_MESSAGE,
-        )),
-        Reidentified::NotReidentified | Reidentified::As(None) => Ok(()),
+        // Held, and identified as no one or not identified at all: never served on as the
+        // principal it held, nor as an anonymous reader.
+        Reidentified::As(None) | Reidentified::NothingToIdentify if held.is_some() => Err(
+            StreamRefusal::Forbidden(fraiseql_core::security::EnrichmentOutcome::DENIED_MESSAGE),
+        ),
+        Reidentified::NotDue | Reidentified::NothingToIdentify | Reidentified::As(None) => Ok(()),
     }
 }
 

@@ -230,6 +230,13 @@ an existence oracle over the actor table.
   owner filter, a changed enriched field moves it. An operation the subject may no longer
   run ends with `SUBSCRIPTION_REFUSED`; one it may is narrowed in place, sending the client
   nothing.
+- **A REST `/stream` and a GraphQL `@stream` delivery admitted by an API key** look the
+  key up again at most once per `subscription_auth_recheck_secs`, the first time one
+  interval after they opened, and end with `UNAUTHENTICATED` once it no longer
+  authenticates: a revoked or expired key stops the delivery within the re-check
+  interval. Between lookups the delivery keeps the principal the last one identified.
+  Unlike `/ws`, where `0` turns the periodic re-check off, `0` here looks the key up at
+  every re-check.
 - **A REST `/stream` and a GraphQL `@stream` delivery notice it too**, at the re-check
   each makes before every frame or batch: the frame is rendered through the stream
   planned again as the reader it identified, and the batch runs as it. A frame or batch

@@ -3858,6 +3858,14 @@ disagreed, and the promise was the part that was wrong.
   as it: narrowed in place, or ended with `SUBSCRIPTION_REFUSED` when it is now refused.
   A re-check that finds the subject unchanged sends the client nothing.
 
+- **A REST `/stream` or GraphQL `@stream` delivery admitted by an API key ends once the
+  key no longer authenticates.** Such a delivery was never checked against its key again,
+  so a revoked or expired key went on being served until the client disconnected. Its key
+  is now looked up again within the re-check interval (`subscription_auth_recheck_secs`,
+  at most one lookup per interval per delivery), and the delivery ends with
+  `UNAUTHENTICATED` once it no longer authenticates. Unlike `/ws`, where `0` turns the
+  periodic re-check off, `0` here looks the key up at every re-check.
+
 - **A REST `/stream` and a GraphQL `@stream` delivery are served as their reader is
   identified at each re-check.** Both re-checked the reader before every frame or batch,
   but went on serving the principal the response was opened with, so a role the identity

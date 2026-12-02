@@ -561,6 +561,12 @@ pub struct ServerConfig {
     /// lookup per interval — never a round-trip to the `IdP`). Token expiry is
     /// additionally enforced on every event delivery regardless of this interval.
     /// `0` disables the periodic re-check (the per-delivery expiry check remains).
+    ///
+    /// The same interval paces an open REST `/stream` or GraphQL `@stream` delivery
+    /// admitted by an API key: its key is looked up again at most once per interval, the
+    /// first time one interval after it opened, and the delivery ends once the key no
+    /// longer authenticates. There `0` means the opposite of the `WebSocket` case: the key
+    /// is looked up at every re-check, never skipped.
     #[serde(default = "defaults::default_subscription_auth_recheck_secs")]
     pub subscription_auth_recheck_secs: u64,
 

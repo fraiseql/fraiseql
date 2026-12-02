@@ -89,6 +89,12 @@ pub struct AppState {
     ///
     /// Set from `ServerConfig::graphql_incremental_batch_size()` in `build_app_state`.
     pub graphql_incremental_batch_size: u32,
+    /// How often an open REST `/stream` or `@stream` delivery admitted by an API key
+    /// looks its key up again: at most once per interval, the first one interval after it
+    /// opened. Zero looks it up at every re-check.
+    ///
+    /// Set from `ServerConfig::subscription_auth_recheck_secs` in `build_app_state`.
+    pub stream_key_recheck_interval: std::time::Duration,
     /// Introspection policy for the GraphQL request path.
     ///
     /// Derived from `ServerConfig::introspection_enabled` /
@@ -270,6 +276,9 @@ impl AppState {
             max_get_query_bytes: 100_000,
             graphql_incremental_enabled: false,
             graphql_incremental_batch_size: 100,
+            stream_key_recheck_interval: std::time::Duration::from_secs(
+                crate::server_config::defaults::default_subscription_auth_recheck_secs(),
+            ),
             introspection_policy: IntrospectionPolicy::Disabled,
             service_sdl_require_auth: true,
             schema_path: None,

@@ -552,6 +552,39 @@ pub fn switchable_roles_resolver(role: Value) -> (Arc<IdentityResolver>, Arc<Swi
     (Arc::new(resolver), store)
 }
 
+/// The store of [`counting_resolver`]: one row for any subject, counting the reads.
+pub struct CountingStore(pub std::sync::atomic::AtomicUsize);
+
+impl IdentityStore for CountingStore {
+    fn fetch_rows<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<Vec<serde_json::Map<String, Value>>, ResolveError>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(vec![row(&[("actor_id", json!("a-1"))])]) })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<(), ResolveError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A resolver that resolves any subject with no cache, so every resolve is a read the
+/// returned store counts.
+pub fn counting_resolver() -> (Arc<IdentityResolver>, Arc<CountingStore>) {
+    let store = Arc::new(CountingStore(std::sync::atomic::AtomicUsize::new(0)));
+    let mut cfg =
+        config("SELECT actor_id FROM tb_actor WHERE sub = $sub", &[("actor_id", "actor_id")]);
+    cfg.cache_ttl_secs = 0;
+    let resolver = IdentityResolver::new(cfg, Arc::clone(&store) as Arc<dyn IdentityStore>);
+    (Arc::new(resolver), store)
+}
+
 /// Evict `sub` from `resolver`'s cache, as the identity admin flush does.
 pub fn flush_subject(resolver: &IdentityResolver, sub: &str) {
     resolver.flush(sub);
