@@ -13,7 +13,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use dashmap::DashMap;
+use dashmap::{DashMap, mapref::entry::Entry};
 use fraiseql_core::{runtime::Executor, security::ActorType};
 use fraiseql_error::FraiseQLError;
 use serde::{Deserialize, Serialize};
@@ -449,15 +449,22 @@ async fn measure_storage(key: &str, executor: &Executor, storage: &StorageQuota)
 /// serve the wrong tenant's data.
 pub struct TenantExecutorRegistry {
     /// Default executor used when no tenant key is provided (single-tenant compat).
-    default:               Arc<ArcSwap<Executor>>,
+    default: Arc<ArcSwap<Executor>>,
     /// Per-tenant entries keyed by tenant identifier.
-    tenants:               DashMap<String, TenantEntry>,
+    tenants: DashMap<String, TenantEntry>,
     /// Compiled `[security.cost_budget] per_tenant_per_minute_default` (#379),
     /// read once from the default executor's schema at construction. Seeds a
     /// cost window for every registered tenant that does not set its own
     /// `cost_budget_per_minute`.
     default_minute_budget: Option<u64>,
+    /// Runs where an update has read the entry it replaces and not yet replaced it.
+    #[cfg(test)]
+    pause_before_replacing_an_entry: std::sync::OnceLock<PauseHook>,
 }
+
+/// What [`TenantExecutorRegistry`] runs at its test-only pause: the registry and the key.
+#[cfg(test)]
+type PauseHook = Box<dyn Fn(&TenantExecutorRegistry, &str) + Send + Sync>;
 
 impl TenantExecutorRegistry {
     /// Create a new registry with the given default executor.
@@ -478,7 +485,31 @@ impl TenantExecutorRegistry {
             default,
             tenants: DashMap::new(),
             default_minute_budget,
+            #[cfg(test)]
+            pause_before_replacing_an_entry: std::sync::OnceLock::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn paused_before_replacing_an_entry(&self, key: &str) {
+        if let Some(hook) = self.pause_before_replacing_an_entry.get() {
+            hook(self, key);
+        }
+    }
+
+    /// Run `hook` wherever an update has read the entry it replaces and not yet replaced it.
+    #[cfg(test)]
+    pub(super) fn pause_before_replacing_an_entry(
+        &self,
+        hook: impl Fn(&Self, &str) + Send + Sync + 'static,
+    ) {
+        assert!(self.pause_before_replacing_an_entry.set(Box::new(hook)).is_ok(), "set once");
+    }
+
+    /// Whether `key`'s entry is held by an update now: a read of it would wait.
+    #[cfg(test)]
+    pub(super) fn entry_is_held(&self, key: &str) -> bool {
+        self.tenants.try_get(key).is_locked()
     }
 
     /// Returns the executor for the given tenant key.
@@ -549,60 +580,71 @@ impl TenantExecutorRegistry {
     /// update (existing tenant). On update, the old executor is atomically swapped
     /// via `ArcSwap::store` — in-flight requests holding a guard to the previous
     /// executor continue undisturbed. Status is preserved on update.
+    ///
+    /// The entry is read and written under its lock: a registration, suspension or
+    /// removal of the same key lands before or after, never in between.
     pub fn upsert(&self, key: impl Into<String>, executor: Arc<Executor>) -> bool {
-        let key = key.into();
-        if let Some(existing) = self.tenants.get(&key) {
-            // A storage quota stays the new executor's write gate (#633).
-            let executor = gated(executor, existing.value().storage.as_ref());
-            existing.value().executor.store(executor);
-            false
-        } else {
-            self.tenants.insert(
-                key,
-                TenantEntry::new(executor).with_default_minute_budget(self.default_minute_budget),
-            );
-            true
+        match self.tenants.entry(key.into()) {
+            Entry::Occupied(existing) => {
+                #[cfg(test)]
+                self.paused_before_replacing_an_entry(existing.key());
+                // A storage quota stays the new executor's write gate (#633).
+                let executor = gated(executor, existing.get().storage.as_ref());
+                existing.get().executor.store(executor);
+                false
+            },
+            Entry::Vacant(vacant) => {
+                #[cfg(test)]
+                self.paused_before_replacing_an_entry(vacant.key());
+                vacant.insert(
+                    TenantEntry::new(executor)
+                        .with_default_minute_budget(self.default_minute_budget),
+                );
+                true
+            },
         }
     }
 
     /// Register or update a tenant executor with quota configuration.
     ///
     /// Like [`upsert`](Self::upsert), but also sets per-tenant quota limits.
-    /// On insert, quotas are applied immediately. On update, the executor is
-    /// swapped atomically; quotas are updated by removing and re-inserting
-    /// the entry (status is preserved).
+    /// On insert, quotas are applied immediately. On update, the entry is replaced by
+    /// one built with the new quota, keeping the old one's status and last storage
+    /// measurement. The old entry is read and replaced under its lock, so a suspension,
+    /// resumption or removal of the tenant lands before the read or after the
+    /// replacement, and is kept.
     pub fn upsert_with_quota(
         &self,
         key: impl Into<String>,
         executor: Arc<Executor>,
         quota: TenantQuota,
     ) -> bool {
-        let key = key.into();
-        if let Some(existing) = self.tenants.get(&key) {
-            // Preserve status across quota update, and the last storage measurement, so a
-            // re-registered tenant over its quota stays refused until the next sweep (#633).
-            let prev_status = existing.value().status();
-            let prev_usage =
-                existing.value().storage.as_ref().map(|s| s.usage.load(Ordering::Acquire));
-            drop(existing);
-            self.tenants.remove(&key);
-            let entry = TenantEntry::new(executor)
-                .with_quota(quota)
-                .with_default_minute_budget(self.default_minute_budget);
-            entry.set_status(prev_status);
-            if let (Some(usage), Some(storage)) = (prev_usage, entry.storage.as_ref()) {
-                storage.record(&key, usage);
-            }
-            self.tenants.insert(key, entry);
-            false
-        } else {
-            self.tenants.insert(
-                key,
-                TenantEntry::new(executor)
-                    .with_quota(quota)
-                    .with_default_minute_budget(self.default_minute_budget),
-            );
-            true
+        let entry = TenantEntry::new(executor)
+            .with_quota(quota)
+            .with_default_minute_budget(self.default_minute_budget);
+        match self.tenants.entry(key.into()) {
+            Entry::Occupied(mut existing) => {
+                // Preserve status across quota update, and the last storage measurement, so
+                // a re-registered tenant over its quota stays refused until the next sweep
+                // (#633).
+                let previous = existing.get();
+                entry.set_status(previous.status());
+                if let (Some(previous), Some(storage)) =
+                    (previous.storage.as_ref(), entry.storage.as_ref())
+                {
+                    storage.record(existing.key(), previous.usage.load(Ordering::Acquire));
+                }
+                #[cfg(test)]
+                self.paused_before_replacing_an_entry(existing.key());
+                existing.insert(entry);
+                false
+            },
+            Entry::Vacant(vacant) => {
+                #[cfg(test)]
+                self.paused_before_replacing_an_entry(vacant.key());
+                vacant.insert(entry);
+                true
+            },
         }
     }
 

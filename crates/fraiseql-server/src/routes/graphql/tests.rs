@@ -1857,6 +1857,99 @@ mod tenant_registry_tests {
         assert_eq!(retrieved.max_concurrent, Some(10));
     }
 
+    /// Run `competing` once, where the next update has read the entry it replaces and not
+    /// yet replaced it: at once when nothing holds the entry, else after the update returns,
+    /// which is when a call waiting on the entry's lock runs. Returns what waited.
+    fn compete_at_the_pause(
+        registry: &TenantExecutorRegistry,
+        competing: fn(&TenantExecutorRegistry, &str),
+    ) -> Arc<std::sync::Mutex<Vec<String>>> {
+        let waited = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fired = std::sync::atomic::AtomicBool::new(false);
+        let waiting = Arc::clone(&waited);
+        registry.pause_before_replacing_an_entry(move |registry, key| {
+            if fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if registry.entry_is_held(key) {
+                waiting.lock().unwrap().push(key.to_owned());
+            } else {
+                competing(registry, key);
+            }
+        });
+        waited
+    }
+
+    fn run_what_waited(
+        registry: &TenantExecutorRegistry,
+        waited: &std::sync::Mutex<Vec<String>>,
+        competing: fn(&TenantExecutorRegistry, &str),
+    ) {
+        for key in waited.lock().unwrap().drain(..) {
+            competing(registry, &key);
+        }
+    }
+
+    fn suspend(registry: &TenantExecutorRegistry, key: &str) {
+        registry.suspend(key).unwrap();
+    }
+
+    fn remove(registry: &TenantExecutorRegistry, key: &str) {
+        registry.remove(key).unwrap();
+    }
+
+    fn register_and_suspend(registry: &TenantExecutorRegistry, key: &str) {
+        registry.upsert(key.to_owned(), tenant_executor("other"));
+        registry.suspend(key).unwrap();
+    }
+
+    fn quota(max_concurrent: u32) -> TenantQuota {
+        TenantQuota {
+            max_concurrent: Some(max_concurrent),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_suspension_landing_during_a_quota_update_is_kept() {
+        let registry = TenantExecutorRegistry::new(default_executor());
+        registry.upsert_with_quota("tenant-abc", tenant_executor("abc"), quota(5));
+        let waited = compete_at_the_pause(&registry, suspend);
+        registry.upsert_with_quota("tenant-abc", tenant_executor("abc-v2"), quota(10));
+        run_what_waited(&registry, &waited, suspend);
+        assert_eq!(
+            registry.tenant_status("tenant-abc").unwrap(),
+            TenantStatus::Suspended,
+            "the suspension is applied to the entry the update leaves"
+        );
+    }
+
+    #[test]
+    fn a_removal_landing_during_a_quota_update_is_kept() {
+        let registry = TenantExecutorRegistry::new(default_executor());
+        registry.upsert_with_quota("tenant-abc", tenant_executor("abc"), quota(5));
+        let waited = compete_at_the_pause(&registry, remove);
+        registry.upsert_with_quota("tenant-abc", tenant_executor("abc-v2"), quota(10));
+        run_what_waited(&registry, &waited, remove);
+        assert!(
+            registry.tenant_status("tenant-abc").is_err(),
+            "the update does not bring a removed tenant back"
+        );
+    }
+
+    #[test]
+    fn a_registration_landing_during_a_first_registration_is_not_overwritten() {
+        let registry = TenantExecutorRegistry::new(default_executor());
+        let waited = compete_at_the_pause(&registry, register_and_suspend);
+        registry.upsert("tenant-abc", tenant_executor("abc"));
+        run_what_waited(&registry, &waited, register_and_suspend);
+        assert_eq!(
+            registry.tenant_status("tenant-abc").unwrap(),
+            TenantStatus::Suspended,
+            "the other registration's suspension is not overwritten"
+        );
+    }
+
     #[test]
     fn test_concurrency_independent_between_tenants() {
         let registry = TenantExecutorRegistry::new(default_executor());

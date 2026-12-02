@@ -3776,6 +3776,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A tenant suspended or removed while its registration is updated stays so.**
+  `PUT /api/v1/admin/tenants/{key}` on a registered tenant read its status, then
+  replaced its entry: a suspension that landed in between was dropped and the tenant
+  served again, and a removal that landed in between was undone. The entry is now read and replaced
+  under its lock, so a suspension, resumption or removal of the tenant takes effect
+  before or after the update, and is kept. Two first registrations of one key at once
+  no longer let the later one replace the earlier, with a suspension applied to it.
+
 - **A replayed function dispatch acts with the roles its caller holds when it runs again.**
   When the dispatch ledger's sweep runs an `after:mutation` or `after:capture` dispatch
   again (after a restart, or a lease that ran out), its caller's identity is resolved
