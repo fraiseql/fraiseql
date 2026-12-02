@@ -34,7 +34,7 @@ use crate::error::{AuthError, Result};
 mod live;
 mod signer;
 
-pub use live::LiveKeyRing;
+pub use live::{LiveKeyRing, RingStore};
 pub use signer::{AccessTokenSigner, RingSigner};
 
 /// Idempotent DDL for `auth.signing_key`.

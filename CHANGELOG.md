@@ -3801,6 +3801,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **An invalidation of the first-party signing keys is not undone by a read in flight.**
+  A re-read of `auth.signing_key` that started before the issuer's keys were invalidated
+  became the held key set when it landed, and cleared the request to re-read: lookups
+  kept answering from a read taken before the invalidation. Of two re-reads, the older
+  could also land last and replace the newer. A re-read now becomes the held set unless
+  an invalidation ran while it did, or the held set comes from a re-read that started
+  after it; re-reads that overlap still land in turn.
+
 - **A JWKS invalidation is not undone by a fetch already in flight.** A fetch of an
   identity provider's keys that started before the cache was invalidated wrote its key set
   back when it landed, and armed the refetch cooldown the invalidation had cleared. The
