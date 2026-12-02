@@ -39,8 +39,11 @@ jobs:
     # fraiseql-heavy: the lanes' target volumes live on the runner's own box, so a sweep
     # is warm on whichever heavy runner ran the last one.
     runs-on: [self-hosted, fraiseql-heavy]
-    # 360: about twice the measured 3h09m, which was a cold-volume run.
-    timeout-minutes: 360
+    # 480: the sweep grows with every guard site. A warm run on 2026-11-30 took 5h27m
+    # (lanes 1 and 2: 19609s and 18935s, so splitting the sites between the lanes
+    # differently would not shorten it), which left 360 about 9% headroom. Re-measure
+    # when a lane's report passes ~6h30m.
+    timeout-minutes: 480
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
 
