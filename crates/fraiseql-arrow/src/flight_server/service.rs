@@ -14,9 +14,9 @@ use tracing::{debug, info, warn};
 #[cfg(any(test, feature = "testing"))]
 use super::execute_placeholder_query;
 use super::{
-    ActionResultStream, FlightDataStream, FraiseQLFlightService, QueryExecutor, SecurityContext,
-    build_optimized_sql, encode_json_to_arrow_batch, record_batch_to_flight_data,
-    schema_to_flight_data,
+    ActionResultStream, FlightDataStream, FlightSessionSecret, FraiseQLFlightService,
+    QueryExecutor, SecurityContext, build_optimized_sql, encode_json_to_arrow_batch,
+    record_batch_to_flight_data, schema_to_flight_data,
 };
 use crate::{
     cache::QueryCache,
@@ -82,26 +82,11 @@ fn refuse_narrowed_numerics(
 
 /// Read `FLIGHT_SESSION_SECRET` from the environment once.
 ///
-/// Returns `None` (and logs a warning) if the variable is unset or empty.
+/// Returns `None` if the variable is unset or empty. Silent: a server serving a service
+/// without one does not start Flight, and reports that itself.
 /// This is called at service construction so every request reuses the cached value.
 fn read_flight_session_secret() -> Option<String> {
-    match std::env::var("FLIGHT_SESSION_SECRET") {
-        Ok(s) if s.is_empty() => {
-            tracing::warn!(
-                "FLIGHT_SESSION_SECRET is set but empty; Flight authentication will fail. \
-                 Generate a secret with: openssl rand -hex 32"
-            );
-            None
-        },
-        Ok(s) => Some(s),
-        Err(_) => {
-            tracing::warn!(
-                "FLIGHT_SESSION_SECRET is not set; Flight handshake authentication \
-                 will return an error. Set this variable before starting the server."
-            );
-            None
-        },
-    }
+    FlightSessionSecret::from_env().ok().map(|secret| secret.expose().to_owned())
 }
 
 /// Default maximum number of concurrent Arrow Flight `do_get` streams.
@@ -433,6 +418,20 @@ impl FraiseQLFlightService {
     pub fn with_session_secret(mut self, secret: impl Into<String>) -> Self {
         self.session_secret = Some(secret.into());
         self
+    }
+
+    /// Sign session tokens with `secret`, in place of the value read from the
+    /// `FLIGHT_SESSION_SECRET` environment variable at construction.
+    #[must_use]
+    pub fn with_flight_session_secret(self, secret: FlightSessionSecret) -> Self {
+        self.with_session_secret(secret.expose())
+    }
+
+    /// Whether this service holds a non-empty session secret: without one it can open
+    /// no session, and every session call fails.
+    #[must_use]
+    pub fn has_session_secret(&self) -> bool {
+        self.session_secret.as_deref().is_some_and(|secret| !secret.is_empty())
     }
 
     /// Enable raw SQL execution via `BatchedQueries` tickets.

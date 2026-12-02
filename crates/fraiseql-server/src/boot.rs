@@ -103,25 +103,33 @@ pub async fn build_postgres_server(
         use crate::arrow::create_flight_service;
         // #953: the Upload allow-list is an operator decision, read from
         // `flight_upload_tables`. Empty (the default) leaves Upload disabled.
-        let flight_service = create_flight_service(adapter.clone(), &config.flight_upload_tables);
-        // `OptimizedView` serves exactly the operator's `flight_views`, nothing else.
-        crate::arrow::register_flight_views(&flight_service, &config.flight_views).await;
-        if config.flight_upload_tables.is_empty() {
-            tracing::info!(
-                "Arrow Flight service initialized with real database adapter (Upload disabled: \
-                 flight_upload_tables is empty)"
-            );
-        } else {
-            tracing::warn!(
-                tables = ?config.flight_upload_tables,
-                "Arrow Flight service initialized with real database adapter; Upload is ENABLED \
-                 for these tables — clients may INSERT into them without passing the mutation \
-                 pipeline's authorizer or field RBAC"
-            );
-        }
+        // Without a session secret no service is built: the server builder logs why and
+        // serves on without Flight.
+        let flight_service = match fraiseql_arrow::FlightSessionSecret::from_env() {
+            Ok(secret) => {
+                let flight_service =
+                    create_flight_service(adapter.clone(), &config.flight_upload_tables, secret);
+                // `OptimizedView` serves exactly the operator's `flight_views`, nothing else.
+                crate::arrow::register_flight_views(&flight_service, &config.flight_views).await;
+                if config.flight_upload_tables.is_empty() {
+                    tracing::info!(
+                        "Arrow Flight service initialized with real database adapter (Upload \
+                         disabled: flight_upload_tables is empty)"
+                    );
+                } else {
+                    tracing::warn!(
+                        tables = ?config.flight_upload_tables,
+                        "Arrow Flight service initialized with real database adapter; Upload is \
+                         ENABLED for these tables — clients may INSERT into them without passing \
+                         the mutation pipeline's authorizer or field RBAC"
+                    );
+                }
+                Some(flight_service)
+            },
+            Err(_) => None,
+        };
         let server =
-            Server::with_flight_service(config, schema, adapter, pools, Some(flight_service))
-                .await?;
+            Server::with_flight_service(config, schema, adapter, pools, flight_service).await?;
         // #896: the functions section comes from the artifact we loaded, not from a
         // second read of `schema_path` inside the serve path.
         #[cfg(feature = "functions-runtime")]

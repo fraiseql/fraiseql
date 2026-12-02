@@ -2431,6 +2431,15 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **Arrow Flight starts only with a non-empty `FLIGHT_SESSION_SECRET`.** The secret signs
+  every Flight session token. When it is unset or empty, the server serves its other
+  transports without Flight: it logs an error naming the variable and the command that
+  generates one (`openssl rand -hex 32`), binds nothing on `flight_bind_addr`, starts
+  with "(HTTP only)", and `/health` reports `arrow_flight` with `"started": false`; its
+  HTTP status and top-level `status` are unchanged. It used to start Flight and
+  fail each handshake. `create_flight_service` takes the secret as a
+  `FlightSessionSecret`, which cannot be empty.
+
 - **Arrow Flight admits GraphQL documents through the trusted-document admission
   `/graphql` uses.** A document the store does not allow is refused with `/graphql`'s
   refusal ("Raw queries are not permitted. Send a documentId instead.",

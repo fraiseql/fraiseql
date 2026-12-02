@@ -434,14 +434,14 @@ async fn run_postgres(config: ServerConfig, loaded: LoadedSchema, cli: &Cli) -> 
     // clippy::large_futures' 16 KiB threshold. One allocation, once per process.
     let server =
         Box::pin(fraiseql_server::boot::build_postgres_server(config, schema, functions)).await?;
-    finish_server(server, cli, cfg!(feature = "arrow")).await
+    finish_server(server, cli).await
 }
 
 /// Finalize startup for any constructed `Server`: attach the secrets
 /// manager if configured, dispatch to MCP-stdio mode if requested, otherwise
 /// start the HTTP server.
 #[cfg_attr(not(feature = "mcp"), allow(unused_variables))]
-async fn finish_server(server: Server, cli: &Cli, with_arrow: bool) -> anyhow::Result<()> {
+async fn finish_server(server: Server, cli: &Cli) -> anyhow::Result<()> {
     // Attach secrets manager if configured.
     #[cfg(feature = "secrets")]
     let mut server = server;
@@ -462,14 +462,7 @@ async fn finish_server(server: Server, cli: &Cli, with_arrow: bool) -> anyhow::R
         return Ok(());
     }
 
-    if with_arrow {
-        tracing::info!(
-            "FraiseQL Server {} starting (HTTP + Arrow Flight)",
-            env!("CARGO_PKG_VERSION")
-        );
-    } else {
-        tracing::info!("FraiseQL Server {} starting (HTTP only)", env!("CARGO_PKG_VERSION"));
-    }
+    tracing::info!("{}", server.starting_message());
 
     // Boxed because `Server` is large and `serve()`'s future carries it (#1102 pushed it
     // past clippy::large_futures' 16 KiB threshold). One heap allocation, once per

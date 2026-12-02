@@ -517,7 +517,7 @@ impl CapabilityStarts {
     }
 
     /// What was recorded for `name`: whether it started, if it is configured.
-    #[cfg(all(test, feature = "observers"))]
+    #[cfg(all(test, any(feature = "observers", feature = "arrow")))]
     pub(crate) fn started(&self, name: &str) -> Option<bool> {
         self.0
             .read()

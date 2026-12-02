@@ -786,16 +786,35 @@ impl Server {
         // one was supplied, otherwise a fresh one. The Flight handshake is
         // fail-closed on a missing validator, so skipping this leaves the whole
         // Arrow Flight surface unreachable no matter how `[auth]` is set (#783).
+        //
+        // Flight signs its session tokens with its session secret. Without a non-empty one it
+        // can open no session, so it is not kept: the server serves on without Flight and
+        // `/health` reports it not started.
         #[cfg(feature = "arrow")]
-        let flight_service = {
+        let (flight_service, flight_without_secret) = {
             let mut service = flight_service.unwrap_or_default();
-            if let Some(ref validator) = oidc_validator {
-                info!("Enabling OIDC authentication for Arrow Flight");
-                service.set_oidc_validator(validator.clone());
+            if service.has_session_secret() {
+                if let Some(ref validator) = oidc_validator {
+                    info!("Enabling OIDC authentication for Arrow Flight");
+                    service.set_oidc_validator(validator.clone());
+                } else {
+                    info!("Arrow Flight initialized without authentication (dev mode)");
+                }
+                (Some(service), false)
             } else {
-                info!("Arrow Flight initialized without authentication (dev mode)");
+                let why = fraiseql_arrow::FlightSessionSecret::from_env().err().map_or_else(
+                    || "its service was built without a session secret".to_string(),
+                    |missing| missing.to_string(),
+                );
+                tracing::error!(
+                    variable = fraiseql_arrow::FLIGHT_SESSION_SECRET,
+                    "Arrow Flight is not started: {why}, and Flight session tokens are signed \
+                     with it. Set {} to a non-empty secret. {}",
+                    fraiseql_arrow::FLIGHT_SESSION_SECRET,
+                    fraiseql_arrow::GENERATE_A_SECRET,
+                );
+                (None, true)
             }
-            Some(service)
         };
 
         // Social-login state (#368): built here, where the pool is in scope.
@@ -1272,6 +1291,8 @@ impl Server {
             rest_router_builder: None,
             #[cfg(feature = "arrow")]
             flight_service,
+            #[cfg(feature = "arrow")]
+            flight_without_secret,
             #[cfg(feature = "arrow")]
             flight_bound_addr: Arc::default(),
             #[cfg(feature = "mcp")]
@@ -2174,6 +2195,22 @@ impl Server {
     ) -> Self {
         self.revocation_manager = Some(manager);
         self
+    }
+
+    /// The line the binary logs as it starts serving, naming the listeners it opens:
+    /// Arrow Flight only when this server kept a Flight service to start.
+    #[must_use]
+    pub fn starting_message(&self) -> String {
+        #[cfg(feature = "arrow")]
+        let flight = self.flight_service.is_some();
+        #[cfg(not(feature = "arrow"))]
+        let flight = false;
+        let listeners = if flight {
+            "HTTP + Arrow Flight"
+        } else {
+            "HTTP only"
+        };
+        format!("FraiseQL Server {} starting ({listeners})", env!("CARGO_PKG_VERSION"))
     }
 
     /// Set secrets manager for the server.

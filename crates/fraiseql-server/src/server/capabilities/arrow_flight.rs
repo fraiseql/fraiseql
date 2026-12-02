@@ -9,7 +9,8 @@ use crate::capability::Capability;
 #[cfg(feature = "arrow")]
 use crate::capability::Started;
 
-/// Every `arrow` build serves Flight on `flight_bind_addr`, bound when the capability starts.
+/// Every `arrow` build serves Flight on `flight_bind_addr`, bound when the capability starts,
+/// once it has a session secret to sign its sessions with.
 #[derive(Debug)]
 pub struct ArrowFlight;
 
@@ -17,14 +18,19 @@ pub struct ArrowFlight;
 impl Capability for ArrowFlight {
     #[cfg(feature = "arrow")]
     fn configured(&self, cx: &ServeCx<'_>) -> bool {
-        cx.server.flight_service.is_some()
+        cx.server.flight_service.is_some() || cx.server.flight_without_secret
     }
 
     #[cfg(feature = "arrow")]
     async fn start(&self, cx: &mut RunCx<'_>) -> crate::Result<Started> {
         let server = &mut *cx.server;
         let Some(mut flight_service) = server.flight_service.take() else {
-            return Ok(Started::Running);
+            // Not kept for want of a session secret, which the builder logged.
+            return Ok(if server.flight_without_secret {
+                Started::Degraded
+            } else {
+                Started::Running
+            });
         };
         // Bound here, before the start is reported, so the report is what happened: a port
         // another socket holds leaves the server serving without Flight, reported not started

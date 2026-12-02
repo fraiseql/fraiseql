@@ -29,9 +29,11 @@ audience = "analytics"
 | `flight_views` | `[]` | Views an `OptimizedView` ticket may read. Each must be a plain identifier, or boot fails. Each is typed from one of its rows at boot, so a view that is empty or unreadable then is not served (a warning says so). |
 | `flight_upload_tables` | `[]` | Tables a client may `DoPut` into. Empty disables uploads. |
 
-The handshake also needs `FLIGHT_SESSION_SECRET` in the environment, generated with
+Flight also needs `FLIGHT_SESSION_SECRET` in the environment, generated with
 `openssl rand -hex 32`. It signs the short-lived session token a client uses after the
-handshake. Without it, the server starts, logs a warning, and fails every handshake.
+handshake. When it is unset or empty, Flight is not started: the server serves its other
+transports, logs an error naming the variable and how to generate one, binds nothing on
+`flight_bind_addr`, and `/health` reports `arrow_flight` with `"started": false`.
 
 ### What a view and an upload bypass
 

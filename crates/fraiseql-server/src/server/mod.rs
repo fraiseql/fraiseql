@@ -59,6 +59,8 @@ mod bucket_cap_tests;
 mod declared_observer_env_tests;
 #[cfg(all(test, feature = "observers"))]
 mod entry_point_parity_tests;
+#[cfg(all(test, feature = "arrow"))]
+mod flight_secret_tests;
 #[cfg(all(test, feature = "auth"))]
 #[path = "handler_budget_tests.rs"]
 mod handler_budget_tests;
@@ -319,6 +321,11 @@ pub struct Server {
 
     #[cfg(feature = "arrow")]
     pub(super) flight_service: Option<FraiseQLFlightService>,
+
+    /// Flight was not kept for want of a non-empty session secret: it is still a
+    /// capability this server runs, reported not started.
+    #[cfg(feature = "arrow")]
+    pub(super) flight_without_secret: bool,
 
     /// The address the Arrow Flight service bound, set once when it starts; empty while it
     /// has not, and on an entry point that serves no Flight. Shared, so a caller holding it

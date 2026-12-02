@@ -77,6 +77,7 @@ pub use policy_seam::PolicyGatedExecutor;
 ///
 /// * `adapter` - The PostgreSQL adapter from fraiseql-core
 /// * `upload_tables` - Tables an authenticated client may `Upload` into; empty disables Upload
+/// * `secret` - The key its session tokens are signed with: a service is not built without one
 ///
 /// # Returns
 ///
@@ -86,18 +87,22 @@ pub use policy_seam::PolicyGatedExecutor;
 ///
 /// ```text
 /// let pg_adapter = PostgresAdapter::new(&db_url).await?;
-/// let flight_service = create_flight_service(Arc::new(pg_adapter), &config.flight_upload_tables);
+/// let secret = FlightSessionSecret::from_env()?;
+/// let flight_service =
+///     create_flight_service(Arc::new(pg_adapter), &config.flight_upload_tables, secret);
 /// ```
 #[cfg(feature = "arrow")]
 #[must_use]
 pub fn create_flight_service(
     adapter: Arc<PostgresAdapter>,
     upload_tables: &[String],
+    secret: fraiseql_arrow::FlightSessionSecret,
 ) -> FraiseQLFlightService {
     let flight_adapter = FlightDatabaseAdapter::from_arc(adapter);
 
     // Create Flight service with PostgreSQL adapter
-    let service = FraiseQLFlightService::new_with_db(Arc::new(flight_adapter));
+    let service = FraiseQLFlightService::new_with_db(Arc::new(flight_adapter))
+        .with_flight_session_secret(secret);
     serve_no_undeclared_view(&service);
     apply_upload_allow_list(service, upload_tables)
 }

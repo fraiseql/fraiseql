@@ -31,6 +31,11 @@ use futures::StreamExt as _;
 
 const SECRET: &str = "flight-decimal-session-secret";
 
+/// [`SECRET`], as the factory takes it.
+fn session_secret() -> fraiseql_arrow::FlightSessionSecret {
+    fraiseql_arrow::FlightSessionSecret::new(SECRET).expect("a non-empty test secret")
+}
+
 /// The table, a view over it, and a view whose `numeric(10, 2)` holds `NaN`.
 const SETUP: &[&str] = &[
     "DROP VIEW IF EXISTS p_flight_dec_v",
@@ -167,7 +172,7 @@ fn view_ticket(view: &str) -> FlightTicket {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn an_optimized_view_serves_each_numeric_with_its_digits() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[]).with_session_secret(SECRET);
+    let service = create_flight_service(Arc::clone(&pg), &[], session_secret());
     let served = register_flight_views(&service, &["p_flight_dec_v".to_string()]).await;
     assert_eq!(served, ["p_flight_dec_v"]);
 
@@ -205,8 +210,7 @@ async fn an_optimized_view_serves_each_numeric_with_its_digits() {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn a_bulk_export_writes_each_numeric_with_its_digits() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[])
-        .with_session_secret(SECRET)
+    let service = create_flight_service(Arc::clone(&pg), &[], session_secret())
         .with_bulk_export_tables(["p_flight_dec_t"]);
     let ticket = FlightTicket::BulkExport {
         table:  "p_flight_dec_t".to_string(),
@@ -229,8 +233,7 @@ async fn a_bulk_export_writes_each_numeric_with_its_digits() {
         "BulkExport: one row must hold each of {exact:?} as a cell, got: {csv}"
     );
 
-    let service = create_flight_service(Arc::clone(&pg), &[])
-        .with_session_secret(SECRET)
+    let service = create_flight_service(Arc::clone(&pg), &[], session_secret())
         .with_bulk_export_tables(["p_flight_dec_nan_t"]);
     let ticket = FlightTicket::BulkExport {
         table:  "p_flight_dec_nan_t".to_string(),
@@ -277,9 +280,8 @@ async fn batched_queries_serve_each_numeric_with_its_digits() {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn a_numeric_decimal128_cannot_hold_is_refused_naming_it() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[])
-        .with_session_secret(SECRET)
-        .with_raw_sql_enabled();
+    let service =
+        create_flight_service(Arc::clone(&pg), &[], session_secret()).with_raw_sql_enabled();
     let served = register_flight_views(&service, &["p_flight_dec_nan".to_string()]).await;
     assert_eq!(served, ["p_flight_dec_nan"]);
 
@@ -303,7 +305,7 @@ async fn a_numeric_decimal128_cannot_hold_is_refused_naming_it() {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn a_registered_schema_that_narrows_a_numeric_is_refused() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[]).with_session_secret(SECRET);
+    let service = create_flight_service(Arc::clone(&pg), &[], session_secret());
     service.schema_registry().register(
         "p_flight_dec_v",
         Arc::new(Schema::new(vec![

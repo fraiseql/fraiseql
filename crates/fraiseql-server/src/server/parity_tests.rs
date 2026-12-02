@@ -665,8 +665,10 @@ async fn with_flight_service_wires_the_oidc_validator_into_the_passed_service() 
             auth: Some(offline_oidc_config()),
             ..fully_configured_server_config()
         };
-        // Exactly what `main.rs` does: build the service (validator `None`) and pass it in.
-        let flight_service = FraiseQLFlightService::new();
+        // Exactly what `main.rs` does: build the service with its session secret (validator
+        // `None`) and pass it in.
+        let flight_service =
+            FraiseQLFlightService::new().with_session_secret("parity-flight-session-secret");
         assert!(
             !flight_service.has_oidc_validator(),
             "precondition: create_flight_service builds the service without a validator"
@@ -686,6 +688,8 @@ async fn with_flight_service_wires_the_oidc_validator_into_the_passed_service() 
             server.oidc_validator.is_some(),
             "precondition: [auth] must produce an OIDC validator on the server"
         );
+        let starting = server.starting_message();
+        assert!(starting.contains("(HTTP + Arrow Flight)"), "a kept Flight is named: {starting}");
         assert!(
             server
                 .flight_service

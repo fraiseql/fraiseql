@@ -140,7 +140,8 @@ const fn declared(entry: EntryPoint, entry_points: EntryPoints) -> bool {
 }
 
 /// A server configuring every capability that can run in-process: the observer
-/// runtime, a function runtime, and Arrow Flight (always configured on an `arrow` build).
+/// runtime, a function runtime, and Arrow Flight (configured on an `arrow` build, here with
+/// the session secret it needs to start).
 async fn server_configuring_every_in_process_capability(
     pool: sqlx::PgPool,
     modules: &std::path::Path,
@@ -162,6 +163,20 @@ async fn server_configuring_every_in_process_capability(
         enabled: true,
         ..Default::default()
     });
+    #[cfg(feature = "arrow")]
+    let server = Box::pin(Server::with_flight_service(
+        config,
+        schema,
+        Arc::new(FailingAdapter::new()),
+        Some(pool),
+        Some(
+            fraiseql_arrow::FraiseQLFlightService::new()
+                .with_session_secret("entry-point-parity-session-secret"),
+        ),
+    ))
+    .await
+    .unwrap();
+    #[cfg(not(feature = "arrow"))]
     let server = Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), Some(pool)))
         .await
         .unwrap();

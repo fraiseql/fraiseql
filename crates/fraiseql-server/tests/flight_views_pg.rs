@@ -19,6 +19,11 @@ use std::sync::Arc;
 use fraiseql_core::db::{DatabaseAdapter as _, postgres::PostgresAdapter};
 use fraiseql_server::arrow::{create_flight_service, register_flight_views};
 
+/// The key the factory requires; these tests open no session.
+fn session_secret() -> fraiseql_arrow::FlightSessionSecret {
+    fraiseql_arrow::FlightSessionSecret::new("flight-views-session-secret").expect("non-empty")
+}
+
 async fn adapter() -> Arc<PostgresAdapter> {
     let url = fraiseql_test_support::database_url();
     Arc::new(PostgresAdapter::with_pool_size(&url, 1).await.unwrap())
@@ -28,7 +33,7 @@ async fn adapter() -> Arc<PostgresAdapter> {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn the_server_serves_no_flight_view_its_operator_did_not_declare() {
-    let service = create_flight_service(adapter().await, &[]);
+    let service = create_flight_service(adapter().await, &[], session_secret());
     for view in ["va_orders", "va_users", "ta_orders", "ta_users"] {
         assert!(
             !service.schema_registry().contains(view),
@@ -49,7 +54,7 @@ async fn the_server_serves_exactly_the_flight_views_its_operator_declared() {
     .await
     .unwrap();
 
-    let service = create_flight_service(Arc::clone(&pg), &[]);
+    let service = create_flight_service(Arc::clone(&pg), &[], session_secret());
     let served = register_flight_views(
         &service,
         &[

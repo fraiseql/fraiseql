@@ -36,6 +36,7 @@ mod auth;
 mod convert;
 mod handlers;
 mod service;
+mod session_secret;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +66,9 @@ pub(crate) use self::convert::execute_placeholder_query;
 pub(crate) use self::convert::{
     build_optimized_sql, decode_flight_data_to_batch, decode_upload_batch,
     encode_json_to_arrow_batch, record_batch_to_flight_data, schema_to_flight_data,
+};
+pub use self::session_secret::{
+    FLIGHT_SESSION_SECRET, FlightSessionSecret, GENERATE_A_SECRET, MissingFlightSessionSecret,
 };
 use crate::{
     cache::QueryCache, db::ArrowDatabaseAdapter, event_storage::ArrowEventStorage,
