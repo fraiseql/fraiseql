@@ -2431,6 +2431,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **SCIM accepts only the `Bearer` scheme, written exactly.** `/scim/v2/*` reads its
+  provisioning token as every other surface reads a bearer credential. It used to accept
+  the scheme in any case (`bearer`, `BEARER`); those, a missing scheme and an empty token
+  are now refused with a `401` whose `detail` reads "Provisioning bearer token required:
+  send `Authorization: Bearer <token>`". An IdP configured with another spelling of the
+  scheme must send `Bearer`.
+
 - **Arrow Flight starts only with a non-empty `FLIGHT_SESSION_SECRET`.** The secret signs
   every Flight session token. When it is unset or empty, the server serves its other
   transports without Flight: it logs an error naming the variable and the command that

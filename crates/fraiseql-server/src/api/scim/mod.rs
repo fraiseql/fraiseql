@@ -149,6 +149,10 @@ fn store_error(e: &fraiseql_auth::AuthError) -> Response {
     }
 }
 
+/// The refusal of a request whose `Authorization` header is not `Bearer <token>`.
+const CREDENTIAL_FORM_REQUIRED: &str =
+    "Provisioning bearer token required: send `Authorization: Bearer <token>`";
+
 /// Authenticate the provisioning bearer token and attach the principal to the request.
 ///
 /// The tenant comes from the credential and nothing else, so an `IdP` cannot provision into a
@@ -158,19 +162,20 @@ async fn scim_auth_middleware(
     mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    // Read as every transport reads a bearer credential: the `Bearer` scheme exactly, and a
+    // credential that is not empty. Anything else is refused naming the form expected.
     let token = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, token)| token.trim().to_string());
+        .and_then(fraiseql_core::security::bearer_credential)
+        .map(str::to_string);
 
     let Some(token) = token else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
-            Json(error_response(401, "Provisioning bearer token required", None)),
+            Json(error_response(401, CREDENTIAL_FORM_REQUIRED, None)),
         )
             .into_response();
     };

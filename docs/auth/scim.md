@@ -46,6 +46,11 @@ curl -X POST https://api.example.com/api/scim/tokens \
 curl -X DELETE https://api.example.com/api/scim/tokens/<id> -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
+An IdP sends its provisioning token as `Authorization: Bearer <token>`, with the scheme
+written exactly so, as every FraiseQL surface reads a bearer credential. Another spelling
+of the scheme (`bearer`, `BEARER`), no scheme, or an empty token is refused with a `401`
+whose `detail` names that form.
+
 The tenant is a property of the **credential**, never of the request, so one IdP cannot
 provision into another's tenant — there is no request field that could say otherwise.
 

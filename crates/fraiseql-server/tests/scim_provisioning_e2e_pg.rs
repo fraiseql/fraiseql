@@ -242,6 +242,48 @@ async fn provisioning_and_admin_credentials_are_not_interchangeable() {
     drop_scratch(&url, db).await;
 }
 
+/// SCIM reads its credential as every transport does: `Bearer <token>`, the scheme exact.
+/// Any other scheme, no scheme, and an empty credential get one refusal, a 401 naming the
+/// form it expects, rather than reaching the token store.
+#[tokio::test]
+async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
+    let Some(url) = database_url_or_skip("provisioning_credential_scheme") else {
+        return;
+    };
+    let db = "fraiseql_p16_scim_scheme";
+    let rig = boot(&url, db).await;
+
+    let mut accepted = Vec::new();
+    for (form, value) in [
+        ("a lower-case scheme", format!("bearer {}", rig.token)),
+        ("an upper-case scheme", format!("BEARER {}", rig.token)),
+        ("no scheme", rig.token.clone()),
+        ("an empty credential", "Bearer ".to_string()),
+    ] {
+        let resp = rig
+            .client
+            .get(format!("{}/scim/v2/Users", rig.base))
+            .header(reqwest::header::AUTHORIZATION, value)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        let named = body["detail"].as_str().is_some_and(|d| d.contains("Bearer <token>"));
+        if status != 401 || !named {
+            accepted.push(format!("{form}: {status} {body}"));
+        }
+    }
+    assert!(accepted.is_empty(), "not refused with the expected form: {accepted:#?}");
+
+    // The control: the exact scheme is the one form accepted.
+    let resp = rig.scim(reqwest::Method::GET, "/scim/v2/Users").await.send().await.unwrap();
+    assert_eq!(resp.status(), 200, "`Bearer <token>` is accepted");
+
+    rig.shutdown().await;
+    drop_scratch(&url, db).await;
+}
+
 /// The lifecycle an IdP drives, end to end, with the deactivation assertion at the centre.
 #[tokio::test]
 async fn provisioning_lifecycle_and_deactivation_over_http() {
