@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`LocalPasswordAuthenticator::login` returns a `VerifiedPassword`.** It carries the
+  user, read with `user_id()`, and the hash the password was checked against, which its
+  `Debug` does not show. `SessionStore` gains `create_session_for_password`, through which
+  the password route starts a session from it; its default refuses, so a store of your own
+  serves password sign-in only once it implements it. `PostgresSessionStore` does.
+
 - **A production server refuses `[debug] database_explain`.** With `[debug] enabled` and
   `database_explain` both on, the explain endpoint (`/api/v1/query/explain`, behind the
   admin read token) runs `EXPLAIN` against the database for any text it is sent. A
@@ -3806,6 +3812,16 @@ disagreed, and the promise was the part that was wrong.
   way where it registered empty. `registerType` already refused an unannotated class.
 
 ### Security
+
+- **A password sign-in starts a session only while the password it checked is still the
+  user's.** A sign-in checks the password, then starts the session. A password reset, a
+  password change, disabling password sign-in or another sign-in's re-hash landing between
+  the two left that sign-in's session open. The session is now started in one transaction
+  with a read of the checked credential, and the sign-in is refused (`401`) if the
+  credential changed; a reset waits for a sign-in already starting its session, then ends
+  it. A password reset and `POST /auth/revoke-all` also end the user's second-factor
+  challenges still pending, so a sign-in owed a second factor does not complete after
+  either; a challenge that cannot be ended fails the reset or the call.
 
 - **Sign-out-everywhere is dated on the server's clock with every revocation store.**
   With `backend = "postgres"`, the time of a `POST /auth/revoke-all` was the database's

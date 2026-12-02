@@ -261,7 +261,7 @@ async fn reset_changes_the_password_and_revokes_sessions() {
     h.auth.confirm_password_reset(&token, NEW_PASSWORD).await.unwrap();
 
     // New password works; old password is rejected.
-    assert_eq!(h.auth.login(EMAIL, NEW_PASSWORD).await.unwrap(), user_id);
+    assert_eq!(h.auth.login(EMAIL, NEW_PASSWORD).await.unwrap().user_id(), user_id);
     assert!(matches!(
         h.auth.login(EMAIL, PASSWORD).await.unwrap_err(),
         AuthError::InvalidCredentials

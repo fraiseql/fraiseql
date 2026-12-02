@@ -42,7 +42,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::LocalPasswordAuthenticator;
+use super::{LocalPasswordAuthenticator, VerifiedPassword};
 use crate::{
     audit::logger::{AuditEventType, SecretType, get_audit_logger},
     error::AuthError,
@@ -142,12 +142,30 @@ fn rate_limit(state: &LocalPasswordRouteState, addr: SocketAddr, op: &str) -> Op
     )
 }
 
-/// Issue a session for `user_id`, or render the failure.
-async fn issue_session(state: &LocalPasswordRouteState, user_id: &str) -> Response {
+/// What a session is issued on.
+enum SignIn<'a> {
+    /// An account just created.
+    SignedUp(&'a str),
+    /// A password just checked.
+    Password(&'a VerifiedPassword),
+}
+
+/// Issue a session for `sign_in`, or render the failure.
+async fn issue_session(state: &LocalPasswordRouteState, sign_in: SignIn<'_>) -> Response {
     let Ok(now) = unix_now() else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal error");
     };
-    match state.session_store.create_session(user_id, now + SESSION_TTL_SECS).await {
+    let expires_at = now + SESSION_TTL_SECS;
+    let (user_id, minted) = match sign_in {
+        SignIn::SignedUp(user_id) => {
+            (user_id, state.session_store.create_session(user_id, expires_at).await)
+        },
+        SignIn::Password(verified) => (
+            verified.user_id(),
+            state.session_store.create_session_for_password(verified, expires_at).await,
+        ),
+    };
+    match minted {
         Ok(tokens) => {
             get_audit_logger().log_success(
                 AuditEventType::AuthSuccess,
@@ -156,6 +174,16 @@ async fn issue_session(state: &LocalPasswordRouteState, user_id: &str) -> Respon
                 "local_password",
             );
             crate::session_cookies::session_response(state.session_cookies.as_ref(), tokens)
+        },
+        Err(AuthError::InvalidCredentials) => {
+            get_audit_logger().log_failure(
+                AuditEventType::AuthFailure,
+                SecretType::SessionToken,
+                Some(user_id.to_string()),
+                "password_login",
+                "credential changed after the password check",
+            );
+            json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "invalid email or password")
         },
         Err(e) => {
             if let Some(resp) = crate::totp_mfa::second_factor_response(&e) {
@@ -188,7 +216,7 @@ pub async fn password_signup(
         return limited;
     }
     match state.authenticator.signup(&req.email, &req.password).await {
-        Ok(user_id) => issue_session(&state, &user_id).await,
+        Ok(user_id) => issue_session(&state, SignIn::SignedUp(&user_id)).await,
         Err(e @ AuthError::InvalidRegistration { .. }) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_registration", &e.to_string())
         },
@@ -224,7 +252,7 @@ pub async fn password_login(
         return limited;
     }
     match state.authenticator.login(&req.email, &req.password).await {
-        Ok(user_id) => issue_session(&state, &user_id).await,
+        Ok(verified) => issue_session(&state, SignIn::Password(&verified)).await,
         Err(e) => {
             get_audit_logger().log_failure(
                 AuditEventType::AuthFailure,

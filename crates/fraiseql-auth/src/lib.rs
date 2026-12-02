@@ -112,7 +112,8 @@ pub use jwt::Claims;
 pub use local_password::{
     EMAIL_VERIFICATION_SCHEMA_SQL, EMAIL_VERIFICATION_TOKEN_TTL_SECS, EmailVerified,
     LocalPasswordAuthenticator, PASSWORD_RESET_SCHEMA_SQL, PASSWORD_SCHEMA_SQL, PromotionDecision,
-    RESET_TOKEN_TTL_SECS, ResetEmailSender, VerificationEmailSender, decide_promotion,
+    RESET_TOKEN_TTL_SECS, ResetEmailSender, VerificationEmailSender, VerifiedPassword,
+    decide_promotion,
     routes::{
         EmailVerificationRouteState, LocalPasswordRouteState, email_verification_routes,
         local_password_routes,

@@ -1459,6 +1459,10 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		"cargo test -p fraiseql-auth --test local_password -- --test-threads=1",
 		// A login's re-hash does not write over a reset committed meanwhile (own database).
 		"cargo test -p fraiseql-auth --test postgres_password_rehash_race",
+		// A password sign-in mints only while the credential it checked is unchanged: a
+		// reset, a disable or a re-hash between the check and the mint refuses it, and a
+		// reset or sign-out-everywhere ends the sign-ins owed a second factor (own databases).
+		"cargo test -p fraiseql-auth --test postgres_login_across_reset",
 		// #367 password reset (selector+verifier tokens, single-use, expiry, RLS).
 		"cargo test -p fraiseql-auth --test password_reset -- --test-threads=1",
 		// #945 email verification: the token discipline, the session binding that makes a

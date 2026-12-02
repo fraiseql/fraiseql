@@ -101,6 +101,31 @@ pub trait SessionStore: Send + Sync {
         self.create_session(passed.user_id(), expires_at).await
     }
 
+    /// Create a session for a password sign-in.
+    ///
+    /// A store mints only while the hash the password was checked against is still the
+    /// user's stored one and password sign-in is still enabled for them, as one step with
+    /// the mint, so that a reset, a password change or a disable landing after the check
+    /// refuses the sign-in. A store that cannot hold to that answers an error and mints
+    /// nothing, which is what this default does.
+    ///
+    /// # Errors
+    /// [`AuthError::InvalidCredentials`] when the
+    /// password no longer signs the user in; an error from this default always.
+    async fn create_session_for_password(
+        &self,
+        verified: &crate::VerifiedPassword,
+        expires_at: u64,
+    ) -> Result<TokenPair> {
+        let _ = expires_at;
+        Err(AuthError::Internal {
+            message: format!(
+                "this session store cannot mint a password sign-in for {}",
+                verified.user_id()
+            ),
+        })
+    }
+
     /// Revoke all sessions for a user
     ///
     /// # Arguments

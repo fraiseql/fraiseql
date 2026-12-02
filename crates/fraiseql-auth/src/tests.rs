@@ -454,6 +454,36 @@ mod session_tests {
         assert!(!token2.is_empty(), "expected a non-empty token");
     }
 
+    /// A store that does not say how it holds a checked password to the mint refuses a
+    /// password sign-in, and mints nothing.
+    #[tokio::test]
+    async fn a_store_without_a_password_sign_in_refuses_one() {
+        let store = InMemorySessionStore::new();
+        let verified = crate::VerifiedPassword {
+            user_id: "user123".to_string(),
+            hash:    "$argon2id$v=19$m=8,t=1,p=1$c2FsdA$aGFzaA".to_string(),
+        };
+
+        let minted = store.create_session_for_password(&verified, u64::MAX).await;
+
+        assert!(minted.is_err(), "the sign-in is refused: {minted:?}");
+        assert!(store.is_empty(), "no session is minted");
+    }
+
+    /// A checked password's hash never reaches a log through its `Debug`.
+    #[test]
+    fn a_verified_password_does_not_show_its_hash() {
+        let verified = crate::VerifiedPassword {
+            user_id: "user123".to_string(),
+            hash:    "$argon2id$v=19$m=8,t=1,p=1$c2FsdA$aGFzaA".to_string(),
+        };
+
+        let shown = format!("{verified:?}");
+
+        assert!(!shown.contains("argon2id"), "{shown}");
+        assert!(shown.contains("user123"), "{shown}");
+    }
+
     #[tokio::test]
     async fn test_in_memory_store_create_session() {
         let store = InMemorySessionStore::new();

@@ -593,7 +593,7 @@ async fn after_verifying_a_later_trusted_signin_links_into_the_same_account() {
         "both credentials hang off the one account"
     );
     // And the password still works against that same account.
-    assert_eq!(h.auth.login(VICTIM_EMAIL, PASSWORD).await.unwrap(), user_id);
+    assert_eq!(h.auth.login(VICTIM_EMAIL, PASSWORD).await.unwrap().user_id(), user_id);
 }
 
 #[tokio::test]

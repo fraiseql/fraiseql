@@ -155,10 +155,11 @@ async fn short_password_is_rejected_before_any_write() {
 async fn login_round_trips_the_signup_user_id() {
     let (auth, _accounts, _admin) = skip_if_no_db!();
     let signed_up = auth.signup("alice@example.com", PASSWORD).await.unwrap();
-    let logged_in = auth.login("alice@example.com", PASSWORD).await.unwrap();
+    let logged_in = auth.login("alice@example.com", PASSWORD).await.unwrap().user_id().to_string();
     assert_eq!(signed_up, logged_in, "login returns the same stable user_id");
     // Email casing is normalized on the way in.
-    let logged_in_caps = auth.login("ALICE@example.com", PASSWORD).await.unwrap();
+    let logged_in_caps =
+        auth.login("ALICE@example.com", PASSWORD).await.unwrap().user_id().to_string();
     assert_eq!(signed_up, logged_in_caps);
 }
 
@@ -199,7 +200,7 @@ async fn disabled_account_discloses_only_to_a_correct_password() {
 
     // Re-enabling restores login.
     auth.set_password_disabled(&user_id, false).await.unwrap();
-    assert_eq!(auth.login("alice@example.com", PASSWORD).await.unwrap(), user_id);
+    assert_eq!(auth.login("alice@example.com", PASSWORD).await.unwrap().user_id(), user_id);
 }
 
 #[tokio::test]
@@ -227,7 +228,7 @@ async fn login_rehashes_when_the_policy_strengthens() {
     let strong_auth =
         LocalPasswordAuthenticator::with_params(admin.clone(), accounts, 64, 2, 1).unwrap();
     assert_eq!(
-        strong_auth.login("alice@example.com", PASSWORD).await.unwrap(),
+        strong_auth.login("alice@example.com", PASSWORD).await.unwrap().user_id(),
         user_id,
         "login still succeeds"
     );

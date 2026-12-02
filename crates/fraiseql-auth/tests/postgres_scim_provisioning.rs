@@ -131,7 +131,7 @@ async fn deactivation_blocks_a_credential_scim_knows_nothing_about() {
     // Someone signs up with a password, entirely outside SCIM.
     let user_id = rig.passwords.signup("ada@example.com", PASSWORD).await.unwrap();
     let logged_in = rig.passwords.login("ada@example.com", PASSWORD).await.unwrap();
-    assert_eq!(logged_in, user_id, "the password path resolves the same account");
+    assert_eq!(logged_in.user_id(), user_id, "the password path resolves the same account");
     rig.sessions
         .create_session(&user_id, unix_in(3600))
         .await

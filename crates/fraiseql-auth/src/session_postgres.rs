@@ -520,6 +520,18 @@ impl PostgresSessionStore {
         tenant: Option<uuid::Uuid>,
         expires_at: u64,
     ) -> Result<TokenPair> {
+        let mut conn = self.db.acquire().await.map_err(|e| db_error("acquire a connection", &e))?;
+        self.mint_on(&mut conn, user_id, tenant, expires_at).await
+    }
+
+    /// [`Self::mint`], recording the session row on `conn`.
+    async fn mint_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        user_id: &str,
+        tenant: Option<uuid::Uuid>,
+        expires_at: u64,
+    ) -> Result<TokenPair> {
         // SECURITY: Propagate clock errors; unwrap_or_default would produce issued_at=0.
         let now = unix_now()?;
         let access_expires_at = self.access_expiry(now, expires_at);
@@ -527,9 +539,7 @@ impl PostgresSessionStore {
             .lifetime
             .absolute_ttl_secs
             .map(|absolute| (uuid::Uuid::new_v4(), now + absolute));
-        let mut conn = self.db.acquire().await.map_err(|e| db_error("acquire a connection", &e))?;
-        self.insert_session(&mut conn, user_id, tenant, now, access_expires_at, family)
-            .await
+        self.insert_session(conn, user_id, tenant, now, access_expires_at, family).await
     }
 
     /// Sign an access token expiring at `access_expires_at` and record its session row.
@@ -744,9 +754,45 @@ impl SessionStore for PostgresSessionStore {
         self.mint(passed.user_id(), tenant, expires_at).await
     }
 
+    async fn create_session_for_password(
+        &self,
+        verified: &crate::VerifiedPassword,
+        expires_at: u64,
+    ) -> Result<TokenPair> {
+        let user_id = verified.user_id();
+        let tenant = account_for_session(&self.db, user_id).await?;
+        let mut tx = self.db.begin().await.map_err(|e| db_error("begin a sign-in", &e))?;
+        // The credential the password was checked against, held until the session row is
+        // written: a reset, a password change or a disable waits for this sign-in, then
+        // ends its session; one that came first leaves no row here, and the sign-in is
+        // refused.
+        let current = sqlx::query(
+            "SELECT 1 FROM auth.tb_password_credential \
+             WHERE user_id = $1 AND password_hash = $2 AND disabled_at IS NULL FOR SHARE",
+        )
+        .bind(user_id)
+        .bind(&verified.hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| db_error("read the credential", &e))?;
+        if current.is_none() {
+            return Err(AuthError::InvalidCredentials);
+        }
+        if let Some(challenge) = crate::totp_mfa::postgres::PgMfaStore::new(self.db.clone())
+            .challenge_if_enrolled(user_id)
+            .await?
+        {
+            return Err(AuthError::SecondFactorRequired { challenge });
+        }
+        let tokens = self.mint_on(&mut tx, user_id, tenant, expires_at).await?;
+        tx.commit().await.map_err(|e| db_error("commit a sign-in", &e))?;
+        Ok(tokens)
+    }
+
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<()> {
         let mut tx = self.db.begin().await.map_err(|e| db_error("begin ending sessions", &e))?;
         end_rows(&mut tx, Ending::User(user_id)).await?;
+        crate::totp_mfa::postgres::end_pending_challenges(&mut tx, user_id).await?;
         tx.commit().await.map_err(|e| db_error("commit ending sessions", &e))?;
         Ok(())
     }

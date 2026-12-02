@@ -75,6 +75,34 @@ fn db_err(e: sqlx::Error) -> AuthError {
     }
 }
 
+/// End the second-factor challenges still pending for `user_id`, on `conn`, so that the
+/// sign-ins they were issued for do not complete.
+///
+/// A deployment without the `MFA` tables has no challenge to end; any other failure is
+/// returned, and fails the step it is part of.
+///
+/// # Errors
+///
+/// [`AuthError::DatabaseError`] if the store fails.
+pub(crate) async fn end_pending_challenges(
+    conn: &mut sqlx::PgConnection,
+    user_id: &str,
+) -> Result<()> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('auth.tb_mfa_challenge') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    if present {
+        sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 /// Postgres-backed `TOTP` `MFA` store.
 #[derive(Debug, Clone)]
 pub struct PgMfaStore {

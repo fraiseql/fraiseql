@@ -179,6 +179,35 @@ REVOKE ALL ON auth.tb_password_credential FROM PUBLIC;
 "
 );
 
+/// A password [`LocalPasswordAuthenticator::login`] has just checked: the user it signs in
+/// and the stored hash it was checked against.
+///
+/// [`SessionStore::create_session_for_password`](crate::SessionStore::create_session_for_password)
+/// mints from it only while that hash is still the user's and sign-in is still enabled, so
+/// a reset, a password change or a disable that lands between the check and the mint
+/// refuses the sign-in.
+pub struct VerifiedPassword {
+    pub(crate) user_id: String,
+    pub(crate) hash:    String,
+}
+
+impl VerifiedPassword {
+    /// The user the password signs in.
+    #[must_use]
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+}
+
+impl std::fmt::Debug for VerifiedPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifiedPassword")
+            .field("user_id", &self.user_id)
+            .field("hash", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Email + password authenticator backed by Argon2id and the #411 identity store.
 ///
 /// Construct with [`new`](Self::new) (OWASP-default parameters) or
@@ -374,14 +403,15 @@ impl LocalPasswordAuthenticator {
     /// account returns [`AuthError::AccountDisabled`]; a wrong password on a disabled
     /// account returns [`AuthError::InvalidCredentials`] (no disabled disclosure). A
     /// successful login rehashes if the stored parameters are weaker than the current
-    /// policy.
+    /// policy. It answers the user and the hash it now holds for them, from which a
+    /// session store mints only while that hash is still the stored one.
     ///
     /// # Errors
     ///
     /// - [`AuthError::InvalidCredentials`] for unknown user or wrong password.
     /// - [`AuthError::AccountDisabled`] for a disabled account with the correct password.
     /// - [`AuthError::DatabaseError`] / [`AuthError::Internal`] on a storage failure.
-    pub async fn login(&self, email: &str, password: &str) -> Result<String> {
+    pub async fn login(&self, email: &str, password: &str) -> Result<VerifiedPassword> {
         let normalized = normalize_email(email);
 
         // Resolve email → credential FIRST so the database round-trip runs on every path
@@ -449,12 +479,15 @@ impl LocalPasswordAuthenticator {
         // Rehash transparently if the stored parameters are weaker than current policy.
         // A rehash failure must not fail the login — the password was correct; the next
         // login retries.
+        let mut hash = hash_str.clone();
         if needs_rehash(&parsed, self.argon2.params()) {
             match self.hash_password(password) {
-                Ok(new_hash) => {
-                    if let Err(e) = self.update_hash(&user_id, &hash_str, &new_hash).await {
+                Ok(new_hash) => match self.update_hash(&user_id, &hash, &new_hash).await {
+                    Ok(true) => hash = new_hash,
+                    Ok(false) => {},
+                    Err(e) => {
                         tracing::warn!("local_login: rehash update failed for {user_id}: {e}");
-                    }
+                    },
                 },
                 Err(e) => tracing::warn!("local_login: rehash failed for {user_id}: {e}"),
             }
@@ -466,7 +499,7 @@ impl LocalPasswordAuthenticator {
             Some(user_id.clone()),
             "local_login",
         );
-        Ok(user_id)
+        Ok(VerifiedPassword { user_id, hash })
     }
 
     /// Enable or disable local-password sign-in for an account.
@@ -510,9 +543,14 @@ impl LocalPasswordAuthenticator {
     /// Persist a re-hashed credential for an existing user, replacing `verified_hash`, the
     /// hash the login checked the password against. A credential changed since (a reset, a
     /// password change) no longer holds it: the statement changes nothing and that change
-    /// stands.
-    async fn update_hash(&self, user_id: &str, verified_hash: &str, new_hash: &str) -> Result<()> {
-        sqlx::query(
+    /// stands. `true` when the new hash is stored.
+    async fn update_hash(
+        &self,
+        user_id: &str,
+        verified_hash: &str,
+        new_hash: &str,
+    ) -> Result<bool> {
+        let updated = sqlx::query(
             "UPDATE auth.tb_password_credential \
              SET password_hash = $1, updated_at = now() \
              WHERE user_id = $2 AND password_hash = $3",
@@ -523,7 +561,7 @@ impl LocalPasswordAuthenticator {
         .execute(&self.db)
         .await
         .map_err(|e| db_error("update credential hash", &e))?;
-        Ok(())
+        Ok(updated.rows_affected() == 1)
     }
 }
 

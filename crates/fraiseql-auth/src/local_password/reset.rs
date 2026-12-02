@@ -436,6 +436,10 @@ impl LocalPasswordAuthenticator {
         .await
         .map_err(|e| db_error("invalidate sibling reset tokens", &e))?;
 
+        // A sign-in that checked the old password and is owed a second factor does not
+        // complete with the new one in place.
+        crate::totp_mfa::postgres::end_pending_challenges(&mut tx, &user_id).await?;
+
         tx.commit().await.map_err(|e| db_error("commit reset transaction", &e))?;
 
         // Best-effort session revocation (a different store/schema; outside the tx).
