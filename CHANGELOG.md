@@ -2773,6 +2773,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A REST `/stream` response ends after the frame that ends it.** When a stream wrote its
+  terminal `error` frame (the client lagged behind the fan-out, a replay could not be
+  completed, or a changed row could not be read), the response stayed open and went on
+  writing `ping` frames, so a browser `EventSource` never reconnected and the resume the
+  frame invites never happened. The response now ends after that frame.
+
 - **A SCIM user read answers an error when the user's groups cannot be read (#2978).**
   `GET /Users`, `GET /Users/{id}`, `PUT` and `PATCH` on a user, and `POST /.search`
   returned the user with an empty `groups` list and a success status when the group lookup

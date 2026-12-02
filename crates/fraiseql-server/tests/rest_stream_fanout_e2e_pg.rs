@@ -1649,3 +1649,79 @@ async fn checks_of_an_unchanged_reader_send_nothing_else() {
         );
     }
 }
+
+/// A stream that writes a terminal frame ends there: once its reader's read of a changed
+/// row fails, the response ends after the one error frame, so the client reconnects
+/// rather than holding a connection that only pings.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stream_ends_after_its_terminal_frame() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+    let view = format!("v_terminal_{test_id}");
+    ensure_change_log_image_view(&pool).await.expect("the row view is created");
+    // Reason: the view name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE VIEW {view} AS SELECT * FROM {CHANGE_LOG_IMAGE_VIEW}"
+    )))
+    .execute(&pool)
+    .await
+    .expect("the stream's own view");
+    let rig = Rig::start_with(&pool, &entity_type, |schema| {
+        for t in &mut schema.types {
+            t.sql_source = fraiseql_core::schema::domain_types::SqlSource::new(view.as_str());
+        }
+        for q in &mut schema.queries {
+            q.sql_source = Some(view.clone());
+        }
+        schema.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 1;
+        schema.build_indexes();
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    let before = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &before,
+        serde_json::json!({"id": before, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    let read = stream.read_until(&before, FRAME_TIMEOUT).await;
+
+    // The reader's read of the next row fails: its view is gone.
+    // Reason: the view name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP VIEW {view}")))
+        .execute(&pool)
+        .await
+        .expect("drop the view");
+    let after = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        &pool,
+        "INSERT",
+        &entity_type,
+        &after,
+        serde_json::json!({"id": after, "status": "pending"}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    let frames = stream.read_to_end(FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    cleanup_test_data(&pool, &test_id).await.ok();
+    let ended = &frames[read.len()..];
+    let (_, after_terminal) = ended
+        .split_once("READ_FAILED")
+        .unwrap_or_else(|| panic!("the read failure is named:\n{frames}"));
+    assert!(
+        !after_terminal.contains("event: "),
+        "nothing is written after the terminal frame:\n{frames}"
+    );
+}

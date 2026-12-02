@@ -355,8 +355,6 @@ pub struct StreamReader {
     /// The rows this stream was delivered, as its reader read them: a delete is sent only
     /// for one of them.
     delivered:   DeliveredRows,
-    /// A read of a changed row failed: the feed is ended, nothing more of it is served.
-    ended:       bool,
 }
 
 impl StreamReader {
@@ -372,7 +370,6 @@ impl StreamReader {
             executor,
             entity_type,
             delivered: DeliveredRows::default(),
-            ended: false,
         }
     }
 
@@ -439,16 +436,15 @@ pub fn served_frames(
         let (mut ticks, mut reader) = state?;
         loop {
             let tick = ticks.next().await?;
-            if reader.ended && matches!(tick, Tick::Feed(_)) {
-                continue;
-            }
             let plan = match reader.replan().await {
                 Ok(plan) => plan,
                 Err(refused) => return Some((refused, None)),
             };
+            // A terminal frame ends the response, not only the feed: the pings would
+            // otherwise hold open a stream the client must reconnect to.
             let frame = match tick {
                 Tick::Ping => SseEvent::default().event("ping").data(""),
-                Tick::Feed(Feed::Last(frame)) => frame,
+                Tick::Feed(Feed::Last(frame)) => return Some((frame, None)),
                 Tick::Feed(Feed::Event(event)) => {
                     let entity_type = reader.entity_type.clone();
                     match frame_for(&event, &plan, &entity_type, &mut reader.delivered).await {
@@ -456,8 +452,7 @@ pub fn served_frames(
                         // Not this reader's row: the next event.
                         Ok(None) => continue,
                         Err(reason) => {
-                            reader.ended = true;
-                            read_failed_frame(&entity_type, &reason)
+                            return Some((read_failed_frame(&entity_type, &reason), None));
                         },
                     }
                 },
@@ -482,3 +477,6 @@ fn read_failed_frame(entity_type: &str, reason: &str) -> SseEvent {
 
 #[cfg(test)]
 mod heartbeat_tests;
+
+#[cfg(test)]
+mod terminal_tests;
