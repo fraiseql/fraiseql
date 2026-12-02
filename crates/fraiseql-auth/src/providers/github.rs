@@ -182,13 +182,15 @@ impl GitHubOAuth {
         // services or internal hosts.
         validate_oauth_endpoint_url(&base_url)?;
         validate_oauth_endpoint_url(&api_base_url)?;
-        let client =
-            reqwest::Client::builder()
-                .timeout(GITHUB_REQUEST_TIMEOUT)
-                .build()
-                .map_err(|e| AuthError::ConfigError {
-                    message: format!("Failed to create HTTP client: {e}"),
-                })?;
+        let client = reqwest::Client::builder()
+            .timeout(GITHUB_REQUEST_TIMEOUT)
+            // The token request carries the client secret: a redirect is the
+            // provider's answer, never a second address to send it to.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| AuthError::ConfigError {
+                message: format!("Failed to create HTTP client: {e}"),
+            })?;
         Ok(Self {
             client_id,
             client_secret: Zeroizing::new(client_secret),

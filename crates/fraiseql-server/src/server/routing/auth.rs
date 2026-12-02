@@ -115,10 +115,7 @@ impl Server {
                 pkce_store:              Arc::clone(store),
                 oidc_client:             Arc::clone(client),
                 http_client:             Arc::new(
-                    reqwest::Client::builder()
-                        .timeout(std::time::Duration::from_secs(30))
-                        .build()
-                        .unwrap_or_default(),
+                    crate::auth::OidcServerClient::token_exchange_client(),
                 ),
                 post_login_redirect_uri: None,
             });

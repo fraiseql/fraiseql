@@ -3547,6 +3547,7 @@ mod oidc_provider_tests {
                 revocation_endpoint:    None,
             },
             client:        reqwest::Client::new(),
+            secret_client: reqwest::Client::new(),
         };
         assert_eq!(OAuthProvider::name(&provider), "my-oidc");
     }
@@ -3568,6 +3569,7 @@ mod oidc_provider_tests {
                 revocation_endpoint:    None,
             },
             client:        reqwest::Client::new(),
+            secret_client: reqwest::Client::new(),
         };
 
         let debug_str = format!("{:?}", provider);
@@ -3592,6 +3594,7 @@ mod oidc_provider_tests {
                 revocation_endpoint:    None,
             },
             client:        reqwest::Client::new(),
+            secret_client: reqwest::Client::new(),
         };
 
         let mut url = "https://example.com/auth".to_string();
@@ -3632,6 +3635,7 @@ mod oidc_provider_tests {
                 revocation_endpoint:    Some(format!("{}/revoke", mock_server.uri())),
             },
             client:        reqwest::Client::new(),
+            secret_client: reqwest::Client::new(),
         };
 
         let result = provider.revoke_token("some_token").await;
@@ -3672,6 +3676,7 @@ mod oidc_provider_tests {
                 revocation_endpoint:    Some(format!("{}/revoke", mock_server.uri())),
             },
             client:        reqwest::Client::new(),
+            secret_client: reqwest::Client::new(),
         };
 
         provider
@@ -3877,6 +3882,7 @@ mod oidc_provider_tests {
                 revocation_endpoint:    None,
             },
             client:        reqwest::Client::new(),
+            secret_client: reqwest::Client::new(),
         };
         let _: &zeroize::Zeroizing<String> = &provider.client_secret;
     }
@@ -4104,6 +4110,66 @@ mod oidc_provider_tests {
 
         let allowed = temp_env::async_with_vars(DEV_INSECURE, user(discovery())).await;
         assert_eq!(allowed.unwrap(), "u1", "the allowance follows the same redirect");
+    }
+
+    /// The requests that carry the client secret (the code exchange, a refresh, a
+    /// sign-out at the provider) do not follow a redirect, even under the development
+    /// allowance that lets the userinfo request follow one: a second listener the test
+    /// owns sees none of them.
+    #[tokio::test]
+    async fn the_requests_carrying_the_client_secret_do_not_follow_a_redirect() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{any, method},
+        };
+        let target = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "from-the-redirect-target",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            })))
+            .mount(&target)
+            .await;
+        let idp = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(307).insert_header("location", target.uri().as_str()),
+            )
+            .mount(&idp)
+            .await;
+        let base = idp.uri();
+        let discovery = OidcDiscovery {
+            issuer:                 "https://idp.example".to_string(),
+            authorization_endpoint: "https://idp.example/authorize".to_string(),
+            token_endpoint:         format!("{base}/token"),
+            userinfo_endpoint:      format!("{base}/userinfo"),
+            jwks_uri:               None,
+            revocation_endpoint:    Some(format!("{base}/revocation")),
+        };
+        let outcomes = temp_env::async_with_vars(DEV_INSECURE, async move {
+            let provider = OidcProvider::from_discovery(
+                "test",
+                "https://idp.example",
+                "client_id",
+                "secret-0b7c",
+                "https://a.test/cb",
+                discovery,
+            )
+            .unwrap();
+            [
+                ("exchange", provider.exchange_code("code-1").await.map(drop)),
+                ("refresh", provider.refresh_token("refresh-1").await.map(drop)),
+                ("sign-out", provider.revoke_token("access-1").await.map(drop)),
+            ]
+        })
+        .await;
+
+        let seen = target.received_requests().await.unwrap_or_default();
+        assert!(seen.is_empty(), "the redirect target received {} request(s)", seen.len());
+        for (request, outcome) in outcomes {
+            assert!(outcome.is_err(), "{request}: a redirect is not an answer");
+        }
     }
 }
 

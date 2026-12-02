@@ -2851,6 +2851,14 @@ disagreed, and the promise was the part that was wrong.
 - **Requests to Vault no longer follow HTTP redirects.** A `VAULT_ADDR` that answers
   with a redirect now fails; point it at the server that serves the API.
 
+- **Sign-in requests that carry the client secret no longer follow HTTP redirects.** The
+  PKCE code exchange, and the code exchange, refresh and sign-out at the provider of the
+  OIDC, Google, GitHub, Discord, Facebook and Apple providers, now fail on a redirect;
+  point the configuration at the endpoint that serves the request. The other requests of
+  the GitHub, Discord, Facebook and Apple providers, which share their client, follow none
+  either. `OidcServerClient::token_exchange_client` builds the client the code exchange
+  is given.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

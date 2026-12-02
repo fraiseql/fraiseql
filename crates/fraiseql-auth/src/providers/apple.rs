@@ -347,11 +347,14 @@ impl AppleOAuth {
                 ),
             }
         })?;
-        let client =
-            reqwest::Client::builder().timeout(APPLE_REQUEST_TIMEOUT).build().map_err(|e| {
-                AuthError::ConfigError {
-                    message: format!("Failed to create HTTP client: {e}"),
-                }
+        // The token request carries the client secret: a redirect is the provider's
+        // answer, never a second address to send it to.
+        let client = reqwest::Client::builder()
+            .timeout(APPLE_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| AuthError::ConfigError {
+                message: format!("Failed to create HTTP client: {e}"),
             })?;
         Ok(Self {
             client_id,

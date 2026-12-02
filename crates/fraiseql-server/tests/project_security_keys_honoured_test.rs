@@ -413,6 +413,109 @@ async fn pkce_in_a_project_config_mounts_auth_start_with_an_s256_challenge() {
     .await;
 }
 
+/// The provider answers the server's code exchange with a redirect to a second listener
+/// the test owns. The server does not follow it, so neither the code, the verifier nor the
+/// client secret reaches that listener.
+#[cfg(feature = "auth")]
+#[tokio::test]
+async fn a_pkce_code_exchange_does_not_follow_a_redirect_from_the_token_endpoint() {
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{any, method, path},
+    };
+
+    let target = wiremock::MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "from-the-redirect-target",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        })))
+        .mount(&target)
+        .await;
+    let provider = oauth_provider().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("Location", format!("{}/token", target.uri())),
+        )
+        .mount(&provider)
+        .await;
+    let security = format!(
+        "[auth]\ndiscovery_url = \"{}\"\nclient_id = \"p2011\"\n\
+         client_secret_env = \"P2011_CLIENT_SECRET\"\n\
+         server_redirect_uri = \"https://api.example/auth/callback\"\n\
+         [security.pkce]\nenabled = true\n",
+        provider.uri()
+    );
+    let vars = [
+        ("FRAISEQL_ENV", Some("development")),
+        ("FRAISEQL_OIDC_ALLOW_INSECURE", Some("1")),
+        ("P2011_CLIENT_SECRET", Some("p2011-secret")),
+    ];
+    temp_env::async_with_vars(vars, async {
+        let (_project, schema) = compile(&security).await;
+        let config = ServerConfig {
+            cors_enabled: false,
+            ..ServerConfig::default()
+        };
+        let server = Box::pin(TestServer::start_with_config(
+            config,
+            schema,
+            Arc::new(FailingAdapter::new()),
+        ))
+        .await;
+        let browser = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let started = browser
+            .get(format!("{}/auth/start", server.url))
+            .query(&[("redirect_uri", "https://app.example/after")])
+            .send()
+            .await
+            .expect("auth/start request");
+        let location = started
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .expect("/auth/start redirects to the provider")
+            .to_string();
+        let state = reqwest::Url::parse(&location)
+            .unwrap()
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .map(|(_, value)| value.into_owned())
+            .expect("the redirect carries a state");
+        let cookie = started
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find(|value| value.starts_with("__Host-fraiseql_login_"))
+            .and_then(|value| value.split(';').next())
+            .expect("/auth/start sets the login cookie")
+            .to_string();
+
+        let callback = browser
+            .get(format!("{}/auth/callback", server.url))
+            .query(&[("code", "code-5a1e"), ("state", state.as_str())])
+            .header(reqwest::header::COOKIE, cookie)
+            .send()
+            .await
+            .expect("auth/callback request");
+
+        let seen = target.received_requests().await.unwrap_or_default();
+        assert!(
+            seen.is_empty(),
+            "the redirect target received the code exchange ({} request(s))",
+            seen.len()
+        );
+        assert_eq!(callback.status().as_u16(), 502, "a redirect is not a token");
+    })
+    .await;
+}
+
 /// A valid 32-byte hex key.
 #[cfg(feature = "auth")]
 const STATE_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";

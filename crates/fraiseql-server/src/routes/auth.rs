@@ -41,7 +41,8 @@ pub struct AuthPkceState {
     pub pkce_store:              Arc<PkceStateStore>,
     /// Server-side OIDC client for building authorize URLs and exchanging codes.
     pub oidc_client:             Arc<OidcServerClient>,
-    /// Shared HTTP client for token-endpoint calls.
+    /// Shared HTTP client for token-endpoint calls, as
+    /// [`OidcServerClient::token_exchange_client`] builds it: it follows no redirect.
     pub http_client:             Arc<reqwest::Client>,
     /// When set, the callback redirects here with the token in a
     /// `Secure; HttpOnly; SameSite=Strict` cookie instead of returning JSON.

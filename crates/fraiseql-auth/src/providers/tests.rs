@@ -124,7 +124,7 @@ mod apple_tests {
 
     /// A throwaway P-256 key, generated for this test file and used nowhere
     /// else. Apple issues a PKCS#8 PEM `.p8`, which is exactly this shape.
-    const TEST_P8: &str = "-----BEGIN PRIVATE KEY-----\n\
+    pub(super) const TEST_P8: &str = "-----BEGIN PRIVATE KEY-----\n\
         MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6mOJdB87DG8anytc\n\
         jGCaH3eI4OkrTGRc6sZGu1DqyiGhRANCAARKwlK3b7SIes76KDfwwP1Dxf3OgSsa\n\
         dTtT/3rfS3QYTqqyzOH6LW51mUpy3vxAi/IKx1oEdLAJzOCm1Z1p5wFw\n\
@@ -700,5 +700,137 @@ mod facebook_tests {
             "there is no signal to base a verified claim on, so it must be false"
         );
         assert_eq!(info.raw_claims["email_verified"], serde_json::json!(false));
+    }
+}
+
+/// A provider's token endpoint answering with a redirect: the code and the client secret
+/// stay with the provider the deployment configured.
+mod redirect_tests {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{any, method, path},
+    };
+
+    use crate::{
+        provider::OAuthProvider,
+        providers::{
+            apple::AppleOAuth, discord::DiscordOAuth, facebook::FacebookOAuth, github::GitHubOAuth,
+        },
+    };
+
+    /// The provider's `token_path` answers a POST with a 307 to the same path on a second
+    /// listener the test owns, which would answer with a token.
+    async fn redirecting(token_path: &str) -> (MockServer, MockServer) {
+        let target = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "from-the-redirect-target",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "id_token": "a.b.c",
+            })))
+            .mount(&target)
+            .await;
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(token_path))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}{token_path}", target.uri())),
+            )
+            .mount(&provider)
+            .await;
+        (provider, target)
+    }
+
+    /// Build a provider against the loopback mock. The development allowance is held for
+    /// construction only: it is process-global, and a wider window races the guard tests
+    /// in this binary.
+    fn constructed<P>(build: impl FnOnce() -> crate::error::Result<P>) -> P {
+        temp_env::with_vars(
+            [
+                ("FRAISEQL_OIDC_ALLOW_INSECURE", Some("1")),
+                ("FRAISEQL_ENV", Some("development")),
+                ("FRAISEQL_PROFILE", None),
+                ("KUBERNETES_SERVICE_HOST", None),
+            ],
+            build,
+        )
+        .unwrap()
+    }
+
+    /// Exchange a code on `provider` and check the redirect target saw nothing.
+    async fn exchange_is_not_redirected(provider: &dyn OAuthProvider, target: &MockServer) {
+        let result = provider.exchange_code("code-4e7a").await;
+        let seen = target.received_requests().await.unwrap_or_default();
+        assert!(
+            seen.is_empty(),
+            "{}: the redirect target received the code exchange ({} request(s))",
+            provider.name(),
+            seen.len()
+        );
+        assert!(result.is_err(), "{}: a redirect is not a token", provider.name());
+    }
+
+    #[tokio::test]
+    async fn a_github_token_endpoint_redirect_is_not_followed() {
+        let (mock, target) = redirecting("/login/oauth/access_token").await;
+        let provider = constructed(|| {
+            GitHubOAuth::with_endpoints(
+                "c".to_string(),
+                "secret-91d2".to_string(),
+                "https://app.example.com/cb".to_string(),
+                mock.uri(),
+                mock.uri(),
+            )
+        });
+        exchange_is_not_redirected(&provider, &target).await;
+    }
+
+    #[tokio::test]
+    async fn a_discord_token_endpoint_redirect_is_not_followed() {
+        let (mock, target) = redirecting("/api/oauth2/token").await;
+        let provider = constructed(|| {
+            DiscordOAuth::with_base_url(
+                "c".to_string(),
+                "secret-91d2".to_string(),
+                "https://app.example.com/cb".to_string(),
+                mock.uri(),
+            )
+        });
+        exchange_is_not_redirected(&provider, &target).await;
+    }
+
+    #[tokio::test]
+    async fn a_facebook_token_endpoint_redirect_is_not_followed() {
+        let version = crate::providers::facebook::DEFAULT_API_VERSION;
+        let (mock, target) = redirecting(&format!("/{version}/oauth/access_token")).await;
+        let provider = constructed(|| {
+            FacebookOAuth::with_endpoints(
+                "c".to_string(),
+                "secret-91d2".to_string(),
+                "https://app.example.com/cb".to_string(),
+                "https://www.facebook.com".to_string(),
+                mock.uri(),
+                version.to_string(),
+            )
+        });
+        exchange_is_not_redirected(&provider, &target).await;
+    }
+
+    #[tokio::test]
+    async fn an_apple_token_endpoint_redirect_is_not_followed() {
+        let (mock, target) = redirecting("/auth/token").await;
+        let provider = constructed(|| {
+            AppleOAuth::with_base_url(
+                "com.example.service".to_string(),
+                "TEAM123456".to_string(),
+                "KEY7890AB".to_string(),
+                super::apple_tests::TEST_P8.to_string(),
+                "https://app.example.com/cb".to_string(),
+                mock.uri(),
+            )
+        });
+        exchange_is_not_redirected(&provider, &target).await;
     }
 }

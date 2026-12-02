@@ -64,7 +64,11 @@ pub struct OidcProvider {
     pub(crate) client_secret: Zeroizing<String>,
     pub(crate) redirect_uri:  String,
     pub(crate) discovery:     OidcDiscovery,
+    /// The discovery and userinfo requests: redirects followed, each hop checked.
     pub(crate) client:        reqwest::Client,
+    /// The requests that carry the client secret (code exchange, refresh, sign-out at
+    /// the provider): no redirect followed.
+    pub(crate) secret_client: reqwest::Client,
 }
 
 #[derive(Debug, Serialize)]
@@ -244,7 +248,7 @@ pub(crate) async fn fetch_oidc_discovery(discovery_base: &str) -> Result<OidcDis
     Ok(discovery)
 }
 
-/// The HTTP client every OIDC request goes through: bounded by
+/// The HTTP client the discovery and userinfo requests go through: bounded by
 /// [`OIDC_REQUEST_TIMEOUT`], and re-checking every redirect hop against the SSRF gate
 /// (#776).
 ///
@@ -255,6 +259,24 @@ pub(crate) fn oidc_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(OIDC_REQUEST_TIMEOUT)
         .redirect(ssrf_checked_redirect_policy(oidc_ssrf_guards_disabled()))
+        .build()
+        .map_err(|e| AuthError::OidcMetadataError {
+            message: format!("Failed to create HTTP client: {e}"),
+        })
+}
+
+/// The HTTP client for the requests that carry the client secret: bounded by
+/// [`OIDC_REQUEST_TIMEOUT`] and following no redirect. A redirect is the provider's
+/// answer; following it would send the secret to the address it names, which a per-hop
+/// address check does not prevent for a public one.
+///
+/// # Errors
+///
+/// Returns [`AuthError::OidcMetadataError`] if the client cannot be built.
+pub(crate) fn oidc_secret_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(OIDC_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| AuthError::OidcMetadataError {
             message: format!("Failed to create HTTP client: {e}"),
@@ -345,8 +367,9 @@ impl OidcProvider {
     }
 
     /// A provider over an already fetched discovery document: the half of [`Self::new`]
-    /// that makes no request. The token and userinfo requests go through a client with
-    /// the same guards as the discovery fetch.
+    /// that makes no request. The userinfo request goes through a client with the same
+    /// guards as the discovery fetch; the requests carrying the client secret go through
+    /// one that follows no redirect.
     ///
     /// # Errors
     ///
@@ -360,6 +383,7 @@ impl OidcProvider {
         discovery: OidcDiscovery,
     ) -> Result<Self> {
         let client = oidc_http_client()?;
+        let secret_client = oidc_secret_client()?;
 
         Ok(Self {
             name: name.to_string(),
@@ -369,6 +393,7 @@ impl OidcProvider {
             redirect_uri: redirect_uri.to_string(),
             discovery,
             client,
+            secret_client,
         })
     }
 
@@ -423,7 +448,7 @@ impl OAuthProvider for OidcProvider {
         };
 
         let token_bytes = self
-            .client
+            .secret_client
             .post(&self.discovery.token_endpoint)
             .form(&request)
             .send()
@@ -530,7 +555,7 @@ impl OAuthProvider for OidcProvider {
         ];
 
         let refresh_bytes = self
-            .client
+            .secret_client
             .post(&self.discovery.token_endpoint)
             .form(&params)
             .send()
@@ -573,11 +598,14 @@ impl OAuthProvider for OidcProvider {
                 ("client_secret", self.client_secret.as_str()),
             ];
 
-            let resp =
-                self.client.post(revocation_endpoint).form(&params).send().await.map_err(|e| {
-                    AuthError::OAuthError {
-                        message: format!("Failed to revoke token: {}", e),
-                    }
+            let resp = self
+                .secret_client
+                .post(revocation_endpoint)
+                .form(&params)
+                .send()
+                .await
+                .map_err(|e| AuthError::OAuthError {
+                    message: format!("Failed to revoke token: {}", e),
                 })?;
             if !resp.status().is_success() {
                 return Err(AuthError::OAuthError {

@@ -62,6 +62,11 @@ impl fmt::Debug for OidcServerClient {
     }
 }
 
+#[allow(clippy::panic)] // Reason: no client can exchange a code; `Client::default()` panics here too
+fn unbuildable(error: &reqwest::Error) -> reqwest::Client {
+    panic!("the token exchange HTTP client cannot be built: {error}")
+}
+
 impl OidcServerClient {
     /// Maximum byte length for an inbound PKCE `code_verifier` (RFC 7636 §4.1).
     ///
@@ -81,6 +86,24 @@ impl OidcServerClient {
     /// a browser extension or man-in-the-browser attack might supply — from
     /// reaching the upstream OIDC provider.
     pub(crate) const MIN_CODE_VERIFIER_BYTES: usize = 43;
+
+    /// The HTTP client [`Self::exchange_code`] is meant to be given: bounded to 30 seconds
+    /// and following no redirect. The exchange carries the client secret, so a redirect
+    /// from the token endpoint is its answer, never a second address to send the secret
+    /// to.
+    ///
+    /// # Panics
+    ///
+    /// When the TLS backend cannot initialise, where `reqwest::Client::default()` panics
+    /// too; a client built any other way would follow redirects.
+    #[must_use]
+    pub fn token_exchange_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|e| unbuildable(&e))
+    }
 
     /// Construct a client directly from resolved credentials and endpoints.
     ///
