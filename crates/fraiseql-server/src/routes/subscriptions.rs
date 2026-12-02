@@ -245,6 +245,10 @@ pub struct SubscriptionState {
     /// How an upgrade with no principal reads its client's address, for
     /// `max_anonymous_connections_per_ip`.
     pub client_address: crate::middleware::ClientAddress,
+    /// How many periodic re-checks this state's connections have finished, re-derivation
+    /// included: what a test waits on instead of the clock.
+    #[cfg(test)]
+    pub(crate) rechecks_done: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl SubscriptionState {
@@ -275,6 +279,8 @@ impl SubscriptionState {
                 crate::subscriptions::ConnectionCaps::DEFAULT,
             ),
             client_address: crate::middleware::ClientAddress::default(),
+            #[cfg(test)]
+            rechecks_done: Arc::new(tokio::sync::watch::channel(0).0),
         }
     }
 
@@ -830,7 +836,7 @@ async fn handle_subscription_connection(
     state: SubscriptionState,
     protocol: WsProtocol,
     tenant: Option<Tenant>,
-    principal: Option<SecurityContext>,
+    mut principal: Option<SecurityContext>,
     auth_guard: StreamAuthGuard,
     // The upgrade request's headers, for the request locale (#1512): a subscription is
     // planned, and its events served, long after the upgrade returned.
@@ -1078,7 +1084,8 @@ async fn handle_subscription_connection(
             _ = auth_recheck.tick(), if auth_recheck_enabled => {
                 // #771: periodic mid-stream authorization re-check. Bounds how long
                 // an idle expired stream, or a revoked-but-unexpired one, stays open.
-                if let Err(refusal) = auth_guard.check().await {
+                let identified = auth_guard.check_identified().await;
+                if let Err(refusal) = identified {
                     warn!(
                         connection_id = %connection_id,
                         ?refusal,
@@ -1099,6 +1106,24 @@ async fn handle_subscription_connection(
                     }))).await;
                     break;
                 }
+                // The connection serves as its subject is identified now: a role or field
+                // the resolver no longer grants stops applying. Every operation is planned
+                // and scoped again as that principal, narrowed in place or ended when it is
+                // now refused, on every re-check: no comparison decides it.
+                if let Ok(Some(now)) = identified {
+                    principal = Some(now);
+                    rederive_operations_after_policy_reload(
+                        &state,
+                        &codec,
+                        &mut sender,
+                        &mut active_operations,
+                        &connection_id,
+                        tenant.as_ref(),
+                        principal.as_ref(),
+                    ).await;
+                }
+                #[cfg(test)]
+                state.rechecks_done.send_modify(|done| *done += 1);
             }
 
             event = event_receiver.recv() => {
@@ -1258,6 +1283,8 @@ async fn drain_signalled(rx: &mut Option<tokio::sync::watch::Receiver<bool>>) ->
 /// A planned operation (ruling AC 7) is also planned again, against the executor serving
 /// after the reload, and its new plan replaces the old one in place; a plan the reload
 /// refuses terminates it the same way.
+///
+/// The periodic re-check runs it too, with the principal as identified at that check.
 async fn rederive_operations_after_policy_reload(
     state: &SubscriptionState,
     codec: &ProtocolCodec,

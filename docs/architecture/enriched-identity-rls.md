@@ -224,6 +224,12 @@ an existence oracle over the actor table.
   plus one re-check, or one re-check after `flush(sub)`. A denied subject is closed with
   `4403` on `/ws` and its `@stream` ends with `FORBIDDEN`; when the resolver cannot
   answer, `1011` or `SERVICE_UNAVAILABLE`.
+- **A `/ws` connection also notices a role or field change at that re-check.** The
+  connection serves from then on as the subject the re-check identified, and every
+  operation is planned and scoped again as it: a role no longer granted stops lifting an
+  owner filter, a changed enriched field moves it. An operation the subject may no longer
+  run ends with `SUBSCRIPTION_REFUSED`; one it may is narrowed in place, sending the client
+  nothing.
 - **Manual flush** is exposed on the admin API, behind the admin bearer token,
   when enrichment is enabled: `POST /api/identity/flush` with `{"sub": "..."}`
   evicts one subject; `POST /api/identity/flush-all` clears the cache.

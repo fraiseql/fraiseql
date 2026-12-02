@@ -509,6 +509,54 @@ pub fn resolver_granting_roles(role: Value) -> IdentityResolver {
     roles_resolver(MockStore::returning(vec![row(&[("actor_id", json!("a-1")), ("role", role)])]))
 }
 
+/// The store of [`switchable_roles_resolver`]: subject `a-1`, granted the role a test
+/// changes while the resolver serves.
+pub struct SwitchableRole(std::sync::Mutex<Value>);
+
+impl SwitchableRole {
+    /// Grant `role` from the next resolve on. A subject the resolver has cached sees it
+    /// once flushed ([`flush_subject`]).
+    pub fn grant(&self, role: Value) {
+        *self.0.lock().unwrap() = role;
+    }
+}
+
+impl IdentityStore for SwitchableRole {
+    fn fetch_rows<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<Vec<serde_json::Map<String, Value>>, ResolveError>> {
+        let role = self.0.lock().unwrap().clone();
+        Box::pin(async move { Ok(vec![row(&[("actor_id", json!("a-1")), ("role", role)])]) })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<(), ResolveError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A resolver granting the role the returned [`SwitchableRole`] holds now.
+pub fn switchable_roles_resolver(role: Value) -> (Arc<IdentityResolver>, Arc<SwitchableRole>) {
+    let store = Arc::new(SwitchableRole(std::sync::Mutex::new(role)));
+    let mut cfg = config(
+        "SELECT actor_id, role FROM tb_actor WHERE sub = $sub",
+        &[("actor_id", "actor_id")],
+    );
+    cfg.roles = Some("role".to_owned());
+    let resolver = IdentityResolver::new(cfg, Arc::clone(&store) as Arc<dyn IdentityStore>);
+    (Arc::new(resolver), store)
+}
+
+/// Evict `sub` from `resolver`'s cache, as the identity admin flush does.
+pub fn flush_subject(resolver: &IdentityResolver, sub: &str) {
+    resolver.flush(sub);
+}
+
 /// A resolver whose store is unreachable — the transient arm (`Unavailable`), which
 /// every transport must answer differently from a denial.
 ///

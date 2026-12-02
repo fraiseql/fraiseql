@@ -159,6 +159,19 @@ impl StreamAuthGuard {
     /// revocation posture; [`StreamRefusal::Forbidden`] when the identity resolver now
     /// denies the subject; [`StreamRefusal::Unavailable`] when it cannot answer.
     pub async fn check(&self) -> Result<(), StreamRefusal> {
+        self.check_identified().await.map(drop)
+    }
+
+    /// [`Self::check`], answering with the principal the subject is identified as now: the
+    /// principal as authenticated, resolved again as the policy admitted it. A long-lived
+    /// response serves as this principal from here on, so a role or field the resolver no
+    /// longer grants stops applying. `None` when the guard re-identifies no one (an
+    /// anonymous connection, or a transport mounted without application state).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check`].
+    pub async fn check_identified(&self) -> Result<Option<SecurityContext>, StreamRefusal> {
         if self.expired() {
             return Err(StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED));
         }
@@ -185,13 +198,13 @@ impl StreamAuthGuard {
             )
             .await
             {
-                Ok(_) => {},
+                Ok(identified) => return Ok(identified.into_security_context()),
                 Err(Refusal::IdentityUnavailable) => {
                     return Err(StreamRefusal::Unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE));
                 },
                 Err(_) => return Err(StreamRefusal::Forbidden(EnrichmentOutcome::DENIED_MESSAGE)),
             }
         }
-        Ok(())
+        Ok(None)
     }
 }

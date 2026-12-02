@@ -3785,6 +3785,15 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A `/ws` subscription is scoped as its subject is identified at each re-check.** The
+  periodic re-check (`subscription_auth_recheck_secs`) resolved the subject again but
+  kept serving the principal it was upgraded with, so a role the identity resolver
+  stopped granting went on lifting an owner filter, and the fields it resolved went on
+  scoping rows, until the client reconnected. Each re-check now serves
+  the connection as the subject it identifies and plans and scopes every operation again
+  as it: narrowed in place, or ended with `SUBSCRIPTION_REFUSED` when it is now refused.
+  A re-check that finds the subject unchanged sends the client nothing.
+
 - **Behind a trusted proxy, the rate limiter keys on the client the proxies saw.** With
   `trust_proxy_headers = true`, a request from a trusted proxy was keyed on `X-Real-IP`,
   else on the first `X-Forwarded-For` entry: values the client sends and an appending

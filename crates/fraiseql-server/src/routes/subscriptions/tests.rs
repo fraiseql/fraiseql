@@ -851,3 +851,289 @@ mod structural_limits {
         assert!(!message.contains("alias") && !message.contains("complexity"), "{answer}");
     }
 }
+
+/// A live subscription is scoped as its subject is identified at each periodic re-check,
+/// not as it was at the upgrade: a role the identity resolver stops granting stops lifting
+/// the owner filter, and re-checks that find the subject unchanged are invisible to the
+/// client. Each case waits on the count of finished re-checks, never on the clock.
+#[cfg(feature = "auth")]
+mod recheck_scoping {
+    use std::time::Duration;
+
+    use fraiseql_core::{
+        runtime::subscription::{SubscriptionEvent, SubscriptionOperation},
+        schema::{
+            FieldDefinition, FieldType, SubscriptionDefinition, SubscriptionPolicy, TypeDefinition,
+        },
+        security::{AuthenticatedUser, Provenance},
+    };
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+
+    use super::*;
+    use crate::{
+        identity::{
+            IdentityResolver, RequestIdentity,
+            tests::{SwitchableRole, flush_subject, switchable_roles_resolver},
+        },
+        middleware::oidc_auth::AuthUser,
+        routes::subscriptions::{build_subscription_policies, subscription_handler},
+    };
+
+    /// The subscriber's subject, and the actor the resolver maps it to: its own rows are
+    /// the ones whose `owner_id` is this.
+    const SUBJECT: &str = "subscriber";
+    const ACTOR: &str = "a-1";
+    /// Another actor, whose rows only the filter-lifting role shows.
+    const OTHER: &str = "someone-else";
+    const QUERY: &str = "subscription { orderChanged { id } }";
+
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    /// `Order` rows are owner-scoped on `owner_id`, lifted for `dispatcher`.
+    fn schema() -> CompiledSchema {
+        let mut schema = CompiledSchema::new();
+        schema.types.push(
+            TypeDefinition {
+                fields: vec![
+                    FieldDefinition::new("id", FieldType::Id),
+                    FieldDefinition::new("owner_id", FieldType::String),
+                ],
+                ..TypeDefinition::new("Order", "v_order")
+            }
+            .with_subscription_policy(SubscriptionPolicy {
+                owner_path:     "$.owner_id".to_string(),
+                identity_field: "actor_id".to_string(),
+                bypass_roles:   vec!["dispatcher".to_string()],
+            }),
+        );
+        schema.subscriptions.push(SubscriptionDefinition::new("orderChanged", "Order"));
+        schema.build_indexes();
+        schema
+    }
+
+    /// The orders the tests publish, by id, with the owner each belongs to.
+    const ORDERS: &[(&str, &str)] = &[
+        ("theirs-1", OTHER),
+        ("theirs-2", OTHER),
+        ("mine-1", ACTOR),
+        ("mine-2", ACTOR),
+        ("mine-3", ACTOR),
+        ("mine-4", ACTOR),
+    ];
+
+    fn order(id: &str) -> Value {
+        let owner = ORDERS.iter().find(|(order, _)| *order == id).unwrap().1;
+        json!({ "id": id, "owner_id": owner })
+    }
+
+    struct Served {
+        url:      String,
+        manager:  Arc<SubscriptionManager>,
+        resolver: Arc<IdentityResolver>,
+        role:     Arc<SwitchableRole>,
+        rechecks: tokio::sync::watch::Receiver<u64>,
+    }
+
+    /// `/ws`, its subscriber granted `role`, re-checked every 50 ms.
+    async fn serve(role: &str) -> Served {
+        let schema = schema();
+        let (resolver, switch) = switchable_roles_resolver(json!(role));
+        let rows = ORDERS
+            .iter()
+            .map(|(id, _)| fraiseql_core::db::types::JsonbValue::new(order(id)))
+            .collect();
+        let executor = Arc::new(Executor::new(
+            schema.clone(),
+            Arc::new(FailingAdapter::new().answering_by_id().with_response("v_order", rows)),
+        ));
+        let identity = RequestIdentity::default().with_resolver(Arc::clone(&resolver));
+        identity.refresh_role_names(&schema);
+        let policies = Arc::new(build_subscription_policies(&schema));
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
+        let planner = Arc::clone(&executor);
+        let state = SubscriptionState::new(Arc::clone(&manager))
+            .with_app(
+                AppState::new(Arc::clone(&executor)).with_identity_resolver(Arc::clone(&resolver)),
+            )
+            .with_identity(identity)
+            .with_live_subscription_policies(Some(Arc::new(move || Arc::clone(&policies))))
+            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+            .with_auth_recheck_interval(Duration::from_millis(50));
+        let rechecks = state.rechecks_done.subscribe();
+        let user = AuthenticatedUser {
+            user_id:      UserId::new(SUBJECT),
+            scopes:       vec![],
+            expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+                + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+            email:        None,
+            display_name: None,
+            extra_claims: HashMap::new(),
+            provenance:   Provenance::BearerToken,
+        };
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(subscription_handler))
+            .layer(axum::Extension(AuthUser(user)))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        Served {
+            url: format!("ws://{addr}/ws"),
+            manager,
+            resolver,
+            role: switch,
+            rechecks,
+        }
+    }
+
+    async fn send(socket: &mut Socket, message: Value) {
+        socket.send(Message::Text(message.to_string().into())).await.unwrap();
+    }
+
+    /// The next frame that is not the server's keepalive.
+    async fn next(socket: &mut Socket) -> Value {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("a frame within 5s");
+            match frame {
+                Some(Ok(Message::Text(text))) => {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["type"] != "ping" {
+                        return value;
+                    }
+                },
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                other => panic!("not a text frame: {other:?}"),
+            }
+        }
+    }
+
+    /// Connect, and subscribe as operation `1`; returns once the manager holds it.
+    async fn subscribed(served: &Served) -> Socket {
+        let mut request = served.url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert(
+            "sec-websocket-protocol",
+            tungstenite::http::HeaderValue::from_static("graphql-transport-ws"),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        send(&mut socket, json!({ "type": "connection_init" })).await;
+        let ack = next(&mut socket).await;
+        assert_eq!(ack["type"], "connection_ack", "{ack}");
+        send(
+            &mut socket,
+            json!({ "id": "1", "type": "subscribe", "payload": { "query": QUERY } }),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while served.manager.subscription_count() != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the subscription is registered");
+        socket
+    }
+
+    /// Publish `ids` in order, then return every frame the client receives up to and
+    /// including the delivery of the last. The connection handles events in the order
+    /// they were published, so whether an earlier one was delivered is settled by then.
+    async fn publish(served: &Served, socket: &mut Socket, ids: &[&str]) -> Vec<Value> {
+        for id in ids {
+            served.manager.publish_event(SubscriptionEvent::new(
+                "Order",
+                *id,
+                SubscriptionOperation::Create,
+                order(id),
+            ));
+        }
+        let last = ids.last().unwrap();
+        let mut frames = Vec::new();
+        loop {
+            let frame = next(socket).await;
+            let done = frame["type"] == "next" && delivered(&frame) == Some(*last);
+            frames.push(frame);
+            if done {
+                return frames;
+            }
+        }
+    }
+
+    /// The order id a `next` frame delivers.
+    fn delivered(frame: &Value) -> Option<&str> {
+        frame["payload"]["data"]["orderChanged"]["id"].as_str()
+    }
+
+    /// Wait until `n` more re-checks have finished. Two make sure one ran entirely after
+    /// whatever the caller changed.
+    async fn after_rechecks(served: &mut Served, n: u64) {
+        let target = *served.rechecks.borrow_and_update() + n;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            served.rechecks.wait_for(|done| *done >= target),
+        )
+        .await
+        .expect("the periodic re-checks run")
+        .unwrap();
+    }
+
+    /// The subscriber loses `dispatcher` at the resolver: from the next re-check on, its
+    /// subscription sees its own rows only.
+    #[tokio::test]
+    async fn a_role_the_resolver_withdraws_stops_lifting_the_owner_filter() {
+        let mut served = serve("dispatcher").await;
+        let mut socket = subscribed(&served).await;
+
+        // The control: while granted, the role shows another actor's row.
+        let shown: Vec<_> = publish(&served, &mut socket, &["theirs-1", "mine-1"])
+            .await
+            .iter()
+            .filter_map(|f| delivered(f).map(str::to_owned))
+            .collect();
+        assert_eq!(shown, ["theirs-1", "mine-1"], "the granted role lifts the owner filter");
+
+        served.role.grant(json!("viewer"));
+        flush_subject(&served.resolver, SUBJECT);
+        after_rechecks(&mut served, 2).await;
+
+        let frames = publish(&served, &mut socket, &["theirs-2", "mine-2"]).await;
+        let shown: Vec<_> = frames.iter().filter_map(delivered).collect();
+        assert_eq!(shown, ["mine-2"], "without the role, only the subject's own rows: {frames:?}");
+    }
+
+    /// Re-checks that find the subject as it was are invisible to the client: each event
+    /// is delivered once, the operation is never ended or started again, and nothing else
+    /// is sent.
+    #[tokio::test]
+    async fn rechecks_of_an_unchanged_subject_send_nothing() {
+        let mut served = serve("viewer").await;
+        let mut socket = subscribed(&served).await;
+
+        for id in ["mine-1", "mine-2", "mine-3"] {
+            after_rechecks(&mut served, 2).await;
+            let frames = publish(&served, &mut socket, &[id]).await;
+            assert_eq!(frames.len(), 1, "the one delivery and nothing else: {frames:?}");
+            assert_eq!(frames[0]["id"], "1", "on the operation subscribed: {frames:?}");
+        }
+        after_rechecks(&mut served, 2).await;
+        // Anything the re-checks sent was written before the count moved, so it precedes
+        // the answer to this ping.
+        send(&mut socket, json!({ "type": "ping" })).await;
+        let answer = next(&mut socket).await;
+        assert_eq!(answer["type"], "pong", "nothing between the last delivery and the pong");
+        assert_eq!(served.manager.subscription_count(), 1, "the operation still runs");
+        let frames = publish(&served, &mut socket, &["mine-4"]).await;
+        assert_eq!(frames.len(), 1, "still delivered once: {frames:?}");
+    }
+}
