@@ -14,7 +14,14 @@
 
 mod common;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -25,9 +32,13 @@ use axum::{
     response::Response,
 };
 use fraiseql_auth::{
-    AccountStore, AuthError, LocalPasswordAuthenticator, MfaStore as _, PgMfaStore,
-    PostgresAccountStore, PostgresSessionStore, Refresh, ResetEmailSender, SessionStore,
-    local_password::routes::{CredentialsRequest, LocalPasswordRouteState, password_login},
+    AccountStore, AuthError, DenyAccessTokens, LocalPasswordAuthenticator, MfaStore as _,
+    PgMfaStore, PostgresAccountStore, PostgresSessionStore, Refresh, ResetEmailSender,
+    SessionLifetime, SessionStore,
+    local_password::routes::{
+        CredentialsRequest, LocalPasswordRouteState, ResetConfirmRequest, password_login,
+        password_reset_confirm,
+    },
     totp_mfa::{MfaRouteState, MfaVerifyRequest, mfa_verify},
 };
 use fraiseql_test_support::boot_locks::{FreshDatabase, fresh_database};
@@ -53,6 +64,37 @@ impl ResetEmailSender for RecordingSender {
     }
 }
 
+/// The sign-out-everywhere a reset records, as the server's token revocation does: it
+/// can be made to fail, and it notes, when called, how many of the user's sessions were
+/// written by then.
+struct Denial {
+    pool:          PgPool,
+    fail:          AtomicBool,
+    /// For each call: the user's session rows committed at that moment.
+    rows_at_stamp: std::sync::Mutex<Vec<i64>>,
+}
+
+#[async_trait]
+impl DenyAccessTokens for Denial {
+    async fn deny(&self, _jtis: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn deny_all_for_user(&self, user_id: &str) -> Result<(), String> {
+        let rows: i64 = sqlx::query("SELECT count(*) FROM auth.sessions WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        self.rows_at_stamp.lock().unwrap().push(rows);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err("the revocation store is unavailable".to_string());
+        }
+        Ok(())
+    }
+}
+
 struct Rig {
     db:            FreshDatabase,
     pool:          PgPool,
@@ -60,13 +102,19 @@ struct Rig {
     sessions:      Arc<PostgresSessionStore>,
     links:         tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
     user_id:       String,
+    denial:        Arc<Denial>,
 }
 
 async fn rig(tag: &str) -> Option<Rig> {
     let db = fresh_database(tag).await?;
     let pool = PgPoolOptions::new().max_connections(8).connect(&db.url()).await.unwrap();
     PostgresAccountStore::new(pool.clone()).init().await.unwrap();
-    let sessions = Arc::new(common::minting_store(pool.clone()));
+    // Refreshable sessions: a refresh that is refused then says the session ended, not
+    // that this store never refreshes.
+    let sessions = Arc::new(common::minting_store(pool.clone()).with_lifetime(SessionLifetime {
+        access_ttl_secs:   None,
+        absolute_ttl_secs: Some(3600),
+    }));
     sessions.init().await.unwrap();
     PgMfaStore::new(pool.clone()).init().await.unwrap();
     let (sent, links) = tokio::sync::mpsc::unbounded_channel();
@@ -77,6 +125,12 @@ async fn rig(tag: &str) -> Option<Rig> {
         .with_email_sender(sender as Arc<dyn ResetEmailSender>)
         .with_session_store(Arc::clone(&sessions) as Arc<dyn SessionStore>);
     authenticator.init().await.unwrap();
+    let denial = Arc::new(Denial {
+        pool:          pool.clone(),
+        fail:          AtomicBool::new(false),
+        rows_at_stamp: std::sync::Mutex::new(Vec::new()),
+    });
+    authenticator.set_access_denial(Arc::clone(&denial) as Arc<dyn DenyAccessTokens>);
     let user_id = authenticator.signup(EMAIL, OLD).await.unwrap();
     Some(Rig {
         db,
@@ -85,6 +139,7 @@ async fn rig(tag: &str) -> Option<Rig> {
         sessions,
         links: tokio::sync::Mutex::new(links),
         user_id,
+        denial,
     })
 }
 
@@ -379,11 +434,11 @@ async fn complete_challenge(
     body(mfa_verify(State(state), peer(), None, Json(request)).await).await
 }
 
-/// A reset whose ending of the user's sessions fails still answers success, as it is
-/// written to: the second-factor challenge issued before it must not complete after it
-/// even then.
+/// A reset whose ending of the user's sessions fails changes nothing, the pending
+/// second-factor challenge included: the password is the one the challenge was owed for,
+/// so the challenge still completes.
 #[tokio::test]
-async fn a_second_factor_challenge_does_not_outlive_a_reset_whose_session_ending_failed() {
+async fn a_reset_that_cannot_end_the_sessions_keeps_the_challenge() {
     let rig = skip_if_no_db!("login_mfa_reset_ending_failed");
     let mfa = Arc::new(PgMfaStore::new(rig.pool.clone()));
     let recovery = enroll_second_factor(&rig, &mfa).await;
@@ -401,12 +456,17 @@ async fn a_second_factor_challenge_does_not_outlive_a_reset_whose_session_ending
     .execute(&rig.pool)
     .await
     .unwrap();
-    rig.authenticator.confirm_password_reset(&token, NEW).await.unwrap();
+    let reset = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    sqlx::raw_sql("DROP TRIGGER t_refuse_end ON auth.sessions")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
 
     let (status, tokens) = complete_challenge(&rig, &mfa, challenge_token, recovery).await;
     rig.db.drop().await;
 
-    assert_ne!(status, StatusCode::OK, "the challenge does not complete: {tokens}");
+    assert!(reset.is_err(), "the reset reports the failure: {reset:?}");
+    assert_eq!(status, StatusCode::OK, "the challenge still completes: {tokens}");
 }
 
 /// The password sign-in is disabled after the login verified the password and before it
@@ -558,4 +618,210 @@ async fn a_reset_that_cannot_end_the_challenges_fails_and_changes_nothing() {
 
     assert!(reset.is_err(), "the failure is reported: {reset:?}");
     assert_eq!(status, StatusCode::OK, "the old password still signs in");
+}
+
+/// Whether `password` signs the user in.
+async fn signs_in_with(rig: &Rig, password: &str) -> bool {
+    rig.authenticator.login(EMAIL, password).await.is_ok()
+}
+
+/// Make every ending of a session row fail.
+async fn refuse_session_endings(pool: &PgPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION auth.t_refuse_end() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'session ending refused by the test'; END $$;
+         CREATE TRIGGER t_refuse_end BEFORE UPDATE ON auth.sessions
+           FOR EACH STATEMENT EXECUTE FUNCTION auth.t_refuse_end();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A reset that cannot end the user's sessions changes nothing: the old password and the
+/// old refresh token still work, and the link still resets once the store recovers.
+#[tokio::test]
+async fn a_reset_that_cannot_end_the_sessions_changes_nothing() {
+    let rig = skip_if_no_db!("reset_ending_fails");
+    let (_, tokens) = login(&rig).await;
+    let token = reset_token(&rig).await;
+    refuse_session_endings(&rig.pool).await;
+
+    let failed = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    let old_still_signs_in = signs_in_with(&rig, OLD).await;
+    // A refresh rotates its row, an update the trigger would refuse too.
+    sqlx::raw_sql("DROP TRIGGER t_refuse_end ON auth.sessions")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let refreshed = refreshes(&rig, &tokens).await;
+    let retried = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    rig.db.drop().await;
+
+    assert!(failed.is_err(), "the reset reports the failure: {failed:?}");
+    assert!(old_still_signs_in, "the password is unchanged");
+    assert!(refreshed, "the old refresh token still refreshes: nothing changed");
+    assert!(retried.is_ok(), "the link is unspent and resets once the store recovers");
+}
+
+/// A reset whose sign-out-everywhere cannot be recorded changes nothing: no session is
+/// ended, the password is unchanged, and the link still resets once the store recovers.
+#[tokio::test]
+async fn a_reset_whose_sign_out_everywhere_fails_changes_nothing() {
+    let rig = skip_if_no_db!("reset_stamp_fails");
+    let (_, tokens) = login(&rig).await;
+    let token = reset_token(&rig).await;
+    rig.denial.fail.store(true, Ordering::SeqCst);
+
+    let failed = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    let open = open_rows(&rig).await;
+    let old_still_signs_in = signs_in_with(&rig, OLD).await;
+    let refreshed = refreshes(&rig, &tokens).await;
+    rig.denial.fail.store(false, Ordering::SeqCst);
+    let retried = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    rig.db.drop().await;
+
+    assert!(failed.is_err(), "the reset reports the failure: {failed:?}");
+    assert!(open >= 1, "no session row is ended");
+    assert!(old_still_signs_in, "the password is unchanged");
+    assert!(refreshed, "the old refresh token still refreshes");
+    assert!(retried.is_ok(), "the link is unspent and resets once the store recovers");
+}
+
+/// An authenticator with no session store does not reset: it could not end the sessions
+/// the old password opened.
+#[tokio::test]
+async fn a_reset_without_a_session_store_changes_nothing() {
+    let rig = skip_if_no_db!("reset_no_store");
+    let token = reset_token(&rig).await;
+    let bare = LocalPasswordAuthenticator::with_params(
+        rig.pool.clone(),
+        Arc::new(PostgresAccountStore::new(rig.pool.clone())) as Arc<dyn AccountStore>,
+        8,
+        1,
+        1,
+    )
+    .unwrap();
+    bare.set_access_denial(Arc::clone(&rig.denial) as Arc<dyn DenyAccessTokens>);
+
+    let failed = bare.confirm_password_reset(&token, NEW).await;
+    let old_still_signs_in = signs_in_with(&rig, OLD).await;
+    let retried = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    rig.db.drop().await;
+
+    assert!(failed.is_err(), "the reset is refused: {failed:?}");
+    assert!(old_still_signs_in, "the password is unchanged");
+    assert!(retried.is_ok(), "the link is unspent");
+}
+
+/// An authenticator with no sign-out-everywhere does not reset: the access tokens the old
+/// password signed would outlive it.
+#[tokio::test]
+async fn a_reset_without_a_sign_out_everywhere_changes_nothing() {
+    let rig = skip_if_no_db!("reset_no_denial");
+    let token = reset_token(&rig).await;
+    let bare = LocalPasswordAuthenticator::with_params(
+        rig.pool.clone(),
+        Arc::new(PostgresAccountStore::new(rig.pool.clone())) as Arc<dyn AccountStore>,
+        8,
+        1,
+        1,
+    )
+    .unwrap()
+    .with_session_store(Arc::clone(&rig.sessions) as Arc<dyn SessionStore>);
+
+    let failed = bare.confirm_password_reset(&token, NEW).await;
+    let old_still_signs_in = signs_in_with(&rig, OLD).await;
+    let retried = rig.authenticator.confirm_password_reset(&token, NEW).await;
+    rig.db.drop().await;
+
+    assert!(failed.is_err(), "the reset is refused: {failed:?}");
+    assert!(old_still_signs_in, "the password is unchanged");
+    assert!(retried.is_ok(), "the link is unspent");
+}
+
+/// `POST /auth/v1/password/reset/confirm` answers a failure to carry out the reset with a
+/// server error, not as a bad link: the link is still good.
+#[tokio::test]
+async fn a_reset_that_fails_answers_a_server_error() {
+    let rig = skip_if_no_db!("reset_route_5xx");
+    let token = reset_token(&rig).await;
+    rig.denial.fail.store(true, Ordering::SeqCst);
+    let state = Arc::new(LocalPasswordRouteState {
+        authenticator:   Arc::clone(&rig.authenticator),
+        session_store:   Arc::clone(&rig.sessions) as Arc<dyn SessionStore>,
+        rate_limiter:    None,
+        session_cookies: None,
+    });
+    let request = ResetConfirmRequest {
+        token,
+        new_password: NEW.to_string(),
+    };
+
+    let (status, answer) =
+        body(password_reset_confirm(State(state), peer(), Json(request)).await).await;
+    rig.db.drop().await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(answer["error"], "reset_failed", "{answer}");
+}
+
+/// The reset records its sign-out-everywhere only once every sign-in that checked the old
+/// password has written its session: a sign-in still minting when the reset begins is
+/// waited for, so the access token it hands out was issued before the sign-out-everywhere
+/// and is refused by it.
+#[tokio::test]
+async fn a_reset_signs_out_after_a_sign_in_it_waited_for() {
+    let rig = skip_if_no_db!("reset_stamp_after_mint");
+    let token = reset_token(&rig).await;
+
+    // Reason: the only value formatted in is the lock key, a constant.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION auth.t_pause_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock_shared({HOLD}); RETURN NEW; END $$;
+         CREATE TRIGGER t_pause_insert BEFORE INSERT ON auth.sessions
+           FOR EACH ROW EXECUTE FUNCTION auth.t_pause_insert();"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let mut held = rig.pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(HOLD)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let rig = Arc::new(rig);
+    let login_task = {
+        let rig = Arc::clone(&rig);
+        tokio::spawn(async move { login(&rig).await })
+    };
+    until_waiting(&rig.pool, &["advisory"], "the login's session insert").await;
+    let reset_task = {
+        let rig = Arc::clone(&rig);
+        tokio::spawn(async move { rig.authenticator.confirm_password_reset(&token, NEW).await })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !reset_task.is_finished() && waiting(&rig.pool, &["transactionid", "tuple"]).await == 0 {
+        assert!(std::time::Instant::now() < deadline, "the reset neither ended nor waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(HOLD)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    drop(held.detach());
+    let (status, tokens) = login_task.await.unwrap();
+    reset_task.await.unwrap().unwrap();
+    let rows_at_stamp = rig.denial.rows_at_stamp.lock().unwrap().clone();
+    let rig = Arc::into_inner(rig).unwrap();
+    rig.db.drop().await;
+
+    assert_eq!(status, StatusCode::OK, "the sign-in completes before the reset: {tokens}");
+    assert_eq!(
+        rows_at_stamp,
+        vec![1],
+        "the sign-out-everywhere is recorded once, after the sign-in wrote its session"
+    );
 }

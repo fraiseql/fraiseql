@@ -46,6 +46,7 @@ crates/fraiseql-cli/src/config/toml_schema/mod.rs | Mutation '{mut_name}' refere
 crates/fraiseql-cli/src/config/toml_schema/mod.rs | Field '{type_name}.{field_name}' references undefined hierar | [types.*.fields.*] hierarchy | value check: a hierarchy the file does not declare
 crates/fraiseql-cli/src/config/toml_schema/mod.rs | [security.rate_limiting] {name} must be positive | [security.rate_limiting] * | value check: a non-positive limit
 crates/fraiseql-cli/src/config/toml_schema/mod.rs | [security.rate_limiting] {name} must be at least 1; setting | [security.rate_limiting] * | value check: a limit below 1
+crates/fraiseql-cli/src/config/toml_schema/mod.rs | [auth.local] password = true needs [security.token_revocatio | [security.token_revocation] enabled | a section one setting requires (password = true), not a refused key
 crates/fraiseql-cli/src/config/toml_schema/runtime_sections.rs | REST config: `path` must start with '/' (got {:?}) | [rest] path | value check: a path not starting with '/'
 crates/fraiseql-cli/src/config/toml_schema/runtime_sections.rs | [grpc] enabled = true requires `descriptor_path`, the path t | [grpc] descriptor_path | a key one setting requires (enabled = true), not a refused key
 crates/fraiseql-cli/src/config/toml_schema/runtime_sections.rs | [grpc] stream_batch_size must be greater than 0 (got 0) — a | [grpc] stream_batch_size | value check: zero

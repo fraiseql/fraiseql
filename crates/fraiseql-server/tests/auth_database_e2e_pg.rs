@@ -745,6 +745,11 @@ async fn a_password_session_refreshes() {
         ttl_secs:          Some(900),
         absolute_ttl_secs: Some(86_400),
     });
+    // A password reset ends the old password's access tokens through the token revocation.
+    schema.security.get_or_insert_with(Default::default).token_revocation = Some(
+        serde_json::from_value(serde_json::json!({ "enabled": true, "backend": "memory" }))
+            .expect("token_revocation"),
+    );
     // A mailbox whose SMTP half points at a closed port: the transport builds, a send fails.
     let mut config = config(&engine_url);
     config.mailbox.insert(

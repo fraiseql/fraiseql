@@ -152,6 +152,11 @@ fn schema_with(session: Option<SessionConfig>) -> CompiledSchema {
         session,
         database: Some(auth_database()),
     });
+    // A password reset ends the old password's access tokens through the token revocation.
+    schema.security.get_or_insert_with(Default::default).token_revocation = Some(
+        serde_json::from_value(serde_json::json!({ "enabled": true, "backend": "memory" }))
+            .expect("token_revocation"),
+    );
     schema
 }
 
@@ -714,11 +719,9 @@ async fn an_mfa_user_refreshes_without_a_challenge() {
 
 // ── Logout ───────────────────────────────────────────────────────────────────
 
-/// Logout answers 204 whatever it is given, and ends the session it names. Without
-/// `[security.token_revocation]`, the access token already issued is still accepted
-/// until it expires: nothing on the request path reads the session row.
+/// Logout answers 204 whatever it is given, and ends the session it names.
 #[tokio::test]
-async fn logout_ends_the_session_but_not_an_issued_access_token() {
+async fn logout_ends_the_session_it_names() {
     let db = "fraiseql_session_logout";
     let Some((url, _pool, server)) =
         start("logout_ends_the_session", db, refreshable(), None).await
@@ -738,12 +741,6 @@ async fn logout_ends_the_session_but_not_an_issued_access_token() {
     assert_eq!(status, StatusCode::NO_CONTENT, "a rotated token of a live session: {body}");
     let (status, body) = refresh(base, &second.refresh).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "the session must be over: {body}");
-
-    assert_eq!(
-        probe(base, &second.access).await,
-        StatusCode::OK,
-        "without token revocation an issued access token outlives logout"
-    );
 
     finish(&url, db, server).await;
 }
@@ -969,16 +966,14 @@ async fn the_session_routes_are_limited_per_client() {
 
     let db = "fraiseql_session_limits";
     let mut schema = refreshable();
-    schema.security = Some(fraiseql_core::schema::SecurityConfig {
-        rate_limiting: Some(fraiseql_core::schema::RateLimitingSecurityConfig {
+    schema.security.get_or_insert_with(Default::default).rate_limiting =
+        Some(fraiseql_core::schema::RateLimitingSecurityConfig {
             auth_refresh_max_requests: BUDGET,
             auth_refresh_window_secs: 3_600,
             auth_logout_max_requests: BUDGET,
             auth_logout_window_secs: 3_600,
             ..fraiseql_core::schema::RateLimitingSecurityConfig::default()
-        }),
-        ..fraiseql_core::schema::SecurityConfig::default()
-    });
+        });
     let Some((url, _pool, server)) =
         start("the_session_routes_are_limited", db, schema, None).await
     else {

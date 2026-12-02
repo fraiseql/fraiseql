@@ -62,8 +62,8 @@ impl ResetEmailSender for RecordingSender {
     }
 }
 
-/// Records the user IDs whose sessions were revoked. Only `revoke_all_sessions` is used by
-/// the reset flow; the rest of the trait is unreachable here.
+/// Records the user IDs whose sessions a reset ended. Only `end_user_sessions_on` is used
+/// by the reset flow; the rest of the trait is unreachable here.
 #[derive(Default)]
 struct RecordingSessions {
     revoked: Mutex<Vec<String>>,
@@ -79,9 +79,17 @@ impl SessionStore for RecordingSessions {
         unimplemented!("not exercised by the reset flow")
     }
 
-    async fn revoke_all_sessions(&self, user_id: &str) -> Result<(), AuthError> {
+    async fn end_user_sessions_on(
+        &self,
+        _conn: &mut sqlx::PgConnection,
+        user_id: &str,
+    ) -> Result<(), AuthError> {
         self.revoked.lock().unwrap().push(user_id.to_string());
         Ok(())
+    }
+
+    async fn revoke_all_sessions(&self, _user_id: &str) -> Result<(), AuthError> {
+        unimplemented!("not exercised by the reset flow")
     }
 }
 
@@ -109,6 +117,7 @@ struct Harness {
     admin:    PgPool,
     sender:   Arc<RecordingSender>,
     sessions: Arc<RecordingSessions>,
+    denial:   Arc<RecordingDenial>,
 }
 
 /// Connect as the superuser `DATABASE_URL`, ensure the schema exists, and truncate the
@@ -127,6 +136,8 @@ async fn fresh_at(url: &str) -> Harness {
         .unwrap()
         .with_email_sender(sender.clone())
         .with_session_store(sessions.clone());
+    let denial = Arc::new(RecordingDenial::default());
+    auth.set_access_denial(denial.clone());
     auth.init().await.unwrap();
     sqlx::query(
         "TRUNCATE auth.tb_password_reset_token, auth.tb_password_credential, \
@@ -140,6 +151,7 @@ async fn fresh_at(url: &str) -> Harness {
         admin,
         sender,
         sessions,
+        denial,
     }
 }
 
@@ -289,8 +301,6 @@ async fn reset_changes_the_password_and_revokes_sessions() {
 #[tokio::test]
 async fn reset_denies_the_users_access_tokens() {
     let h = skip_if_no_db!();
-    let denial = Arc::new(RecordingDenial::default());
-    h.auth.set_access_denial(denial.clone());
     let user_id = h.auth.signup(EMAIL, PASSWORD).await.unwrap();
 
     h.auth.start_password_reset(EMAIL).await.unwrap();
@@ -298,7 +308,7 @@ async fn reset_denies_the_users_access_tokens() {
     h.auth.confirm_password_reset(&token, NEW_PASSWORD).await.unwrap();
 
     assert_eq!(
-        denial.users.lock().unwrap().as_slice(),
+        h.denial.users.lock().unwrap().as_slice(),
         [user_id],
         "the user's access tokens are denied once"
     );

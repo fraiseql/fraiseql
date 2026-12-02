@@ -131,6 +131,11 @@ fn local_schema(local: LocalAuthConfig) -> CompiledSchema {
         session:  Some(FIRST_PARTY.session()),
         database: Some(auth_database()),
     });
+    // A password reset ends the old password's access tokens through the token revocation.
+    schema.security.get_or_insert_with(Default::default).token_revocation = Some(
+        serde_json::from_value(serde_json::json!({ "enabled": true, "backend": "memory" }))
+            .expect("token_revocation"),
+    );
     schema
 }
 
@@ -333,6 +338,47 @@ async fn post_json_as(
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
+
+/// A server that mounts password reset without a token revocation refuses to serve: a
+/// reset could not end the access tokens the old password signed.
+#[cfg(feature = "inbound-email")]
+#[tokio::test]
+async fn password_sign_in_without_token_revocation_refuses_to_boot() {
+    let Some(url) = database_url_or_skip("password_without_revocation") else {
+        return;
+    };
+    set_test_env();
+    let db = "fraiseql_p26_local_password_no_revocation";
+    let pool = scratch_pool(&url, db).await;
+    let scratch_url = with_database(&url, db);
+    let mut schema = local_schema(LocalAuthConfig {
+        password: true,
+        email_from: Some("support".to_string()),
+        reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
+        ..LocalAuthConfig::default()
+    });
+    if let Some(security) = schema.security.as_mut() {
+        security.token_revocation = None;
+    }
+    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
+    let server = Box::pin(Server::new(local_config(&scratch_url), schema, adapter, Some(pool)))
+        .await
+        .expect("Server::new");
+
+    let served = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        server.serve_on_listener(listener, std::future::pending::<()>()),
+    )
+    .await
+    .expect("the server refuses to boot rather than serving");
+
+    let msg = served.err().map_or_default(|e| e.to_string());
+    assert!(
+        msg.contains("[auth.local] password = true") && msg.contains("[security.token_revocation]"),
+        "the refusal names both sections: {msg:?}"
+    );
+}
 
 // Requires the SMTP transport (`inbound-email`): both flows deliver mail, and
 // `[auth.local]` refuses to boot without a sender rather than mounting a login
@@ -965,16 +1011,14 @@ async fn the_configured_password_budget_is_the_only_one() {
         reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
         ..LocalAuthConfig::default()
     });
-    schema.security = Some(fraiseql_core::schema::SecurityConfig {
-        rate_limiting: Some(fraiseql_core::schema::RateLimitingSecurityConfig {
+    schema.security.get_or_insert_with(Default::default).rate_limiting =
+        Some(fraiseql_core::schema::RateLimitingSecurityConfig {
             auth_password_max_requests: BUDGET,
             // A rule is a token bucket refilling at budget / window. An hour makes the
             // refill over this test's ~10 s of Argon2 logins a third of a token.
             auth_password_window_secs: 3_600,
             ..fraiseql_core::schema::RateLimitingSecurityConfig::default()
-        }),
-        ..fraiseql_core::schema::SecurityConfig::default()
-    });
+        });
     let server = boot_schema(schema, pool.clone(), &scratch_url).await;
     let base = &server.base;
     let one: std::net::IpAddr = [127, 0, 0, 1].into();

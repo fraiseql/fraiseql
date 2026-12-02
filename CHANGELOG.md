@@ -24,6 +24,16 @@ disagreed, and the promise was the part that was wrong.
   the password route starts a session from it; its default refuses, so a store of your own
   serves password sign-in only once it implements it. `PostgresSessionStore` does.
 
+- **`[auth.local] password = true` needs `[security.token_revocation]` enabled.** A
+  password reset ends the access tokens the old password signed through it, so `fraiseql
+  compile` refuses the configuration without it and the server refuses to boot. Migration:
+  add `[security.token_revocation]` with `enabled = true` and a `backend` beside
+  `[auth.local] password = true`. `SessionStore` gains `end_user_sessions_on`, which ends a
+  user's sessions inside the caller's transaction; its default refuses, so a reset through a
+  store of your own succeeds only once it implements it. `PostgresSessionStore` does.
+  `LocalPasswordAuthenticator::confirm_password_reset` refuses every reset unless both a
+  session store and `set_access_denial` are wired.
+
 - **A production server refuses `[debug] database_explain`.** With `[debug] enabled` and
   `database_explain` both on, the explain endpoint (`/api/v1/query/explain`, behind the
   admin read token) runs `EXPLAIN` against the database for any text it is sent. A
@@ -3822,6 +3832,15 @@ disagreed, and the promise was the part that was wrong.
   it. A password reset and `POST /auth/revoke-all` also end the user's second-factor
   challenges still pending, so a sign-in owed a second factor does not complete after
   either; a challenge that cannot be ended fails the reset or the call.
+
+- **A password reset changes the password only together with ending what the old one
+  signed.** A reset changed the password, then ended the user's sessions and recorded the
+  sign-out-everywhere, each failure only logged: the reset answered success while the old
+  refresh and access tokens stayed valid. The sessions, the pending second-factor
+  challenges and the sign-out-everywhere are now part of the reset's transaction, after the
+  credential update that waits for a sign-in in progress; if any step fails, nothing
+  changes, the link stays unspent, and `POST /auth/v1/password/reset/confirm` answers `500`
+  with `reset_failed` instead of `200`.
 
 - **Sign-out-everywhere is dated on the server's clock with every revocation store.**
   With `backend = "postgres"`, the time of a `POST /auth/revoke-all` was the database's

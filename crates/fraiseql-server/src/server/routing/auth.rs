@@ -355,7 +355,9 @@ impl Server {
     ///
     /// Built when the routes are mounted, since the binary installs a `postgres`
     /// revocation store only after the server is built.
-    pub(super) fn access_denial(&self) -> Option<Arc<dyn fraiseql_auth::DenyAccessTokens>> {
+    pub(in crate::server) fn access_denial(
+        &self,
+    ) -> Option<Arc<dyn fraiseql_auth::DenyAccessTokens>> {
         let manager = self.revocation_manager.as_ref()?;
         Some(Arc::new(RevokeAccessTokens {
             manager:  Arc::clone(manager),

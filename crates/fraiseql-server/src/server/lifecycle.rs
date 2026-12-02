@@ -63,6 +63,17 @@ impl Server {
     /// persistence is the one deliberate exception: it degrades to in-memory counters
     /// with a warning, because losing metering is not worth refusing to serve traffic.
     pub(super) async fn provision_persistent_schemas(&mut self) -> Result<()> {
+        // A password reset ends the access tokens the old password signed through the token
+        // revocation; without it, a reset would leave them valid. Refused here, the step
+        // every serve entry point takes, once the binary has installed its revocation store.
+        #[cfg(feature = "auth")]
+        if self.local_password_state.is_some() && self.access_denial().is_none() {
+            return Err(ServerError::ConfigError(
+                "[auth.local] password = true needs [security.token_revocation] enabled: a \
+                 password reset ends the access tokens of the old password through it"
+                    .to_string(),
+            ));
+        }
         // #1175: refused before anything mounts, so the router, the email pollers and the
         // dispatch sweep can read the ledger settings without failing.
         #[cfg(feature = "inbound")]

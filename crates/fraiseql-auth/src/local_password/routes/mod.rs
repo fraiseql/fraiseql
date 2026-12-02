@@ -317,7 +317,7 @@ pub async fn password_reset_confirm(
         Err(e @ AuthError::InvalidRegistration { .. }) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_password", &e.to_string())
         },
-        Err(e) => {
+        Err(e @ AuthError::InvalidToken { .. }) => {
             get_audit_logger().log_failure(
                 AuditEventType::AuthFailure,
                 SecretType::CsrfToken,
@@ -329,6 +329,15 @@ pub async fn password_reset_confirm(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_token",
                 "invalid, expired, or already-used reset token",
+            )
+        },
+        // Nothing was changed and the link is unspent: a server error, not a bad link.
+        Err(e) => {
+            tracing::error!(error = %e, "password reset could not be carried out");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "reset_failed",
+                "the password could not be reset; the link can be used again",
             )
         },
     }

@@ -353,6 +353,10 @@ fn toml_auth_local_group_carries_through_to_compiled_schema() {
         [types.User]
         sql_source = "v_user"
 
+        [security.token_revocation]
+        enabled = true
+        backend = "memory"
+
         [auth.local]
         password           = true
         otp                = true
@@ -421,6 +425,10 @@ fn local_auth_refuses_password_with_no_reset_template() {
         [types.User]
         sql_source = "v_user"
 
+        [security.token_revocation]
+        enabled = true
+        backend = "memory"
+
         [auth.local]
         password   = true
         email_from = "support"
@@ -450,6 +458,10 @@ fn local_auth_refuses_a_template_without_its_placeholder() {
 
         [types.User]
         sql_source = "v_user"
+
+        [security.token_revocation]
+        enabled = true
+        backend = "memory"
 
         [auth.local]
         password           = true
@@ -532,6 +544,10 @@ fn merge_otp_with(extra: &str) -> anyhow::Result<fraiseql_cli::schema::Intermedi
 
         [types.User]
         sql_source = "v_user"
+
+        [security.token_revocation]
+        enabled = true
+        backend = "memory"
 
         [auth.local]
         email_from = "support"
@@ -798,6 +814,10 @@ fn compile_project_with(
 
             [types.User]
             sql_source = "v_user"
+
+            [security.token_revocation]
+            enabled = true
+            backend = "memory"
 
             [auth.local]
             otp        = true
@@ -1202,4 +1222,57 @@ fn auth_database_refuses_an_unusable_pool_size() {
         let err = database_value_refusal(database);
         assert!(err.contains("pool_"), "{database:?}: {err}");
     }
+}
+
+// ── A password sign-in needs a sign-out-everywhere ───────────────────────────
+
+/// Compile a password `[auth.local]` block followed by `security`.
+fn merge_password_with(security: &str) -> anyhow::Result<fraiseql_cli::schema::IntermediateSchema> {
+    let mut f = NamedTempFile::new().unwrap();
+    write!(
+        f,
+        r#"
+        [project]
+        name = "app"
+
+        [types.User]
+        sql_source = "v_user"
+
+        [auth.local]
+        password           = true
+        email_from         = "support"
+        reset_url_template = "https://app.example.com/reset?token={{token}}"
+
+        {security}
+    "#
+    )
+    .unwrap();
+    f.flush().unwrap();
+    SchemaMerger::merge_toml_only(f.path().to_str().unwrap())
+}
+
+/// A password reset ends the access tokens the old password signed through the token
+/// revocation: without it, they would outlive the reset.
+#[test]
+fn a_password_sign_in_without_token_revocation_is_refused() {
+    for security in [
+        "",
+        "[security.token_revocation]\nenabled = false\nbackend = \"memory\"",
+    ] {
+        let err = merge_password_with(security)
+            .err()
+            .map(|e| format!("{e:#}"))
+            .expect("password = true without token revocation must be refused");
+        assert!(
+            err.contains("[auth.local] password = true")
+                && err.contains("[security.token_revocation]"),
+            "the refusal names both sections: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_password_sign_in_with_token_revocation_compiles() {
+    merge_password_with("[security.token_revocation]\nenabled = true\nbackend = \"memory\"")
+        .expect("password = true beside token revocation compiles");
 }

@@ -133,6 +133,11 @@ fn schema() -> CompiledSchema {
         }),
         database: Some(fraiseql_core::schema::AuthDatabaseConfig::new(AUTH_URL_ENV)),
     });
+    // A password reset ends the old password's access tokens through the token revocation.
+    schema.security.get_or_insert_with(Default::default).token_revocation = Some(
+        serde_json::from_value(serde_json::json!({ "enabled": true, "backend": "memory" }))
+            .expect("token_revocation"),
+    );
     schema
 }
 

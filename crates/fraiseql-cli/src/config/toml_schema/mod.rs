@@ -606,6 +606,24 @@ impl TomlSchema {
     /// or rate-limiting configuration is invalid.
     pub(crate) fn validate_self_contained(&self) -> Result<()> {
         self.reject_accepted_but_unconsumed_config()?;
+
+        // A password reset ends the access tokens the old password signed through the token
+        // revocation. The server refuses to boot without it; refused here first, at the file
+        // being edited.
+        let password_sign_in = self
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.local.as_ref())
+            .is_some_and(|l| l.password);
+        let token_revocation = self.security.token_revocation.as_ref().is_some_and(|t| t.enabled);
+        if password_sign_in && !token_revocation {
+            anyhow::bail!(
+                "[auth.local] password = true needs [security.token_revocation] enabled = true: \
+                 a password reset ends the access tokens of the old password through it. Add \
+                 [security.token_revocation] with enabled = true and a backend (\"postgres\", \
+                 \"redis\" or \"memory\")."
+            );
+        }
         self.project.validate_database_target()?;
 
         // #892: the same validation the project-config path runs (`config::mod`'s

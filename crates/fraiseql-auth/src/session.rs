@@ -126,6 +126,29 @@ pub trait SessionStore: Send + Sync {
         })
     }
 
+    /// End every session of `user_id` on `conn`, within the caller's transaction.
+    ///
+    /// A password reset ends the sessions in the transaction that changes the password, so
+    /// the two commit together or not at all. The connection is the reset's: a store's
+    /// session tables must be in the database the authenticator writes to. A store that
+    /// cannot end its sessions there answers an error, and the reset is refused; this
+    /// default does that.
+    ///
+    /// # Errors
+    /// An error from this default always; a store error from an implementation.
+    async fn end_user_sessions_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        user_id: &str,
+    ) -> Result<()> {
+        let _ = conn;
+        Err(AuthError::Internal {
+            message: format!(
+                "this session store cannot end the sessions of {user_id} within a password reset"
+            ),
+        })
+    }
+
     /// Revoke all sessions for a user
     ///
     /// # Arguments

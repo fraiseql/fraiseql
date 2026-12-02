@@ -182,21 +182,22 @@ impl LocalPasswordAuthenticator {
         self
     }
 
-    /// Attach the session store whose sessions are revoked on a successful reset.
+    /// Attach the session store whose sessions a reset ends, in its own transaction.
     ///
-    /// Without it, [`confirm_password_reset`](Self::confirm_password_reset) changes the
-    /// password but logs a warning that outstanding sessions were not revoked.
+    /// Without it, [`confirm_password_reset`](Self::confirm_password_reset) refuses every
+    /// reset: it could not end the sessions the old password opened.
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
         self.session_store = Some(store);
         self
     }
 
-    /// Deny the user's access tokens on every later successful reset.
+    /// Deny the user's access tokens on every later reset, before it commits.
     ///
     /// Set where the routes are mounted rather than at construction: the server installs
     /// some revocation stores after the authenticator is built. Only the first call takes
-    /// effect.
+    /// effect. Without it, [`confirm_password_reset`](Self::confirm_password_reset) refuses
+    /// every reset.
     pub fn set_access_denial(&self, denial: Arc<dyn crate::DenyAccessTokens>) {
         let _ = self.access_denial.set(denial);
     }
@@ -293,17 +294,31 @@ impl LocalPasswordAuthenticator {
     ///
     /// Validates the new password's length policy, looks the token up by selector,
     /// verifies the verifier in constant time, and rejects it if expired or already used.
-    /// On success it sets the new Argon2id hash, marks the token used, invalidates the
-    /// user's other outstanding tokens, and revokes the user's sessions (if a session
-    /// store is wired) — all in one transaction for the credential changes.
+    /// In one transaction it marks the token used, sets the new Argon2id hash, invalidates
+    /// the user's other outstanding tokens and ends the user's sessions and pending
+    /// second-factor challenges, then records the user's sign-out-everywhere and commits.
+    /// Any failure leaves all of it undone and the token unspent.
     ///
     /// # Errors
     ///
     /// - [`AuthError::InvalidRegistration`] if `new_password` violates the length policy.
     /// - [`AuthError::InvalidToken`] for any unredeemable token (unknown / malformed / expired /
     ///   used / wrong verifier) — one generic error; the audit log records the precise reason.
-    /// - [`AuthError::DatabaseError`] / [`AuthError::Internal`] on a storage failure.
+    /// - [`AuthError::DatabaseError`] / [`AuthError::Internal`] on a storage failure, when the
+    ///   sessions or the sign-out-everywhere cannot be recorded, or when no session store or
+    ///   sign-out-everywhere is wired.
     pub async fn confirm_password_reset(&self, token: &str, new_password: &str) -> Result<()> {
+        // Without both, a reset could not end what the old password signed: refused before
+        // anything is read or spent.
+        let (Some(sessions), Some(denial)) =
+            (self.session_store.as_ref(), self.access_denial.get())
+        else {
+            return Err(AuthError::Internal {
+                message: "a password reset needs a session store and a sign-out-everywhere, \
+                          to end the sessions and access tokens of the old password"
+                    .to_string(),
+            });
+        };
         validate_password(new_password)?;
         let logger = get_audit_logger();
 
@@ -436,36 +451,20 @@ impl LocalPasswordAuthenticator {
         .await
         .map_err(|e| db_error("invalidate sibling reset tokens", &e))?;
 
-        // A sign-in that checked the old password and is owed a second factor does not
-        // complete with the new one in place.
-        crate::totp_mfa::postgres::end_pending_challenges(&mut tx, &user_id).await?;
+        // The old password's sessions, and the sign-ins still owed a second factor, end in
+        // this transaction: with the new password, or not at all.
+        sessions.end_user_sessions_on(&mut tx, &user_id).await?;
+
+        // The sign-out-everywhere is recorded after the credential update above, which waited
+        // for every sign-in holding the old credential to commit its session: each access
+        // token those sign-ins handed out was issued by now, so it falls under the
+        // sign-out-everywhere. Recorded before the commit, so a failure changes nothing; a
+        // commit that fails after it only signs the user out.
+        denial.deny_all_for_user(&user_id).await.map_err(|e| AuthError::Internal {
+            message: format!("the sign-out-everywhere of a password reset was not recorded: {e}"),
+        })?;
 
         tx.commit().await.map_err(|e| db_error("commit reset transaction", &e))?;
-
-        // Best-effort session revocation (a different store/schema; outside the tx).
-        if let Some(store) = self.session_store.as_ref() {
-            if let Err(e) = store.revoke_all_sessions(&user_id).await {
-                tracing::warn!(
-                    "password_reset_confirm: session revocation failed for {user_id}: {e}"
-                );
-            }
-        } else {
-            tracing::warn!(
-                "password_reset_confirm: no session store configured; outstanding sessions for \
-                 {user_id} were not revoked"
-            );
-        }
-        // The access tokens already issued end too. Logged rather than failed, like the
-        // session revocation above: the password is changed and the reset token spent, so
-        // an error here could not be retried.
-        if let Some(denial) = self.access_denial.get() {
-            if let Err(e) = denial.deny_all_for_user(&user_id).await {
-                tracing::error!(
-                    "password_reset_confirm: the access tokens of {user_id} could not be \
-                     denied and stay valid until they expire: {e}"
-                );
-            }
-        }
 
         logger.log_success(
             AuditEventType::AuthSuccess,

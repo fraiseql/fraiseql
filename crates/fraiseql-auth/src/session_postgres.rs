@@ -789,10 +789,20 @@ impl SessionStore for PostgresSessionStore {
         Ok(tokens)
     }
 
+    /// Ends the user's session rows and the second-factor challenges still pending for
+    /// them, on `conn`.
+    async fn end_user_sessions_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        user_id: &str,
+    ) -> Result<()> {
+        end_rows(conn, Ending::User(user_id)).await?;
+        crate::totp_mfa::postgres::end_pending_challenges(conn, user_id).await
+    }
+
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<()> {
         let mut tx = self.db.begin().await.map_err(|e| db_error("begin ending sessions", &e))?;
-        end_rows(&mut tx, Ending::User(user_id)).await?;
-        crate::totp_mfa::postgres::end_pending_challenges(&mut tx, user_id).await?;
+        self.end_user_sessions_on(&mut tx, user_id).await?;
         tx.commit().await.map_err(|e| db_error("commit ending sessions", &e))?;
         Ok(())
     }

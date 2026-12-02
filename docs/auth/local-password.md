@@ -119,7 +119,7 @@ endpoint or SMTP client is built in.
 
 ```rust,no_run
 # use fraiseql::server::{auth as fraiseql_auth, sqlx};
-use fraiseql_auth::{ResetEmailSender, SessionStore};
+use fraiseql_auth::{DenyAccessTokens, ResetEmailSender, SessionStore};
 # use std::sync::Arc;
 # use fraiseql_auth::{AccountStore, LocalPasswordAuthenticator};
 # async fn example(
@@ -127,12 +127,15 @@ use fraiseql_auth::{ResetEmailSender, SessionStore};
 #     accounts: Arc<dyn AccountStore>,
 #     email_sender: Arc<dyn ResetEmailSender>,
 #     session_store: Arc<dyn SessionStore>,
+#     denial: Arc<dyn DenyAccessTokens>,
 #     token: String,
 # ) -> Result<(), Box<dyn std::error::Error>> {
 
 let auth = LocalPasswordAuthenticator::new(pool, accounts)
     .with_email_sender(email_sender)    // Arc<dyn ResetEmailSender>: delivers the link
-    .with_session_store(session_store); // Arc<dyn SessionStore>: revoked on a reset
+    .with_session_store(session_store); // Arc<dyn SessionStore>: ended by a reset
+// Arc<dyn DenyAccessTokens>: the sign-out-everywhere that ends the access tokens.
+auth.set_access_denial(denial);
 auth.init().await?; // also creates auth.tb_password_reset_token
 
 // Non-enumerable: always Ok(()), whether or not the email has a local account.
@@ -168,16 +171,22 @@ from one that issued a token. The audit log records the precise reason
 signup, then: verifies the token, rejects it if expired or already used, sets the new
 Argon2id hash, marks the token used under an atomic guard (`WHERE used_at IS NULL AND
 expires_at > now()` — a concurrent second redemption affects zero rows and is rejected),
-invalidates the user's **other** outstanding tokens, and revokes the user's sessions via
-the wired `SessionStore`. Any unredeemable token (unknown / malformed / expired / used /
+invalidates the user's **other** outstanding tokens, ends the user's sessions and pending
+second-factor challenges through the wired `SessionStore`, and records the user's
+sign-out-everywhere through the wired `DenyAccessTokens`, which ends the access tokens
+already handed out. All of it happens in one transaction: if any step fails, nothing
+changes, the token stays unspent, and the link can be used again. Any unredeemable token (unknown / malformed / expired / used /
 wrong verifier) returns one generic `InvalidToken`; the audit log records the precise
 reason.
 
 Email delivery is abstracted behind `ResetEmailSender` so `fraiseql-auth` carries no SMTP
 dependency; provide a concrete sender (e.g. `lettre`, or one bridging the #349 observer
 SMTP path) when you wire routes. Without a sender, a token is still issued and persisted but
-a warning is logged rather than delivering it; without a session store, the password changes
-but a warning notes that outstanding sessions were not revoked.
+a warning is logged rather than delivering it. Without a session store or a
+`DenyAccessTokens`, every reset is refused: it could not end what the old password signed.
+The server wires both, and refuses to start with `[auth.local] password = true` unless
+`[security.token_revocation]` is enabled; the CLI refuses that configuration at compile
+time.
 
 ## Email verification (#945)
 
@@ -194,6 +203,10 @@ refused at compile time by the CLI and again at boot.
 
 ```toml
 # fraiseql.toml
+[security.token_revocation]
+enabled = true
+backend = "postgres"
+
 [auth.local]
 password                  = true
 email_verification        = true

@@ -230,14 +230,14 @@ pub struct LocalPasswordAuthenticator {
     /// Wired via [`with_email_sender`](Self::with_email_sender); `None` issues tokens
     /// without delivering them (a warning is logged).
     email_sender:        Option<Arc<dyn reset::ResetEmailSender>>,
-    /// Revoked on a successful [`confirm_password_reset`](Self::confirm_password_reset).
-    /// Wired via [`with_session_store`](Self::with_session_store); `None` skips revocation
-    /// (a warning is logged).
+    /// Ended by [`confirm_password_reset`](Self::confirm_password_reset), in its
+    /// transaction. Wired via [`with_session_store`](Self::with_session_store); `None`
+    /// refuses every reset.
     session_store:       Option<Arc<dyn SessionStore>>,
-    /// Denies the user's access tokens on a successful
-    /// [`confirm_password_reset`](Self::confirm_password_reset). Set once, through
-    /// [`set_access_denial`](Self::set_access_denial), when the routes are mounted; unset,
-    /// the access tokens live out their lifetime.
+    /// Denies the user's access tokens in
+    /// [`confirm_password_reset`](Self::confirm_password_reset), before it commits. Set
+    /// once, through [`set_access_denial`](Self::set_access_denial), when the routes are
+    /// mounted; unset, every reset is refused.
     access_denial:       std::sync::OnceLock<Arc<dyn crate::DenyAccessTokens>>,
     /// Delivers verification links for
     /// [`start_email_verification`](Self::start_email_verification). Wired via

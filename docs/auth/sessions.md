@@ -100,6 +100,10 @@ them in `HttpOnly` cookies instead, for every sign-in FraiseQL serves itself:
 
 ```toml
 # fraiseql.toml
+[security.token_revocation]   # required by password = true
+enabled = true
+backend = "postgres"
+
 [auth.local]
 password           = true
 email_from         = "support"
