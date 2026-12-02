@@ -3776,6 +3776,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A login that re-hashes a password no longer writes over a password reset committed
+  meanwhile.** The re-hash replaces the stored hash only while it is still the one the
+  login verified; when a reset or password change landed first, that change stands and
+  the old password no longer signs in.
+
 - **An MFA recovery code is used up once, however many verifications present it at
   once.** A verification now removes the code from the enrollment as the enrollment
   stands when it writes: a second verification presenting the same code is refused, and

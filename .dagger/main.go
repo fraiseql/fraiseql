@@ -1457,6 +1457,8 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		"cargo test -p fraiseql-auth --test postgres_signing_key -- --test-threads=1",
 		// #412 local-password authenticator (Argon2id signup/login/rehash/disabled + RLS).
 		"cargo test -p fraiseql-auth --test local_password -- --test-threads=1",
+		// A login's re-hash does not write over a reset committed meanwhile (own database).
+		"cargo test -p fraiseql-auth --test postgres_password_rehash_race",
 		// #367 password reset (selector+verifier tokens, single-use, expiry, RLS).
 		"cargo test -p fraiseql-auth --test password_reset -- --test-threads=1",
 		// #945 email verification: the token discipline, the session binding that makes a

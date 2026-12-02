@@ -452,7 +452,7 @@ impl LocalPasswordAuthenticator {
         if needs_rehash(&parsed, self.argon2.params()) {
             match self.hash_password(password) {
                 Ok(new_hash) => {
-                    if let Err(e) = self.update_hash(&user_id, &new_hash).await {
+                    if let Err(e) = self.update_hash(&user_id, &hash_str, &new_hash).await {
                         tracing::warn!("local_login: rehash update failed for {user_id}: {e}");
                     }
                 },
@@ -507,14 +507,19 @@ impl LocalPasswordAuthenticator {
             })
     }
 
-    /// Persist a re-hashed credential for an existing user.
-    async fn update_hash(&self, user_id: &str, new_hash: &str) -> Result<()> {
+    /// Persist a re-hashed credential for an existing user, replacing `verified_hash`, the
+    /// hash the login checked the password against. A credential changed since (a reset, a
+    /// password change) no longer holds it: the statement changes nothing and that change
+    /// stands.
+    async fn update_hash(&self, user_id: &str, verified_hash: &str, new_hash: &str) -> Result<()> {
         sqlx::query(
             "UPDATE auth.tb_password_credential \
-             SET password_hash = $1, updated_at = now() WHERE user_id = $2",
+             SET password_hash = $1, updated_at = now() \
+             WHERE user_id = $2 AND password_hash = $3",
         )
         .bind(new_hash)
         .bind(user_id)
+        .bind(verified_hash)
         .execute(&self.db)
         .await
         .map_err(|e| db_error("update credential hash", &e))?;
