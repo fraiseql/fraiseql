@@ -745,6 +745,77 @@ pub async fn against_db_checks(
         checks.extend(pg_tviews_health_checks(url, tls, &compiled).await);
         checks.extend(header_variable_policy_checks(url, tls, &compiled).await);
     }
+    checks.extend(account_email_checks(url, tls).await);
+    checks
+}
+
+// ─── Account email spelling ───────────────────────────────────────────────────
+
+const ACCOUNT_EMAIL_NAME: &str = "Account email spelling";
+
+/// Warn for accounts a sign-in by email cannot reach as one.
+///
+/// Two accounts in one space whose emails differ only in case or surrounding spaces, and
+/// accounts whose email is not stored lowercased and trimmed.
+///
+/// Account linking looks an email up lowercased and trimmed. An account stored otherwise
+/// is not found, and the sign-in opens a new one beside it. Names accounts by `user_id`,
+/// never by email. No check when the database has no `auth.tb_user`.
+pub async fn account_email_checks(db_url: &str, tls: &PostgresTlsConfig) -> Vec<DoctorCheck> {
+    let spellings = match PgCatalog::connect(db_url, tls).await {
+        Ok(catalog) => catalog.account_email_spellings().await,
+        Err(e) => Err(e),
+    };
+    let spellings = match spellings {
+        Ok(Some(spellings)) => spellings,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            return vec![DoctorCheck::warn(
+                ACCOUNT_EMAIL_NAME,
+                format!("could not read auth.tb_user: {e:#}"),
+                "Run doctor as a role that reads every row of auth.tb_user (its owner), so \
+                 no row policy hides an account from the check.",
+            )];
+        },
+    };
+    if spellings.same_address.is_empty() && spellings.not_normalised == 0 {
+        return vec![DoctorCheck::pass(
+            ACCOUNT_EMAIL_NAME,
+            "every account email is stored lowercased and trimmed, and no two accounts in one \
+             space share an address",
+        )];
+    }
+    let mut checks: Vec<DoctorCheck> = spellings
+        .same_address
+        .iter()
+        .map(|(tenant, user_ids)| {
+            let space = tenant
+                .as_ref()
+                .map_or_else(|| "platform".to_string(), |t| format!("tenant {t}"));
+            DoctorCheck::warn(
+                ACCOUNT_EMAIL_NAME,
+                format!(
+                    "{space}: accounts {} have the same email in different case",
+                    user_ids.join(", ")
+                ),
+                "A sign-in reaches only the account whose email is stored lowercased. Merge \
+                 these accounts by hand, then store the survivor's email lowercased.",
+            )
+        })
+        .collect();
+    if spellings.not_normalised > 0 {
+        checks.push(DoctorCheck::warn(
+            ACCOUNT_EMAIL_NAME,
+            format!(
+                "{} account(s) store an email with capitals or surrounding spaces",
+                spellings.not_normalised
+            ),
+            "A sign-in looks the email up lowercased, does not find these accounts and opens \
+             a new one. Provision them again from the IdP (SCIM stores the email \
+             lowercased), or run UPDATE auth.tb_user SET email = lower(btrim(email)) once no \
+             two accounts share an address.",
+        ));
+    }
     checks
 }
 

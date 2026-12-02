@@ -226,6 +226,68 @@ async fn users_round_trip_and_meet_the_accounts_other_paths_resolve() {
     assert!(matches!(rig.scim.delete_user(&created.id).await, Err(AuthError::TokenNotFound)));
 }
 
+/// A `write` whose email is `email`, as the IdP spells it.
+fn write_with_email(user_name: &str, email: &str) -> ScimUserWrite {
+    ScimUserWrite {
+        email: Some(email.to_string()),
+        ..write(user_name, true)
+    }
+}
+
+/// An IdP that spells an address with capitals provisions the account a sign-in with that
+/// address reaches: SCIM stores the email as account linking reads it.
+#[tokio::test]
+async fn a_mixed_case_email_provisions_the_account_a_sign_in_reaches() {
+    let rig = skip_if_no_db!();
+    let created = rig
+        .scim
+        .create_user(&write_with_email("erin", " Erin.Doe@Example.COM "))
+        .await
+        .unwrap();
+    let linked = rig
+        .accounts
+        .link_or_create_user(None, Some("Erin.Doe@Example.COM"), true, "google", "g-erin")
+        .await
+        .unwrap();
+    assert_eq!(linked.user_id, created.id, "the sign-in must reach the provisioned account");
+    assert!(!linked.is_new, "no second account");
+    assert_eq!(created.email.as_deref(), Some("erin.doe@example.com"));
+}
+
+/// A replace stores the email the same way as a create.
+#[tokio::test]
+async fn a_replace_stores_the_email_as_linking_reads_it() {
+    let rig = skip_if_no_db!();
+    let created = rig.scim.create_user(&write("frank", true)).await.unwrap();
+    let replaced = rig
+        .scim
+        .replace_user(&created.id, &write_with_email("frank", "Frank@Example.COM"))
+        .await
+        .unwrap();
+    assert_eq!(replaced.email.as_deref(), Some("frank@example.com"));
+}
+
+/// An address that differs from an existing account's only in case is that account's
+/// address: provisioning it again is a conflict, not a second account.
+#[tokio::test]
+async fn an_email_differing_only_in_case_is_a_conflict() {
+    let rig = skip_if_no_db!();
+    rig.scim
+        .create_user(&write_with_email("gail", "gail@example.com"))
+        .await
+        .unwrap();
+    let again = rig.scim.create_user(&write_with_email("gail-2", "GAIL@example.com")).await;
+    assert!(matches!(again, Err(AuthError::EmailAlreadyRegistered)), "{again:?}");
+}
+
+/// An empty email, after trimming, is no email: it is stored as absent.
+#[tokio::test]
+async fn a_blank_email_is_stored_as_absent() {
+    let rig = skip_if_no_db!();
+    let created = rig.scim.create_user(&write_with_email("hana", "   ")).await.unwrap();
+    assert_eq!(created.email, None);
+}
+
 #[tokio::test]
 async fn a_duplicate_user_name_is_a_conflict_not_a_second_account() {
     let rig = skip_if_no_db!();

@@ -194,6 +194,24 @@ pub struct PgCatalog {
     pool: Pool,
 }
 
+/// The characters Rust's `str::trim` strips (`char::is_whitespace`), for `btrim`: the
+/// catalogue trims an email exactly as account linking does. SQL's one-argument `btrim`
+/// strips only spaces.
+pub const TRIMMED_WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\
+                                      \u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\
+                                      \u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\
+                                      \u{205f}\u{3000}";
+
+/// How the emails in `auth.tb_user` are spelled, as account linking will read them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEmailSpellings {
+    /// Accounts in one account space (a tenant, or the platform when `None`) whose emails
+    /// are the same address once lowercased and trimmed: `(tenant, user_ids)`.
+    pub same_address:   Vec<(Option<String>, Vec<String>)>,
+    /// Accounts whose stored email has capitals or surrounding spaces.
+    pub not_normalised: i64,
+}
+
 impl PgCatalog {
     /// Read the catalogue through a pool the caller already connected.
     #[must_use]
@@ -232,6 +250,57 @@ impl PgCatalog {
         let plan: serde_json::Value = row.try_get(0)?;
         tx.rollback().await?;
         Ok(plan_reads_index(&plan))
+    }
+
+    /// How the emails in `auth.tb_user` are spelled; `None` when there is no such table.
+    ///
+    /// Reads with `row_security = off`: a role the table's row policies would filter gets an
+    /// error, not a partial read that looks clean. Runs in a read-only transaction that is
+    /// rolled back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection or a query fails, including when the connecting
+    /// role's reads are subject to the table's row policies.
+    pub async fn account_email_spellings(&self) -> Result<Option<AccountEmailSpellings>> {
+        let mut client = self.pool.get().await.context("failed to acquire DB connection")?;
+        let tx = client.build_transaction().read_only(true).start().await?;
+        let present: bool = tx
+            .query_one("SELECT to_regclass('auth.tb_user') IS NOT NULL", &[])
+            .await?
+            .get(0);
+        if !present {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        tx.batch_execute("SET LOCAL row_security = off").await?;
+        let same_address = tx
+            .query(
+                "SELECT tenant_id::text AS tenant, \
+                        array_agg(user_id ORDER BY user_id) AS user_ids \
+                 FROM auth.tb_user WHERE email IS NOT NULL \
+                 GROUP BY lower(btrim(email, $1)), tenant_id HAVING count(*) > 1 \
+                 ORDER BY 2",
+                &[&TRIMMED_WHITESPACE],
+            )
+            .await
+            .context("failed to read account emails from auth.tb_user")?
+            .iter()
+            .map(|row| (row.get("tenant"), row.get("user_ids")))
+            .collect();
+        let not_normalised: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM auth.tb_user WHERE email <> lower(btrim(email, $1))",
+                &[&TRIMMED_WHITESPACE],
+            )
+            .await
+            .context("failed to read account emails from auth.tb_user")?
+            .get(0);
+        tx.rollback().await?;
+        Ok(Some(AccountEmailSpellings {
+            same_address,
+            not_normalised,
+        }))
     }
 
     /// Resolve all overloads of a (possibly schema-qualified) function name.
@@ -872,5 +941,22 @@ fn plan_reads_index(plan: &serde_json::Value) -> bool {
         },
         serde_json::Value::Array(items) => items.iter().any(plan_reads_index),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod trimmed_whitespace_tests {
+    use super::TRIMMED_WHITESPACE;
+
+    /// The set is exactly the characters `str::trim` strips, over every code point.
+    #[test]
+    fn the_set_is_rusts_whitespace() {
+        let listed: std::collections::BTreeSet<char> = TRIMMED_WHITESPACE.chars().collect();
+        let rust: std::collections::BTreeSet<char> = (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .filter(|c| c.is_whitespace())
+            .collect();
+        assert_eq!(listed, rust);
+        assert_eq!(listed.len(), TRIMMED_WHITESPACE.chars().count(), "no character twice");
     }
 }

@@ -3801,6 +3801,17 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **SCIM stores an account's email as account linking reads it.** A provisioned user's
+  email is stored lowercased and trimmed; it was stored as the IdP spelled it. Linking
+  looks an email up lowercased, so a user provisioned as `Ada@Example.com` got a second
+  account at their first sign-in. An IdP now reads the email back lowercased (`GET`
+  returns the stored form; `emails.value` is `caseExact: false`). An address that differs
+  from another account's only in case is now a conflict (`409`), and a blank one is stored
+  as absent. Accounts stored
+  before this stay as they are: `fraiseql doctor --against-db` warns about two accounts in
+  one space whose emails differ only in case (named by `user_id`) and counts the accounts
+  whose email is not stored lowercased.
+
 - **Each SQL console call runs on a connection of its own, closed when it returns.** The
   console (`POST /api/v1/admin/sql`) gave its pooled connection back to the pool, with
   whatever its statement left on the session: a setting committed with `SET` or

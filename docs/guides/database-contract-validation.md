@@ -190,6 +190,32 @@ TVIEW, `fraiseql_tview_stats_available` is 1 when the database serves the view a
 it does not (pg_tviews not preloaded, or a release older than the view); with 0 the health
 series above are still reported, and no counter is.
 
+## `doctor --against-db` — account emails a sign-in can reach
+
+Account linking looks an email up lowercased and trimmed. When the database has an
+`auth.tb_user`, `doctor` warns about the accounts that lookup cannot reach as one:
+
+```text
+[!] Account email spelling   platform: accounts user_3c6c…, user_9a1f… have the same
+                             email in different case
+[!] Account email spelling   2 account(s) store an email with capitals or surrounding spaces
+```
+
+Two accounts in one account space (a tenant, or the platform) whose emails differ only in
+case are one person with two accounts: a sign-in reaches only the one stored lowercased.
+Merge them by hand. An account whose email is not stored lowercased is not found at all,
+and the sign-in opens a new one beside it: provision it again from the IdP (SCIM stores
+the email lowercased), or lowercase the column once no pair remains. Accounts are named by
+`user_id`, never by email, so the report is safe to keep in a CI log.
+
+The check reads with `row_security = off`, so it never passes a table whose row policies
+hide accounts from the connecting role: it warns that it could not read the table instead.
+Run it as the table's owner.
+
+The check trims the same whitespace account linking trims. It lowercases with
+PostgreSQL's `lower()`, which can differ from linking's on a few non-ASCII letters, so an
+address that differs only in one of those is reported as it reads in SQL.
+
 ## Suggested CI usage
 
 ```bash

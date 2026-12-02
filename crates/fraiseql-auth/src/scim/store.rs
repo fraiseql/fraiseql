@@ -14,7 +14,10 @@ use fraiseql_time::Timestamp;
 use sqlx::{Row, postgres::PgPool};
 use uuid::Uuid;
 
-use crate::error::{AuthError, Result};
+use crate::{
+    account_linking::normalize_email,
+    error::{AuthError, Result},
+};
 
 /// Idempotent DDL for SCIM groups, membership and provisioning tokens (#946).
 ///
@@ -178,6 +181,15 @@ pub struct ScimGroup {
     pub created_at:   Timestamp,
     /// `meta.lastModified`.
     pub updated_at:   Timestamp,
+}
+
+/// The email `write` stores: normalised as account linking reads it, and absent when blank.
+///
+/// Linking looks an account up by [`normalize_email`]; an address stored as the IdP spelled
+/// it (`Ada@Example.com`) would not be found, and the first sign-in would open a second
+/// account beside the provisioned one.
+fn stored_email(write: &ScimUserWrite) -> Option<String> {
+    write.email.as_deref().map(normalize_email).filter(|email| !email.is_empty())
 }
 
 /// What a provisioning client supplies when creating or replacing a user.
@@ -483,7 +495,7 @@ impl ScimStore for PgScimStore {
         .bind(&user_id)
         .bind(&write.user_name)
         .bind(write.external_id.as_deref())
-        .bind(write.email.as_deref())
+        .bind(stored_email(write))
         .bind(write.given_name.as_deref())
         .bind(write.family_name.as_deref())
         .bind(write.display_name.as_deref())
@@ -513,7 +525,7 @@ impl ScimStore for PgScimStore {
         .bind(id)
         .bind(&write.user_name)
         .bind(write.external_id.as_deref())
-        .bind(write.email.as_deref())
+        .bind(stored_email(write))
         .bind(write.given_name.as_deref())
         .bind(write.family_name.as_deref())
         .bind(write.display_name.as_deref())

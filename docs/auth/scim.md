@@ -132,6 +132,10 @@ tracked defect ([#1090]):
   fail-open hazard on the one attribute this feature exists to enforce.
 - **One primary email per account.** `auth.tb_user.email` is the cross-provider
   account-linking key, so a second address would either be invisible to linking or silently
-  widen it.
+  widen it. It is stored lowercased and trimmed, as linking reads it (`emails.value` is
+  `caseExact: false`), so the account an IdP provisions is the one a sign-in with that
+  address reaches. An address that differs from another account's only in case is a
+  conflict (`409`). `fraiseql doctor --against-db` names accounts stored before this, see
+  [account emails a sign-in can reach](../guides/database-contract-validation.md).
 
 [#1090]: https://github.com/fraiseql/fraiseql/issues/1090

@@ -626,3 +626,174 @@ async fn doctor_names_a_carried_forward_measure_no_index_serves() {
     let after = semi_additive_index_checks(&url, &tls, &schema).await;
     assert!(after.iter().all(|c| c.status == CheckStatus::Pass), "{after:?}");
 }
+
+// ─── Account email spelling ──────────────────────────────────────────────────
+
+/// A database of its own on the harness's server, named for `tag` and this process, so
+/// the fixed `auth.tb_user` is never a table another test holds. Dropped by [`Scratch::drop_now`].
+struct Scratch {
+    admin: tokio_postgres::Client,
+    name:  String,
+    url:   String,
+}
+
+impl Scratch {
+    async fn create(tag: &str) -> Option<Self> {
+        let harness = fraiseql_test_support::try_database_url()?;
+        let (admin, connection) =
+            tokio_postgres::connect(&harness, tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(connection);
+        let name = format!("doctor_{tag}_{}", std::process::id());
+        for statement in [
+            format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+            format!("CREATE DATABASE {name}"),
+        ] {
+            admin.batch_execute(&statement).await.unwrap();
+        }
+        let path = harness.rfind('/').unwrap();
+        let query = harness[path..]
+            .find('?')
+            .map_or(String::new(), |q| harness[path + q..].to_string());
+        let url = format!("{}/{name}{query}", &harness[..path]);
+        Some(Self { admin, name, url })
+    }
+
+    async fn drop_now(self, roles: &[&str]) {
+        self.admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name))
+            .await
+            .unwrap();
+        for role in roles {
+            self.admin.batch_execute(&format!("DROP ROLE IF EXISTS {role}")).await.unwrap();
+        }
+    }
+}
+
+/// The checks named `Account email spelling` that `doctor --against-db` reports on `url`.
+async fn account_email_checks_on(url: &str) -> Vec<(CheckStatus, String)> {
+    let tls = fraiseql_db::postgres::PostgresTlsConfig::default();
+    let schema = Builder::new().suffix(".json").tempfile().unwrap();
+    fraiseql_cli::commands::doctor::against_db_checks(url, &tls, schema.path(), &[])
+        .await
+        .into_iter()
+        .filter(|c| c.name == "Account email spelling")
+        .map(|c| (c.status, c.detail))
+        .collect()
+}
+
+/// `auth.tb_user`, with the columns the check reads, holding `rows`.
+async fn accounts(url: &str, rows: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(&format!(
+            "CREATE SCHEMA auth; \
+             CREATE TABLE auth.tb_user (user_id text NOT NULL UNIQUE, email text, tenant_id uuid); \
+             INSERT INTO auth.tb_user (user_id, email, tenant_id) VALUES {rows};"
+        ))
+        .await
+        .unwrap();
+    client
+}
+
+/// Two accounts in one space whose emails differ only in case are named by their ids; the
+/// same address in another space is not a pair, and no email is printed.
+#[tokio::test]
+async fn doctor_names_accounts_whose_emails_differ_only_in_case() {
+    let Some(db) = Scratch::create("email_case").await else {
+        eprintln!("skipping account email doctor test: no DATABASE_URL");
+        return;
+    };
+    let client = accounts(
+        &db.url,
+        "('u_lower', 'ada@example.com', NULL), ('u_upper', ' Ada@Example.com', NULL), \
+         ('u_tab', E'ada@example.com\\t', NULL), \
+         ('u_tenant', 'ada@example.com', '11111111-1111-1111-1111-111111111111'), \
+         ('u_other', 'bob@example.com', NULL), ('u_none', NULL, NULL)",
+    )
+    .await;
+    let checks = account_email_checks_on(&db.url).await;
+    drop(client);
+    db.drop_now(&[]).await;
+
+    let pairs: Vec<&String> = checks
+        .iter()
+        .filter(|(s, d)| *s == CheckStatus::Warn && d.contains("u_lower"))
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(pairs.len(), 1, "one pair: {checks:?}");
+    assert!(pairs[0].contains("u_upper") && pairs[0].contains("platform"), "{checks:?}");
+    assert!(pairs[0].contains("u_tab"), "a tab is trimmed as linking trims it: {checks:?}");
+    assert!(!checks.iter().any(|(_, d)| d.contains("u_tenant")), "{checks:?}");
+    assert!(
+        checks
+            .iter()
+            .any(|(s, d)| *s == CheckStatus::Warn && d.starts_with("2 account")),
+        "the two accounts stored with capitals or a tab are counted: {checks:?}"
+    );
+    assert!(!checks.iter().any(|(_, d)| d.contains("example.com")), "{checks:?}");
+}
+
+/// Accounts stored normalised pass.
+#[tokio::test]
+async fn doctor_passes_accounts_stored_normalised() {
+    let Some(db) = Scratch::create("email_clean").await else {
+        eprintln!("skipping account email doctor test: no DATABASE_URL");
+        return;
+    };
+    let client =
+        accounts(&db.url, "('u_a', 'ada@example.com', NULL), ('u_b', 'bob@example.com', NULL)")
+            .await;
+    let checks = account_email_checks_on(&db.url).await;
+    drop(client);
+    db.drop_now(&[]).await;
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0].0, CheckStatus::Pass, "{checks:?}");
+}
+
+/// A database with no account table gets no check.
+#[tokio::test]
+async fn doctor_has_no_account_email_check_without_the_account_table() {
+    let Some(db) = Scratch::create("email_none").await else {
+        eprintln!("skipping account email doctor test: no DATABASE_URL");
+        return;
+    };
+    let checks = account_email_checks_on(&db.url).await;
+    db.drop_now(&[]).await;
+    assert!(checks.is_empty(), "{checks:?}");
+}
+
+/// A role the table's row policies would filter is not told the table is clean: the read
+/// fails and the check says so.
+#[tokio::test]
+async fn doctor_does_not_pass_accounts_its_role_cannot_see() {
+    let Some(db) = Scratch::create("email_rls").await else {
+        eprintln!("skipping account email doctor test: no DATABASE_URL");
+        return;
+    };
+    let client = accounts(
+        &db.url,
+        "('u_lower', 'ada@example.com', NULL), ('u_upper', 'Ada@example.com', NULL)",
+    )
+    .await;
+    let role = format!("doctor_reader_{}", std::process::id());
+    client
+        .batch_execute(&format!(
+            "DROP ROLE IF EXISTS {role}; \
+             CREATE ROLE {role} LOGIN PASSWORD 'doctor-reader' NOSUPERUSER NOBYPASSRLS; \
+             GRANT USAGE ON SCHEMA auth TO {role}; \
+             GRANT SELECT ON auth.tb_user TO {role}; \
+             ALTER TABLE auth.tb_user ENABLE ROW LEVEL SECURITY;"
+        ))
+        .await
+        .unwrap();
+    let scheme = db.url.find("://").unwrap() + 3;
+    let at = db.url[scheme..].find('@').unwrap() + scheme;
+    let as_reader = format!("postgres://{role}:doctor-reader@{}", &db.url[at + 1..]);
+    let checks = account_email_checks_on(&as_reader).await;
+    drop(client);
+    db.drop_now(&[&role]).await;
+
+    assert!(!checks.iter().any(|(s, _)| *s == CheckStatus::Pass), "{checks:?}");
+    assert!(checks.iter().any(|(s, _)| *s == CheckStatus::Warn), "{checks:?}");
+}
