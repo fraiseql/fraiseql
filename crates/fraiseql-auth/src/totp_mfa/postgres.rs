@@ -352,14 +352,19 @@ impl MfaStore for PgMfaStore {
         // The DELETE is what makes the challenge single-use, so its failure must
         // fail the verification (#984): the success path charges no attempt, so a
         // swallowed error leaves the token replayable with any current-window code
-        // for the rest of CHALLENGE_TTL_SECS. Propagated on every path.
+        // for the rest of CHALLENGE_TTL_SECS. Propagated on every path. It answers whether
+        // it removed the challenge: another verification may have removed it since it was
+        // read, and only the one that removed it succeeds.
         let consume = |hash: Vec<u8>| async move {
             sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE token_hash = $1")
                 .bind(hash)
                 .execute(&self.db)
                 .await
                 .map_err(db_err)
-                .map(|_| ())
+                .map(|done| done.rows_affected() > 0)
+        };
+        let spent = || AuthError::InvalidToken {
+            reason: "unknown challenge token".into(),
         };
 
         if now >= expires_at as u64 {
@@ -383,7 +388,9 @@ impl MfaStore for PgMfaStore {
         }
 
         if verify_totp_code(&row.secret_base32, code)? {
-            consume(hash).await?;
+            if !consume(hash).await? {
+                return Err(spent());
+            }
             self.clear_failures(&user_id).await?;
             return Ok(user_id);
         }
@@ -393,7 +400,21 @@ impl MfaStore for PgMfaStore {
         // the enrollment holds when it runs, not by the copy read above: a code another
         // verification used up meanwhile, or a re-enrollment replaced, is no longer there,
         // the statement changes nothing, and the code is refused as a wrong one.
+        //
+        // The challenge and the code are taken in one transaction, the challenge first: a
+        // verification refused because another one spent the challenge leaves the recovery
+        // code in place, and a code no longer there leaves the challenge in place.
         if let Some(i) = check_recovery_code(code, &row.recovery_code_hashes) {
+            let mut tx = self.db.begin().await.map_err(db_err)?;
+            let taken = sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE token_hash = $1")
+                .bind(&hash)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?
+                .rows_affected();
+            if taken == 0 {
+                return Err(spent());
+            }
             let used = sqlx::query(
                 "UPDATE auth.tb_mfa_enrollment
                  SET recovery_code_hashes = array_remove(recovery_code_hashes, $2)
@@ -401,15 +422,16 @@ impl MfaStore for PgMfaStore {
             )
             .bind(&user_id)
             .bind(&row.recovery_code_hashes[i])
-            .execute(&self.db)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?
             .rows_affected();
             if used == 1 {
-                consume(hash).await?;
+                tx.commit().await.map_err(db_err)?;
                 self.clear_failures(&user_id).await?;
                 return Ok(user_id);
             }
+            tx.rollback().await.map_err(db_err)?;
         }
 
         // Wrong code: charge the per-user budget and burn one challenge attempt,

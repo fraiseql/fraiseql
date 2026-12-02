@@ -243,14 +243,18 @@ impl OtpStore for PgOtpStore {
         // the verification (#984): returning Ok after a failed consume reports a
         // guarantee that does not hold and leaves the code replayable until it
         // expires. Propagated on every path — a consume that silently does
-        // nothing is the same defect wherever it sits.
+        // nothing is the same defect wherever it sits. It answers whether it removed the
+        // code: another verification may have removed it since it was read. It removes the
+        // code it read and nothing else: a code resent since then has another hash, and
+        // stays for the verification that presents it.
         let consume = || async {
-            sqlx::query("DELETE FROM auth.tb_otp_code WHERE email = $1")
+            sqlx::query("DELETE FROM auth.tb_otp_code WHERE email = $1 AND code_hash = $2")
                 .bind(email)
+                .bind(&stored_hash)
                 .execute(&self.db)
                 .await
                 .map_err(db_err)
-                .map(|_| ())
+                .map(|done| done.rows_affected() > 0)
         };
 
         if now >= expires_at as u64 {
@@ -275,8 +279,13 @@ impl OtpStore for PgOtpStore {
             });
         }
 
-        // Correct — consume it (single-use).
-        consume().await?;
+        // Correct — consume it (single-use). Only the verification whose delete removed
+        // the code succeeds; one that finds it already gone is refused as a used code is.
+        if !consume().await? {
+            return Err(AuthError::InvalidToken {
+                reason: "no pending OTP for email".into(),
+            });
+        }
         Ok(())
     }
 

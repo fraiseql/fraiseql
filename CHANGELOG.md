@@ -3776,6 +3776,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **An email one-time code and an MFA challenge verify once, however many correct
+  verifications present them at once.** Only the verification whose delete removes the
+  code or challenge succeeds; one that finds it already removed is refused. A
+  verification removes only the email code it read: a code resent while it ran stays, for
+  the verification that presents it, and the earlier code is refused. A recovery code
+  presented to a challenge another verification already spent is refused and stays
+  unused.
+
 - **A login that re-hashes a password no longer writes over a password reset committed
   meanwhile.** The re-hash replaces the stored hash only while it is still the one the
   login verified; when a reset or password change landed first, that change stands and
