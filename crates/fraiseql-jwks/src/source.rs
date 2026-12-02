@@ -1,7 +1,10 @@
 //! The bounded cache: what makes a miss cost one request instead of one each.
 
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -77,11 +80,11 @@ struct Attempt {
 /// remembered, concurrent misses single-flight, an expired set is never served,
 /// and an operator-forced [`refresh`](Self::refresh) ignores the cooldown.
 pub struct JwksSource {
-    endpoint: Endpoint,
+    endpoint:   Endpoint,
     /// How long a fetched set may be served for. Past this it is not served at
     /// all — a key the publisher rotated out has to stop validating (#361), and
     /// the cooldown must not extend that window.
-    ttl:      Duration,
+    ttl:        Duration,
     /// How long a fetch is deferred after the previous **attempt**, successful or
     /// not.
     ///
@@ -89,22 +92,26 @@ pub struct JwksSource {
     /// clamping, an operator who shortened the TTL below the cooldown would get a
     /// cache that expires and then may not be refilled: every token refused for
     /// the difference, on a loop.
-    cooldown: Duration,
-    clock:    Arc<dyn MonotonicClock>,
-    held:     RwLock<Option<Held>>,
+    cooldown:   Duration,
+    clock:      Arc<dyn MonotonicClock>,
+    held:       RwLock<Option<Held>>,
     /// The last fetch attempted, successful or not. Separate from [`Held`]
     /// because a failed fetch leaves nothing held and must still cool down —
     /// otherwise an unreachable publisher turns every inbound request into an
     /// outbound one, which is the amplification with extra steps, through the door
     /// that opens exactly when the publisher is already struggling.
-    attempt:  RwLock<Option<Attempt>>,
+    attempt:    RwLock<Option<Attempt>>,
     /// Held across a fetch so that concurrent callers make one request between
     /// them. The losers re-read [`attempted_at`](Self::attempted_at) under it and
     /// use what the winner published.
     ///
     /// [`tokio::sync::Mutex`] rather than a synchronous one because it is held
     /// across the `await` of the fetch itself.
-    flight:   tokio::sync::Mutex<()>,
+    flight:     tokio::sync::Mutex<()>,
+    /// Bumped by [`invalidate`](Self::invalidate) and by every fetch as it starts. A
+    /// fetch writes what it fetched only while the generation is still the one it
+    /// started: an invalidation that arrived during the fetch is not undone by it.
+    generation: AtomicU64,
 }
 
 impl std::fmt::Debug for JwksSource {
@@ -138,6 +145,7 @@ impl JwksSource {
             held: RwLock::new(None),
             attempt: RwLock::new(None),
             flight: tokio::sync::Mutex::new(()),
+            generation: AtomicU64::new(0),
         })
     }
 
@@ -283,8 +291,12 @@ impl JwksSource {
     /// not serve these keys again"; leaving the cooldown armed would answer that
     /// by refusing every token until it lapsed, rather than by fetching.
     pub fn invalidate(&self) {
-        *self.held.write() = None;
-        *self.attempt.write() = None;
+        let mut held = self.held.write();
+        let mut attempt = self.attempt.write();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *held = None;
+        *attempt = None;
+        drop((held, attempt));
         tracing::info!("JWKS cache invalidated; the next lookup fetches from the publisher");
     }
 
@@ -307,19 +319,26 @@ impl JwksSource {
     /// Fetch and replace the held set, returning it. Caller holds
     /// [`flight`](Self::flight).
     async fn fetch_and_hold_locked(&self) -> Result<JwkSet, JwksError> {
+        let started = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let fetched = self.endpoint.fetch().await;
+        if let Ok(set) = &fetched {
+            self.warn_on_rotation(set);
+        }
+        let mut held = self.held.write();
+        let mut attempt = self.attempt.write();
+        // An invalidation arrived during the fetch: what was fetched answers this call
+        // and is not kept, and no cooldown is armed in place of the one it cleared.
+        if self.generation.load(Ordering::SeqCst) != started {
+            return fetched;
+        }
         // Recorded whatever the outcome — a *failed* fetch cools down too, or an
         // unreachable publisher turns every inbound request into an outbound one.
-        // Written after the await rather than before because every caller that
-        // reads it does so under `flight`, so there is no window to protect and
-        // the outcome is worth keeping with the instant.
-        *self.attempt.write() = Some(Attempt {
+        *attempt = Some(Attempt {
             at:      self.clock.now(),
             failure: fetched.as_ref().err().map(ToString::to_string),
         });
         let set = fetched?;
-        self.warn_on_rotation(&set);
-        *self.held.write() = Some(Held {
+        *held = Some(Held {
             set:        set.clone(),
             fetched_at: self.clock.now(),
         });

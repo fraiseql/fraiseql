@@ -360,6 +360,62 @@ async fn invalidating_clears_the_cooldown_with_the_keys() {
     assert!(source.key("old").await.unwrap().is_none(), "and the flushed key is gone");
 }
 
+/// A publisher reply held back: it says when the request arrived, then answers with
+/// `kids` once the test releases it (or at once, when the release side is gone).
+struct HeldReply {
+    body:    serde_json::Value,
+    arrived: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl wiremock::Respond for HeldReply {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        let arrived = self.arrived.lock().unwrap().take();
+        if let Some(arrived) = arrived {
+            let _ = arrived.send(());
+        }
+        let _ = self.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        ResponseTemplate::new(200).set_body_json(&self.body)
+    }
+}
+
+/// An invalidation that arrives while a fetch is in flight is not undone when the fetch
+/// lands: the set it fetched is not held, and the cooldown it would arm is not armed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalidation_during_a_fetch_is_not_undone_by_it() {
+    let mock = MockServer::start().await;
+    let (arrived, has_arrived) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    Mock::given(method("GET"))
+        .and(path(JWKS_PATH))
+        .respond_with(HeldReply {
+            body:    key_set_naming("old"),
+            arrived: std::sync::Mutex::new(Some(arrived)),
+            release: std::sync::Mutex::new(released),
+        })
+        .mount(&mock)
+        .await;
+    let clock = TestClock::new();
+    let source = Arc::new(source_for(&mock, LONG_TTL, &clock));
+
+    let fetching = tokio::spawn({
+        let source = source.clone();
+        async move { source.key("old").await }
+    });
+    has_arrived.await.expect("the fetch reaches the publisher");
+    source.invalidate();
+    release.send(()).expect("the reply is still held");
+    drop(release);
+    fetching.await.expect("the lookup finishes").expect("the fetch succeeds");
+
+    assert!(
+        source.fresh_set().is_none(),
+        "the set fetched before the invalidation is held after it"
+    );
+    assert!(source.key("old").await.unwrap().is_some(), "the next lookup fetches");
+    assert_eq!(fetches(&mock).await, 2, "and is not refused by a cooldown the flush cleared");
+}
+
 // ============================================================================
 // What may be fetched, and from where
 // ============================================================================

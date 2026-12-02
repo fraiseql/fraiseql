@@ -3801,6 +3801,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A JWKS invalidation is not undone by a fetch already in flight.** A fetch of an
+  identity provider's keys that started before the cache was invalidated wrote its key set
+  back when it landed, and armed the refetch cooldown the invalidation had cleared. The
+  set it fetched now answers only the lookup that asked for it; the cache stays empty and
+  the next lookup fetches.
+
 - **SCIM stores an account's email as account linking reads it.** A provisioned user's
   email is stored lowercased and trimmed; it was stored as the IdP spelled it. Linking
   looks an email up lowercased, so a user provisioned as `Ada@Example.com` got a second
