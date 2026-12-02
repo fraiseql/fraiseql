@@ -2859,6 +2859,10 @@ disagreed, and the promise was the part that was wrong.
   either. `OidcServerClient::token_exchange_client` builds the client the code exchange
   is given.
 
+- **The trusted-documents manifest poll no longer follows HTTP redirects.** A manifest URL
+  answering with a redirect is logged as a status that is not a success and the reload
+  is skipped; point it at the URL that serves the manifest.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

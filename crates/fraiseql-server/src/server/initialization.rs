@@ -457,10 +457,7 @@ impl Server {
             // Built once, outside the loop: a fresh `reqwest::Client` per tick
             // discards the connection pool and the TLS session cache, so every
             // poll paid a full handshake (#731).
-            let client = reqwest::Client::builder()
-                .timeout(MANIFEST_FETCH_TIMEOUT)
-                .build()
-                .expect("reqwest client with timeout should always build");
+            let client = manifest_client(MANIFEST_FETCH_TIMEOUT);
             loop {
                 ticker.tick().await;
 
@@ -1483,6 +1480,17 @@ async fn read_capped_body(
 /// federation and Vault SSRF guards" and had in fact drifted from both: it missed
 /// CGNAT, `0.0.0.0/8`, `IPv6` link-local and every `IPv4`-mapped form, so
 /// `http://[::ffff:169.254.169.254]/manifest.json` was accepted.
+/// The client the trusted-documents manifest is polled with. The URL check covers the URL
+/// configured, so the client follows no redirect: a 3xx is the server's answer, logged as
+/// a status that is not a success, and the reload skipped.
+pub(super) fn manifest_client(timeout: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("reqwest client with timeout should always build")
+}
+
 pub(super) fn is_manifest_url_ssrf_blocked(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         // Unparseable URL — block it; the actual fetch would fail anyway.

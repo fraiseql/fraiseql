@@ -399,7 +399,46 @@ mod runtime_ceiling_tests {
 mod initialization_tests {
     use fraiseql_guard::deployment::Deployment;
 
-    use super::super::initialization::is_manifest_url_ssrf_blocked;
+    use super::super::initialization::{is_manifest_url_ssrf_blocked, manifest_client};
+
+    /// The manifest server answers with a redirect to a second listener the test owns.
+    /// The poll's client does not follow it, so that listener sees no request and its
+    /// documents are never read.
+    #[tokio::test]
+    async fn the_manifest_poll_does_not_follow_a_redirect() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{any, method, path},
+        };
+
+        let target = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"documents": {"sha256:a": "{ a }"}})),
+            )
+            .mount(&target)
+            .await;
+        let manifests = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/manifest.json"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/manifest.json", target.uri())),
+            )
+            .mount(&manifests)
+            .await;
+
+        let response = manifest_client(std::time::Duration::from_secs(5))
+            .get(format!("{}/manifest.json", manifests.uri()))
+            .send()
+            .await
+            .expect("the manifest server answers");
+
+        let seen = target.received_requests().await.unwrap_or_default();
+        assert!(seen.is_empty(), "the redirect target received {} request(s)", seen.len());
+        assert_eq!(response.status().as_u16(), 307, "the poll sees the redirect itself");
+    }
 
     /// H12: a field marked for at-rest encryption must refuse to boot — the write path does
     /// not encrypt, so it would be stored in plaintext.
