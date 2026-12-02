@@ -519,10 +519,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => {
                 NotApplicable("a request names what it runs; no route names an operation to match")
             },
+            // Each batch runs as the principal its re-check identified.
             ExecutionRecheck => Applied(at(
                 "fraiseql-server/src/routes/graphql/handler/sse.rs",
                 "batch_step",
-                ".check",
+                ".recheck",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
@@ -534,9 +535,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => {
                 Applied(at(WS, "handle_client_message", "extract_subscription_root"))
             },
-            // The guard's checks run inside `tokio::select!`, which the scan does not read; the
-            // guard is built where the connection is admitted.
-            ExecutionRecheck => Applied(at(WS, "subscription_handler", "StreamAuthGuard::new")),
+            // The re-checks run inside `tokio::select!`, which the scan does not read; the
+            // connection's one principal and its guard are bound where it is admitted.
+            ExecutionRecheck => Applied(at(WS, "subscription_handler", "StreamPrincipal::new")),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::AsyncOperations => match check {
@@ -556,10 +557,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
                  and a write calls its mutation by name; page size, response bytes, cost \
                  and the embedding depth bound it",
             ),
-            // Each frame of an open `/stream` is checked before it is written.
-            ExecutionRecheck => {
-                Applied(at("fraiseql-server/src/routes/rest/sse.rs", "checked_frames", ".check"))
-            },
+            // Each frame of an open `/stream` is checked, and the stream planned again as the
+            // reader the check identified, before the frame is rendered.
+            ExecutionRecheck => Applied(at(
+                "fraiseql-server/src/routes/rest/resumable_stream.rs",
+                "served_frames",
+                ".replan",
+            )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::Mcp => match check {

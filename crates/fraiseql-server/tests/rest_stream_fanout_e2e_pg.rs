@@ -91,6 +91,8 @@ struct SignIn {
     /// The actor table `[identity.enrichment]` resolves the reader from, when enabled. Its
     /// answer is never cached, so each check reads the table.
     actor_table: Option<String>,
+    /// Whether the actor table's `role` column grants the reader its roles.
+    roles:       bool,
 }
 
 /// The subject the signed-in rig's bearer names.
@@ -109,6 +111,27 @@ impl Rig {
         actor_table: Option<&str>,
         adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
     ) -> (Self, SignIn) {
+        Self::signed_in_rig(pool, entity_type, actor_table, false, adjust).await
+    }
+
+    /// [`start_signed_in`](Self::start_signed_in), the reader granted the roles the
+    /// `role` column of `actor_table` holds.
+    async fn start_signed_in_with_roles(
+        pool: &sqlx::PgPool,
+        entity_type: &str,
+        actor_table: &str,
+        adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
+    ) -> (Self, SignIn) {
+        Self::signed_in_rig(pool, entity_type, Some(actor_table), true, adjust).await
+    }
+
+    async fn signed_in_rig(
+        pool: &sqlx::PgPool,
+        entity_type: &str,
+        actor_table: Option<&str>,
+        roles: bool,
+        adjust: impl FnOnce(&mut fraiseql_core::schema::CompiledSchema),
+    ) -> (Self, SignIn) {
         let issuer = TestIssuer::start().await;
         let store: Arc<dyn RevocationStore> = Arc::new(InMemoryRevocationStore::new());
         let revocation = Arc::new(TokenRevocationManager::new(store, false, false, 86_400));
@@ -116,6 +139,7 @@ impl Rig {
             issuer,
             revocation,
             actor_table: actor_table.map(str::to_string),
+            roles,
         };
         let mut rig = Self::mount(pool, entity_type, adjust, Some(&sign_in)).await;
         let now = i64::try_from(
@@ -324,13 +348,18 @@ async fn signed_in(
 ) -> (AppState, OidcAuthState) {
     state = state.with_revocation_manager(Arc::clone(&sign_in.revocation));
     if let Some(table) = &sign_in.actor_table {
-        let enrichment: EnrichmentQueryConfig = serde_json::from_value(serde_json::json!({
+        let mut profile = serde_json::json!({
             "enabled": true,
             "query": format!("SELECT org_id FROM {table} WHERE sub = $sub"),
             "map": {"org_id": "org_id"},
             "cache_ttl_secs": 0,
-        }))
-        .expect("[identity.enrichment] profile");
+        });
+        if sign_in.roles {
+            profile["query"] = format!("SELECT org_id, role FROM {table} WHERE sub = $sub").into();
+            profile["roles"] = "role".into();
+        }
+        let enrichment: EnrichmentQueryConfig =
+            serde_json::from_value(profile).expect("[identity.enrichment] profile");
         state = state.with_identity_resolver(Arc::new(IdentityResolver::postgres(
             enrichment,
             pool.clone(),
@@ -1429,4 +1458,194 @@ async fn a_stream_stops_at_the_next_event_once_its_reader_no_longer_resolves() {
         "no event is delivered to a reader who no longer resolves:\n{frames}"
     );
     assert_ended_with(&frames, "FORBIDDEN");
+}
+
+/// The schema adjustment of the role tests: `secret` is read only with `read:secret`,
+/// which the role `auditor` grants, and is masked otherwise. The heartbeat is an hour, so
+/// only events reach the reader.
+fn secret_for_auditors(entity_type: &str, schema: &mut fraiseql_core::schema::CompiledSchema) {
+    let order = schema.types.iter_mut().find(|t| t.name == entity_type).unwrap();
+    order.fields.push(
+        fraiseql_core::schema::FieldDefinition::nullable(
+            "secret",
+            fraiseql_core::schema::FieldType::String,
+        )
+        .with_requires_scope("read:secret")
+        .with_on_deny(fraiseql_core::schema::FieldDenyPolicy::Mask),
+    );
+    let mut security = fraiseql_core::schema::SecurityConfig::default();
+    security.add_role(fraiseql_core::schema::RoleDefinition::new(
+        "auditor",
+        vec!["read:secret".to_string()],
+    ));
+    schema.security = Some(security);
+    schema.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 3600;
+    schema.build_indexes();
+}
+
+/// An actor table holding [`SUBJECT`] with `role`.
+async fn actor_table_with_role(pool: &sqlx::PgPool, test_id: &str, role: &str) -> String {
+    let actors = format!("tf_stream_actor_{test_id}");
+    // Reason: the table name is one the test made from a UUID, the subject and role constants.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {actors} (sub text PRIMARY KEY, org_id text NOT NULL, role text NOT NULL);
+         INSERT INTO {actors} VALUES ('{SUBJECT}', 'org-a', '{role}');"
+    )))
+    .execute(pool)
+    .await
+    .expect("actor table");
+    actors
+}
+
+/// Write an event of `entity_type` whose `secret` is `secret`; its id.
+async fn event_with_secret(pool: &sqlx::PgPool, entity_type: &str, secret: &str) -> String {
+    let id = Uuid::new_v4().to_string();
+    insert_change_log_entry(
+        pool,
+        "INSERT",
+        entity_type,
+        &id,
+        serde_json::json!({"id": id, "status": "pending", "secret": secret}),
+        None,
+    )
+    .await
+    .expect("insert change log row");
+    id
+}
+
+/// An open stream serves as its reader is identified at each check, not as it was when it
+/// opened: once the reader loses the role that unmasks a field, the next event arrives
+/// with the field masked, on the same stream.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stream_narrows_once_its_reader_loses_a_role_without_reconnecting() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+    let actors = actor_table_with_role(&pool, &test_id, "auditor").await;
+    let (rig, _sign_in) = Rig::start_signed_in_with_roles(&pool, &entity_type, &actors, |s| {
+        secret_for_auditors(&entity_type, s);
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    // The control: while granted, the role unmasks the field.
+    let before = event_with_secret(&pool, &entity_type, "granted-secret").await;
+    let granted = stream.read_until(&before, FRAME_TIMEOUT).await;
+
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("UPDATE {actors} SET role = 'viewer'")))
+        .execute(&pool)
+        .await
+        .expect("withdraw the role");
+    let after = event_with_secret(&pool, &entity_type, "withdrawn-secret").await;
+    let frames = stream.read_until(&after, FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE {actors}")))
+        .execute(&pool)
+        .await
+        .ok();
+    cleanup_test_data(&pool, &test_id).await.ok();
+    assert!(granted.contains("granted-secret"), "the granted role unmasks it:\n{granted}");
+    assert!(
+        !frames.contains("withdrawn-secret"),
+        "the event after the role is withdrawn has the field masked:\n{frames}"
+    );
+    assert!(!frames.contains("event: error"), "the stream goes on:\n{frames}");
+}
+
+/// A stream whose reader loses the role its type's read requires ends at its next check
+/// with one `FORBIDDEN` frame, and its response ends there: no event and no ping follow.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_stream_ends_once_its_reader_may_no_longer_read_its_type() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+    let actors = actor_table_with_role(&pool, &test_id, "auditor").await;
+    let (rig, _sign_in) = Rig::start_signed_in_with_roles(&pool, &entity_type, &actors, |s| {
+        secret_for_auditors(&entity_type, s);
+        s.types.iter_mut().find(|t| t.name == entity_type).unwrap().requires_role =
+            Some("auditor".to_string());
+        s.rest_config.as_mut().unwrap().sse_heartbeat_seconds = 1;
+        s.build_indexes();
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    // The control: while granted, the reader is served the type.
+    let before = event_with_secret(&pool, &entity_type, "granted-secret").await;
+    let granted = stream.read_until(&before, FRAME_TIMEOUT).await;
+
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("UPDATE {actors} SET role = 'viewer'")))
+        .execute(&pool)
+        .await
+        .expect("withdraw the role");
+    let after = event_with_secret(&pool, &entity_type, "withdrawn-secret").await;
+    let frames = stream.read_to_end(FRAME_TIMEOUT).await;
+
+    rig.stop().await;
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE {actors}")))
+        .execute(&pool)
+        .await
+        .ok();
+    cleanup_test_data(&pool, &test_id).await.ok();
+    assert!(granted.contains("granted-secret"), "the granted role reads it:\n{granted}");
+    let ended = &frames[granted.len()..];
+    assert!(!ended.contains(&after), "no event after the role is withdrawn:\n{frames}");
+    let (_, after_refusal) = ended
+        .split_once("event: error")
+        .unwrap_or_else(|| panic!("the stream ends with an error frame:\n{frames}"));
+    assert!(after_refusal.contains("FORBIDDEN"), "it is a FORBIDDEN refusal:\n{frames}");
+    assert!(
+        !after_refusal.contains("event: "),
+        "nothing is written after the refusal:\n{frames}"
+    );
+}
+
+/// Checks that find the reader as it was are invisible: each event arrives once, as the
+/// first one did, and nothing else is sent.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn checks_of_an_unchanged_reader_send_nothing_else() {
+    let test_id = Uuid::new_v4().simple().to_string();
+    let pool = create_test_pool().await;
+    setup_observer_schema(&pool).await.expect("schema setup");
+    let entity_type = format!("Order_{test_id}");
+    let actors = actor_table_with_role(&pool, &test_id, "auditor").await;
+    let (rig, _sign_in) = Rig::start_signed_in_with_roles(&pool, &entity_type, &actors, |s| {
+        secret_for_auditors(&entity_type, s);
+    })
+    .await;
+    let mut stream = rig.open_stream().await;
+
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let id = event_with_secret(&pool, &entity_type, &format!("secret-{n}")).await;
+        stream.read_until(&id, FRAME_TIMEOUT).await;
+        ids.push(id);
+    }
+    let frames = stream.buffer.clone();
+
+    rig.stop().await;
+    // Reason: the table name is one the test made from a UUID.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE {actors}")))
+        .execute(&pool)
+        .await
+        .ok();
+    cleanup_test_data(&pool, &test_id).await.ok();
+    let events: Vec<&str> = frames.split("\n\n").filter(|f| f.contains("data:")).collect();
+    assert_eq!(events.len(), 3, "the three events and nothing else:\n{frames}");
+    for (n, (event, id)) in events.iter().zip(&ids).enumerate() {
+        assert!(
+            event.contains(id.as_str()) && event.contains(&format!("secret-{n}")),
+            "event {n} arrives once, unmasked, in order:\n{frames}"
+        );
+    }
 }

@@ -1163,3 +1163,256 @@ async fn graphql_stream_ends_when_its_subject_leaves_the_actor_table() {
 
     let _ = shutdown.send(());
 }
+
+// ---------------------------------------------------------------------------
+// A long `@stream` delivery is served as its subject is identified at each batch
+// ---------------------------------------------------------------------------
+
+/// The actor table of the role cases: [`KNOWN_SUB`] holds the role its `role` column names.
+const ROLE_ACTOR_TABLE: &str = "tf_p36_role_actor";
+const SECRET_TABLE: &str = "tf_p36_secret";
+const SECRET_VIEW: &str = "v_p36_secret";
+/// Numbers each read of the role, so the test can hold each one apart.
+const GATE_CALLS: &str = "p36_gate_calls";
+/// The first advisory lock key: read `n` of the role waits on `GATE_BASE + n`.
+const GATE_BASE: i64 = 7_000;
+/// The keys the test holds, more than the reads one delivery makes.
+const GATE_KEYS: i64 = 40;
+const SECRET_ROWS: usize = 5;
+
+/// The role fixture: an actor table with a role, the rows whose `secret` only `auditor`
+/// reads, and the function `[identity.enrichment]` reads the role through. Each call of
+/// it takes the next number and waits on that number's advisory lock, so a test holding
+/// the locks releases the reads one at a time.
+async fn seed_roles(adapter: &PostgresAdapter, role: &str) {
+    let mut stmts = vec![
+        format!("DROP VIEW IF EXISTS {SECRET_VIEW}"),
+        format!("DROP TABLE IF EXISTS {SECRET_TABLE}"),
+        "DROP FUNCTION IF EXISTS p36_gated_actor(text)".to_string(),
+        format!("DROP TABLE IF EXISTS {ROLE_ACTOR_TABLE}"),
+        format!("DROP SEQUENCE IF EXISTS {GATE_CALLS}"),
+        format!("CREATE SEQUENCE {GATE_CALLS}"),
+        format!(
+            "CREATE TABLE {ROLE_ACTOR_TABLE} (sub text PRIMARY KEY, org_id text NOT NULL, \
+             role text NOT NULL)"
+        ),
+        format!("INSERT INTO {ROLE_ACTOR_TABLE} VALUES ('{KNOWN_SUB}', '{KNOWN_ORG}', '{role}')"),
+        format!(
+            "CREATE FUNCTION p36_gated_actor(s text) RETURNS TABLE (org_id text, role text) \
+             LANGUAGE plpgsql AS $$ BEGIN \
+             PERFORM pg_advisory_xact_lock_shared({GATE_BASE} + nextval('{GATE_CALLS}')); \
+             RETURN QUERY SELECT a.org_id, a.role FROM {ROLE_ACTOR_TABLE} a WHERE a.sub = s; \
+             END $$"
+        ),
+        format!("CREATE TABLE {SECRET_TABLE} (id bigint PRIMARY KEY, data jsonb NOT NULL)"),
+    ];
+    for n in 1..=SECRET_ROWS {
+        let data = json!({"id": n, "label": format!("row-{n}"), "secret": format!("secret-{n}")});
+        stmts.push(format!("INSERT INTO {SECRET_TABLE} VALUES ({n}, '{data}'::jsonb)"));
+    }
+    stmts.push(format!("CREATE VIEW {SECRET_VIEW} AS SELECT id, data FROM {SECRET_TABLE}"));
+    for stmt in stmts {
+        let _: Vec<std::collections::HashMap<String, Value>> =
+            adapter.execute_raw_query(&stmt).await.expect("role fixture setup");
+    }
+}
+
+/// [`build_schema_without_consumer`], plus `secrets`: `secret` is read only with
+/// `read:secret`, which `auditor` grants, and is masked otherwise.
+fn build_schema_with_secrets() -> CompiledSchema {
+    let mut schema = build_schema_without_consumer();
+    let mut secret = TestFieldBuilder::new("secret", FieldType::String).build();
+    secret.nullable = true;
+    let secret = secret
+        .with_requires_scope("read:secret")
+        .with_on_deny(fraiseql_core::schema::FieldDenyPolicy::Mask);
+    let mut item = TestTypeBuilder::new("P36Secret", SECRET_VIEW)
+        .with_field(TestFieldBuilder::new("id", FieldType::Int).build())
+        .with_field(TestFieldBuilder::new("label", FieldType::String).build())
+        .build();
+    item.fields.push(secret);
+    schema.types.push(item);
+    schema.queries.push(
+        TestQueryBuilder::new("secrets", "P36Secret")
+            .returns_list(true)
+            .with_sql_source(SECRET_VIEW)
+            .build(),
+    );
+    let mut security = fraiseql_core::schema::SecurityConfig::default();
+    security.add_role(fraiseql_core::schema::RoleDefinition::new(
+        "auditor",
+        vec!["read:secret".to_string()],
+    ));
+    schema.security = Some(security);
+    schema.build_indexes();
+    schema
+}
+
+/// A mount whose `[identity.enrichment]` grants the role through `p36_gated_actor`, never
+/// cached, streaming one row per batch.
+async fn start_with_roles(role: &str) -> Option<Mount> {
+    let url = try_database_url()?;
+    let adapter = PostgresAdapter::new(&url).await.expect("connect to the test database");
+    seed_roles(&adapter, role).await;
+    Box::pin(start_over(build_schema_with_secrets(), |config| {
+        config.identity = serde_json::from_value(json!({
+            "enrichment": {
+                "enabled": true,
+                "query": "SELECT org_id, role FROM p36_gated_actor($sub)",
+                "map": {"org_id": "org_id"},
+                "roles": "role",
+                "cache_ttl_secs": 0,
+            }
+        }))
+        .expect("[identity.enrichment] config");
+        config.graphql_incremental_batch_size = Some(1);
+    }))
+    .await
+}
+
+/// The lowest gate key a read of the role is waiting on, once one is.
+async fn next_gated_read(pool: &sqlx::PgPool) -> i64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let waiting: Option<i64> = sqlx::query_scalar(
+            "SELECT min(objid)::bigint FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if let Some(key) = waiting {
+            return key;
+        }
+        assert!(std::time::Instant::now() < deadline, "no read of the role came to wait");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// `POST /graphql` negotiated to `text/event-stream`, read as it arrives into `buffer`.
+fn graphql_stream_into(
+    base: &str,
+    query: &'static str,
+    token: String,
+    buffer: Arc<std::sync::Mutex<String>>,
+) -> tokio::task::JoinHandle<u16> {
+    let url = format!("{base}/graphql");
+    tokio::spawn(async move {
+        let mut response = reqwest::Client::new()
+            .post(url)
+            .header("authorization", format!("Bearer {token}"))
+            .header("accept", "text/event-stream")
+            .json(&json!({ "query": query }))
+            .send()
+            .await
+            .expect("GraphQL POST negotiated to SSE");
+        let status = response.status().as_u16();
+        while let Some(chunk) = response.chunk().await.expect("event stream") {
+            buffer.lock().unwrap().push_str(&String::from_utf8_lossy(&chunk));
+        }
+        status
+    })
+}
+
+/// Which rows a delivery carried, in order, and whether each carried its secret.
+fn secrets_delivered(body: &str) -> Vec<(usize, bool)> {
+    (1..=SECRET_ROWS)
+        .filter(|n| body.contains(&format!("row-{n}")))
+        .map(|n| (n, body.contains(&format!("secret-{n}"))))
+        .collect()
+}
+
+const SECRETS_STREAM: &str = "{ secrets @stream(initialCount: 1) { id label secret } }";
+
+/// A long `@stream` delivery is served as its subject is identified at each batch, not as
+/// it was when it started: once the subject loses the role that unmasks a field, the
+/// following batches come masked, in the same delivery.
+#[tokio::test]
+async fn graphql_stream_narrows_once_its_subject_loses_a_role() {
+    let Some((base, shutdown, issuer)) = start_with_roles("auditor").await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&try_database_url().unwrap()).await.unwrap();
+    let mut held = pool.acquire().await.unwrap();
+    for key in GATE_BASE + 1..=GATE_BASE + GATE_KEYS {
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    }
+
+    let buffer = Arc::new(std::sync::Mutex::new(String::new()));
+    let delivery = graphql_stream_into(
+        &base,
+        SECRETS_STREAM,
+        token_for(&issuer, KNOWN_SUB),
+        Arc::clone(&buffer),
+    );
+    // Release reads of the role one at a time until the first rows have arrived: the read
+    // waiting then is a batch's re-check, and the role is withdrawn before it runs.
+    let key = loop {
+        let key = next_gated_read(&pool).await;
+        if buffer.lock().unwrap().contains("secret-1") {
+            break key;
+        }
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(key)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    };
+    sqlx::query("UPDATE tf_p36_role_actor SET role = 'viewer'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for key in key..=GATE_BASE + GATE_KEYS {
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(key)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    }
+    let status = delivery.await.unwrap();
+    let body = buffer.lock().unwrap().clone();
+    let _ = shutdown.send(());
+
+    assert_eq!(status, 200, "Body: {body}");
+    let delivered = secrets_delivered(&body);
+    assert_eq!(delivered.len(), SECRET_ROWS, "every row, in one delivery. Body: {body}");
+    assert!(delivered[0].1, "the granted role unmasks the first row. Body: {body}");
+    let first_masked = delivered
+        .iter()
+        .position(|(_, secret)| !secret)
+        .unwrap_or_else(|| panic!("the batches after the role is withdrawn are masked: {body}"));
+    assert!(
+        delivered[first_masked..].iter().all(|(_, secret)| !secret),
+        "every batch after the withdrawal is masked. Body: {body}"
+    );
+    assert!(!body.contains("\"errors\""), "the delivery goes on. Body: {body}");
+}
+
+/// Re-checks that find the subject as it was are invisible: each row arrives once, as the
+/// first did, and the delivery completes once.
+#[tokio::test]
+async fn graphql_stream_rechecks_of_an_unchanged_subject_change_nothing() {
+    let Some((base, shutdown, issuer)) = start_with_roles("auditor").await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let (status, body) =
+        graphql_stream(&base, SECRETS_STREAM, &token_for(&issuer, KNOWN_SUB)).await;
+    let _ = shutdown.send(());
+
+    assert_eq!(status, 200, "Body: {body}");
+    assert_eq!(
+        secrets_delivered(&body),
+        (1..=SECRET_ROWS).map(|n| (n, true)).collect::<Vec<_>>(),
+        "every row once, unmasked. Body: {body}"
+    );
+    for n in 1..=SECRET_ROWS {
+        assert_eq!(body.matches(&format!("\"row-{n}\"")).count(), 1, "row {n} once: {body}");
+    }
+    assert_eq!(body.matches("\"hasNext\":false").count(), 1, "one completion. Body: {body}");
+    assert!(!body.contains("\"errors\""), "Body: {body}");
+}

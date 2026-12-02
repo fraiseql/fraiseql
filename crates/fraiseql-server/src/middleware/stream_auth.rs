@@ -150,7 +150,8 @@ impl StreamAuthGuard {
         self.expires_at.is_some_and(|exp| exp <= fraiseql_time::Timestamp::now())
     }
 
-    /// The full re-check: expiry, revocation, and the subject's identity.
+    /// The full re-check: expiry, revocation, and the subject's identity, answering how
+    /// the subject is identified now.
     ///
     /// # Errors
     ///
@@ -158,20 +159,11 @@ impl StreamAuthGuard {
     /// revoked, lacks a required `jti`, or could not be checked under a fail-closed
     /// revocation posture; [`StreamRefusal::Forbidden`] when the identity resolver now
     /// denies the subject; [`StreamRefusal::Unavailable`] when it cannot answer.
-    pub async fn check(&self) -> Result<(), StreamRefusal> {
-        self.check_identified().await.map(drop)
-    }
+    async fn reidentify(&self) -> Result<Reidentified, StreamRefusal> {
+        use fraiseql_core::security::EnrichmentOutcome;
 
-    /// [`Self::check`], answering with the principal the subject is identified as now: the
-    /// principal as authenticated, resolved again as the policy admitted it. A long-lived
-    /// response serves as this principal from here on, so a role or field the resolver no
-    /// longer grants stops applying. `None` when the guard re-identifies no one (an
-    /// anonymous connection, or a transport mounted without application state).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::check`].
-    pub async fn check_identified(&self) -> Result<Option<SecurityContext>, StreamRefusal> {
+        use crate::admission::Refusal;
+
         if self.expired() {
             return Err(StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED));
         }
@@ -186,25 +178,105 @@ impl StreamAuthGuard {
                 .await
                 .map_err(|rejection| StreamRefusal::Unauthenticated(rejection.reason()))?;
         }
-        if let Some(identity) = self.identity.as_ref() {
-            use fraiseql_core::security::EnrichmentOutcome;
-
-            use crate::admission::Refusal;
-            match crate::admission::identify(
-                &identity.app,
-                &identity.headers,
-                Some(identity.authenticated.clone()),
-                &identity.policy,
-            )
-            .await
-            {
-                Ok(identified) => return Ok(identified.into_security_context()),
-                Err(Refusal::IdentityUnavailable) => {
-                    return Err(StreamRefusal::Unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE));
-                },
-                Err(_) => return Err(StreamRefusal::Forbidden(EnrichmentOutcome::DENIED_MESSAGE)),
-            }
+        let Some(identity) = self.identity.as_ref() else {
+            return Ok(Reidentified::NotReidentified);
+        };
+        match crate::admission::identify(
+            &identity.app,
+            &identity.headers,
+            Some(identity.authenticated.clone()),
+            &identity.policy,
+        )
+        .await
+        {
+            Ok(identified) => {
+                Ok(Reidentified::As(identified.into_security_context().map(Box::new)))
+            },
+            Err(Refusal::IdentityUnavailable) => {
+                Err(StreamRefusal::Unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
+            },
+            Err(_) => Err(StreamRefusal::Forbidden(EnrichmentOutcome::DENIED_MESSAGE)),
         }
-        Ok(None)
     }
 }
+
+/// What a full re-check found the subject to be.
+#[derive(Debug)]
+enum Reidentified {
+    /// The guard has nothing to identify again: the connection was opened by no
+    /// authenticated principal, or on a transport mounted without application state.
+    NotReidentified,
+    /// The subject, identified again as the policy admitted it.
+    As(Option<Box<SecurityContext>>),
+}
+
+/// The one principal a long-lived response is served as, and the guard that re-checks it.
+///
+/// Each re-check replaces the principal with the one the subject is identified as now, so
+/// a transport that re-derives what it serves from [`Self::current`] after every
+/// [`Self::recheck`] stops applying a role or field the resolver no longer grants, with no
+/// reconnect. The re-derivation runs on every re-check: nothing compares the old principal
+/// with the new one, so a re-check that changes nothing re-derives the same answer and the
+/// client sees nothing of it.
+#[derive(Clone)]
+pub struct StreamPrincipal {
+    guard:     StreamAuthGuard,
+    principal: Option<SecurityContext>,
+}
+
+impl StreamPrincipal {
+    /// Serve `principal`, re-checked by `guard`.
+    #[must_use]
+    pub const fn new(guard: StreamAuthGuard, principal: Option<SecurityContext>) -> Self {
+        Self { guard, principal }
+    }
+
+    /// The principal the response is served as now.
+    #[must_use]
+    pub const fn current(&self) -> Option<&SecurityContext> {
+        self.principal.as_ref()
+    }
+
+    /// Whether any mid-delivery re-check applies to this principal.
+    #[must_use]
+    pub const fn applies(&self) -> bool {
+        self.guard.applies()
+    }
+
+    /// Cheap per-delivery check: has the principal's token expired?
+    #[must_use]
+    pub fn expired(&self) -> bool {
+        self.guard.expired()
+    }
+
+    /// Re-check the principal and serve as the subject is identified now. The caller
+    /// re-derives what it serves from the answer, every time.
+    ///
+    /// # Errors
+    ///
+    /// The guard's [`StreamRefusal`]; and [`StreamRefusal::Forbidden`] when a response
+    /// opened by a principal finds its subject identified as no one: it is never served
+    /// on as the principal it held, nor as an anonymous reader.
+    pub async fn recheck(&mut self) -> Result<Option<&SecurityContext>, StreamRefusal> {
+        let found = self.guard.reidentify().await?;
+        settle(&mut self.principal, found)?;
+        Ok(self.principal.as_ref())
+    }
+}
+
+/// Apply what a re-check `found` to the `held` principal.
+fn settle(held: &mut Option<SecurityContext>, found: Reidentified) -> Result<(), StreamRefusal> {
+    match found {
+        Reidentified::As(Some(now)) => {
+            *held = Some(*now);
+            Ok(())
+        },
+        Reidentified::As(None) if held.is_some() => Err(StreamRefusal::Forbidden(
+            fraiseql_core::security::EnrichmentOutcome::DENIED_MESSAGE,
+        )),
+        Reidentified::NotReidentified | Reidentified::As(None) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -230,6 +230,10 @@ an existence oracle over the actor table.
   owner filter, a changed enriched field moves it. An operation the subject may no longer
   run ends with `SUBSCRIPTION_REFUSED`; one it may is narrowed in place, sending the client
   nothing.
+- **A REST `/stream` and a GraphQL `@stream` delivery notice it too**, at the re-check
+  each makes before every frame or batch: the frame is rendered through the stream
+  planned again as the reader it identified, and the batch runs as it. A frame or batch
+  the reader may no longer read ends the response with `FORBIDDEN`.
 - **Manual flush** is exposed on the admin API, behind the admin bearer token,
   when enrichment is enabled: `POST /api/identity/flush` with `{"sub": "..."}`
   evicts one subject; `POST /api/identity/flush-all` clears the cache.

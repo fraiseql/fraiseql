@@ -79,8 +79,6 @@ enum Phase {
 
 /// The unfold state: one connection's whole position.
 struct Cursor {
-    /// What each event is served as for this reader (ruling AC 7).
-    plan:        Arc<SubscriptionPlan>,
     /// `None` ends the stream — the lag arm and the replay-failure arm both take it.
     rx:          Option<Receiver<BridgeEvent>>,
     entity_type: String,
@@ -88,15 +86,21 @@ struct Cursor {
     resume:      Option<ResumeState>,
     /// Where the recorded phase has got to.
     read_at:     Option<ResumePosition>,
-    /// Frames read but not yet yielded — an unfold step produces one frame.
-    pending:     VecDeque<SseEvent>,
+    /// Replayed events read but not yet yielded — an unfold step produces one. Held as
+    /// read, not rendered: each is rendered when it is served, as the reader is then.
+    pending:     VecDeque<BridgeEvent>,
     /// Sequences already sent by a replay phase, suppressed if the live stream repeats
     /// them. Bounded by the replay bound checked before the stream was built.
     replayed:    HashSet<i64>,
     phase:       Phase,
-    /// The rows this stream was delivered, as its reader read them: a delete is sent only
-    /// for one of them.
-    delivered:   DeliveredRows,
+}
+
+/// What a connection's change feed yields.
+pub enum Feed {
+    /// An event in the stream's scope, to be served as its reader reads it.
+    Event(Box<BridgeEvent>),
+    /// The frame that ends the feed: a lag, or a replay that could not be completed.
+    Last(SseEvent),
 }
 
 /// The SSE `event:` name and payload for a replay that could not be completed.
@@ -174,7 +178,7 @@ async fn frame_for(
     })
 }
 
-/// The entity events one connection emits: its replay, then the live stream.
+/// The entity events one connection is fed: its replay, then the live stream.
 ///
 /// `resume` is `None` for a fresh connection, which is the live stream alone — the
 /// pre-#1310 behaviour, unchanged, including the lag arm that ends the stream rather
@@ -184,10 +188,8 @@ pub fn resumable_event_stream(
     entity_type: String,
     tenant: TenantScope,
     resume: Option<ResumeState>,
-    plan: Arc<SubscriptionPlan>,
-) -> impl Stream<Item = SseEvent> {
+) -> impl Stream<Item = Feed> {
     let start = Cursor {
-        plan,
         rx: Some(receiver),
         entity_type,
         tenant,
@@ -200,13 +202,12 @@ pub fn resumable_event_stream(
         resume,
         pending: VecDeque::new(),
         replayed: HashSet::new(),
-        delivered: DeliveredRows::default(),
     };
 
     futures::stream::unfold(start, |mut state| async move {
         loop {
-            if let Some(frame) = state.pending.pop_front() {
-                return Some((frame, state));
+            if let Some(event) = state.pending.pop_front() {
+                return Some((Feed::Event(Box::new(event)), state));
             }
             // The receiver is taken when a terminal frame has been emitted; with the
             // pending queue now drained, the stream ends.
@@ -223,9 +224,7 @@ pub fn resumable_event_stream(
                         Ok(events) if events.is_empty() => state.phase = Phase::InFlight,
                         Ok(events) => {
                             state.read_at = events.last().map(|e| e.position);
-                            if let Err(reason) = queue_replayed(&mut state, events).await {
-                                return Some(end_with_read_failure(state, &reason));
-                            }
+                            queue_replayed(&mut state, events);
                         },
                         Err(error) => return Some(end_with_replay_failure(state, &error)),
                     }
@@ -245,9 +244,7 @@ pub fn resumable_event_stream(
                         .await
                     {
                         Ok(events) => {
-                            if let Err(reason) = queue_replayed(&mut state, events).await {
-                                return Some(end_with_read_failure(state, &reason));
-                            }
+                            queue_replayed(&mut state, events);
                             state.phase = Phase::Live;
                         },
                         Err(error) => return Some(end_with_replay_failure(state, &error)),
@@ -271,15 +268,7 @@ pub fn resumable_event_stream(
                             {
                                 continue;
                             }
-                            let plan = Arc::clone(&state.plan);
-                            match frame_for(&event, &plan, &state.entity_type, &mut state.delivered)
-                                .await
-                            {
-                                Ok(Some(frame)) => return Some((frame, state)),
-                                // Not this reader's row: the next event.
-                                Ok(None) => {},
-                                Err(reason) => return Some(end_with_read_failure(state, &reason)),
-                            }
+                            return Some((Feed::Event(Box::new(event)), state));
                         },
                         // The client fell far enough behind that the fan-out overwrote
                         // events it had not read. Say so and end the stream, rather than
@@ -301,7 +290,7 @@ pub fn resumable_event_stream(
                                 .json_data(stream_lagged_payload(skipped))
                                 .ok()?;
                             state.rx = None;
-                            return Some((frame, state));
+                            return Some((Feed::Last(frame), state));
                         },
                         // Every sender is gone — the bridge stopped. Nothing more will
                         // arrive on this receiver, so end the stream.
@@ -313,12 +302,9 @@ pub fn resumable_event_stream(
     })
 }
 
-/// Turn a page of replayed events into frames, remembering their sequences so the live
-/// phase does not send them again.
-async fn queue_replayed(
-    state: &mut Cursor,
-    events: Vec<fraiseql_observers::listener::ReplayedEvent>,
-) -> Result<(), String> {
+/// Queue a page of replayed events, remembering their sequences so the live phase does
+/// not send them again.
+fn queue_replayed(state: &mut Cursor, events: Vec<fraiseql_observers::listener::ReplayedEvent>) {
     for replayed in events {
         // The same projection the live path applies to an observer event, so a replayed
         // frame and the live frame for one row are the same bytes. `None` is a row that
@@ -335,37 +321,15 @@ async fn queue_replayed(
         if let Some(seq) = event.change_spine.as_ref().and_then(|envelope| envelope.seq) {
             state.replayed.insert(seq);
         }
-        let plan = Arc::clone(&state.plan);
-        if let Some(frame) =
-            frame_for(&event, &plan, &state.entity_type, &mut state.delivered).await?
-        {
-            state.pending.push_back(frame);
-        }
+        state.pending.push_back(event);
     }
-    Ok(())
-}
-
-/// End the stream with an error frame: the reader's read of a changed row failed.
-fn end_with_read_failure(mut state: Cursor, reason: &str) -> (SseEvent, Cursor) {
-    tracing::error!(
-        entity_type = %state.entity_type,
-        %reason,
-        "REST stream reader's read of a changed row failed; ending the stream"
-    );
-    let frame = SseEvent::default()
-        .event(super::sse::STREAM_LAGGED_EVENT)
-        .json_data(read_failed_payload())
-        .unwrap_or_else(|_| SseEvent::default().event(super::sse::STREAM_LAGGED_EVENT).data(""));
-    state.rx = None;
-    state.pending.clear();
-    (frame, state)
 }
 
 /// End the stream with an error frame naming the failed replay.
 fn end_with_replay_failure(
     mut state: Cursor,
     error: &fraiseql_observers::error::ObserverError,
-) -> (SseEvent, Cursor) {
+) -> (Feed, Cursor) {
     tracing::error!(
         entity_type = %state.entity_type,
         %error,
@@ -378,5 +342,143 @@ fn end_with_replay_failure(
         .unwrap_or_else(|_| SseEvent::default().event(super::sse::STREAM_LAGGED_EVENT).data(""));
     state.rx = None;
     state.pending.clear();
-    (frame, state)
+    (Feed::Last(frame), state)
 }
+
+/// The reader a connection serves, and what it is served as now.
+pub struct StreamReader {
+    /// The reader's principal, re-checked before every frame.
+    principal:   crate::middleware::stream_auth::StreamPrincipal,
+    /// Plans the stream again as the principal each re-check identifies.
+    executor:    Arc<fraiseql_core::runtime::Executor>,
+    entity_type: String,
+    /// The rows this stream was delivered, as its reader read them: a delete is sent only
+    /// for one of them.
+    delivered:   DeliveredRows,
+    /// A read of a changed row failed: the feed is ended, nothing more of it is served.
+    ended:       bool,
+}
+
+impl StreamReader {
+    /// Serve `entity_type` as `principal`, planned by `executor`.
+    #[must_use]
+    pub fn new(
+        principal: crate::middleware::stream_auth::StreamPrincipal,
+        executor: Arc<fraiseql_core::runtime::Executor>,
+        entity_type: String,
+    ) -> Self {
+        Self {
+            principal,
+            executor,
+            entity_type,
+            delivered: DeliveredRows::default(),
+            ended: false,
+        }
+    }
+
+    /// Re-check the reader and plan the stream again as it is identified now (ruling AC 7):
+    /// every frame is served through this plan. No comparison with the last plan decides
+    /// it, so a re-check that changes nothing serves the same bytes.
+    async fn replan(&mut self) -> Result<SubscriptionPlan, SseEvent> {
+        let principal = self.principal.recheck().await.map_err(|refusal| {
+            tracing::warn!(?refusal, "REST stream ended: its reader is no longer admitted");
+            super::sse::refused_frame(refusal)
+        })?;
+        self.executor.plan_type_stream(&self.entity_type, principal).map_err(|refusal| {
+            tracing::warn!(%refusal, "REST stream ended: its reader may no longer read it");
+            super::sse::refused_frame(crate::middleware::stream_auth::StreamRefusal::Forbidden(
+                STREAM_REFUSED,
+            ))
+        })
+    }
+}
+
+/// Why a stream whose reader may no longer read its type ends.
+const STREAM_REFUSED: &str = "This stream's reader may no longer read it";
+
+/// What one step of a connection serves.
+enum Tick {
+    Feed(Feed),
+    Ping,
+}
+
+/// `feed`, with a `ping` due every `heartbeat` whatever the feed does: the two are polled
+/// in turn, so a steady feed does not hold a ping back, and an idle one does not hurry it.
+fn ticks(
+    feed: impl Stream<Item = Feed> + Send + 'static,
+    heartbeat: std::time::Duration,
+) -> impl Stream<Item = Tick> + Send + 'static {
+    use futures::StreamExt as _;
+
+    let pings = futures::stream::unfold((), move |()| async move {
+        tokio::time::sleep(heartbeat).await;
+        Some((Tick::Ping, ()))
+    });
+    futures::stream::select(feed.map(Tick::Feed), pings)
+}
+
+/// The frames a connection writes: its feed, and a `ping` every `heartbeat`.
+///
+/// Each is served only after its reader is checked again, as a new request from the same
+/// reader would be: the token's expiry and revocation, then the reader's identity.
+///
+/// An event is rendered after that check, through the plan made for the principal it
+/// identified, so a role or field the reader lost stops applying from the next frame with
+/// no reconnect. A refused check writes one `error` frame naming why, with the code
+/// `/graphql` answers the same refusal with, and ends the stream; a browser `EventSource`
+/// fires its `error` handler for it, and reconnecting asks again as a new request.
+pub fn served_frames(
+    feed: impl Stream<Item = Feed> + Send + 'static,
+    heartbeat: std::time::Duration,
+    reader: StreamReader,
+) -> impl Stream<Item = SseEvent> + Send + 'static {
+    use futures::StreamExt as _;
+
+    let ticks = Box::pin(ticks(feed, heartbeat));
+    futures::stream::unfold(Some((ticks, reader)), |state| async move {
+        let (mut ticks, mut reader) = state?;
+        loop {
+            let tick = ticks.next().await?;
+            if reader.ended && matches!(tick, Tick::Feed(_)) {
+                continue;
+            }
+            let plan = match reader.replan().await {
+                Ok(plan) => plan,
+                Err(refused) => return Some((refused, None)),
+            };
+            let frame = match tick {
+                Tick::Ping => SseEvent::default().event("ping").data(""),
+                Tick::Feed(Feed::Last(frame)) => frame,
+                Tick::Feed(Feed::Event(event)) => {
+                    let entity_type = reader.entity_type.clone();
+                    match frame_for(&event, &plan, &entity_type, &mut reader.delivered).await {
+                        Ok(Some(frame)) => frame,
+                        // Not this reader's row: the next event.
+                        Ok(None) => continue,
+                        Err(reason) => {
+                            reader.ended = true;
+                            read_failed_frame(&entity_type, &reason)
+                        },
+                    }
+                },
+            };
+            return Some((frame, Some((ticks, reader))));
+        }
+    })
+}
+
+/// The error frame ending a stream whose reader's read of a changed row failed.
+fn read_failed_frame(entity_type: &str, reason: &str) -> SseEvent {
+    tracing::error!(
+        %entity_type,
+        %reason,
+        "REST stream reader's read of a changed row failed; ending the stream"
+    );
+    SseEvent::default()
+        .event(super::sse::STREAM_LAGGED_EVENT)
+        .json_data(read_failed_payload())
+        .unwrap_or_else(|_| SseEvent::default().event(super::sse::STREAM_LAGGED_EVENT).data(""))
+}
+
+#[cfg(test)]
+mod heartbeat_tests;

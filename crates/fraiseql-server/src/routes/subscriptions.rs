@@ -65,7 +65,7 @@ use tracing::{debug, error, info, warn};
 // with 4401, a subject the identity resolver denies with 4403, an outage with 1011.
 // The guard is shared with the `@stream` delivery loop (#958), so the two long-lived
 // transports cannot answer "is this principal still allowed?" differently.
-use crate::middleware::stream_auth::{StreamAuthGuard, StreamRefusal};
+use crate::middleware::stream_auth::{StreamAuthGuard, StreamPrincipal, StreamRefusal};
 use crate::{
     admission::{Refusal, Tenant},
     extractors::OptionalSecurityContext,
@@ -689,8 +689,7 @@ pub async fn subscription_handler(
                 state,
                 protocol,
                 tenant,
-                security_context,
-                auth_guard,
+                StreamPrincipal::new(auth_guard, security_context),
                 headers,
             )
             .await;
@@ -836,8 +835,7 @@ async fn handle_subscription_connection(
     state: SubscriptionState,
     protocol: WsProtocol,
     tenant: Option<Tenant>,
-    mut principal: Option<SecurityContext>,
-    auth_guard: StreamAuthGuard,
+    mut principal: StreamPrincipal,
     // The upgrade request's headers, for the request locale (#1512): a subscription is
     // planned, and its events served, long after the upgrade returned.
     headers: HeaderMap,
@@ -966,7 +964,7 @@ async fn handle_subscription_connection(
     let mut ping_interval = tokio::time::interval(PING_INTERVAL);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let auth_recheck_enabled = auth_guard.applies() && !state.auth_recheck_interval.is_zero();
+    let auth_recheck_enabled = principal.applies() && !state.auth_recheck_interval.is_zero();
     let mut auth_recheck =
         tokio::time::interval(state.auth_recheck_interval.max(Duration::from_millis(1)));
     auth_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -982,7 +980,7 @@ async fn handle_subscription_connection(
                     Some(Ok(Message::Text(text))) => {
                         // A client acts as its principal only while the principal's token
                         // is valid: nothing it sends is served once it has expired.
-                        if auth_guard.expired() {
+                        if principal.expired() {
                             warn!(
                                 connection_id = %connection_id,
                                 "Token expired before a client message; closing WebSocket"
@@ -1002,7 +1000,7 @@ async fn handle_subscription_connection(
                             &mut active_operations,
                             &mut sender,
                             tenant.as_ref(),
-                            principal.as_ref(),
+                            principal.current(),
                             &ConnectionLocale { headers: &headers, init_payload: init_payload.as_ref() },
                         ).await {
                             // Best-effort: connection is already being closed.
@@ -1073,7 +1071,7 @@ async fn handle_subscription_connection(
                         &mut active_operations,
                         &connection_id,
                         tenant.as_ref(),
-                        principal.as_ref(),
+                        principal.current(),
                     ).await;
                 } else {
                     // Sender gone (state torn down): stop watching, keep serving.
@@ -1084,8 +1082,7 @@ async fn handle_subscription_connection(
             _ = auth_recheck.tick(), if auth_recheck_enabled => {
                 // #771: periodic mid-stream authorization re-check. Bounds how long
                 // an idle expired stream, or a revoked-but-unexpired one, stays open.
-                let identified = auth_guard.check_identified().await;
-                if let Err(refusal) = identified {
+                if let Err(refusal) = principal.recheck().await {
                     warn!(
                         connection_id = %connection_id,
                         ?refusal,
@@ -1110,18 +1107,15 @@ async fn handle_subscription_connection(
                 // the resolver no longer grants stops applying. Every operation is planned
                 // and scoped again as that principal, narrowed in place or ended when it is
                 // now refused, on every re-check: no comparison decides it.
-                if let Ok(Some(now)) = identified {
-                    principal = Some(now);
-                    rederive_operations_after_policy_reload(
-                        &state,
-                        &codec,
-                        &mut sender,
-                        &mut active_operations,
-                        &connection_id,
-                        tenant.as_ref(),
-                        principal.as_ref(),
-                    ).await;
-                }
+                rederive_operations_after_policy_reload(
+                    &state,
+                    &codec,
+                    &mut sender,
+                    &mut active_operations,
+                    &connection_id,
+                    tenant.as_ref(),
+                    principal.current(),
+                ).await;
                 #[cfg(test)]
                 state.rechecks_done.send_modify(|done| *done += 1);
             }
@@ -1131,7 +1125,7 @@ async fn handle_subscription_connection(
                     Ok(payload) => {
                         // #771: never deliver an event on an expired token, regardless
                         // of where the periodic re-check is in its interval.
-                        if auth_guard.expired() {
+                        if principal.expired() {
                             warn!(
                                 connection_id = %connection_id,
                                 "Token expired at delivery time; closing WebSocket"

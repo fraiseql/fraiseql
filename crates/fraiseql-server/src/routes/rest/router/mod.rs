@@ -1242,19 +1242,18 @@ async fn rest_sse_handler_in_scope(
                 },
             };
 
-            // Ruling AC 7: the stream is a read of its type. Planned once, from the
-            // reader's principal, as a `GET` of the resource with no `?select=`; every
-            // frame, live or replayed, is served through the plan. A refusal is the
-            // request's, before the stream opens.
-            let plan = match scope.executor.plan_type_stream(&entity_type, security_ctx.as_ref()) {
-                Ok(plan) => std::sync::Arc::new(plan),
-                Err(refusal) => {
-                    return rest_result_to_response(
-                        Err(super::handler::RestError::from(refusal)),
-                        &rest.error_sanitizer,
-                    );
-                },
-            };
+            // Ruling AC 7: the stream is a read of its type, planned from the reader's
+            // principal as a `GET` of the resource with no `?select=`. A refusal is the
+            // request's, before the stream opens; each frame is then served through the
+            // plan made for the principal its own re-check identifies.
+            if let Err(refusal) =
+                scope.executor.plan_type_stream(&entity_type, security_ctx.as_ref())
+            {
+                return rest_result_to_response(
+                    Err(super::handler::RestError::from(refusal)),
+                    &rest.error_sanitizer,
+                );
+            }
 
             // A broadcast receiver, so this stream is a fan-out consumer and not a
             // competing one: it takes nothing from the observer executor, which sits
@@ -1283,7 +1282,7 @@ async fn rest_sse_handler_in_scope(
             // token's expiry and revocation, then the reader's identity, as the guard
             // GraphQL's `@stream` and the subscription transports share does it. The
             // identity is resolved again from the principal the auth layer produced,
-            // before enrichment.
+            // before enrichment, and the frame is served as the principal it resolves to.
             let mut parts = parts;
             let authenticated =
                 match OptionalSecurityContext::from_request_parts(&mut parts, &()).await {
@@ -1304,27 +1303,20 @@ async fn rest_sse_handler_in_scope(
                 authenticated,
                 AdmissionPolicy::REST,
             );
+            let reader = super::resumable_stream::StreamReader::new(
+                crate::middleware::stream_auth::StreamPrincipal::new(guard, security_ctx),
+                std::sync::Arc::clone(&scope.executor),
+                entity_type.clone(),
+            );
 
-            let entity_events = super::resumable_stream::resumable_event_stream(
+            let feed = super::resumable_stream::resumable_event_stream(
                 receiver,
                 entity_type,
                 tenant,
                 resume,
-                plan,
             );
-
-            // Merge entity events with heartbeat ticks.
-            let heartbeat = futures::stream::unfold((), move |()| async move {
-                tokio::time::sleep(heartbeat_interval).await;
-                let event = axum::response::sse::Event::default().event("ping").data("");
-                Some((event, ()))
-            });
-
-            let merged = super::sse::checked_frames(
-                futures::stream::select(entity_events, heartbeat),
-                guard,
-            )
-            .map(Ok::<_, std::convert::Infallible>);
+            let merged = super::resumable_stream::served_frames(feed, heartbeat_interval, reader)
+                .map(Ok::<_, std::convert::Infallible>);
 
             let sse = axum::response::sse::Sse::new(merged).keep_alive(
                 axum::response::sse::KeepAlive::new().interval(heartbeat_interval).text(""),

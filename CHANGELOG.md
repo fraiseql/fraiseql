@@ -3852,6 +3852,16 @@ disagreed, and the promise was the part that was wrong.
   as it: narrowed in place, or ended with `SUBSCRIPTION_REFUSED` when it is now refused.
   A re-check that finds the subject unchanged sends the client nothing.
 
+- **A REST `/stream` and a GraphQL `@stream` delivery are served as their reader is
+  identified at each re-check.** Both re-checked the reader before every frame or batch,
+  but went on serving the principal the response was opened with, so a role the identity
+  resolver stopped granting went on unmasking a field, and the fields it resolved went on
+  scoping rows, until the client reconnected. Each re-check now serves the response as the
+  reader it identifies: a REST frame is rendered through the stream planned again as that
+  reader, and a `@stream` batch runs as it. A re-check that finds the reader unchanged
+  sends the client nothing. A response opened by a principal ends with `FORBIDDEN` when a
+  re-check identifies no one, rather than continuing.
+
 - **Behind a trusted proxy, the rate limiter keys on the client the proxies saw.** With
   `trust_proxy_headers = true`, a request from a trusted proxy was keyed on `X-Real-IP`,
   else on the first `X-Forwarded-For` entry: values the client sends and an appending

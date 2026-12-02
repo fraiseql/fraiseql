@@ -23,9 +23,10 @@
 //! Consistency caveat (shared with the REST export and gRPC streaming paths):
 //! batches are separate statements, not one snapshot — concurrent writes can
 //! shift rows between batches. Long-lived deliveries re-check the principal before
-//! every batch — expiry **and** revocation, through the same
-//! [`StreamAuthGuard`](crate::middleware::stream_auth::StreamAuthGuard) the
-//! subscription transport uses (the P18 rule for long-lived responses, #958).
+//! every batch — expiry, revocation and the subject's identity, through the same
+//! [`StreamPrincipal`](crate::middleware::stream_auth::StreamPrincipal) the
+//! subscription transport uses (the P18 rule for long-lived responses, #958) — and run
+//! each batch as the principal that re-check identified.
 
 use std::collections::HashMap;
 
@@ -51,7 +52,7 @@ use super::{
 use crate::{
     admission,
     error::{ErrorResponse, GraphQLError},
-    middleware::stream_auth::StreamAuthGuard,
+    middleware::stream_auth::{StreamAuthGuard, StreamPrincipal},
 };
 
 /// A validated plan for one `@stream` delivery.
@@ -282,8 +283,7 @@ pub(in super::super) async fn handle_sse(
         query: plan.batch_query,
         operation_name,
         base_variables,
-        security_context,
-        auth_guard,
+        principal: StreamPrincipal::new(auth_guard, security_context),
         tenant,
         scope,
         response_key: plan.response_key,
@@ -501,28 +501,28 @@ enum Phase {
 
 /// State threaded through the continuation `unfold`.
 struct BatchState {
-    state:            AppState,
-    query:            String,
+    state:          AppState,
+    query:          String,
     /// The operation the request selected — every continuation batch must run
     /// the same one the first batch did (§ 6.1).
-    operation_name:   Option<String>,
-    base_variables:   serde_json::Map<String, Value>,
-    security_context: Option<SecurityContext>,
-    /// Re-checked before every continuation batch (#958).
-    auth_guard:       StreamAuthGuard,
-    tenant:           admission::Tenant,
+    operation_name: Option<String>,
+    base_variables: serde_json::Map<String, Value>,
+    /// Re-checked before every continuation batch (#958); each batch runs as the
+    /// principal that re-check identified.
+    principal:      StreamPrincipal,
+    tenant:         admission::Tenant,
     /// The request's scope (#1512, #1520), resolved before the first batch.
-    scope:            crate::request_scope::RequestScope,
-    response_key:     String,
-    client_limit:     Option<u64>,
-    batch_size:       u64,
+    scope:          crate::request_scope::RequestScope,
+    response_key:   String,
+    client_limit:   Option<u64>,
+    batch_size:     u64,
     /// Absolute row offset of the next batch.
-    offset:           u64,
-    phase:            Phase,
+    offset:         u64,
+    phase:          Phase,
     /// Total rows emitted so far (audit).
-    emitted_rows:     u64,
+    emitted_rows:   u64,
     /// Total batches executed so far (audit).
-    batches:          u64,
+    batches:        u64,
 }
 
 /// One step of the continuation stream: fetch and emit the next batch, the
@@ -549,9 +549,11 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
         },
         Phase::Streaming => {
             // P18 + #958: a long-lived response re-checks its principal before every
-            // continuation batch — expiry *and* revocation, via the same guard the
-            // subscription transport uses. Either terminates the delivery.
-            if let Err(refusal) = st.auth_guard.check().await {
+            // continuation batch, as the subscription transport does: expiry, revocation
+            // and identity. A refusal terminates the delivery; otherwise the batch below
+            // runs as the principal the check identified, so a role the subject lost no
+            // longer applies to it.
+            if let Err(refusal) = st.principal.recheck().await {
                 warn!(?refusal, "@stream delivery terminated: principal no longer valid");
                 st.phase = Phase::Complete;
                 let payload = json!({
@@ -577,7 +579,7 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
                 &st.tenant,
                 &st.query,
                 &vars,
-                st.security_context.as_ref(),
+                st.principal.current(),
                 st.operation_name.as_deref(),
                 &st.scope,
             )
