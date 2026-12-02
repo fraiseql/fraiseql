@@ -182,7 +182,7 @@ REVOKE ALL ON auth.tb_password_credential FROM PUBLIC;
 /// A password [`LocalPasswordAuthenticator::login`] has just checked: the user it signs in
 /// and the stored hash it was checked against.
 ///
-/// [`SessionStore::create_session_for_password`](crate::SessionStore::create_session_for_password)
+/// [`SessionStore::create_session_for_password`]
 /// mints from it only while that hash is still the user's and sign-in is still enabled, so
 /// a reset, a password change or a disable that lands between the check and the mint
 /// refuses the sign-in.
