@@ -142,6 +142,28 @@ pub async fn fresh_database(tag: &str) -> Option<FreshDatabase> {
     Some(database_on(crate::postgres().await?, tag).await)
 }
 
+/// The database name for `tag`, in process `pid`, `n`th of the process, at `nanos`.
+///
+/// The numbers make it unique, so the tag is cut to what fits beside them: the name stays
+/// within PostgreSQL's 63 bytes at every draw, not only when the numbers are short.
+///
+/// # Panics
+///
+/// If the tag is not lowercase ASCII.
+fn database_name(tag: &str, pid: u32, n: u32, nanos: u32) -> String {
+    /// PostgreSQL's longest identifier, in bytes.
+    const MAX_IDENTIFIER: usize = 63;
+    const PREFIX: &str = "fq_boot_";
+    assert!(
+        !tag.is_empty()
+            && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+        "a database tag must be lowercase ASCII: {tag:?}"
+    );
+    let numbers = format!("_{pid}_{n}_{nanos}");
+    let room = MAX_IDENTIFIER - PREFIX.len() - numbers.len();
+    format!("{PREFIX}{}{numbers}", &tag[..tag.len().min(room)])
+}
+
 /// [`fresh_database`] on the server `service` reaches.
 ///
 /// # Panics
@@ -150,16 +172,7 @@ pub async fn fresh_database(tag: &str) -> Option<FreshDatabase> {
 async fn database_on(service: Service, tag: &str) -> FreshDatabase {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos();
-    let name = format!(
-        "fq_boot_{tag}_{}_{}_{nanos}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    assert!(
-        name.len() < 64
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
-        "a database tag must be short lowercase ASCII: {tag:?}"
-    );
+    let name = database_name(tag, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed), nanos);
     let admin = PgPoolOptions::new().max_connections(1).connect(service.url()).await.unwrap();
     // Reason: a name built above from a checked tag and numbers, not caller input.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))

@@ -38,3 +38,24 @@ async fn a_database_left_undropped_is_dropped_on_the_way_out() {
     witness.drop().await;
     assert!(gone, "{name} outlived the value that owned it");
 }
+
+/// The name fits PostgreSQL's 63 bytes whatever the tag's length and whatever the
+/// process, counter and clock add to it: a long tag cannot pass on a short draw and fail on
+/// a long one.
+#[test]
+fn a_database_name_fits_at_every_draw() {
+    let long = "a_tag_long_enough_to_crowd_out_the_numbers_after_it";
+    for tag in ["t", "login_reset_first", long] {
+        let name = database_name(tag, u32::MAX, u32::MAX, 999_999_999);
+        assert!(name.len() < 64, "{name} is {} bytes", name.len());
+        assert!(name.ends_with(&format!("_{}_{}_999999999", u32::MAX, u32::MAX)), "{name}");
+    }
+    assert_eq!(database_name("t", 7, 0, 5), "fq_boot_t_7_0_5", "a short tag is kept whole");
+}
+
+/// A tag outside lowercase ASCII is still refused.
+#[test]
+#[should_panic(expected = "lowercase ASCII")]
+fn a_database_tag_outside_lowercase_ascii_is_refused() {
+    database_name("Login-Reset", 1, 0, 0);
+}

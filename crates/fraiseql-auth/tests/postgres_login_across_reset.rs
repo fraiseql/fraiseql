@@ -532,7 +532,7 @@ async fn refuse_challenge_deletes(pool: &PgPool) {
 /// A sign-out-everywhere that cannot end the challenges fails, and ends no session.
 #[tokio::test]
 async fn a_sign_out_everywhere_that_cannot_end_the_challenges_fails() {
-    let rig = skip_if_no_db!("sign_out_everywhere_challenges_fail");
+    let rig = skip_if_no_db!("sign_out_challenges_fail");
     let (status, _) = login(&rig).await;
     assert_eq!(status, StatusCode::OK);
     refuse_challenge_deletes(&rig.pool).await;
