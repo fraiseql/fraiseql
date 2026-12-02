@@ -214,8 +214,12 @@ invocation is dead-lettered so money- and send-path work is never silently lost.
   service account that is still configured with the same roles, scopes, tenant,
   `static_enriched` and secret. A dispatch whose caller fails this, or was authenticated in
   any other way (an API key, for instance), is dead-lettered, and its reason names how the
-  caller was authenticated. A dispatch with no caller runs as the function's `run_as`
-  identity, as it did the first time.
+  caller was authenticated. A bearer caller's identity is then resolved again, as
+  `/graphql` would resolve it now: the roles its request gained from role assignments or
+  from `[identity.enrichment]` are dropped first, the roles its token carried are kept,
+  and it holds the ones granted at the replay. A subject the identity query now denies is
+  not acted for. A dispatch with no caller runs as the function's `run_as` identity, as it
+  did the first time.
 
   ```toml
   # server.toml

@@ -277,6 +277,11 @@ impl SecurityContext {
     /// the fail-closed case the engine refuses when the schema declares an
     /// enrichment consumer — see [`EnrichmentMark`].
     pub const ENRICHMENT_ATTRIBUTE: &'static str = "fraiseql.enrichment";
+    /// Attribute key listing the roles the enrichment seam added to this principal, beyond
+    /// the ones its credential carried: assigned roles and the enrichment row's roles.
+    /// Read by [`enrichment_roles`](Self::enrichment_roles), so a principal resolved again
+    /// later can drop them first and gain only what is granted then.
+    pub const ENRICHMENT_ROLES_ATTRIBUTE: &'static str = "fraiseql.enrichment_roles";
     /// Attribute key recording the authenticator this principal came from (#1628). Set only
     /// by the constructors; read by [`provenance`](Self::provenance).
     pub const PROVENANCE_ATTRIBUTE: &'static str = "fraiseql.provenance";
@@ -699,6 +704,39 @@ impl SecurityContext {
             Self::ENRICHMENT_ATTRIBUTE.to_string(),
             serde_json::Value::String(mark.as_str().to_string()),
         );
+    }
+
+    /// Record that the enrichment seam added `added` to [`roles`](Self::roles).
+    ///
+    /// Kept with the ones recorded before, sorted. Carried under the reserved `fraiseql.`
+    /// namespace, which the token-claim builder strips: a credential cannot name a role
+    /// of its own as one the seam added.
+    pub fn record_enrichment_roles(&mut self, added: &[String]) {
+        if added.is_empty() {
+            return;
+        }
+        let mut recorded = self.enrichment_roles();
+        for role in added {
+            if !recorded.contains(role) {
+                recorded.push(role.clone());
+            }
+        }
+        recorded.sort_unstable();
+        self.attributes.insert(
+            Self::ENRICHMENT_ROLES_ATTRIBUTE.to_string(),
+            serde_json::Value::from(recorded),
+        );
+    }
+
+    /// The roles the enrichment seam added to this principal: none when it added none.
+    #[must_use]
+    pub fn enrichment_roles(&self) -> Vec<String> {
+        self.attributes
+            .get(Self::ENRICHMENT_ROLES_ATTRIBUTE)
+            .and_then(serde_json::Value::as_array)
+            .map_or_else(Vec::new, |roles| {
+                roles.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect()
+            })
     }
 
     /// Check if the token has expired.

@@ -3776,6 +3776,18 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A replayed function dispatch acts with the roles its caller holds when it runs again.**
+  When the dispatch ledger's sweep runs an `after:mutation` or `after:capture` dispatch
+  again (after a restart, or a lease that ran out), its caller's identity is resolved
+  again, as the async-operation worker does. The roles the caller's request gained from
+  role assignments or `[identity.enrichment]` are dropped first, the roles its token
+  carried are kept, and a subject the identity query now denies is not acted for. The
+  request path records the roles it added under the reserved `fraiseql.` namespace
+  (`fraiseql.enrichment_roles`), which a token claim cannot set. The async-operation
+  worker admits a submitter again the same way, so it changes too: a role the submitter
+  was assigned, or granted by `[identity.enrichment]`, and has lost since is no longer held
+  when the operation runs.
+
 - **Removing a role assignment removes it only in the tenant it was checked in.**
   `DELETE /api/user-roles/{user_id}/{role_id}` and SCIM group member removal delete the
   assignment held in the caller's tenant; an assignment moved to another tenant in the

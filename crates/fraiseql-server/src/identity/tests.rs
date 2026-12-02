@@ -2226,7 +2226,7 @@ fn schema_reading_roles(names: &[&str]) -> fraiseql_core::schema::CompiledSchema
 }
 
 /// A resolver granting `role`'s values, wired to a schema that reads `read`.
-fn granting_resolver(role: Value, read: &[&str]) -> IdentityResolver {
+pub fn granting_resolver(role: Value, read: &[&str]) -> IdentityResolver {
     let resolver = roles_resolver(MockStore::returning(vec![row(&[
         ("actor_id", json!("a-1")),
         ("role", role),

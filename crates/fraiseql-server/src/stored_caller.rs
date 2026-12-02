@@ -69,7 +69,7 @@ pub(crate) struct CallerChecks<'a> {
 ///
 /// Why the caller is not acted for, naming its authenticator: the row is dead-lettered with
 /// it.
-pub(crate) async fn replay_caller(
+async fn replay_caller(
     caller: Option<&serde_json::Value>,
     checks: CallerChecks<'_>,
     now: fraiseql_time::Timestamp,
@@ -129,15 +129,13 @@ pub(crate) const UNCHECKABLE_CALLER: &str = "the recorded caller cannot be check
 ///
 /// 1. [`replay_caller`]: the token is not expired and passes the revocation check (single token and
 ///    subject-wide), or the service account is still configured with the same ceiling and secret.
-/// 2. A bearer principal's enrichment is cleared: the `fraiseql.enriched.*` fields and the mark.
-///    Left in place, they would stand in lieu of a resolve. A service account keeps its configured
-///    fields: they are part of its authenticated principal, and step 1 has just compared them with
-///    the configuration now.
+/// 2. A bearer principal's enrichment is cleared: the `fraiseql.enriched.*` fields, the mark, and
+///    the roles enrichment recorded it added. Left in place, they would stand in lieu of a resolve.
+///    The roles its token carried are kept. A service account keeps its configured fields: they are
+///    part of its authenticated principal, and step 1 has just compared them with the configuration
+///    now.
 /// 3. The principal is resolved through the request path's identity resolution: assigned roles and
 ///    enrichment, refused as `/graphql` refuses them.
-///
-/// The record must be the principal as authenticated, before its request enriched it:
-/// enrichment adds roles, which clearing the enriched fields does not take back.
 ///
 /// # Errors
 ///
@@ -171,15 +169,20 @@ pub(crate) async fn readmit_stored_caller(
     Ok(principal)
 }
 
-/// Remove what enrichment added to `principal`'s attributes: the reserved fields and the
-/// mark that says it ran.
+/// Remove what enrichment added to `principal`: the roles it recorded adding, the reserved
+/// fields, and the mark that says it ran.
 fn clear_enrichment(principal: &mut SecurityContext) {
+    let added = principal.enrichment_roles();
+    principal.roles.retain(|role| !added.contains(role));
     principal.attributes.retain(|key, _| {
         !key.starts_with(fraiseql_core::security::ENRICHED_NAMESPACE_PREFIX)
             && key != SecurityContext::ENRICHMENT_ATTRIBUTE
+            && key != SecurityContext::ENRICHMENT_ROLES_ATTRIBUTE
     });
 }
 
 // The readmission resolves identity, which is built only with `auth`.
+#[cfg(test)]
+mod replay_tests;
 #[cfg(all(test, feature = "auth"))]
 mod tests;

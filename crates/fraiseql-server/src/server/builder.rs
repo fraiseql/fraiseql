@@ -1616,6 +1616,9 @@ impl Server {
                 // D1: a stored caller is re-verified by its authenticator's rule.
                 revocation: state.revocation_manager.clone(),
                 service_accounts: state.service_account_authenticator.clone(),
+                // Its identity is resolved again, as the async worker resolves it.
+                #[cfg(feature = "auth")]
+                identity: state.identity.clone(),
             },
             settings,
         ));

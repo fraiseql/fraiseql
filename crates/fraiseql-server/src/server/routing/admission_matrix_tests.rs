@@ -608,15 +608,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => {
                 NotApplicable("the function's code names what it runs; no route names an operation")
             },
-            ExecutionRecheck => Different(
-                Some(at(
-                    "fraiseql-server/src/routes/after_mutation/mod.rs",
-                    "replay_recorded",
-                    "readmit_stored_caller",
-                )),
-                "re-check on replay: expiry and revocation; the caller is recorded after its \
-                 request was enriched, and its identity is not resolved again",
-            ),
+            // A replayed dispatch admits its stored caller again, identity included.
+            ExecutionRecheck => Applied(at(
+                "fraiseql-server/src/function_dispatch.rs",
+                "replayed_caller",
+                "readmit_stored_caller",
+            )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
         Surface::Explain => match check {

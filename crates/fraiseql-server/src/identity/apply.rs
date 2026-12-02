@@ -180,7 +180,8 @@ pub async fn enrich_security_context(
 
 /// The one call a transport makes between authenticating a request and dispatching
 /// it (#1336). It adds the principal's assigned roles (#1632), then resolves its
-/// enriched identity.
+/// enriched identity, and records the roles the two added
+/// ([`SecurityContext::enrichment_roles`]).
 ///
 /// `[identity.enrichment]`'s contract is "when enrichment is enabled, **every**
 /// authenticated request resolves and fail-closes". Before this existed the rule was
@@ -215,15 +216,22 @@ pub async fn resolve_request_identity(
     let Some(ctx) = security_context else {
         return EnrichmentOutcome::Proceed;
     };
+    let carried = ctx.roles.clone();
     if let Some(assigned_roles) = identity.assigned_roles.as_deref() {
         if let Err(outcome) = add_assigned_roles(assigned_roles, ctx).await {
             return outcome;
         }
     }
-    match identity.resolver.as_deref() {
+    let outcome = match identity.resolver.as_deref() {
         Some(resolver) => enrich_security_context(resolver, ctx).await,
         None => EnrichmentOutcome::Proceed,
-    }
+    };
+    // What this resolution granted, so a principal resolved again later (a stored caller
+    // admitted again) can give it back first and hold only what is granted then.
+    let added: Vec<String> =
+        ctx.roles.iter().filter(|role| !carried.contains(role)).cloned().collect();
+    ctx.record_enrichment_roles(&added);
+    outcome
 }
 
 /// Build the claim map the resolver binds `$param`s from: every claim the token

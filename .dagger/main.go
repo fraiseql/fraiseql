@@ -1581,6 +1581,8 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// `function_dispatch::` and `server::provision_tests::` joined in #1628:
 		// the dispatch ledger's caller replay and its boot provisioning are
 		// functions-runtime-gated, and no other `--lib` line compiled them.
+		// `stored_caller::replay_tests::`: the caller replay's tests moved beside it,
+		// one of them functions-runtime-gated.
 		// `server::entry_point_parity_tests::`, `server::health_capabilities_tests::` and
 		// `subsystems::loader::` run here with every feature ON, and below with the
 		// features their OFF arms need turned off.
@@ -1590,7 +1592,7 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// `server::initialization::tests::static_enriched_fields::functions::`, and
 		// `server::declared_observer_env_tests::`, whose refused-boot case needs this
 		// leg's database and self-skipped in the DB-less `Test` leg.
-		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib -- cron:: routes::after_mutation:: server::after_mutation_wiring_tests:: server::functions_setup:: query_bridge:: subsystems::loader:: schema::tests:: function_metrics:: observers::pg_function_dlq:: identity:: observers::changelog_handlers:: function_dispatch:: server::provision_tests:: server::entry_point_parity_tests:: server::health_capabilities_tests:: server::initialization::tests::static_enriched_fields::functions:: server::declared_observer_env_tests:: --test-threads=1",
+		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib -- cron:: routes::after_mutation:: server::after_mutation_wiring_tests:: server::functions_setup:: query_bridge:: subsystems::loader:: schema::tests:: function_metrics:: observers::pg_function_dlq:: identity:: observers::changelog_handlers:: function_dispatch:: stored_caller::replay_tests:: server::provision_tests:: server::entry_point_parity_tests:: server::health_capabilities_tests:: server::initialization::tests::static_enriched_fields::functions:: server::declared_observer_env_tests:: --test-threads=1",
 		// The entry-point parity and `/health` capability suites boot a server with the
 		// observer runtime, through a skip-clean `postgres()` getter. The `Test` leg
 		// compiles them with no database, where they returned early and read as a pass.

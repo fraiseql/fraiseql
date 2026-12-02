@@ -20,7 +20,7 @@ use fraiseql_core::{
     runtime::Executor,
 };
 
-pub(crate) use crate::stored_caller::{CallerChecks, replay_caller, stored_caller};
+pub(crate) use crate::stored_caller::{CallerChecks, stored_caller};
 use crate::{
     query_bridge::ExecutorSource,
     routes::after_mutation::{
@@ -140,8 +140,8 @@ pub(crate) async fn sweep_executor(
     Ok(claimed)
 }
 
-/// What a replay needs besides the row: the function hooks, and the revocation check the
-/// stored caller passes again (D1).
+/// What a replay needs besides the row: the function hooks, and what the stored caller is
+/// admitted again against (D1).
 pub struct Replay {
     /// The server's function hooks.
     pub hooks:            Arc<BeforeMutationHooks>,
@@ -149,6 +149,9 @@ pub struct Replay {
     pub revocation:       Option<Arc<crate::token_revocation::TokenRevocationManager>>,
     /// The service accounts configured now.
     pub service_accounts: Option<Arc<crate::service_account::ServiceAccountAuthenticator>>,
+    /// The request path's identity resolution: assigned roles and enrichment.
+    #[cfg(feature = "auth")]
+    pub identity:         crate::identity::RequestIdentity,
 }
 
 impl Replay {
@@ -158,6 +161,31 @@ impl Replay {
             service_accounts: self.service_accounts.as_deref(),
         }
     }
+}
+
+/// The principal a recorded dispatch acts for when it runs again: its stored caller,
+/// admitted again as `/graphql` would admit that principal now, or `None` when none was
+/// recorded and the dispatch runs as its function's `run_as` identity.
+///
+/// # Errors
+///
+/// Why the caller is not acted for: the row is dead-lettered with it.
+pub(crate) async fn replayed_caller(
+    replay: &Replay,
+    recorded: Option<&serde_json::Value>,
+) -> Result<Option<fraiseql_core::security::SecurityContext>, String> {
+    let Some(recorded) = recorded else {
+        return Ok(None);
+    };
+    crate::stored_caller::readmit_stored_caller(
+        recorded,
+        replay.caller_checks(),
+        #[cfg(feature = "auth")]
+        &replay.identity,
+        fraiseql_time::Timestamp::now(),
+    )
+    .await
+    .map(Some)
 }
 
 async fn replay_one(
@@ -229,5 +257,6 @@ pub async fn run_sweeper(source: ExecutorSource, replay: Replay, settings: Ledge
     }
 }
 
-#[cfg(test)]
+// The replayed caller is resolved again, which is built only with `auth`.
+#[cfg(all(test, feature = "auth"))]
 mod tests;
