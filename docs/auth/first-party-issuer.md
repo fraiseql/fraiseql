@@ -123,6 +123,12 @@ With several replicas, the time a store keeps only moves forward: a later sign-o
 from a replica whose clock is behind keeps the later time already recorded, and no call
 shortens how long the store keeps a refusal.
 
+The other direction follows from the same rule. A replica whose clock is ahead records a
+sign-out-everywhere at a time the other replicas have not reached yet, and that time stays:
+the user's tokens that they sign before their clocks pass it are refused, and the user signs
+in again. The error is on the side of refusing. Keep the replicas' clocks synchronised (NTP or
+an equivalent) so that the lead, and the window it refuses, stays at a few seconds.
+
 ## Migrating from `[auth_hs256]`
 
 `[auth_hs256]` validated bearer tokens signed with a shared secret. It is removed: a server
