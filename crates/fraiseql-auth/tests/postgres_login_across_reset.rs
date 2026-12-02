@@ -1182,3 +1182,39 @@ async fn a_store_that_cannot_write_the_session_with_the_challenge_refuses_it() {
     assert_eq!(sessions.minted.load(Ordering::SeqCst), 0, "no session is started");
     assert_eq!(left, 1, "the challenge is not spent");
 }
+
+/// A second-factor challenge issued before the user's password sign-in is disabled does
+/// not complete after it.
+#[tokio::test]
+async fn a_challenge_from_before_a_disable_does_not_complete_after_it() {
+    let rig = skip_if_no_db!("mfa_across_disable");
+    let mfa = Arc::new(PgMfaStore::new(rig.pool.clone()));
+    let (secret, _) = enroll_with_secret(&rig, &mfa).await;
+    let (status, challenge) = login(&rig).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the login asks for a second factor");
+    let challenge_token = challenge["challenge_token"].as_str().unwrap().to_string();
+
+    rig.authenticator.set_password_disabled(&rig.user_id, true).await.unwrap();
+    let (status, tokens) = complete_challenge(&rig, &mfa, challenge_token, totp_now(&secret)).await;
+    let open = open_rows(&rig).await;
+    rig.db.drop().await;
+
+    assert_ne!(status, StatusCode::OK, "the challenge does not complete: {tokens}");
+    assert_eq!(open, 0, "no session is started");
+}
+
+/// Disabling a user's password sign-in leaves the sessions they already have.
+#[tokio::test]
+async fn a_disable_leaves_the_users_sessions_open() {
+    let rig = skip_if_no_db!("disable_keeps_sessions");
+    let (status, tokens) = login(&rig).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+
+    rig.authenticator.set_password_disabled(&rig.user_id, true).await.unwrap();
+    let open = open_rows(&rig).await;
+    let refreshed = refreshes(&rig, &tokens).await;
+    rig.db.drop().await;
+
+    assert_eq!(open, 1, "the session stays open");
+    assert!(refreshed, "its refresh token still refreshes");
+}

@@ -505,13 +505,16 @@ impl LocalPasswordAuthenticator {
     /// Enable or disable local-password sign-in for an account.
     ///
     /// Disabling stamps `disabled_at`; a subsequent [`login`](Self::login) with the
-    /// correct password returns [`AuthError::AccountDisabled`]. Enabling clears it.
+    /// correct password returns [`AuthError::AccountDisabled`], and a password sign-in
+    /// still owed a second factor does not complete. The user's sessions stay open.
+    /// Enabling clears the stamp.
     ///
     /// # Errors
     ///
     /// - [`AuthError::TokenNotFound`] if the user has no local credential.
     /// - [`AuthError::DatabaseError`] on a storage failure.
     pub async fn set_password_disabled(&self, user_id: &str, disabled: bool) -> Result<()> {
+        let mut tx = self.db.begin().await.map_err(|e| db_error("begin a disable", &e))?;
         let result = sqlx::query(
             "UPDATE auth.tb_password_credential \
              SET disabled_at = CASE WHEN $1 THEN now() ELSE NULL END, updated_at = now() \
@@ -519,14 +522,20 @@ impl LocalPasswordAuthenticator {
         )
         .bind(disabled)
         .bind(user_id)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| db_error("set credential disabled state", &e))?;
 
         if result.rows_affected() == 0 {
             return Err(AuthError::TokenNotFound);
         }
-        Ok(())
+        // The challenges of password sign-ins owed a second factor end with the stamp. A
+        // redemption in flight holds its challenge until its session commits, so this waits
+        // for it; that session stays, as the user's other sessions do.
+        if disabled {
+            crate::totp_mfa::postgres::end_pending_challenges(&mut tx, user_id).await?;
+        }
+        tx.commit().await.map_err(|e| db_error("commit a disable", &e))
     }
 
     /// Hash a password with the configured Argon2id parameters and a fresh random salt.

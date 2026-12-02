@@ -3861,6 +3861,12 @@ disagreed, and the promise was the part that was wrong.
   flight and then ends its session. A redemption whose challenge was ended first is
   refused, and a recovery code it used stays unspent.
 
+- **Disabling a user's password sign-in ends their password sign-ins still owed a second
+  factor.** `LocalPasswordAuthenticator::set_password_disabled` stamped the credential
+  and left the pending second-factor challenges, so a sign-in that had checked the
+  password before the disable completed after it. The challenges are now deleted in the
+  same transaction as the stamp. The user's existing sessions stay open.
+
 - **Sign-out-everywhere is dated on the server's clock with every revocation store.**
   With `backend = "postgres"`, the time of a `POST /auth/revoke-all` was the database's
   clock, while the token's `iat` it is compared with is the clock of the server that signed
