@@ -192,9 +192,15 @@ Stated plainly, because the controls above are easy to over-read:
   no field authorization, no change-log row, no observers, no cache invalidation. If you commit a
   write that changes rows a cached query describes, follow it with `POST
   /api/v1/admin/cache/clear`.
-- **The console runs on the primary, always.** It holds a pooled connection for the life of the
+- **The console runs on the primary, always.** It holds a connection for the life of the
   request, and an open statement takes an `ACCESS SHARE` lock on what it reads — a long console
   query can block a DDL migration.
+- **Each call has a connection of its own, closed when the call returns.** The connection is
+  taken out of the pool and never given back, so nothing the statement leaves on its session
+  reaches a later request: a setting committed with `SET` or `set_config(…, false)`, a lock
+  taken with `pg_advisory_lock` (which a rollback keeps), a `LISTEN`, a prepared statement.
+  The pool opens a new connection in its place. A setting you want to persist belongs in
+  `ALTER ROLE … SET` or the server's configuration, not in a console call.
 - **The database role is your outer boundary.** Every bound here applies to the transaction
   FraiseQL opens; none of them constrains what the pool's role is *allowed* to do. If that role
   can `DROP SCHEMA`, so can `admin_token`. Grant the application role only what the application

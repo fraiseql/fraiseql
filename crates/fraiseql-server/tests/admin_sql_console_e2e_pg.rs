@@ -20,6 +20,8 @@
 //! | an RLS preview that previews nothing | `impersonation_applies_the_session_variables` |
 //! | a console whose ledger holds only what worked | `every_execution_lands_in_the_audit_ledger` |
 //! | a console mounted without being asked for | `the_console_is_absent_when_it_is_not_enabled` |
+//! | a committed `SET` the next request runs under | `a_committed_session_setting_does_not_reach_the_next_request` |
+//! | a session lock a rollback leaves held on the pool | `a_session_lock_taken_in_a_rolled_back_call_is_not_held_by_the_next_request` |
 //!
 //! **Why the impersonation test asserts a `current_setting()` view and not an RLS
 //! policy.** The harness `DATABASE_URL` role is a superuser with `rolbypassrls`,
@@ -338,6 +340,82 @@ async fn commit_opt_in_persists_the_write() {
         before + 1,
         "the committed row must survive the request"
     );
+}
+
+// ── Nothing a console call does outlives it ──────────────────────────────────
+
+/// [`boot_console`] over a pool of one connection, so a request after a console call is
+/// served by the pool's one slot: by the console's connection, if it was given back.
+async fn boot_console_on_one_connection() -> Option<Rig> {
+    let _ = ledger();
+    let url = try_database_url()?;
+    let adapter = Arc::new(PostgresAdapter::with_pool_size(&url, 1).await.expect("adapter"));
+    seed(&adapter).await;
+    let server = Box::pin(TestServer::start_with_config(
+        config(Some(console_config())),
+        schema(),
+        adapter.clone(),
+    ))
+    .await;
+    Some(Rig { server, adapter })
+}
+
+/// One row, one column, read outside the console on the server's pool.
+async fn read_on_the_pool(adapter: &PostgresAdapter, sql: &str) -> Value {
+    let rows: Vec<std::collections::HashMap<String, Value>> =
+        adapter.execute_raw_query(sql).await.expect("read on the pool");
+    rows[0]["v"].clone()
+}
+
+/// A committed session setting stays with the console call: the next request on the
+/// pool does not run under it.
+#[tokio::test]
+async fn a_committed_session_setting_does_not_reach_the_next_request() {
+    if database_url_or_skip("a_committed_session_setting_does_not_reach_the_next_request").is_none()
+    {
+        return;
+    }
+    let rig = Box::pin(boot_console_on_one_connection()).await.unwrap();
+    let data = ok_sql(
+        &rig.server,
+        WRITE_TOKEN,
+        json!({
+            "sql": "SELECT set_config('app.console_left', 'set', false) AS v",
+            "commit": true
+        }),
+    )
+    .await;
+    assert_eq!(data["committed"], json!(true), "the setting was committed: {data}");
+
+    let seen =
+        read_on_the_pool(&rig.adapter, "SELECT current_setting('app.console_left', true) AS v")
+            .await;
+    assert_ne!(seen, json!("set"), "the next request runs under the console's setting");
+}
+
+/// A session-level lock outlives a rollback. It stays with the console call too: the
+/// next request's session holds no lock the console took.
+#[tokio::test]
+async fn a_session_lock_taken_in_a_rolled_back_call_is_not_held_by_the_next_request() {
+    if database_url_or_skip("a_session_lock_taken_in_a_rolled_back_call").is_none() {
+        return;
+    }
+    let rig = Box::pin(boot_console_on_one_connection()).await.unwrap();
+    let data = ok_sql(
+        &rig.server,
+        WRITE_TOKEN,
+        json!({ "sql": "SELECT pg_advisory_lock(962020) IS NOT NULL AS v" }),
+    )
+    .await;
+    assert_eq!(data["committed"], json!(false), "the call rolled back: {data}");
+
+    let held = read_on_the_pool(
+        &rig.adapter,
+        "SELECT count(*)::bigint AS v FROM pg_locks WHERE objid = 962020 \
+         AND pid = pg_backend_pid()",
+    )
+    .await;
+    assert_eq!(held, json!(0), "the next request's session holds the console's lock");
 }
 
 // ── The read-only token ──────────────────────────────────────────────────────

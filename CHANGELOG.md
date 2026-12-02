@@ -3801,6 +3801,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **Each SQL console call runs on a connection of its own, closed when it returns.** The
+  console (`POST /api/v1/admin/sql`) gave its pooled connection back to the pool, with
+  whatever its statement left on the session: a setting committed with `SET` or
+  `set_config(…, false)`, or a session lock taken with `pg_advisory_lock`, which a
+  rollback keeps. A later request served on that connection ran under it. The connection
+  is now taken out of the pool for the call and closed afterwards; the pool opens another
+  in its place.
+
 - **A `/ws` subscription is scoped as its subject is identified at each re-check.** The
   periodic re-check (`subscription_auth_recheck_secs`) resolved the subject again but
   kept serving the principal it was upgraded with, so a role the identity resolver

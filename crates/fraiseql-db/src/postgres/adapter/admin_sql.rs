@@ -38,6 +38,14 @@ use crate::{
 /// * Any `$1` in the text is a parameter placeholder with no binding, so it is an error rather than
 ///   a hole. No parameters are ever bound.
 ///
+/// # On a connection of its own
+///
+/// The connection is taken out of the pool for the call and closed when it returns,
+/// whatever the outcome. A statement can leave state on its session that a rollback
+/// does not undo (a lock taken with `pg_advisory_lock`, a `LISTEN`, a prepared statement) and,
+/// committed, a setting made with `SET` or `set_config(…, false)`. On a pooled
+/// connection that state would be what the next request runs under.
+///
 /// # Where it runs
 ///
 /// The primary, always. A console answer that came from a replica would report a
@@ -54,7 +62,10 @@ pub(super) async fn execute_admin_sql_impl(
     adapter: &PostgresAdapter,
     request: &AdminSqlRequest,
 ) -> Result<AdminSqlOutcome> {
-    let mut client = adapter.acquire_connection_with_retry().await?;
+    // Taken out of the pool: dropped at the end of this call on every path, which closes
+    // the session, and the pool opens another in its place.
+    let mut client =
+        deadpool_postgres::Object::take(adapter.acquire_connection_with_retry().await?);
 
     let txn =
         client
@@ -103,8 +114,8 @@ pub(super) async fn execute_admin_sql_impl(
         true
     } else {
         // Rolling back is the default and the containment. A failure to roll back
-        // is logged rather than raised: the connection is discarded either way,
-        // and the caller's own error is the one worth returning.
+        // is logged rather than raised: the connection is closed either way, and
+        // the caller's own error is the one worth returning.
         if let Err(e) = txn.rollback().await {
             tracing::debug!(error = %e, "admin SQL transaction rollback failed");
         }
