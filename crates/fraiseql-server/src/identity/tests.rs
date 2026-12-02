@@ -200,6 +200,7 @@ fn resolved(field: &str, value: Value) -> CachedOutcome {
 fn cache_returns_inserted_outcome() {
     let cache = IdentityCache::new();
     cache.insert(
+        cache.generation(),
         "[\"u1\"]".to_owned(),
         "u1".to_owned(),
         resolved("actor_role", json!("admin")),
@@ -225,6 +226,7 @@ fn cache_expired_entry_returns_none() {
     let cache = IdentityCache::new();
     // A zero TTL is already elapsed by the next monotonic `get` (strict `<`).
     cache.insert(
+        cache.generation(),
         "[\"u1\"]".to_owned(),
         "u1".to_owned(),
         resolved("actor_role", json!("admin")),
@@ -239,18 +241,21 @@ fn cache_flush_evicts_only_matching_subject() {
     let cache = IdentityCache::new();
     // Two entries for u1 (different bound tuples), one for u2.
     cache.insert(
+        cache.generation(),
         "[\"u1\"]".to_owned(),
         "u1".to_owned(),
         resolved("r", json!("a")),
         Duration::from_mins(1),
     );
     cache.insert(
+        cache.generation(),
         "[\"u1\",\"x\"]".to_owned(),
         "u1".to_owned(),
         resolved("r", json!("a")),
         Duration::from_mins(1),
     );
     cache.insert(
+        cache.generation(),
         "[\"u2\"]".to_owned(),
         "u2".to_owned(),
         resolved("r", json!("b")),
@@ -269,12 +274,14 @@ fn cache_flush_evicts_only_matching_subject() {
 fn cache_flush_all_clears() {
     let cache = IdentityCache::new();
     cache.insert(
+        cache.generation(),
         "[\"u1\"]".to_owned(),
         "u1".to_owned(),
         resolved("r", json!("a")),
         Duration::from_mins(1),
     );
     cache.insert(
+        cache.generation(),
         "[\"u2\"]".to_owned(),
         "u2".to_owned(),
         resolved("r", json!("b")),
@@ -2402,4 +2409,100 @@ async fn an_enrichment_field_cannot_set_the_provenance() {
         "bearer_token"
     );
     assert_eq!(ctx.provenance(), Some(Provenance::ApiKey));
+}
+
+// ── A flush outruns a resolution already in flight ─────────────────────────
+
+/// An actor table whose role the test changes, with its first read held open after the
+/// rows are read: the answer that read gives is the one from before the change, as a
+/// query's snapshot is.
+struct HeldActorStore {
+    role:    std::sync::Mutex<&'static str>,
+    held:    std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl HeldActorStore {
+    fn new(role: &'static str) -> Self {
+        Self {
+            role:    std::sync::Mutex::new(role),
+            held:    std::sync::atomic::AtomicBool::new(false),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl IdentityStore for HeldActorStore {
+    fn fetch_rows<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<Vec<serde_json::Map<String, Value>>, ResolveError>> {
+        let rows = vec![row(&[
+            ("actor_id", json!("a-1")),
+            ("actor_role", json!(*self.role.lock().unwrap())),
+        ])];
+        let hold = !self.held.swap(true, Ordering::SeqCst);
+        Box::pin(async move {
+            if hold {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            Ok(rows)
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<(), ResolveError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Start a resolution of `u1`, hold it after it has read the role `admin`, change the role
+/// to `viewer` and run `flush`, then let the first resolution finish. The role the next
+/// resolution answers with.
+async fn role_after_a_flush_during_a_resolution(flush: impl FnOnce(&IdentityResolver)) -> Value {
+    let store = Arc::new(HeldActorStore::new("admin"));
+    let resolver = Arc::new(IdentityResolver::new(
+        config(
+            "SELECT actor_id, actor_role FROM tb_actor WHERE sub = $sub",
+            &[("actor_id", "actor_id"), ("actor_role", "actor_role")],
+        ),
+        store.clone(),
+    ));
+    let in_flight = {
+        let resolver = resolver.clone();
+        tokio::spawn(async move { resolver.resolve("u1", &sub_claims()).await })
+    };
+    store.entered.notified().await;
+    *store.role.lock().unwrap() = "viewer";
+    flush(&resolver);
+    store.release.notify_one();
+    in_flight.await.unwrap();
+
+    match resolver.resolve("u1", &sub_claims()).await {
+        IdentityResolution::Resolved(identity) => identity.fields["actor_role"].clone(),
+        _ => panic!("u1 resolves"),
+    }
+}
+
+#[tokio::test]
+async fn a_resolution_in_flight_during_a_subject_flush_is_not_cached() {
+    let role = role_after_a_flush_during_a_resolution(|resolver| resolver.flush("u1")).await;
+    assert_eq!(
+        role,
+        json!("viewer"),
+        "the flushed subject is read again, not served the old role"
+    );
+}
+
+#[tokio::test]
+async fn a_resolution_in_flight_during_a_full_flush_is_not_cached() {
+    let role = role_after_a_flush_during_a_resolution(IdentityResolver::flush_all).await;
+    assert_eq!(role, json!("viewer"), "every subject is read again after a full flush");
 }

@@ -213,7 +213,9 @@ an existence oracle over the actor table.
   window instead of one per request.
 - **Invariant:** *a revocation or role change propagates within `cache_ttl_secs`,
   or immediately via `flush(sub)`.* Raising `cache_ttl_secs` widens that window —
-  do it with open eyes.
+  do it with open eyes. A flush also covers a resolution already in flight when it
+  runs: that resolution answers its own request, and its outcome is not cached, so
+  the next request reads the actor table again.
 - **A long-lived response notices a removal within the same window.** A `/ws`
   connection resolves its subject again at every periodic auth re-check
   (`subscription_auth_recheck_secs`), and an `@stream` response before every

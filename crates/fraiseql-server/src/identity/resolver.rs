@@ -362,6 +362,8 @@ impl IdentityResolver {
         if let Some(cached) = self.cache.get(&key) {
             return self.finalize(sub, into_resolution(cached));
         }
+        // Before the read: a flush that runs while it is in flight keeps its outcome out.
+        let generation = self.cache.generation();
 
         let resolution = match self.fetch_and_classify(&bound).await {
             Ok(resolution) => resolution,
@@ -391,12 +393,14 @@ impl IdentityResolver {
 
         match &resolution {
             IdentityResolution::Resolved(identity) => self.cache.insert(
+                generation,
                 key,
                 sub.to_owned(),
                 CachedOutcome::Resolved(identity.clone()),
                 Duration::from_secs(self.config.cache_ttl_secs),
             ),
             IdentityResolution::Denied(reason) => self.cache.insert(
+                generation,
                 key,
                 sub.to_owned(),
                 CachedOutcome::Denied(reason.clone()),

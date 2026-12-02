@@ -15,8 +15,14 @@
 //!
 //! Each entry also records its `sub` so `flush(sub)` can evict every entry for a
 //! subject on revoke/provision, independent of which parameters the query binds.
+//!
+//! A flush also outruns a resolution already in flight: each flush moves the cache to a
+//! new [`Generation`], and an outcome read under an earlier one is not inserted.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use dashmap::DashMap;
 
@@ -40,10 +46,18 @@ struct CacheEntry {
     expires_at: Instant,
 }
 
+/// The cache's state as of a flush: an outcome read under one generation is inserted only
+/// while no flush has run since.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Generation(u64);
+
 /// Identity-resolution cache, keyed by the serialized bound-`$param` tuple.
 #[derive(Default)]
 pub(super) struct IdentityCache {
-    entries: DashMap<String, CacheEntry>,
+    entries:    DashMap<String, CacheEntry>,
+    /// Moved by every flush. Held while an insert compares against it and while a flush
+    /// moves it and evicts, so no insert lands between a flush's move and its eviction.
+    generation: Mutex<u64>,
 }
 
 impl IdentityCache {
@@ -67,8 +81,26 @@ impl IdentityCache {
         }
     }
 
-    /// Insert an outcome for `key` (owned by `sub`) with the given TTL.
-    pub(super) fn insert(&self, key: String, sub: String, outcome: CachedOutcome, ttl: Duration) {
+    /// The current generation: read it before reading the outcome to insert.
+    pub(super) fn generation(&self) -> Generation {
+        Generation(*self.generation.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Insert an outcome for `key` (owned by `sub`) with the given TTL, read under
+    /// `generation`. Nothing is inserted when a flush has run since: the outcome may be
+    /// the one the flush was for.
+    pub(super) fn insert(
+        &self,
+        generation: Generation,
+        key: String,
+        sub: String,
+        outcome: CachedOutcome,
+        ttl: Duration,
+    ) {
+        let current = self.generation.lock().unwrap_or_else(PoisonError::into_inner);
+        if Generation(*current) != generation {
+            return;
+        }
         self.entries.insert(
             key,
             CacheEntry {
@@ -79,14 +111,19 @@ impl IdentityCache {
         );
     }
 
-    /// Evict every entry belonging to `sub` (DESIGN §6). Rare/admin — the sweep
-    /// is fine. Propagates a grant or revoke for a subject instantly.
+    /// Evict every entry belonging to `sub` (DESIGN §6), and every outcome still being
+    /// read. Rare/admin — the sweep is fine. Propagates a grant or a removal for a subject
+    /// instantly.
     pub(super) fn flush(&self, sub: &str) {
+        let mut generation = self.generation.lock().unwrap_or_else(PoisonError::into_inner);
+        *generation += 1;
         self.entries.retain(|_key, entry| entry.sub != sub);
     }
 
-    /// Evict all entries.
+    /// Evict all entries, and every outcome still being read.
     pub(super) fn flush_all(&self) {
+        let mut generation = self.generation.lock().unwrap_or_else(PoisonError::into_inner);
+        *generation += 1;
         self.entries.clear();
     }
 

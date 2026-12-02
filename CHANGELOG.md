@@ -3769,6 +3769,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **An identity cache flush also covers a resolution already in flight.** A lookup of
+  `[identity.enrichment]` that was running when `POST /api/identity/flush` or
+  `/api/identity/flush-all` ran no longer stores its result: the next request reads the
+  actor table again, so a role change or removal applies at once rather than after
+  `cache_ttl_secs`.
+
 - **Arrow Flight `DoExchange` admits each request it carries.** An open exchange used to
   be admitted once, when it opened. Each query or upload on it is now admitted again and
   runs as the principal admitted then: once the session's token is revoked, its subject is
