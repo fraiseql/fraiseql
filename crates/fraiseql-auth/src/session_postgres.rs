@@ -754,6 +754,16 @@ impl SessionStore for PostgresSessionStore {
         self.mint(passed.user_id(), tenant, expires_at).await
     }
 
+    async fn create_session_after_second_factor_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        passed: crate::totp_mfa::SecondFactorPassed,
+        expires_at: u64,
+    ) -> Result<TokenPair> {
+        let tenant = account_for_session(&self.db, passed.user_id()).await?;
+        self.mint_on(conn, passed.user_id(), tenant, expires_at).await
+    }
+
     async fn create_session_for_password(
         &self,
         verified: &crate::VerifiedPassword,
@@ -789,15 +799,20 @@ impl SessionStore for PostgresSessionStore {
         Ok(tokens)
     }
 
-    /// Ends the user's session rows and the second-factor challenges still pending for
-    /// them, on `conn`.
+    /// Ends the second-factor challenges still pending for the user, then their session
+    /// rows, on `conn`.
     async fn end_user_sessions_on(
         &self,
         conn: &mut sqlx::PgConnection,
         user_id: &str,
     ) -> Result<()> {
-        end_rows(conn, Ending::User(user_id)).await?;
-        crate::totp_mfa::postgres::end_pending_challenges(conn, user_id).await
+        // The challenges go first. A redemption in flight holds its challenge's row until
+        // its session row commits, so this DELETE waits for it; the ending below is a later
+        // statement, which sees that session and ends it. Ended the other way round, the
+        // ending would miss a session still being written, and the DELETE would find its
+        // challenge already taken.
+        crate::totp_mfa::postgres::end_pending_challenges(conn, user_id).await?;
+        end_rows(conn, Ending::User(user_id)).await.map(drop)
     }
 
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<()> {

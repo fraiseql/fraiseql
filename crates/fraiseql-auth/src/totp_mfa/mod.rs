@@ -226,6 +226,32 @@ pub trait MfaStore: Send + Sync {
     /// Returns [`AuthError::InvalidToken`] if the challenge or code is wrong/expired.
     async fn verify_challenge(&self, challenge_token: &str, code: &str) -> Result<String>;
 
+    /// Redeem a challenge token + `TOTP`/recovery code and start the user's session, in
+    /// one step: `POST /auth/v1/mfa/verify`. Returns the `user_id` and the session.
+    ///
+    /// A password reset or a sign-out-everywhere that lands while the session is being
+    /// started must end it, so the challenge is taken and the session written together,
+    /// in the database the reset ends sessions in. A store that cannot answers an error;
+    /// this default does that.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::verify_challenge`], an error from `sessions`, and an error from this
+    /// default always.
+    async fn redeem_challenge(
+        &self,
+        challenge_token: &str,
+        code: &str,
+        sessions: &dyn crate::session::SessionStore,
+        expires_at: u64,
+    ) -> Result<(String, crate::session::TokenPair)> {
+        let _ = (challenge_token, code, sessions, expires_at);
+        Err(AuthError::Internal {
+            message: "this MFA store cannot start a session with the challenge it redeems"
+                .to_string(),
+        })
+    }
+
     /// Remove `MFA` enrollment for a user (requires valid `TOTP` or recovery code).
     ///
     /// # Errors
@@ -256,6 +282,11 @@ pub mod postgres;
 // ─── In-memory MFA store ──────────────────────────────────────────────────────
 
 /// Thread-safe in-memory `MFA` store.
+///
+/// For tests and single-process development. Its challenges live apart from the database
+/// a password reset or a sign-out-everywhere ends sessions in, so it gives no ordering
+/// against either: a redemption in flight is not waited for. A deployment where those can
+/// run while a second factor is redeemed uses [`PgMfaStore`](postgres::PgMfaStore).
 pub struct InMemoryMfaStore {
     /// user_id → TotpEnrollment
     enrollments: DashMap<String, TotpEnrollment>,
@@ -495,6 +526,24 @@ impl MfaStore for InMemoryMfaStore {
             },
         );
         Ok(token)
+    }
+
+    /// Verifies the challenge, then starts the session: two steps. This store keeps its
+    /// challenges in memory, apart from any database a reset or a sign-out-everywhere
+    /// ends sessions in, so neither waits for a redemption in flight.
+    async fn redeem_challenge(
+        &self,
+        challenge_token: &str,
+        code: &str,
+        sessions: &dyn crate::session::SessionStore,
+        expires_at: u64,
+    ) -> Result<(String, crate::session::TokenPair)> {
+        let user_id = self.verify_challenge(challenge_token, code).await?;
+        let passed = SecondFactorPassed {
+            user_id: user_id.clone(),
+        };
+        let tokens = sessions.create_session_after_second_factor(passed, expires_at).await?;
+        Ok((user_id, tokens))
     }
 
     async fn verify_challenge(&self, challenge_token: &str, code: &str) -> Result<String> {
@@ -837,9 +886,18 @@ pub async fn mfa_verify(
         return (StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
     }
 
-    let user_id = match state.mfa_store.verify_challenge(&req.challenge_token, &req.code).await {
-        Ok(uid) => uid,
-        Err(e) => {
+    let expires_at = match unix_now() {
+        Ok(now) => now + 3_600, // 1-hour session
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response(),
+    };
+
+    let redeemed = state
+        .mfa_store
+        .redeem_challenge(&req.challenge_token, &req.code, state.session_store.as_ref(), expires_at)
+        .await;
+    let (user_id, tokens) = match redeemed {
+        Ok(redeemed) => redeemed,
+        Err(e @ (AuthError::InvalidToken { .. } | AuthError::RateLimited { .. })) => {
             logger.log_failure(
                 AuditEventType::AuthFailure,
                 SecretType::SessionToken,
@@ -859,25 +917,11 @@ pub async fn mfa_verify(
             )
                 .into_response();
         },
+        Err(e) => {
+            tracing::error!(error = %e, "Session creation failed after MFA verify");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "session creation failed").into_response();
+        },
     };
-
-    let expires_at = match unix_now() {
-        Ok(now) => now + 3_600, // 1-hour session
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response(),
-    };
-
-    let passed = SecondFactorPassed {
-        user_id: user_id.clone(),
-    };
-    let tokens =
-        match state.session_store.create_session_after_second_factor(passed, expires_at).await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(error = %e, "Session creation failed after MFA verify");
-                return (StatusCode::INTERNAL_SERVER_ERROR, "session creation failed")
-                    .into_response();
-            },
-        };
 
     logger.log_success(
         AuditEventType::AuthSuccess,

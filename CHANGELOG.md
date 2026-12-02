@@ -34,6 +34,16 @@ disagreed, and the promise was the part that was wrong.
   `LocalPasswordAuthenticator::confirm_password_reset` refuses every reset unless both a
   session store and `set_access_denial` are wired.
 
+- **`POST /auth/v1/mfa/verify` redeems through `MfaStore::redeem_challenge`.** It takes
+  the challenge and starts the session in one step; its default refuses, so a store of
+  your own serves second-factor sign-in only once it implements it. `PgMfaStore` takes the
+  challenge and writes the session in one transaction, through the new
+  `SessionStore::create_session_after_second_factor_on`, whose default also refuses;
+  `PostgresSessionStore` implements it. `InMemoryMfaStore` keeps the two steps and gives
+  no ordering against a password reset or a sign-out-everywhere: it is for tests and
+  single-process development. A storage failure while redeeming now answers `500`
+  instead of `422`.
+
 - **A production server refuses `[debug] database_explain`.** With `[debug] enabled` and
   `database_explain` both on, the explain endpoint (`/api/v1/query/explain`, behind the
   admin read token) runs `EXPLAIN` against the database for any text it is sent. A
@@ -3841,6 +3851,15 @@ disagreed, and the promise was the part that was wrong.
   credential update that waits for a sign-in in progress; if any step fails, nothing
   changes, the link stays unspent, and `POST /auth/v1/password/reset/confirm` answers `500`
   with `reset_failed` instead of `200`.
+
+- **A second factor redeemed while a password reset or a sign-out-everywhere lands does
+  not leave a session open.** `/auth/v1/mfa/verify` took the challenge, then started the
+  session as a separate step; a reset or a sign-out-everywhere landing between the two
+  ended the sessions it saw and left the one written after it open. The challenge and the
+  session are now written in one transaction, and a reset or a sign-out-everywhere ends
+  the user's pending challenges before their sessions, so it waits for a redemption in
+  flight and then ends its session. A redemption whose challenge was ended first is
+  refused, and a recovery code it used stays unspent.
 
 - **Sign-out-everywhere is dated on the server's clock with every revocation store.**
   With `backend = "postgres"`, the time of a `POST /auth/revoke-all` was the database's

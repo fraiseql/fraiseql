@@ -175,6 +175,15 @@ async fn login_through(
     rig: &Rig,
     authenticator: Arc<LocalPasswordAuthenticator>,
 ) -> (StatusCode, Value) {
+    login_as(rig, authenticator, OLD).await
+}
+
+/// `POST /auth/v1/password/login` with `password`, through `authenticator`.
+async fn login_as(
+    rig: &Rig,
+    authenticator: Arc<LocalPasswordAuthenticator>,
+    password: &str,
+) -> (StatusCode, Value) {
     let state = Arc::new(LocalPasswordRouteState {
         authenticator,
         session_store: Arc::clone(&rig.sessions) as Arc<dyn SessionStore>,
@@ -183,7 +192,7 @@ async fn login_through(
     });
     let request = CredentialsRequest {
         email:    EMAIL.to_string(),
-        password: OLD.to_string(),
+        password: password.to_string(),
     };
     body(password_login(State(state), peer(), Json(request)).await).await
 }
@@ -394,17 +403,25 @@ async fn a_second_factor_challenge_from_before_a_reset_does_not_complete_after_i
 
 /// The user's second factor, enrolled and confirmed: its first recovery code.
 async fn enroll_second_factor(rig: &Rig, mfa: &PgMfaStore) -> String {
+    enroll_with_secret(rig, mfa).await.1
+}
+
+/// Enroll the user in a second factor: its secret, and one of its recovery codes.
+async fn enroll_with_secret(rig: &Rig, mfa: &PgMfaStore) -> (String, String) {
     let enrollment = mfa.begin_enrollment(&rig.user_id, "fraiseql", EMAIL, None).await.unwrap();
-    let code = {
-        use totp_rs::{Algorithm, Secret, TOTP};
-        let bytes = Secret::Encoded(enrollment.secret_base32.clone()).to_bytes().unwrap();
-        TOTP::new(Algorithm::SHA1, 6, 1, 30, bytes, None, String::new())
-            .unwrap()
-            .generate_current()
-            .unwrap()
-    };
+    let code = totp_now(&enrollment.secret_base32);
     mfa.confirm_enrollment(&rig.user_id, &code).await.unwrap();
-    enrollment.recovery_codes[0].clone()
+    (enrollment.secret_base32, enrollment.recovery_codes[0].clone())
+}
+
+/// The code `secret` gives now.
+fn totp_now(secret: &str) -> String {
+    use totp_rs::{Algorithm, Secret, TOTP};
+    let bytes = Secret::Encoded(secret.to_string()).to_bytes().unwrap();
+    TOTP::new(Algorithm::SHA1, 6, 1, 30, bytes, None, String::new())
+        .unwrap()
+        .generate_current()
+        .unwrap()
 }
 
 /// Answer `challenge_token` with `code` at `POST /auth/v1/mfa/verify`.
@@ -824,4 +841,344 @@ async fn a_reset_signs_out_after_a_sign_in_it_waited_for() {
         vec![1],
         "the sign-out-everywhere is recorded once, after the sign-in wrote its session"
     );
+}
+
+/// A second factor redeemed before a reset and still minting its session when the reset
+/// lands: the session must not outlive the reset.
+#[tokio::test]
+async fn a_second_factor_minting_when_a_reset_lands_does_not_outlive_it() {
+    let rig = skip_if_no_db!("mfa_mint_across_reset");
+    let mfa = Arc::new(PgMfaStore::new(rig.pool.clone()));
+    let recovery = enroll_second_factor(&rig, &mfa).await;
+    let token = reset_token(&rig).await;
+    let (status, challenge) = login(&rig).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the login asks for a second factor");
+    let challenge_token = challenge["challenge_token"].as_str().unwrap().to_string();
+
+    // Reason: the only value formatted in is the lock key, a constant.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION auth.t_pause_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock_shared({HOLD}); RETURN NEW; END $$;
+         CREATE TRIGGER t_pause_insert BEFORE INSERT ON auth.sessions
+           FOR EACH ROW EXECUTE FUNCTION auth.t_pause_insert();"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let mut held = rig.pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(HOLD)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let rig = Arc::new(rig);
+    let redeem_task = {
+        let (rig, mfa) = (Arc::clone(&rig), Arc::clone(&mfa));
+        tokio::spawn(async move { complete_challenge(&rig, &mfa, challenge_token, recovery).await })
+    };
+    until_waiting(&rig.pool, &["advisory"], "the second factor's session insert").await;
+    let reset_task = {
+        let rig = Arc::clone(&rig);
+        tokio::spawn(async move { rig.authenticator.confirm_password_reset(&token, NEW).await })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !reset_task.is_finished() && waiting(&rig.pool, &["transactionid", "tuple"]).await == 0 {
+        assert!(std::time::Instant::now() < deadline, "the reset neither ended nor waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(HOLD)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    drop(held.detach());
+    let (_, tokens) = redeem_task.await.unwrap();
+    reset_task.await.unwrap().unwrap();
+    let open = open_rows(&rig).await;
+    let refreshed = refreshes(&rig, &tokens).await;
+    let rig = Arc::into_inner(rig).unwrap();
+    rig.db.drop().await;
+
+    assert_eq!(open, 0, "no session of the user is open after the reset");
+    assert!(!refreshed, "the second factor's refresh token does not refresh");
+}
+
+/// A second factor redeemed before a sign-out-everywhere and still minting its session when
+/// the sign-out-everywhere lands: the session must not outlive it.
+#[tokio::test]
+async fn a_second_factor_minting_when_a_sign_out_everywhere_lands_does_not_outlive_it() {
+    let rig = skip_if_no_db!("mfa_mint_across_sign_out");
+    let mfa = Arc::new(PgMfaStore::new(rig.pool.clone()));
+    let recovery = enroll_second_factor(&rig, &mfa).await;
+    let (status, challenge) = login(&rig).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the login asks for a second factor");
+    let challenge_token = challenge["challenge_token"].as_str().unwrap().to_string();
+
+    // Reason: the only value formatted in is the lock key, a constant.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION auth.t_pause_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock_shared({HOLD}); RETURN NEW; END $$;
+         CREATE TRIGGER t_pause_insert BEFORE INSERT ON auth.sessions
+           FOR EACH ROW EXECUTE FUNCTION auth.t_pause_insert();"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let mut held = rig.pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(HOLD)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let rig = Arc::new(rig);
+    let redeem_task = {
+        let (rig, mfa) = (Arc::clone(&rig), Arc::clone(&mfa));
+        tokio::spawn(async move { complete_challenge(&rig, &mfa, challenge_token, recovery).await })
+    };
+    until_waiting(&rig.pool, &["advisory"], "the second factor's session insert").await;
+    let reset_task = {
+        let rig = Arc::clone(&rig);
+        tokio::spawn(async move { rig.sessions.revoke_all_sessions(&rig.user_id).await })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !reset_task.is_finished() && waiting(&rig.pool, &["transactionid", "tuple"]).await == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sign-out-everywhere neither ended nor waited"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(HOLD)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    drop(held.detach());
+    let (_, tokens) = redeem_task.await.unwrap();
+    reset_task.await.unwrap().unwrap();
+    let open = open_rows(&rig).await;
+    let refreshed = refreshes(&rig, &tokens).await;
+    let rig = Arc::into_inner(rig).unwrap();
+    rig.db.drop().await;
+
+    assert_eq!(open, 0, "no session of the user is open after the sign-out-everywhere");
+    assert!(!refreshed, "the second factor's refresh token does not refresh");
+}
+
+/// The user's session rows, ended or not.
+async fn all_rows(rig: &Rig) -> i64 {
+    sqlx::query("SELECT count(*) FROM auth.sessions WHERE user_id = $1")
+        .bind(&rig.user_id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The user's second-factor failures in the current window.
+async fn failures(rig: &Rig) -> i32 {
+    sqlx::query("SELECT failure_count FROM auth.tb_mfa_enrollment WHERE user_id = $1")
+        .bind(&rig.user_id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A redemption that checked its code before a reset and consumes after it finds its
+/// challenge spent: it is refused, mints nothing, keeps the failures already counted, and
+/// leaves the recovery code it used unspent. The redemption is held where it reads the
+/// enrollment, before its code check; nothing after that reads the database before the
+/// consume.
+#[tokio::test]
+async fn a_redemption_whose_challenge_a_reset_spent_is_refused() {
+    let rig = skip_if_no_db!("mfa_spent_by_reset");
+    let mfa = Arc::new(PgMfaStore::new(rig.pool.clone()));
+    let recovery = enroll_second_factor(&rig, &mfa).await;
+    let token = reset_token(&rig).await;
+    let (_, challenge) = login(&rig).await;
+    let challenge_token = challenge["challenge_token"].as_str().unwrap().to_string();
+    let (status, _) =
+        complete_challenge(&rig, &mfa, challenge_token.clone(), "000000".to_string()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a wrong code is refused");
+    let counted = failures(&rig).await;
+
+    let mut held = rig.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE auth.tb_mfa_enrollment IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let rig = Arc::new(rig);
+    let redeem_task = {
+        let (rig, mfa, recovery) = (Arc::clone(&rig), Arc::clone(&mfa), recovery.clone());
+        tokio::spawn(async move { complete_challenge(&rig, &mfa, challenge_token, recovery).await })
+    };
+    until_waiting(&rig.pool, &["relation"], "the redemption, at its enrollment read,").await;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        rig.authenticator.confirm_password_reset(&token, NEW),
+    )
+    .await
+    .expect("the reset does not wait for the redemption")
+    .unwrap();
+    held.commit().await.unwrap();
+    let (status, tokens) = redeem_task.await.unwrap();
+    let minted = all_rows(&rig).await;
+    let kept = failures(&rig).await;
+    let (_, again) = login_as(&rig, Arc::clone(&rig.authenticator), NEW).await;
+    let again = again["challenge_token"].as_str().unwrap().to_string();
+    let (recovered, _) = complete_challenge(&rig, &mfa, again, recovery).await;
+    let rig = Arc::into_inner(rig).unwrap();
+    rig.db.drop().await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "the redemption is refused: {tokens}");
+    assert_eq!(minted, 0, "no session row is written");
+    assert_eq!((counted, kept), (1, 1), "the failure counted before is kept");
+    assert_eq!(recovered, StatusCode::OK, "the recovery code is still unspent");
+}
+
+/// Two locks a test holds, paused on by triggers it installs: `HOLD` pauses a session
+/// insert, `HOLD_ENDING` a session ending.
+const HOLD_ENDING: i64 = 0x656e_6469;
+
+async fn install_pauses(pool: &PgPool) {
+    // Reason: the only values formatted in are the lock keys, constants.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION auth.t_pause_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock_shared({HOLD}); RETURN NEW; END $$;
+         CREATE TRIGGER t_pause_insert BEFORE INSERT ON auth.sessions
+           FOR EACH ROW EXECUTE FUNCTION auth.t_pause_insert();
+         CREATE FUNCTION auth.t_pause_ending() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock_shared({HOLD_ENDING}); RETURN NULL; END $$;
+         CREATE TRIGGER t_pause_ending BEFORE UPDATE ON auth.sessions
+           FOR EACH STATEMENT EXECUTE FUNCTION auth.t_pause_ending();"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Wait until `task` is done or a backend waits on a row another transaction holds.
+async fn until_done_or_waiting<T>(pool: &PgPool, task: &tokio::task::JoinHandle<T>, what: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !task.is_finished() && waiting(pool, &["transactionid", "tuple"]).await == 0 {
+        assert!(std::time::Instant::now() < deadline, "{what} neither ended nor waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A redemption and a reset, each order twenty times: neither fails, and no session of
+/// the user is open after the reset. The redemption first: paused at its session insert
+/// while the reset runs. The reset first: paused at its session ending while the
+/// redemption runs.
+#[tokio::test]
+async fn a_redemption_and_a_reset_in_either_order_never_fail_each_other() {
+    let rig = Arc::new(skip_if_no_db!("mfa_reset_both_orders"));
+    let mfa = Arc::new(PgMfaStore::new(rig.pool.clone()));
+    let (secret, _) = enroll_with_secret(&rig, &mfa).await;
+    install_pauses(&rig.pool).await;
+    let mut password = OLD;
+    for round in 0..40 {
+        let redemption_first = round % 2 == 0;
+        let next = if password == OLD { NEW } else { OLD };
+        let token = reset_token(&rig).await;
+        let (_, challenge) = login_as(&rig, Arc::clone(&rig.authenticator), password).await;
+        let challenge_token = challenge["challenge_token"].as_str().unwrap().to_string();
+        let mut held = rig.pool.acquire().await.unwrap();
+        let key = if redemption_first { HOLD } else { HOLD_ENDING };
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+
+        let redeem = |rig: Arc<Rig>| {
+            let (mfa, code) = (Arc::clone(&mfa), totp_now(&secret));
+            tokio::spawn(async move { complete_challenge(&rig, &mfa, challenge_token, code).await })
+        };
+        let reset = |rig: Arc<Rig>| {
+            tokio::spawn(
+                async move { rig.authenticator.confirm_password_reset(&token, next).await },
+            )
+        };
+        let (redeem_task, reset_task) = if redemption_first {
+            let redeem_task = redeem(Arc::clone(&rig));
+            until_waiting(&rig.pool, &["advisory"], "the redemption's session insert").await;
+            let reset_task = reset(Arc::clone(&rig));
+            until_done_or_waiting(&rig.pool, &reset_task, "the reset").await;
+            (redeem_task, reset_task)
+        } else {
+            let reset_task = reset(Arc::clone(&rig));
+            until_waiting(&rig.pool, &["advisory"], "the reset's session ending").await;
+            let redeem_task = redeem(Arc::clone(&rig));
+            until_done_or_waiting(&rig.pool, &redeem_task, "the redemption").await;
+            (redeem_task, reset_task)
+        };
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(key)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        drop(held.detach());
+        let (status, body) = redeem_task.await.unwrap();
+        let reset = reset_task.await.unwrap();
+        assert!(reset.is_ok(), "round {round}: the reset fails: {reset:?}");
+        assert!(
+            status == StatusCode::OK || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "round {round}: the redemption fails: {status} {body}"
+        );
+        assert_eq!(open_rows(&rig).await, 0, "round {round}: a session outlives the reset");
+        password = next;
+    }
+    Arc::into_inner(rig).unwrap().db.drop().await;
+}
+
+/// A session store that starts a session only on its own connection, as before the
+/// challenge and the session were written together.
+#[derive(Default)]
+struct TwoStepSessions {
+    minted: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl SessionStore for TwoStepSessions {
+    async fn create_session(
+        &self,
+        _user_id: &str,
+        expires_at: u64,
+    ) -> Result<fraiseql_auth::TokenPair, AuthError> {
+        self.minted.fetch_add(1, Ordering::SeqCst);
+        Ok(fraiseql_auth::TokenPair {
+            access_token:  "access".to_string(),
+            refresh_token: "refresh".to_string(),
+            expires_in:    expires_at,
+        })
+    }
+
+    async fn revoke_all_sessions(&self, _user_id: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
+}
+
+/// A session store that cannot write its session in the transaction that takes the
+/// challenge refuses the redemption: nothing is minted and the challenge is not spent.
+#[tokio::test]
+async fn a_store_that_cannot_write_the_session_with_the_challenge_refuses_it() {
+    let rig = skip_if_no_db!("mfa_two_step_store");
+    let mfa = PgMfaStore::new(rig.pool.clone());
+    let (secret, _) = enroll_with_secret(&rig, &mfa).await;
+    let (_, challenge) = login(&rig).await;
+    let challenge_token = challenge["challenge_token"].as_str().unwrap().to_string();
+    let sessions = TwoStepSessions::default();
+
+    let redeemed = mfa.redeem_challenge(&challenge_token, &totp_now(&secret), &sessions, 0).await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM auth.tb_mfa_challenge")
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+    rig.db.drop().await;
+
+    assert!(redeemed.is_err(), "the redemption is refused: {redeemed:?}");
+    assert_eq!(sessions.minted.load(Ordering::SeqCst), 0, "no session is started");
+    assert_eq!(left, 1, "the challenge is not spent");
 }

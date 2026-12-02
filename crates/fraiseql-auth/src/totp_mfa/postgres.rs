@@ -21,12 +21,13 @@ use sqlx::{PgPool, Row};
 
 use super::{
     BCRYPT_COST, CHALLENGE_TTL_SECS, ChallengeToken, EnrollmentResponse, FAILURE_WINDOW_SECS,
-    MAX_CHALLENGE_ATTEMPTS, MAX_USER_FAILURES, MfaStore, RECOVERY_CODE_COUNT, build_totp,
-    check_recovery_code, generate_challenge_token, generate_recovery_code, verify_totp_code,
+    MAX_CHALLENGE_ATTEMPTS, MAX_USER_FAILURES, MfaStore, RECOVERY_CODE_COUNT, SecondFactorPassed,
+    build_totp, check_recovery_code, generate_challenge_token, generate_recovery_code,
+    verify_totp_code,
 };
 use crate::{
     error::{AuthError, Result},
-    session::unix_now,
+    session::{SessionStore, TokenPair, unix_now},
 };
 
 /// DDL for the `MFA` tables. Executed at boot and by the live-PG suite — which
@@ -231,6 +232,161 @@ impl PgMfaStore {
     }
 }
 
+/// How a redemption's code passed its check.
+enum CodePassed {
+    /// A `TOTP` code of the current window.
+    Totp,
+    /// A recovery code, by the stored hash it matched.
+    Recovery(String),
+}
+
+impl PgMfaStore {
+    /// Remove the challenge `hash` names, on the pool: whether it removed it.
+    async fn consume(&self, hash: &[u8]) -> Result<bool> {
+        sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE token_hash = $1")
+            .bind(hash)
+            .execute(&self.db)
+            .await
+            .map_err(db_err)
+            .map(|done| done.rows_affected() > 0)
+    }
+
+    /// What a redemption checks before it takes the challenge: the challenge, its expiry,
+    /// the user's lockout and enrollment, and the code. A wrong code is charged here.
+    ///
+    /// Nothing is locked: a reset or a sign-out-everywhere landing after this check is
+    /// seen by [`Self::take`], which finds the challenge gone.
+    #[allow(clippy::cast_sign_loss)] // Reason: expiry is only ever written from unix_now()
+    async fn check_redemption(&self, hash: &[u8], code: &str) -> Result<(String, CodePassed)> {
+        let now = unix_now()?;
+        let challenge = sqlx::query(
+            "SELECT user_id, expires_at, attempts FROM auth.tb_mfa_challenge WHERE token_hash = $1",
+        )
+        .bind(hash)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(spent)?;
+        let user_id: String = challenge.get("user_id");
+        let expires_at: i64 = challenge.get("expires_at");
+
+        // A failed DELETE must fail the step it is part of (#984): the challenge it leaves
+        // behind would still verify.
+        if now >= expires_at as u64 {
+            self.consume(hash).await?;
+            return Err(AuthError::InvalidToken {
+                reason: "challenge token expired".into(),
+            });
+        }
+        let row = self.load(&user_id).await?.ok_or_else(|| AuthError::InvalidToken {
+            reason: "user has no MFA enrollment".into(),
+        })?;
+        if let Some(retry_after_secs) = Self::lockout_remaining(&row, now) {
+            self.consume(hash).await?;
+            return Err(AuthError::RateLimited { retry_after_secs });
+        }
+        if !row.confirmed {
+            return Err(AuthError::InvalidToken {
+                reason: "MFA enrollment not confirmed".into(),
+            });
+        }
+        if verify_totp_code(&row.secret_base32, code)? {
+            return Ok((user_id, CodePassed::Totp));
+        }
+        // Recovery codes (bcrypt, slow — intentional), checked here, outside any lock.
+        if let Some(i) = check_recovery_code(code, &row.recovery_code_hashes) {
+            return Ok((user_id, CodePassed::Recovery(row.recovery_code_hashes[i].clone())));
+        }
+        Err(self.charge_wrong_code(&user_id, hash, now).await?)
+    }
+
+    /// Charge a wrong code to the per-user budget and burn one challenge attempt,
+    /// consuming the challenge once they are exhausted. The error the redemption answers.
+    async fn charge_wrong_code(&self, user_id: &str, hash: &[u8], now: u64) -> Result<AuthError> {
+        self.record_failure(user_id, now).await?;
+        let attempts = sqlx::query(
+            "UPDATE auth.tb_mfa_challenge SET attempts = attempts + 1 WHERE token_hash = $1
+             RETURNING attempts",
+        )
+        .bind(hash)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(db_err)?
+        .map_or(i32::MAX, |r| r.get::<i32, _>("attempts"));
+        #[allow(clippy::cast_possible_wrap)] // Reason: MAX_CHALLENGE_ATTEMPTS is a small constant
+        if attempts >= MAX_CHALLENGE_ATTEMPTS as i32 {
+            self.consume(hash).await?;
+        }
+        Ok(AuthError::InvalidToken {
+            reason: "invalid TOTP or recovery code".into(),
+        })
+    }
+
+    /// Take the challenge, and the recovery code that passed, in `tx`.
+    ///
+    /// The challenge's row stays locked until `tx` ends, so a step deleting the user's
+    /// challenges waits for it. A challenge already gone (spent by another redemption, a
+    /// reset or a sign-out-everywhere) is refused as unknown. `false` when the recovery
+    /// code is no longer in the enrollment (used by another redemption, or replaced by a
+    /// re-enrollment): the caller rolls `tx` back, leaving the challenge in place, and
+    /// charges it as a wrong code.
+    async fn take(
+        tx: &mut sqlx::PgConnection,
+        hash: &[u8],
+        user_id: &str,
+        passed: &CodePassed,
+    ) -> Result<bool> {
+        let taken = sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE token_hash = $1")
+            .bind(hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+        if taken == 0 {
+            return Err(spent());
+        }
+        if let CodePassed::Recovery(code_hash) = passed {
+            let used = sqlx::query(
+                "UPDATE auth.tb_mfa_enrollment
+                 SET recovery_code_hashes = array_remove(recovery_code_hashes, $2)
+                 WHERE user_id = $1 AND $2 = ANY(recovery_code_hashes)",
+            )
+            .bind(user_id)
+            .bind(code_hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+            return Ok(used == 1);
+        }
+        Ok(true)
+    }
+
+    /// Roll `tx` back and charge the recovery code [`Self::take`] found gone as a wrong
+    /// one. The rollback comes first: the charge updates the challenge `tx` holds.
+    async fn refuse_gone_code(
+        &self,
+        tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        hash: &[u8],
+        user_id: &str,
+    ) -> AuthError {
+        if let Err(e) = tx.rollback().await {
+            return db_err(e);
+        }
+        match unix_now() {
+            Ok(now) => self.charge_wrong_code(user_id, hash, now).await.unwrap_or_else(|e| e),
+            Err(e) => e,
+        }
+    }
+}
+
+/// The refusal of a challenge no longer there.
+fn spent() -> AuthError {
+    AuthError::InvalidToken {
+        reason: "unknown challenge token".into(),
+    }
+}
+
 // Reason: async_trait required for dyn-compatibility; remove when RTN + Send is stable
 #[async_trait]
 impl MfaStore for PgMfaStore {
@@ -359,129 +515,47 @@ impl MfaStore for PgMfaStore {
         Ok(token)
     }
 
-    #[allow(clippy::cast_sign_loss)] // Reason: expiry is only ever written from unix_now()
     async fn verify_challenge(&self, challenge_token: &str, code: &str) -> Result<String> {
-        let now = unix_now()?;
         let hash = challenge_hash(challenge_token);
-
-        let challenge = sqlx::query(
-            "SELECT user_id, expires_at, attempts FROM auth.tb_mfa_challenge WHERE token_hash = $1",
-        )
-        .bind(&hash)
-        .fetch_optional(&self.db)
-        .await
-        .map_err(db_err)?
-        .ok_or_else(|| AuthError::InvalidToken {
-            reason: "unknown challenge token".into(),
-        })?;
-
-        let user_id: String = challenge.get("user_id");
-        let expires_at: i64 = challenge.get("expires_at");
-        // The DELETE is what makes the challenge single-use, so its failure must
-        // fail the verification (#984): the success path charges no attempt, so a
-        // swallowed error leaves the token replayable with any current-window code
-        // for the rest of CHALLENGE_TTL_SECS. Propagated on every path. It answers whether
-        // it removed the challenge: another verification may have removed it since it was
-        // read, and only the one that removed it succeeds.
-        let consume = |hash: Vec<u8>| async move {
-            sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE token_hash = $1")
-                .bind(hash)
-                .execute(&self.db)
-                .await
-                .map_err(db_err)
-                .map(|done| done.rows_affected() > 0)
-        };
-        let spent = || AuthError::InvalidToken {
-            reason: "unknown challenge token".into(),
-        };
-
-        if now >= expires_at as u64 {
-            consume(hash).await?;
-            return Err(AuthError::InvalidToken {
-                reason: "challenge token expired".into(),
-            });
+        let (user_id, passed) = self.check_redemption(&hash, code).await?;
+        let mut tx = self.db.begin().await.map_err(db_err)?;
+        if !Self::take(&mut tx, &hash, &user_id, &passed).await? {
+            return Err(self.refuse_gone_code(tx, &hash, &user_id).await);
         }
+        tx.commit().await.map_err(db_err)?;
+        self.clear_failures(&user_id).await?;
+        Ok(user_id)
+    }
 
-        let row = self.load(&user_id).await?.ok_or_else(|| AuthError::InvalidToken {
-            reason: "user has no MFA enrollment".into(),
-        })?;
-        if let Some(retry_after_secs) = Self::lockout_remaining(&row, now) {
-            consume(hash).await?;
-            return Err(AuthError::RateLimited { retry_after_secs });
+    async fn redeem_challenge(
+        &self,
+        challenge_token: &str,
+        code: &str,
+        sessions: &dyn SessionStore,
+        expires_at: u64,
+    ) -> Result<(String, TokenPair)> {
+        let hash = challenge_hash(challenge_token);
+        let (user_id, passed) = self.check_redemption(&hash, code).await?;
+        // The challenge is taken and the session written in one transaction: a password
+        // reset or a sign-out-everywhere deletes the user's challenges before it ends their
+        // sessions, so it waits here for the session to commit, then ends it; one that
+        // came first left no challenge to take.
+        let mut tx = self.db.begin().await.map_err(db_err)?;
+        if !Self::take(&mut tx, &hash, &user_id, &passed).await? {
+            return Err(self.refuse_gone_code(tx, &hash, &user_id).await);
         }
-        if !row.confirmed {
-            return Err(AuthError::InvalidToken {
-                reason: "MFA enrollment not confirmed".into(),
-            });
-        }
-
-        if verify_totp_code(&row.secret_base32, code)? {
-            if !consume(hash).await? {
-                return Err(spent());
-            }
-            self.clear_failures(&user_id).await?;
-            return Ok(user_id);
-        }
-
-        // Recovery codes (bcrypt, slow — intentional). A consumed code is
-        // removed from the array so it cannot be replayed. The removal is decided by what
-        // the enrollment holds when it runs, not by the copy read above: a code another
-        // verification used up meanwhile, or a re-enrollment replaced, is no longer there,
-        // the statement changes nothing, and the code is refused as a wrong one.
-        //
-        // The challenge and the code are taken in one transaction, the challenge first: a
-        // verification refused because another one spent the challenge leaves the recovery
-        // code in place, and a code no longer there leaves the challenge in place.
-        if let Some(i) = check_recovery_code(code, &row.recovery_code_hashes) {
-            let mut tx = self.db.begin().await.map_err(db_err)?;
-            let taken = sqlx::query("DELETE FROM auth.tb_mfa_challenge WHERE token_hash = $1")
-                .bind(&hash)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?
-                .rows_affected();
-            if taken == 0 {
-                return Err(spent());
-            }
-            let used = sqlx::query(
-                "UPDATE auth.tb_mfa_enrollment
-                 SET recovery_code_hashes = array_remove(recovery_code_hashes, $2)
-                 WHERE user_id = $1 AND $2 = ANY(recovery_code_hashes)",
+        let tokens = sessions
+            .create_session_after_second_factor_on(
+                &mut tx,
+                SecondFactorPassed {
+                    user_id: user_id.clone(),
+                },
+                expires_at,
             )
-            .bind(&user_id)
-            .bind(&row.recovery_code_hashes[i])
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?
-            .rows_affected();
-            if used == 1 {
-                tx.commit().await.map_err(db_err)?;
-                self.clear_failures(&user_id).await?;
-                return Ok(user_id);
-            }
-            tx.rollback().await.map_err(db_err)?;
-        }
-
-        // Wrong code: charge the per-user budget and burn one challenge attempt,
-        // consuming the challenge once they are exhausted.
-        self.record_failure(&user_id, now).await?;
-        let attempts = sqlx::query(
-            "UPDATE auth.tb_mfa_challenge SET attempts = attempts + 1 WHERE token_hash = $1
-             RETURNING attempts",
-        )
-        .bind(&hash)
-        .fetch_optional(&self.db)
-        .await
-        .map_err(db_err)?
-        .map_or(i32::MAX, |r| r.get::<i32, _>("attempts"));
-        #[allow(clippy::cast_possible_wrap)] // Reason: MAX_CHALLENGE_ATTEMPTS is a small constant
-        if attempts >= MAX_CHALLENGE_ATTEMPTS as i32 {
-            consume(hash).await?;
-        }
-
-        Err(AuthError::InvalidToken {
-            reason: "invalid TOTP or recovery code".into(),
-        })
+            .await?;
+        tx.commit().await.map_err(db_err)?;
+        self.clear_failures(&user_id).await?;
+        Ok((user_id, tokens))
     }
 
     async fn unenroll(&self, user_id: &str, code: &str) -> Result<()> {

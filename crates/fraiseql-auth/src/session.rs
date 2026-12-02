@@ -101,6 +101,32 @@ pub trait SessionStore: Send + Sync {
         self.create_session(passed.user_id(), expires_at).await
     }
 
+    /// [`Self::create_session_after_second_factor`] on `conn`, within the caller's
+    /// transaction: the one that takes the challenge.
+    ///
+    /// A password reset or a sign-out-everywhere waits on that challenge, so the session
+    /// it is redeemed for is written before either ends the user's sessions. The store's
+    /// session tables must be in the database `conn` reaches. A store that cannot write
+    /// its session there answers an error, and the redemption is refused; this default
+    /// does that.
+    ///
+    /// # Errors
+    /// An error from this default always; a store error from an implementation.
+    async fn create_session_after_second_factor_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        passed: crate::totp_mfa::SecondFactorPassed,
+        expires_at: u64,
+    ) -> Result<TokenPair> {
+        let _ = (conn, expires_at);
+        Err(AuthError::Internal {
+            message: format!(
+                "this session store cannot start the session of {} with its second factor",
+                passed.user_id()
+            ),
+        })
+    }
+
     /// Create a session for a password sign-in.
     ///
     /// A store mints only while the hash the password was checked against is still the
