@@ -1470,6 +1470,9 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// trigger poisons only the consuming statement, proving both stores fail closed
 		// instead of reporting a single-use guarantee the failed DELETE did not establish.
 		"cargo test -p fraiseql-auth --test postgres_single_use_consume -- --test-threads=1",
+		// A recovery code presented by two verifications at once, or by one racing a
+		// re-enrollment, is used up once (each test on a database of its own).
+		"cargo test -p fraiseql-auth --test postgres_mfa_recovery_race -- --test-threads=1",
 		// #950 expiry sweeps for the MFA/OTP tables. Two-sided: the expired row goes and
 		// the live one stays, so a sweep that deleted everything would fail here.
 		"cargo test -p fraiseql-auth --test postgres_expiry_sweep -- --test-threads=1",

@@ -389,21 +389,27 @@ impl MfaStore for PgMfaStore {
         }
 
         // Recovery codes (bcrypt, slow — intentional). A consumed code is
-        // removed from the array so it cannot be replayed.
+        // removed from the array so it cannot be replayed. The removal is decided by what
+        // the enrollment holds when it runs, not by the copy read above: a code another
+        // verification used up meanwhile, or a re-enrollment replaced, is no longer there,
+        // the statement changes nothing, and the code is refused as a wrong one.
         if let Some(i) = check_recovery_code(code, &row.recovery_code_hashes) {
-            let mut remaining = row.recovery_code_hashes;
-            remaining.remove(i);
-            sqlx::query(
-                "UPDATE auth.tb_mfa_enrollment SET recovery_code_hashes = $2 WHERE user_id = $1",
+            let used = sqlx::query(
+                "UPDATE auth.tb_mfa_enrollment
+                 SET recovery_code_hashes = array_remove(recovery_code_hashes, $2)
+                 WHERE user_id = $1 AND $2 = ANY(recovery_code_hashes)",
             )
             .bind(&user_id)
-            .bind(&remaining)
+            .bind(&row.recovery_code_hashes[i])
             .execute(&self.db)
             .await
-            .map_err(db_err)?;
-            consume(hash).await?;
-            self.clear_failures(&user_id).await?;
-            return Ok(user_id);
+            .map_err(db_err)?
+            .rows_affected();
+            if used == 1 {
+                consume(hash).await?;
+                self.clear_failures(&user_id).await?;
+                return Ok(user_id);
+            }
         }
 
         // Wrong code: charge the per-user budget and burn one challenge attempt,

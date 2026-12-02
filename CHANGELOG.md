@@ -3776,6 +3776,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **An MFA recovery code is used up once, however many verifications present it at
+  once.** A verification now removes the code from the enrollment as the enrollment
+  stands when it writes: a second verification presenting the same code is refused, and
+  one that races a re-enrollment is refused and leaves the new recovery codes whole.
+
 - **An identity cache flush also covers a resolution already in flight.** A lookup of
   `[identity.enrichment]` that was running when `POST /api/identity/flush` or
   `/api/identity/flush-all` ran no longer stores its result: the next request reads the
