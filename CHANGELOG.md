@@ -2872,6 +2872,11 @@ disagreed, and the promise was the part that was wrong.
   A receiver answering with a redirect is a delivery that did not succeed; point the
   adapter at the URL that receives the event.
 
+- **An OIDC discovery document naming a token, userinfo or revocation endpoint at a
+  loopback, private or plain-http address is refused**, as an issuer URL at one is. The
+  OIDC provider, and a server with PKCE sign-in, fail to start on it; the
+  insecure-development allowance accepts it, as it accepts such an issuer.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

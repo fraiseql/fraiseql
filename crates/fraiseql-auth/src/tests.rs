@@ -4018,6 +4018,91 @@ mod oidc_provider_tests {
         assert_eq!(provider, shared);
     }
 
+    /// A discovery document for `https://idp.example` whose token, userinfo and
+    /// revocation endpoints are the ones given.
+    fn document(token: &str, userinfo: &str, revocation: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "issuer":                 "https://idp.example",
+            "authorization_endpoint": "https://idp.example/authorize",
+            "token_endpoint":         token,
+            "userinfo_endpoint":      userinfo,
+            "revocation_endpoint":    revocation,
+        }))
+        .unwrap()
+    }
+
+    /// What reading `document` reports, with the guards on.
+    fn read_guarded(document: &[u8]) -> Result<(), String> {
+        temp_env::with_vars(GUARDED, || {
+            parse_discovery(
+                "https://idp.example/.well-known/openid-configuration",
+                "https://idp.example",
+                document,
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    const TOKEN: &str = "https://idp.example/token";
+    const USERINFO: &str = "https://idp.example/userinfo";
+    const REVOCATION: &str = "https://idp.example/revocation";
+
+    #[test]
+    fn a_document_whose_endpoints_are_public_is_read() {
+        assert_eq!(read_guarded(&document(TOKEN, USERINFO, REVOCATION)), Ok(()));
+    }
+
+    /// The code exchange and the refresh post the client secret to the token endpoint
+    /// the document names, so it is held to the issuer's address check.
+    #[test]
+    fn a_document_naming_a_loopback_token_endpoint_is_refused() {
+        let error = read_guarded(&document("https://127.0.0.1/token", USERINFO, REVOCATION))
+            .expect_err("a loopback token endpoint was read");
+        assert!(error.contains("token_endpoint"), "{error}");
+    }
+
+    #[test]
+    fn a_document_naming_a_plain_http_token_endpoint_is_refused() {
+        let error = read_guarded(&document("http://idp.example/token", USERINFO, REVOCATION))
+            .expect_err("a plain-http token endpoint was read");
+        assert!(error.contains("token_endpoint"), "{error}");
+    }
+
+    /// The userinfo request carries the user's access token.
+    #[test]
+    fn a_document_naming_a_link_local_userinfo_endpoint_is_refused() {
+        let userinfo = "https://169.254.169.254/userinfo";
+        let error = read_guarded(&document(TOKEN, userinfo, REVOCATION))
+            .expect_err("a link-local userinfo endpoint was read");
+        assert!(error.contains("userinfo_endpoint"), "{error}");
+    }
+
+    /// Sign-out at the provider posts the client secret to the revocation endpoint.
+    #[test]
+    fn a_document_naming_a_private_revocation_endpoint_is_refused() {
+        let error = read_guarded(&document(TOKEN, USERINFO, "https://10.0.0.1/revocation"))
+            .expect_err("a private revocation endpoint was read");
+        assert!(error.contains("revocation_endpoint"), "{error}");
+    }
+
+    /// The insecure-development allowance lets a loopback mock serve every endpoint, as
+    /// it lets one serve the document.
+    #[test]
+    fn the_allowance_reads_a_document_naming_loopback_endpoints() {
+        let loopback = document("http://127.0.0.1/t", "http://127.0.0.1/u", "http://127.0.0.1/r");
+        let read = temp_env::with_vars(DEV_INSECURE, || {
+            parse_discovery(
+                "https://idp.example/.well-known/openid-configuration",
+                "https://idp.example",
+                &loopback,
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+        });
+        assert_eq!(read, Ok(()));
+    }
+
     /// The client every OIDC request goes through refuses a redirect to a plain-http
     /// hop while the guards are on, and follows it under the insecure-development
     /// allowance (`OIDC_ALLOW_INSECURE`): the

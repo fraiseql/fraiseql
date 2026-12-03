@@ -194,9 +194,11 @@ pub(crate) fn validate_oidc_issuer_url(issuer_url: &str) -> Result<()> {
 /// # Errors
 ///
 /// Returns [`AuthError::OidcMetadataError`] if the base URL fails SSRF validation,
-/// the document cannot be fetched/parsed, it exceeds [`MAX_OIDC_DISCOVERY_BYTES`], or
+/// the document cannot be fetched/parsed, it exceeds [`MAX_OIDC_DISCOVERY_BYTES`],
 /// it names an issuer other than `discovery_base`
-/// ([`fraiseql_guard::oidc::check_discovered_issuer`], ignoring one trailing slash).
+/// ([`fraiseql_guard::oidc::check_discovered_issuer`], ignoring one trailing slash), or
+/// it names an endpoint the server sends to at an address the issuer's check refuses
+/// ([`parse_discovery`]).
 pub(crate) async fn fetch_oidc_discovery(discovery_base: &str) -> Result<OidcDiscovery> {
     validate_oidc_issuer_url(discovery_base)?;
 
@@ -224,28 +226,61 @@ pub(crate) async fn fetch_oidc_discovery(discovery_base: &str) -> Result<OidcDis
     let discovery_bytes = response.bytes().await.map_err(|e| AuthError::OidcMetadataError {
         message: format!("Failed to read OIDC metadata: {e}"),
     })?;
-    if discovery_bytes.len() > MAX_OIDC_DISCOVERY_BYTES {
+    parse_discovery(&discovery_url, discovery_base, &discovery_bytes)
+}
+
+/// Read a fetched discovery document: the half of [`fetch_oidc_discovery`] that makes no
+/// request.
+///
+/// # Errors
+///
+/// Returns [`AuthError::OidcMetadataError`] if `bytes` exceed
+/// [`MAX_OIDC_DISCOVERY_BYTES`], do not parse, name an issuer other than
+/// `discovery_base`, or name a token, userinfo or revocation endpoint that
+/// [`validate_oidc_issuer_url`] refuses.
+pub(crate) fn parse_discovery(
+    discovery_url: &str,
+    discovery_base: &str,
+    bytes: &[u8],
+) -> Result<OidcDiscovery> {
+    if bytes.len() > MAX_OIDC_DISCOVERY_BYTES {
         return Err(AuthError::OidcMetadataError {
             message: format!(
                 "OIDC discovery response too large ({} bytes, max {MAX_OIDC_DISCOVERY_BYTES})",
-                discovery_bytes.len()
+                bytes.len()
             ),
         });
     }
     let discovery: OidcDiscovery =
-        serde_json::from_slice(&discovery_bytes).map_err(|e| AuthError::OidcMetadataError {
+        serde_json::from_slice(bytes).map_err(|e| AuthError::OidcMetadataError {
             message: format!("Failed to parse OIDC metadata: {e}"),
         })?;
     // The configured value is a base URL the discovery path is appended to, and no token
     // is compared with it here, so a trailing slash on either side names the same issuer.
     fraiseql_guard::oidc::check_discovered_issuer(
-        &discovery_url,
+        discovery_url,
         discovery_base,
         &discovery.issuer,
         fraiseql_guard::oidc::IssuerMatch::IgnoringTrailingSlash,
     )
     .map_err(|message| AuthError::OidcMetadataError { message })?;
+    // The server sends requests to these: the client secret to the token and revocation
+    // endpoints, the user's access token to the userinfo endpoint. Each is held to the
+    // issuer's address check.
+    check_discovered_endpoint("token_endpoint", &discovery.token_endpoint)?;
+    check_discovered_endpoint("userinfo_endpoint", &discovery.userinfo_endpoint)?;
+    if let Some(revocation_endpoint) = &discovery.revocation_endpoint {
+        check_discovered_endpoint("revocation_endpoint", revocation_endpoint)?;
+    }
     Ok(discovery)
+}
+
+/// The issuer's address check ([`validate_oidc_issuer_url`]) applied to the discovered
+/// `field`.
+fn check_discovered_endpoint(field: &str, url: &str) -> Result<()> {
+    validate_oidc_issuer_url(url).map_err(|e| AuthError::OidcMetadataError {
+        message: format!("the OIDC discovery document's {field} is refused: {e}"),
+    })
 }
 
 /// The HTTP client the discovery and userinfo requests go through: bounded by
