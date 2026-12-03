@@ -855,10 +855,7 @@ async fn rest_get_handler_in_scope(
 
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-    let handler = scope
-        .handler(schema, config)
-        .with_tenant(scope.tenant.as_deref())
-        .with_cost_meter(scope.cost_meter.clone());
+    let handler = scope.handler(schema, config).with_tenant(scope.tenant.as_deref());
 
     let result = handler
         .handle_get(&relative_path, &query_refs, &parts.headers, security_ctx.as_ref())
