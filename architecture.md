@@ -221,7 +221,6 @@
 
   federation/             Apollo Federation gateway integration
     circuit_breaker.rs    Subgraph circuit breaker (dashmap-backed)
-    health_checker.rs     Subgraph health polling
     mod.rs                Federation handler + entity resolution
 
   subscriptions/          GraphQL subscriptions (WebSocket)

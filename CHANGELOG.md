@@ -18,6 +18,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`fraiseql_server::federation::health_checker` is removed**, with
+  `SubgraphHealthChecker`, `SubgraphConfig` and `RollingErrorWindow`. Nothing in the server
+  built a checker; the federation health route answers from the circuit breaker.
+  `SubgraphHealthStatus` stays at `fraiseql_server::federation::SubgraphHealthStatus`.
+
 - **`LocalPasswordAuthenticator::login` returns a `VerifiedPassword`.** It carries the
   user, read with `user_id()`, and the hash the password was checked against, which its
   `Debug` does not show. `SessionStore` gains `create_session_for_password`, through which

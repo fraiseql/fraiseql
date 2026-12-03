@@ -26,8 +26,7 @@ crates/fraiseql-federation/src/
 └── logging.rs, tracing.rs, tls.rs, types.rs, metadata_helpers.rs, query_plan_cache.rs
 
 crates/fraiseql-server/src/federation/
-├── circuit_breaker.rs             # Per-entity-type circuit breaker
-└── health_checker.rs
+└── circuit_breaker.rs             # Per-entity-type circuit breaker
 ```
 
 ## Architecture Layers

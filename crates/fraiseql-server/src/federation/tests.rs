@@ -395,51 +395,12 @@ mod circuit_breaker_tests {
     }
 }
 
-mod health_checker_tests {
+mod health_status_tests {
     #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
-    #![allow(clippy::cast_precision_loss)] // Reason: test metrics reporting
-    #![allow(clippy::cast_sign_loss)] // Reason: test data uses small positive integers
-    #![allow(clippy::cast_possible_truncation)] // Reason: test data values are bounded
-    #![allow(clippy::cast_possible_wrap)] // Reason: test data values are bounded
-    #![allow(clippy::missing_panics_doc)] // Reason: test helpers
-    #![allow(clippy::missing_errors_doc)] // Reason: test helpers
-    #![allow(missing_docs)] // Reason: test code
-    #![allow(clippy::items_after_statements)] // Reason: test helpers defined near use site
 
     use fraiseql_time::Timestamp;
 
-    use super::super::health_checker::{
-        HEALTH_CHECK_TIMEOUT, RollingErrorWindow, SubgraphConfig, SubgraphHealthChecker,
-        SubgraphHealthStatus,
-    };
-
-    #[test]
-    fn test_rolling_error_window_creation() {
-        let window = RollingErrorWindow::new();
-        assert_eq!(window.error_count(), 0);
-        assert!((window.error_rate_percent() - 0.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn test_rolling_error_window_success() {
-        let window = RollingErrorWindow::new();
-        window.record_success();
-        window.record_success();
-
-        assert_eq!(window.error_count(), 0);
-        assert!((window.error_rate_percent() - 0.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn test_rolling_error_window_mixed() {
-        let window = RollingErrorWindow::new();
-        window.record_success();
-        window.record_success();
-        window.record_error();
-
-        assert_eq!(window.error_count(), 1);
-        assert!((window.error_rate_percent() - 33.33).abs() < 0.1);
-    }
+    use super::super::SubgraphHealthStatus;
 
     #[test]
     fn test_health_status_serialization() {
@@ -455,22 +416,5 @@ mod health_checker_tests {
         let json = serde_json::to_string(&status).unwrap();
         assert!(json.contains("test-subgraph"));
         assert!(json.contains("true"));
-    }
-
-    // ── S25-H3: SubgraphHealthChecker client timeout ──────────────────────────
-
-    #[test]
-    fn health_check_timeout_is_set() {
-        let secs = HEALTH_CHECK_TIMEOUT.as_secs();
-        assert!(secs > 0 && secs <= 60, "Health-check timeout should be 1–60 s, got {secs}");
-    }
-
-    #[test]
-    fn health_checker_new_creates_instance() {
-        let checker = SubgraphHealthChecker::new(vec![SubgraphConfig {
-            name:     "test".to_string(),
-            endpoint: "https://test.example.com/graphql".to_string(),
-        }]);
-        assert_eq!(checker.subgraphs.len(), 1);
     }
 }
