@@ -88,13 +88,14 @@ jobs:
 
   # The performance gate (#1636): instruction counts of `Executor::execute` under
   # callgrind against benchmarks/instructions-baseline.json, failing above 3% either
-  # way. fraiseql-heavy only, like the test leg: the baseline is the count this
-  # container measures, and one runner keeps it one binary.
+  # way. The 4-core runner only, like the test leg: the baseline is the count this
+  # container measures, and one runner keeps it one binary and one CPU. A move to
+  # another CPU model needs the baseline re-measured there (docs/contributing/benchmarks.md).
   perf:
     needs: already-passed
     if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
     name: perf (instructions)
-    runs-on: [self-hosted, fraiseql-heavy]
+    runs-on: [self-hosted, fraiseql-4core]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
