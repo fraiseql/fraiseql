@@ -15,3 +15,7 @@ self-hosted-runner:
     - archbox
     # forge only (OVH, Xeon E5-1650 v4, 125 GiB).
     - forge
+    # backend03-1 only (printoptim-backend-03, Xeon E-2274G, 4 cores / 8 threads,
+    # 32 GB), its own Docker and Dagger engine, lane 0. The legs no integration suite
+    # needs pin here, so they start when the push does.
+    - fraiseql-4core
