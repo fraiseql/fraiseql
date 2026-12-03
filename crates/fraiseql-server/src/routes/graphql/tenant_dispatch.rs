@@ -148,19 +148,37 @@ pub fn charge_cost_budget(
     security_context: Option<&fraiseql_core::security::SecurityContext>,
     cost: Option<u64>,
 ) -> fraiseql_error::Result<()> {
-    let (Some(key), Some(registry), Some(cost)) = (tenant_key, state.tenant_registry(), cost)
-    else {
+    let (Some(key), Some(registry)) = (tenant_key, state.tenant_registry()) else {
         return Ok(());
     };
-    if !registry.has_cost_budget(key) {
-        return Ok(());
-    }
     // The actor class the budget is keyed on (#966). `None` for an
     // unauthenticated request, which then takes the tenant-wide budget — the
     // only safe reading, since `ActorType::default()` is `HumanUser` and
     // defaulting would hand anonymous traffic whatever allowance the humans got.
     let actor = security_context.map(fraiseql_core::security::SecurityContext::actor_type);
-    charge_registry(registry, key, actor, cost, cost)
+    charge_tenant_cost(registry, key, actor, cost)
+}
+
+/// Charge `cost`, one operation's, to `key`'s budgets in `registry`, as
+/// [`charge_cost_budget`] charges a request: nothing for a tenant with no cost budget or
+/// a document that does not parse (`None`). The functions bridge charges each query a
+/// dispatched function makes through here.
+///
+/// # Errors
+///
+/// `CostExceeded` when the tenant's per-request budget or per-minute window refuses it.
+pub fn charge_tenant_cost(
+    registry: &TenantExecutorRegistry,
+    key: &str,
+    actor: Option<fraiseql_core::security::ActorType>,
+    cost: Option<u64>,
+) -> fraiseql_error::Result<()> {
+    match cost {
+        Some(cost) if registry.has_cost_budget(key) => {
+            charge_registry(registry, key, actor, cost, cost)
+        },
+        _ => Ok(()),
+    }
 }
 
 /// Charge `cost` to `key`'s budgets, `request_total` being what the request has been

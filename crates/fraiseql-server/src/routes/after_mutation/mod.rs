@@ -732,8 +732,8 @@ pub fn resolve_dispatch_settings(
 
 /// A `run_as`-parameterized `fraiseql_query` executor builder (#594).
 ///
-/// Given a per-dispatch [`SecurityContext`](fraiseql_core::security::SecurityContext)
-/// (the function's `run_as` identity), produces the
+/// Given a per-dispatch [`BridgeScope`](crate::query_bridge::BridgeScope) (the function's
+/// `run_as` identity, and the tenant its queries are charged to), produces the
 /// [`QueryExecutor`](fraiseql_functions::host::live::QueryExecutor) the dispatched
 /// host's `fraiseql_query` runs through. Type-erased over the database adapter so the
 /// non-generic dispatcher can hold it; built at the route layer where the adapter is
@@ -741,7 +741,7 @@ pub fn resolve_dispatch_settings(
 #[cfg(feature = "functions-runtime")]
 pub type QueryExecutorFactory = std::sync::Arc<
     dyn Fn(
-            fraiseql_core::security::SecurityContext,
+            crate::query_bridge::BridgeScope,
         ) -> std::sync::Arc<dyn fraiseql_functions::host::live::QueryExecutor>
         + Send
         + Sync,
@@ -759,9 +759,11 @@ pub type QueryExecutorFactory = std::sync::Arc<
 pub fn make_query_executor_factory(
     source: crate::query_bridge::ExecutorSource,
 ) -> QueryExecutorFactory {
-    std::sync::Arc::new(move |identity| {
-        std::sync::Arc::new(crate::query_bridge::RunAsQueryExecutor::new(source.clone(), identity))
-            as std::sync::Arc<dyn fraiseql_functions::host::live::QueryExecutor>
+    std::sync::Arc::new(move |scope: crate::query_bridge::BridgeScope| {
+        std::sync::Arc::new(
+            crate::query_bridge::RunAsQueryExecutor::new(source.clone(), scope.identity)
+                .charging(scope.charged_tenant),
+        ) as std::sync::Arc<dyn fraiseql_functions::host::live::QueryExecutor>
     })
 }
 
@@ -934,11 +936,18 @@ impl DurableDispatcher {
                 .clone()
                 .map(fraiseql_core::types::TenantId::from)
                 .or_else(|| self.caller.as_ref().and_then(|c| c.tenant_id.clone()));
-            let bridge_identity = match (run_as_identity.tenant_id.is_none(), write_tenant) {
+            // The queries are charged to the triggering tenant whether or not the ceiling is
+            // pinned; when nothing triggering carried one, to the tenant they run in, the
+            // ceiling's own.
+            let charged_tenant = write_tenant.clone();
+            let identity = match (run_as_identity.tenant_id.is_none(), write_tenant) {
                 (true, Some(tenant)) => run_as_identity.with_tenant(tenant),
                 _ => run_as_identity,
             };
-            live = live.with_executor(factory(bridge_identity));
+            live = live.with_executor(factory(crate::query_bridge::BridgeScope {
+                identity,
+                charged_tenant,
+            }));
         }
         live
     }

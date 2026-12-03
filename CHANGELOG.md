@@ -2893,6 +2893,14 @@ disagreed, and the promise was the part that was wrong.
   its earlier reads were charged. REST writes, bulk reads, counts, exports and search are
   not charged yet. `RequestBudget::with_meter` and the `CostMeter` trait carry the charge.
 
+- **A dispatched function's queries are charged to its tenant's cost budgets.** Under the
+  tenancy runtime, each query a function makes through `fraiseql_query` is charged its
+  estimated cost before it runs, under the `SystemJob` actor class: to the tenant whose
+  write triggered the function, whatever tenant its `run_as` is pinned to, and to the
+  tenant the query runs in when no triggering tenant is known. A function with no
+  triggering tenant and an unscoped `run_as` is charged nothing. A refused query fails
+  with `CostExceeded` inside the function and is not retried.
+
 - **Arrow Flight is held to the server's request timeout and rate limits.**
   `[server] request_timeout_secs` ends a Flight call whose answer has not started within
   it; a stream already flowing is not bounded by it. Rate limiting charges the handshake

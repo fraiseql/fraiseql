@@ -18,7 +18,7 @@
 //! dispatch reuses the exact same authority + hot-reload seam (#594): one authority
 //! model, every dispatch path.
 //!
-//! Two properties matter:
+//! Three properties matter:
 //!
 //! - **Hot-reload-safe and tenant-scoped.** It resolves its executor per call from the server's
 //!   [`ExecutorSource`](crate::query_bridge::ExecutorSource): the serving executor's current
@@ -33,6 +33,13 @@
 //!   ([`RunAsQueryExecutor::for_source`](crate::query_bridge::RunAsQueryExecutor::for_source))
 //!   honours it; an event-dispatched function's variable is stripped and ignored, so it cannot
 //!   steer its writes to another tenant.
+//! - **Charged to the triggering tenant.** Under the tenancy runtime each query is charged to a
+//!   tenant's cost budgets before it runs, as a request is, under the job's actor class
+//!   (`SystemJob`): the tenant whose write triggered the function, whatever tenant its `run_as`
+//!   ceiling is pinned to; when nothing triggering carried one, the tenant the query runs in. A
+//!   trigger with no tenant and a ceiling scoped to none runs on the default executor, which has no
+//!   budget, and is charged nothing. A query the budget refuses fails with `CostExceeded` inside
+//!   the function and is not retried: a function's queries can be refused by its tenant's window.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -120,6 +127,12 @@ impl ExecutorSource {
         Self(Source::Single(executor))
     }
 
+    /// A source over a tenant registry, for tests of the bridge itself.
+    #[cfg(test)]
+    pub(crate) const fn tenants(registry: Arc<TenantExecutorRegistry>) -> Self {
+        Self(Source::Tenants(registry))
+    }
+
     /// A handle that does not keep the executors alive, for a holder the executor itself
     /// owns (the after-mutation observer), so the two do not form a cycle.
     #[must_use]
@@ -169,6 +182,24 @@ pub struct RunAsQueryExecutor {
     /// connector knows each record's tenant. An event-dispatched function's variable is
     /// stripped and ignored, so it cannot steer its writes to another tenant (#1550 review).
     per_message_tenant: bool,
+    /// The tenant whose cost budgets each query is charged to: the triggering tenant's,
+    /// set by the dispatcher ([`charging`](Self::charging)). `None`: the tenant the query's
+    /// identity runs in.
+    charged_tenant:     Option<String>,
+}
+
+/// What a dispatched function's bridge is built for: the identity its queries run under,
+/// and the tenant whose cost budgets they are charged to.
+///
+/// The two differ when the function's `run_as` ceiling is pinned to a tenant and another
+/// tenant's write triggered it: its queries run in the pinned tenant and are charged to
+/// the triggering one.
+#[derive(Debug, Clone)]
+pub struct BridgeScope {
+    /// The `run_as` identity the bridge's queries run under.
+    pub identity:       SecurityContext,
+    /// The tenant charged for them; `None`: the identity's own.
+    pub charged_tenant: Option<fraiseql_core::types::TenantId>,
 }
 
 impl RunAsQueryExecutor {
@@ -183,7 +214,15 @@ impl RunAsQueryExecutor {
             source,
             identity,
             per_message_tenant: false,
+            charged_tenant: None,
         }
+    }
+
+    /// Charge each query to `tenant`'s cost budgets instead of the tenant it runs in.
+    #[must_use]
+    pub fn charging(mut self, tenant: Option<fraiseql_core::types::TenantId>) -> Self {
+        self.charged_tenant = tenant.map(|t| t.0);
+        self
     }
 
     /// [`new`](Self::new) for a scheduled source: its connector scopes each write to a
@@ -194,6 +233,7 @@ impl RunAsQueryExecutor {
             source,
             identity,
             per_message_tenant: true,
+            charged_tenant: None,
         }
     }
 }
@@ -244,12 +284,37 @@ impl QueryExecutor for RunAsQueryExecutor {
         let tenant = tenant.filter(|_| self.per_message_tenant);
         let identity = resolve_identity(&self.identity, tenant.as_deref());
         let executor = self.source.executor_for(identity.tenant_id.as_ref().map(|t| t.0.as_str()));
+        // The tenant's cost budgets are charged before the query runs, as a request's are:
+        // the triggering tenant's, else the tenant the query runs in, under the job's actor
+        // class. A refusal is the query's error, and is not retried.
+        let charged = match (&executor, self.source.registry()) {
+            (Ok(executor), Some(registry)) => {
+                let key = self
+                    .charged_tenant
+                    .as_deref()
+                    .or_else(|| identity.tenant_id.as_ref().map(|t| t.0.as_str()));
+                key.map_or(Ok(()), |key| {
+                    crate::routes::graphql::tenant_dispatch::charge_tenant_cost(
+                        registry,
+                        key,
+                        Some(identity.actor_type()),
+                        crate::routes::graphql::tenant_dispatch::estimate_request_cost(
+                            query,
+                            variables.as_ref(),
+                            executor,
+                        ),
+                    )
+                })
+            },
+            _ => Ok(()),
+        };
         let query = query.to_owned();
         // Every write a bridge makes is a dispatched function's or a scheduled source's,
         // never a request's, so it runs at dispatch depth 1: the after-mutation observer
         // does not dispatch on it (M-bridge), and a function writing the entity it is
         // triggered by cannot trigger itself (#1340, #1440).
         Box::pin(fraiseql_core::runtime::dispatched_at(1, async move {
+            charged?;
             executor?.execute_with_security(&query, variables.as_ref(), &identity).await
         }))
     }

@@ -657,10 +657,11 @@ mod query_bridge_wiring {
     fn recording_factory() -> (QueryExecutorFactory, Arc<Mutex<Option<SecurityContext>>>) {
         let captured: Arc<Mutex<Option<SecurityContext>>> = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&captured);
-        let factory: QueryExecutorFactory = Arc::new(move |identity: SecurityContext| {
-            *sink.lock().unwrap() = Some(identity);
-            Arc::new(RecordingExecutor) as Arc<dyn QueryExecutor>
-        });
+        let factory: QueryExecutorFactory =
+            Arc::new(move |scope: crate::query_bridge::BridgeScope| {
+                *sink.lock().unwrap() = Some(scope.identity);
+                Arc::new(RecordingExecutor) as Arc<dyn QueryExecutor>
+            });
         (factory, captured)
     }
 
@@ -1382,5 +1383,176 @@ mod declared_limits {
         let def =
             FunctionDefinition::new("onOrder", "after:mutation:Order:insert", RuntimeType::Wasm);
         assert_eq!(dispatched_max_duration(def), Duration::from_secs(5));
+    }
+}
+
+// ── The bridge charges a tenant's cost budgets ───────────────────────────────
+
+/// A dispatched function's queries are charged to the tenant whose write triggered it,
+/// whatever tenant its `run_as` ceiling is pinned to; to its `run_as` tenant when nothing
+/// triggering carried one. The charge is the job's: the `run_as` principal's actor class.
+///
+/// Every tenant here refuses any query by its cost (a budget of 0), so the refusal names
+/// the tenant charged.
+#[cfg(feature = "functions-runtime")]
+mod bridge_cost_budget {
+    #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test module, a wrong outcome fails loudly
+
+    use std::{collections::HashMap, sync::Arc};
+
+    use arc_swap::ArcSwap;
+    use fraiseql_core::{
+        runtime::Executor,
+        schema::{CompiledSchema, QueryDefinition},
+        security::{ActorType, SecurityContext},
+        types::TenantId,
+    };
+    use fraiseql_error::FraiseQLError;
+    use fraiseql_functions::{EventPayload, FunctionObserver, HostContext, ResourceLimits, RunAs};
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    use super::super::{DurableDispatcher, host_context_config, make_query_executor_factory};
+    use crate::{
+        observers::runtime::InMemoryDlq,
+        query_bridge::ExecutorSource,
+        routes::graphql::tenant_registry::{ActorCostBudget, TenantExecutorRegistry, TenantQuota},
+    };
+
+    const QUERY: &str = "{ users { id } }";
+
+    fn executor() -> Arc<Executor> {
+        let mut schema = CompiledSchema::default();
+        schema.queries.push(QueryDefinition::new("users", "User"));
+        Arc::new(Executor::read_only(schema, Arc::new(FailingAdapter::new())))
+    }
+
+    /// A budget no query fits.
+    fn refusing() -> TenantQuota {
+        TenantQuota {
+            cost_budget: Some(0),
+            ..TenantQuota::default()
+        }
+    }
+
+    /// `acme` and `corp`, each with `quota`.
+    fn registry(quota: &TenantQuota) -> Arc<TenantExecutorRegistry> {
+        let registry = Arc::new(TenantExecutorRegistry::new(Arc::new(ArcSwap::from(executor()))));
+        for key in ["acme", "corp"] {
+            registry.upsert_with_quota(key, executor(), quota.clone());
+        }
+        registry
+    }
+
+    fn run_as(tenant: Option<&str>) -> RunAs {
+        RunAs {
+            roles:           vec!["reader".to_string()],
+            scopes:          Vec::new(),
+            tenant:          tenant.map(str::to_string),
+            user_id:         None,
+            static_enriched: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The result of one bridge query by a function dispatched with the given trigger
+    /// tenant, caller and `run_as`.
+    async fn bridge_query(
+        registry: Arc<TenantExecutorRegistry>,
+        tenant: Option<&str>,
+        caller: Option<SecurityContext>,
+        run_as: RunAs,
+    ) -> fraiseql_error::Result<serde_json::Value> {
+        let dispatcher = DurableDispatcher {
+            observer: Arc::new(FunctionObserver::new()),
+            host_config: host_context_config(&[]),
+            limits: ResourceLimits::default(),
+            dlq: Arc::new(InMemoryDlq::new_with_max(None)),
+            source: fraiseql_observers::DispatchSource::AfterMutation,
+            sender_resolver: None,
+            email_transport: None,
+            idempotency_key: None,
+            query_executor_factory: Some(make_query_executor_factory(ExecutorSource::tenants(
+                registry,
+            ))),
+            run_as: Some(run_as),
+            caller,
+            tenant: tenant.map(str::to_string),
+        };
+        let payload = EventPayload {
+            trigger_type: "after:mutation:createOrder".to_string(),
+            entity:       "Order".to_string(),
+            event_kind:   "insert".to_string(),
+            data:         serde_json::json!({ "new": { "id": 1 } }),
+            timestamp:    fraiseql_time::Timestamp::now(),
+        };
+        dispatcher
+            .build_host("onOrder", payload, "tok-cost")
+            .query(QUERY, serde_json::json!({}))
+            .await
+    }
+
+    /// Refused by `tenant`'s cost budget.
+    fn assert_charged_to(result: fraiseql_error::Result<serde_json::Value>, tenant: &str) {
+        match result {
+            Err(FraiseQLError::CostExceeded { message, .. }) => assert!(
+                message.contains(&format!("Tenant '{tenant}'")),
+                "charged to another tenant: {message}"
+            ),
+            other => panic!("the bridge query was not charged to {tenant}: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_triggering_tenant_is_charged_not_a_pinned_run_as() {
+        let result =
+            bridge_query(registry(&refusing()), Some("acme"), None, run_as(Some("corp"))).await;
+        assert_charged_to(result, "acme");
+    }
+
+    #[tokio::test]
+    async fn the_callers_tenant_is_charged_when_no_write_tenant_was_recorded() {
+        let caller = SecurityContext::system_job(
+            "caller",
+            "req-1",
+            Vec::new(),
+            Vec::new(),
+            Some(TenantId::from("acme")),
+        );
+        let result =
+            bridge_query(registry(&refusing()), None, Some(caller), run_as(Some("corp"))).await;
+        assert_charged_to(result, "acme");
+    }
+
+    #[tokio::test]
+    async fn with_no_trigger_tenant_the_run_as_tenant_is_charged() {
+        let result = bridge_query(registry(&refusing()), None, None, run_as(Some("corp"))).await;
+        assert_charged_to(result, "corp");
+    }
+
+    /// The job's budget, not the tenant-wide one: only the `SystemJob` class is budgeted.
+    #[tokio::test]
+    async fn the_charge_is_keyed_on_the_system_job_actor() {
+        let quota = TenantQuota {
+            cost_budget_per_actor: HashMap::from([(
+                ActorType::SystemJob,
+                ActorCostBudget {
+                    per_request: Some(0),
+                    per_minute:  None,
+                },
+            )]),
+            ..TenantQuota::default()
+        };
+        let result = bridge_query(registry(&quota), Some("acme"), None, run_as(None)).await;
+        assert_charged_to(result, "acme");
+    }
+
+    /// No trigger tenant and an unscoped `run_as`: the default executor runs the query, and
+    /// it has no budget to charge.
+    #[tokio::test]
+    async fn an_unscoped_run_as_with_no_trigger_tenant_is_charged_nothing() {
+        let result = bridge_query(registry(&refusing()), None, None, run_as(None)).await;
+        assert!(
+            !matches!(result, Err(FraiseQLError::CostExceeded { .. })),
+            "a query on the default executor was charged: {result:?}"
+        );
     }
 }

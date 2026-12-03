@@ -647,11 +647,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "readmit_stored_caller",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
-            TenantCostBudget => Different(
-                None,
-                "the document is the deployed function's code, run by the server's dispatch, \
-                 not a caller's request: the tenant's cost budgets meter callers",
-            ),
+            // Charged to the triggering tenant, under the job's actor class.
+            TenantCostBudget => Applied(at(
+                "fraiseql-server/src/query_bridge.rs",
+                "execute_query",
+                "tenant_dispatch::charge_tenant_cost",
+            )),
         },
         Surface::Explain => match check {
             TrustedDocuments => Different(
