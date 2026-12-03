@@ -37,8 +37,9 @@ jobs:
     needs: already-passed
     if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
     name: doctests
-    # Any 8-core runner, as security and integration: it competes with no single leg.
-    runs-on: [self-hosted, fraiseql-8core]
+    # The 4-core runner, which no integration suite takes, so this leg starts when the
+    # push does instead of waiting for an 8-core runner to come free.
+    runs-on: [self-hosted, fraiseql-4core]
     # The one measurement is 26 minutes for the sets alone, cold, inside preflight.
     # 45 leaves room for a cold run on a shared runner; re-derive it from this
     # leg's own completions.
