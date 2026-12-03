@@ -2877,6 +2877,10 @@ disagreed, and the promise was the part that was wrong.
   OIDC provider, and a server with PKCE sign-in, fail to start on it; the
   insecure-development allowance accepts it, as it accepts such an issuer.
 
+- **Subscription lifecycle hooks no longer fall back to a default HTTP client.** When
+  their client cannot be built (the TLS backend cannot initialise), the server stops,
+  instead of calling the hooks with a client that follows redirects and has no timeout.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

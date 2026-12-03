@@ -19,6 +19,11 @@ use super::lifecycle::SubscriptionLifecycle;
 /// body that exhausts server memory.
 pub(crate) const MAX_WEBHOOK_RESPONSE_BYTES: usize = 64 * 1024; // 64 KiB
 
+#[allow(clippy::panic)] // Reason: no client can call the hooks; `Client::default()` panics here too
+fn unbuildable(error: &reqwest::Error) -> reqwest::Client {
+    panic!("the subscription lifecycle hooks' HTTP client cannot be built: {error}")
+}
+
 /// Subscription lifecycle hooks that call external HTTP endpoints.
 pub struct WebhookLifecycle {
     client: reqwest::Client,
@@ -36,6 +41,10 @@ impl WebhookLifecycle {
     /// `timeout_ms` controls the maximum time to wait for `on_connect` and
     /// `on_subscribe` responses. `on_disconnect` and `on_unsubscribe` are
     /// fire-and-forget (timeout is irrelevant for those hooks).
+    ///
+    /// # Panics
+    ///
+    /// When the TLS backend cannot be initialised.
     #[must_use]
     pub fn new(
         on_connect_url: Option<String>,
@@ -52,14 +61,10 @@ impl WebhookLifecycle {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout)
             .build()
-            .unwrap_or_else(|e| {
-                warn!(
-                    error = %e,
-                    "Failed to build reqwest client with timeout; using default client. \
-                     Webhook lifecycle hooks may not respect the configured timeout."
-                );
-                reqwest::Client::default()
-            });
+            // Building fails only when the TLS backend cannot initialise, where
+            // `Client::default()` panics too; a client built any other way would follow
+            // redirects and wait without a bound.
+            .unwrap_or_else(|e| unbuildable(&e));
         Self {
             client,
             on_connect_url,
@@ -73,6 +78,10 @@ impl WebhookLifecycle {
     /// Build from typed subscriptions configuration.
     ///
     /// Returns `None` if no hooks are configured.
+    ///
+    /// # Panics
+    ///
+    /// When the TLS backend cannot be initialised.
     #[must_use]
     pub fn from_config(config: &fraiseql_core::schema::SubscriptionsConfig) -> Option<Self> {
         let hooks = config.hooks.as_ref()?;
@@ -95,6 +104,10 @@ impl WebhookLifecycle {
     /// Build from compiled schema JSON (`subscriptions.hooks` section).
     ///
     /// Returns `None` if no hooks are configured.
+    ///
+    /// # Panics
+    ///
+    /// When the TLS backend cannot be initialised.
     #[must_use]
     pub fn from_schema_json(subscriptions: &serde_json::Value) -> Option<Self> {
         let hooks = subscriptions.get("hooks")?;
