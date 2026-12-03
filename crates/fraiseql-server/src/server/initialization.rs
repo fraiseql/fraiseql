@@ -457,7 +457,10 @@ impl Server {
             // Built once, outside the loop: a fresh `reqwest::Client` per tick
             // discards the connection pool and the TLS session cache, so every
             // poll paid a full handshake (#731).
-            let client = manifest_client(MANIFEST_FETCH_TIMEOUT);
+            let client = manifest_client(
+                MANIFEST_FETCH_TIMEOUT,
+                fraiseql_guard::net::pinned::PinnedResolver::new(),
+            );
             loop {
                 ticker.tick().await;
 
@@ -1483,10 +1486,20 @@ async fn read_capped_body(
 /// The client the trusted-documents manifest is polled with. The URL check covers the URL
 /// configured, so the client follows no redirect: a 3xx is the server's answer, logged as
 /// a status that is not a success, and the reload skipped.
-pub(super) fn manifest_client(timeout: std::time::Duration) -> reqwest::Client {
+///
+/// The URL check sees the host as written; a name is checked here instead, on every
+/// lookup the client makes, by `resolver`, and the client connects only to the addresses
+/// that passed. It uses no proxy: through one, the proxy would resolve the name
+/// unchecked.
+pub(super) fn manifest_client(
+    timeout: std::time::Duration,
+    resolver: fraiseql_guard::net::pinned::PinnedResolver,
+) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(resolver))
+        .no_proxy()
         .build()
         .expect("reqwest client with timeout should always build")
 }

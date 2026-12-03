@@ -2804,6 +2804,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **The trusted-documents manifest poll checks the addresses its host resolves to.**
+  `trusted_documents.manifest_url` was checked as written when the reload started, and a
+  name was then resolved on each poll and fetched wherever it pointed. Every lookup the
+  poll makes is now checked, and it connects only to an address that passed: a name
+  answering a loopback, private or link-local address is not fetched. The poll uses no
+  proxy, through which the name would be resolved unchecked.
+
 - **A REST `/stream` response ends after the frame that ends it.** When a stream wrote its
   terminal `error` frame (the client lagged behind the fan-out, a replay could not be
   completed, or a changed row could not be read), the response stayed open and went on

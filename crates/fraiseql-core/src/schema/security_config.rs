@@ -826,7 +826,9 @@ pub struct TrustedDocumentsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_path:        Option<String>,
     /// URL the manifest is re-fetched from every `reload_interval_secs`. The manifest is
-    /// loaded at startup from `manifest_path`, which an enabled store requires.
+    /// loaded at startup from `manifest_path`, which an enabled store requires. A host
+    /// that is, or whose name resolves on a poll to, a loopback, private or link-local
+    /// address is not fetched; no proxy is used and no redirect followed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_url:         Option<String>,
     /// Poll interval in seconds for hot-reloading the manifest (0 = no reload).

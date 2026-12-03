@@ -397,9 +397,92 @@ mod runtime_ceiling_tests {
 // ── initialization_tests ──────────────────────────────────────────────────────
 
 mod initialization_tests {
-    use fraiseql_guard::deployment::Deployment;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use fraiseql_guard::{
+        deployment::Deployment,
+        net::pinned::{Lookup, PinnedResolver},
+    };
 
     use super::super::initialization::{is_manifest_url_ssrf_blocked, manifest_client};
+
+    /// A listener on 127.0.0.1 that answers every request with an empty manifest.
+    async fn manifest_listener() -> wiremock::MockServer {
+        let listener = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"documents": {}})),
+            )
+            .mount(&listener)
+            .await;
+        listener
+    }
+
+    /// A lookup that answers `addr` for every name, counting the lookups: a DNS record
+    /// pointing wherever the test says.
+    fn answering(addr: std::net::SocketAddr, count: Arc<AtomicUsize>) -> Lookup {
+        Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(vec![addr]) })
+        })
+    }
+
+    /// The poll's client looks the manifest's host up through the checking resolver: a
+    /// name whose record answers a loopback address is not fetched, and the listener
+    /// there gets nothing.
+    #[tokio::test]
+    async fn the_manifest_poll_looks_its_host_up_through_the_checking_resolver() {
+        let listener = manifest_listener().await;
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let resolver =
+            PinnedResolver::new().with_lookup(answering(*listener.address(), Arc::clone(&lookups)));
+        let client = manifest_client(std::time::Duration::from_secs(5), resolver);
+
+        let sent = client
+            .get(format!("http://manifests.example:{}/manifest.json", listener.address().port()))
+            .send()
+            .await;
+
+        assert_eq!(lookups.load(Ordering::SeqCst), 1, "the client's lookup is the resolver's");
+        assert!(sent.is_err(), "{sent:?}");
+        assert!(listener.received_requests().await.unwrap_or_default().is_empty());
+    }
+
+    /// A proxy in the environment is not used: through one, the proxy would resolve the
+    /// manifest's host unchecked. The variables are set only while the client is built,
+    /// which is when they are read.
+    #[tokio::test]
+    async fn the_manifest_poll_does_not_go_through_an_environment_proxy() {
+        let listener = manifest_listener().await;
+        let proxy = manifest_listener().await;
+        let proxy_uri = proxy.uri();
+        let client = temp_env::with_vars(
+            [
+                ("HTTP_PROXY", Some(proxy_uri.as_str())),
+                ("http_proxy", Some(proxy_uri.as_str())),
+                ("ALL_PROXY", Some(proxy_uri.as_str())),
+                ("NO_PROXY", None),
+                ("no_proxy", None),
+            ],
+            || manifest_client(std::time::Duration::from_secs(5), PinnedResolver::new()),
+        );
+
+        client
+            .get(format!("{}/manifest.json", listener.uri()))
+            .send()
+            .await
+            .expect("the manifest server answers");
+
+        assert_eq!(listener.received_requests().await.unwrap_or_default().len(), 1);
+        assert!(
+            proxy.received_requests().await.unwrap_or_default().is_empty(),
+            "the proxy was used"
+        );
+    }
 
     /// The manifest server answers with a redirect to a second listener the test owns.
     /// The poll's client does not follow it, so that listener sees no request and its
@@ -429,7 +512,7 @@ mod initialization_tests {
             .mount(&manifests)
             .await;
 
-        let response = manifest_client(std::time::Duration::from_secs(5))
+        let response = manifest_client(std::time::Duration::from_secs(5), PinnedResolver::new())
             .get(format!("{}/manifest.json", manifests.uri()))
             .send()
             .await

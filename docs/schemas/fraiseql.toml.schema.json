@@ -2167,7 +2167,7 @@
           ]
         },
         "manifest_url": {
-          "description": "URL the manifest is re-fetched from every `reload_interval_secs`. The manifest is\nloaded at startup from `manifest_path`, which an enabled store requires.",
+          "description": "URL the manifest is re-fetched from every `reload_interval_secs`. The manifest is\nloaded at startup from `manifest_path`, which an enabled store requires. A host\nthat is, or whose name resolves on a poll to, a loopback, private or link-local\naddress is not fetched; no proxy is used and no redirect followed.",
           "type": [
             "string",
             "null"
