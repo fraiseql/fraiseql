@@ -66,9 +66,11 @@ jobs:
     needs: already-passed
     if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
     name: test (stable)
-    # fraiseql-heavy only: on forge this leg runs ~1.7x slower and would become the
-    # longest job of every push; pinning it also keeps one Dagger cache warm for it.
-    runs-on: [self-hosted, fraiseql-heavy]
+    # The 4-core runner, which no integration suite takes, so this leg starts when the
+    # push does instead of waiting behind integration for a heavy runner. Pinning it to
+    # one runner also keeps one Dagger cache warm for it. On forge it ran ~1.7x slower
+    # than on a heavy runner; re-derive the timeout from its completions here.
+    runs-on: [self-hosted, fraiseql-4core]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
