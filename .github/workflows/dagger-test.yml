@@ -66,11 +66,10 @@ jobs:
     needs: already-passed
     if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
     name: test (stable)
-    # The 4-core runner, which no integration suite takes, so this leg starts when the
-    # push does instead of waiting behind integration for a heavy runner. Pinning it to
-    # one runner also keeps one Dagger cache warm for it. On forge it ran ~1.7x slower
-    # than on a heavy runner; re-derive the timeout from its completions here.
-    runs-on: [self-hosted, fraiseql-4core]
+    # fraiseql-heavy only: on forge this leg runs ~1.7x slower and would become the
+    # longest job of every push, and on the 4-core runner it did not finish inside its
+    # 90 minutes (run 47139032324). Pinning it also keeps one Dagger cache warm for it.
+    runs-on: [self-hosted, fraiseql-heavy]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
@@ -88,7 +87,7 @@ jobs:
 
   # The performance gate (#1636): instruction counts of `Executor::execute` under
   # callgrind against benchmarks/instructions-baseline.json, failing above 3% either
-  # way. The 4-core runner only, like the test leg: the baseline is the count this
+  # way. The 4-core runner only (measured there, run 47139032324): the baseline is the count this
   # container measures, and one runner keeps it one binary and one CPU. A move to
   # another CPU model needs the baseline re-measured there (docs/contributing/benchmarks.md).
   perf:
