@@ -6,9 +6,9 @@
 //! (`[security.cost_budget] per_request_max`, then the tenant's cost budgets when it lends
 //! a meter):
 //!
-//! - **A write** scores as the GraphQL mutation selecting what the write returns: its `@cost`
-//!   weight when it declares one, else `1 +` the scalars it returns. A bulk insert scores that once
-//!   per item; a bulk update or delete by filter, once per row it may touch, which is at most its
+//! - **A write** scores as the GraphQL mutation selecting what the write returns
+//!   (`fraiseql_core::runtime::mutation_write_cost`). A bulk insert scores that once per item; a
+//!   bulk update or delete by filter, once per row it may touch, which is at most its
 //!   `max-affected`.
 //! - **An export** scores as the read of its rows, over a page of its total. An export with no
 //!   total reads the whole table, and scores at the page ceiling (×100): a read with no page scores
@@ -18,7 +18,7 @@
 
 use fraiseql_core::{
     graphql::{DirectReadProjection, estimate_direct_read_cost},
-    runtime::{Executor, QueryMatch, mutation_return_selections},
+    runtime::{Executor, QueryMatch, mutation_write_cost},
 };
 
 /// What an exact count beside a read is charged: a statement that projects nothing.
@@ -27,8 +27,7 @@ pub(in crate::routes::rest) const COUNT_COST: u64 = 1;
 /// A write's score: the score of the GraphQL mutation `mutation_name` selecting every field
 /// it returns.
 pub(in crate::routes::rest) fn write_cost(executor: &Executor, mutation_name: &str) -> u64 {
-    let returned = mutation_return_selections(executor.schema(), mutation_name).len();
-    score(executor, mutation_name, &DirectReadProjection::flat(returned, None))
+    mutation_write_cost(executor.schema(), mutation_name)
 }
 
 /// An export's score: the read of `query_match`'s projection over a page of `total` rows,

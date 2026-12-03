@@ -503,3 +503,27 @@ pub fn mutation_return_selections(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| vec![named("status"), named("entity_id"), named("message")])
 }
+
+/// A write's score: that of the GraphQL mutation selecting what the write returns.
+///
+/// The selection is [`mutation_return_selections`], scored in the units GraphQL documents
+/// and reads are scored in: the mutation's `[cost_weights]` weight when it declares one,
+/// else `1 +` the fields it returns.
+///
+/// A transport that writes without a client's document (REST, gRPC) charges this to the
+/// request's budget before the write runs, so a write is charged what the same mutation
+/// sent as GraphQL would be.
+#[must_use]
+pub fn mutation_write_cost(schema: &crate::schema::CompiledSchema, mutation_name: &str) -> u64 {
+    let returned = mutation_return_selections(schema, mutation_name).len();
+    let cost = crate::graphql::estimate_direct_read_cost(
+        mutation_name,
+        &schema.operation_cost_weights,
+        &crate::graphql::DirectReadProjection::flat(returned, None),
+    );
+    u64::try_from(cost).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[path = "mutation_write_cost_tests.rs"]
+mod mutation_write_cost_tests;

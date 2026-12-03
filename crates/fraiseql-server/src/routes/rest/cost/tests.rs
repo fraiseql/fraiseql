@@ -1,10 +1,9 @@
-//! A REST write is scored as its GraphQL mutation is; an export, as the read of its total.
+//! A REST export is scored as the read of its total; a write, by the engine's write score.
 #![allow(clippy::unwrap_used)] // Reason: test code; panics surface failures.
 
 use std::{collections::HashMap, sync::Arc};
 
 use fraiseql_core::{
-    graphql::{estimate_query_cost, parse_graphql_document},
     runtime::{Executor, QueryMatch},
     schema::{CompiledSchema, FieldType},
 };
@@ -13,7 +12,7 @@ use fraiseql_test_utils::{
     schema_builder::{TestFieldBuilder, TestMutationBuilder, TestQueryBuilder, TestTypeBuilder},
 };
 
-use super::{export_cost, write_cost};
+use super::export_cost;
 
 /// `Order { id total }`, read by `orders` and written by `createOrder`; `weights` are the
 /// schema's `@cost` weights.
@@ -36,29 +35,6 @@ fn executor(weights: &[(&str, usize)]) -> Executor {
         weights.iter().map(|(name, weight)| ((*name).to_string(), *weight)).collect();
     schema.build_indexes();
     Executor::new(schema, Arc::new(FailingAdapter::new()))
-}
-
-/// What the GraphQL scorer charges `document` against `executor`'s weights.
-fn graphql_score(executor: &Executor, document: &str) -> u64 {
-    let document = parse_graphql_document(document).unwrap();
-    let weights = &executor.schema().operation_cost_weights;
-    u64::try_from(estimate_query_cost(&document, weights, None)).unwrap()
-}
-
-#[test]
-fn a_write_scores_as_the_mutation_selecting_what_it_returns() {
-    let executor = executor(&[]);
-    let mutation = "mutation { createOrder { id total } }";
-    assert_eq!(write_cost(&executor, "createOrder"), graphql_score(&executor, mutation));
-    assert_eq!(write_cost(&executor, "createOrder"), 3);
-}
-
-#[test]
-fn a_write_with_a_cost_weight_scores_the_weight() {
-    let executor = executor(&[("createOrder", 9)]);
-    let mutation = "mutation { createOrder { id total } }";
-    assert_eq!(write_cost(&executor, "createOrder"), graphql_score(&executor, mutation));
-    assert_eq!(write_cost(&executor, "createOrder"), 9);
 }
 
 fn orders(executor: &Executor) -> QueryMatch {
