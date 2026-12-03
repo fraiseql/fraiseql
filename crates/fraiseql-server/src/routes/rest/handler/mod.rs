@@ -87,6 +87,18 @@ impl<'a> RestHandler<'a> {
         self
     }
 
+    /// The request's budget: the compiled per-request ceilings, charged before the tenant's
+    /// meter when the request lends one. Every charge a REST request makes goes to it.
+    pub(in crate::routes::rest) fn request_budget(&self) -> fraiseql_core::security::RequestBudget {
+        self.executor.request_budget().with_meter(self.cost_meter.clone())
+    }
+
+    /// The handler a bulk write runs on, charging this request's budget.
+    pub(super) fn bulk_handler(&self) -> super::bulk::BulkHandler<'a> {
+        super::bulk::BulkHandler::new(self.executor, self.schema, self.config, self.route_table)
+            .with_cost_meter(self.cost_meter.clone())
+    }
+
     /// Access the underlying executor.
     #[must_use]
     pub const fn executor(&self) -> &Arc<Executor> {

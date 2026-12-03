@@ -125,7 +125,7 @@ pub async fn handle_xlsx_get(
 
     // One statement for the whole export (#958) — see `helpers::export_rows`.
     let rows = super::helpers::export_rows(
-        handler.executor(),
+        handler,
         query_match,
         variables,
         security_context.cloned(),

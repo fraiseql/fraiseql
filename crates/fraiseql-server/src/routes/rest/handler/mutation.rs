@@ -79,12 +79,7 @@ impl RestHandler<'_> {
             }
 
             let prefer = PreferHeader::from_headers(headers);
-            let bulk_handler = super::super::bulk::BulkHandler::new(
-                self.executor,
-                self.schema,
-                self.config,
-                self.route_table,
-            );
+            let bulk_handler = self.bulk_handler();
             return bulk_handler
                 .handle_bulk_insert(items, mutation_name, &prefer, headers, security_context)
                 .await;
@@ -166,8 +161,14 @@ impl RestHandler<'_> {
             mutation_name
         };
 
-        let result =
-            execute_mutation(self.executor, effective_mutation, vars_ref, security_context).await?;
+        let result = execute_mutation(
+            self.executor,
+            effective_mutation,
+            vars_ref,
+            security_context,
+            &self.request_budget(),
+        )
+        .await?;
 
         let mut response_headers = HeaderMap::new();
         set_request_id(headers, &mut response_headers);
@@ -282,8 +283,14 @@ impl RestHandler<'_> {
         let variables_json = serde_json::Value::Object(variables);
         let vars_ref = Some(&variables_json);
 
-        let result =
-            execute_mutation(self.executor, mutation_name, vars_ref, security_context).await?;
+        let result = execute_mutation(
+            self.executor,
+            mutation_name,
+            vars_ref,
+            security_context,
+            &self.request_budget(),
+        )
+        .await?;
 
         let mut response_headers = HeaderMap::new();
         set_request_id(headers, &mut response_headers);
@@ -353,9 +360,14 @@ impl RestHandler<'_> {
                 let variables_json = serde_json::Value::Object(variables);
                 let vars_ref = Some(&variables_json);
 
-                let result =
-                    execute_mutation(self.executor, mutation_name, vars_ref, security_context)
-                        .await?;
+                let result = execute_mutation(
+                    self.executor,
+                    mutation_name,
+                    vars_ref,
+                    security_context,
+                    &self.request_budget(),
+                )
+                .await?;
 
                 let mut response_headers = HeaderMap::new();
                 set_request_id(headers, &mut response_headers);
@@ -375,12 +387,7 @@ impl RestHandler<'_> {
             },
             _ => {
                 // Collection-level PATCH → bulk update
-                let bulk_handler = super::super::bulk::BulkHandler::new(
-                    self.executor,
-                    self.schema,
-                    self.config,
-                    self.route_table,
-                );
+                let bulk_handler = self.bulk_handler();
                 bulk_handler
                     .handle_bulk_update(
                         relative_path,
@@ -432,9 +439,14 @@ impl RestHandler<'_> {
                 let variables_json = serde_json::Value::Object(variables);
                 let vars_ref = Some(&variables_json);
 
-                let result =
-                    execute_mutation(self.executor, mutation_name, vars_ref, security_context)
-                        .await?;
+                let result = execute_mutation(
+                    self.executor,
+                    mutation_name,
+                    vars_ref,
+                    security_context,
+                    &self.request_budget(),
+                )
+                .await?;
 
                 let prefer = PreferHeader::from_headers(headers);
                 let mut response_headers = HeaderMap::new();
@@ -497,12 +509,7 @@ impl RestHandler<'_> {
             },
             _ => {
                 // Collection-level DELETE → bulk delete
-                let bulk_handler = super::super::bulk::BulkHandler::new(
-                    self.executor,
-                    self.schema,
-                    self.config,
-                    self.route_table,
-                );
+                let bulk_handler = self.bulk_handler();
                 bulk_handler
                     .handle_bulk_delete(relative_path, query_params, headers, security_context)
                     .await
@@ -527,12 +534,17 @@ impl RestHandler<'_> {
 /// [`execute_mutation_with_security`](Executor::execute_mutation_with_security).
 ///
 /// ⚠ Do not reintroduce a `&[]` arm here to "skip filtering" for anonymous callers.
+///
+/// Charged to `budget` before it runs, as the GraphQL mutation selecting what it returns
+/// is scored: a write refused there writes nothing.
 pub(super) async fn execute_mutation(
     executor: &Executor,
     mutation_name: &str,
     variables: Option<&serde_json::Value>,
     security_context: Option<&SecurityContext>,
+    budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<serde_json::Value, RestError> {
+    budget.charge_cost(super::super::cost::write_cost(executor, mutation_name))?;
     let empty = serde_json::json!({});
     executor
         .execute_mutation_with_security(

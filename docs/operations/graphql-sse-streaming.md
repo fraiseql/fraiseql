@@ -228,6 +228,11 @@ way. Filter the exported rows themselves with `?field=value`, or request
 `?limit=` is the exception. On an export it bounds the **total** rather than a page, it is
 not clamped to `max_page_size`, and leaving it out means the whole table.
 
+An export is charged once, before its first byte, to `per_request_max` and to the
+tenant's cost budgets: as the read of its rows over a page of its total, and at the page
+ceiling (×100) when it has no total. See
+[cost budgets](../security/graphql-complexity-limits.md#rest-writes-exports-and-counts).
+
 The refusal is about what the *request* asked for, not about how the route paginates: a
 `relay = true` query with `rest_stream = true` exports normally as long as the request names
 no cursor. Relay routes reject `?limit=` (they take `?first=`, not `?limit=`), so an export

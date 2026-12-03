@@ -734,7 +734,7 @@ impl RestHandler<'_> {
         // The request's per-request allowances, charged by its one read: the cost of
         // everything it composes, before the statement is sent, and the bytes of what the
         // statement returns. Built by the engine so the ceilings are the compiled ones.
-        let request_budget = self.executor.request_budget().with_meter(self.cost_meter.clone());
+        let request_budget = self.request_budget();
 
         // One statement, whether or not it embeds. An embed is composed into the parent's
         // statement by the engine, which gates every embedded level as a read of its own
@@ -790,6 +790,8 @@ impl RestHandler<'_> {
 
         // count=planned and count=estimated fall back to count=exact on non-PostgreSQL.
         let (result, total, count_applied) = if prefer.count_preference().is_some() {
+            // The count is a second statement beside the read, charged before either runs.
+            request_budget.charge_cost(super::super::cost::COUNT_COST)?;
             let (r, c) = tokio::join!(
                 read,
                 self.executor.count_rows(query_match, vars_ref, security_context),

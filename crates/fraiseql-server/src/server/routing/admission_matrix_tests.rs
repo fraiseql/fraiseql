@@ -577,11 +577,15 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 ".replan",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
-            // The meter is lent with the request budget, and charged what the engine scores
-            // for each read. Writes, bulk, counts, exports and search are not charged yet.
-            TenantCostBudget => {
-                Applied(at("fraiseql-server/src/routes/rest/router/mod.rs", "scope", ".cost_meter"))
-            },
+            // Every REST handler is built with the meter, and lends it with the request
+            // budget: a read, a write, a bulk write, an export and an exact count are each
+            // charged their score before the database is asked. A `?search=` read is charged as
+            // the read it filters.
+            TenantCostBudget => Applied(at(
+                "fraiseql-server/src/routes/rest/router/mod.rs",
+                "handler",
+                ".with_cost_meter",
+            )),
         },
         Surface::Mcp => match check {
             TrustedDocuments | SingleRootField => NotApplicable(

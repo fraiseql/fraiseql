@@ -438,6 +438,20 @@ struct RestScope {
     _dispatch:   Option<crate::routes::graphql::tenant_dispatch::TenantDispatch>,
 }
 
+impl RestScope {
+    /// The handler a request runs on: the scope's executor and routes, charging the
+    /// request's costs to its tenant's meter when it has one. Every REST handler is built
+    /// here, so none can be built without the meter.
+    fn handler<'a>(
+        &'a self,
+        schema: &'a fraiseql_core::schema::CompiledSchema,
+        config: &'a fraiseql_core::schema::RestConfig,
+    ) -> RestHandler<'a> {
+        RestHandler::new(&self.executor, schema, config, &self.route_table)
+            .with_cost_meter(self.cost_meter.clone())
+    }
+}
+
 /// The REST answer to an admission refusal: a credential refusal is 401 with its class's
 /// words, an identity refusal 403 or 503, and a tenant or dispatch refusal its error's own.
 fn refusal_response(
@@ -742,7 +756,7 @@ async fn rest_get_handler_in_scope(
     if super::streaming::accepts_ndjson(&parts.headers) {
         let schema = scope.executor.schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-        let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table);
+        let handler = scope.handler(schema, config);
         let result = super::streaming::handle_ndjson_get(
             &handler,
             &relative_path,
@@ -790,7 +804,7 @@ async fn rest_get_handler_in_scope(
 
         let schema = scope.executor.schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-        let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table);
+        let handler = scope.handler(schema, config);
         let export_config = rest.export.as_ref();
         let result = super::streaming::xlsx::handle_xlsx_get(
             &handler,
@@ -818,7 +832,7 @@ async fn rest_get_handler_in_scope(
         }
         let schema = scope.executor.schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-        let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table);
+        let handler = scope.handler(schema, config);
         // #917: the operator's `[export]` table, not a fresh default. The comment that
         // stood here conceded that "TOML-driven `ExportConfig` loading is a later phase".
         let export_config = rest.export.as_ref();
@@ -841,7 +855,8 @@ async fn rest_get_handler_in_scope(
 
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-    let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table)
+    let handler = scope
+        .handler(schema, config)
         .with_tenant(scope.tenant.as_deref())
         .with_cost_meter(scope.cost_meter.clone());
 
@@ -882,7 +897,8 @@ async fn rest_post_handler_in_scope(
 
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-    let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table)
+    let handler = scope
+        .handler(schema, config)
         .with_idempotency_store(&rest.idempotency_store)
         .with_tenant(scope.tenant.as_deref());
 
@@ -923,7 +939,7 @@ async fn rest_put_handler_in_scope(
 
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-    let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table);
+    let handler = scope.handler(schema, config);
 
     let result = handler
         .handle_put(&relative_path, &body_value, &parts.headers, security_ctx.as_ref())
@@ -966,7 +982,7 @@ async fn rest_patch_handler_in_scope(
 
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-    let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table);
+    let handler = scope.handler(schema, config);
 
     let result = handler
         .handle_patch(
@@ -1010,7 +1026,7 @@ async fn rest_delete_handler_in_scope(
 
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
-    let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table);
+    let handler = scope.handler(schema, config);
 
     let result = handler
         .handle_delete(&relative_path, &query_refs, &parts.headers, security_ctx.as_ref())

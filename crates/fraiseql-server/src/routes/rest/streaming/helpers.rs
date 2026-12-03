@@ -10,16 +10,17 @@
 //! `ExtractedParams::requested_pagination`, which the extractor records alongside the plan
 //! it resolves — a second reader of a query parameter is a second answer to it (#1273).
 
-use std::sync::Arc;
-
 use bytes::Bytes;
 use fraiseql_core::{
-    runtime::{Executor, JsonRowStream, QueryMatch},
+    runtime::{JsonRowStream, QueryMatch},
     security::SecurityContext,
 };
 use futures::StreamExt as _;
 
-use crate::{config::error_sanitization::ErrorSanitizer, routes::rest::handler::RestError};
+use crate::{
+    config::error_sanitization::ErrorSanitizer,
+    routes::rest::handler::{RestError, RestHandler},
+};
 
 /// Open the row source behind every export representation (#958).
 ///
@@ -39,6 +40,12 @@ use crate::{config::error_sanitization::ErrorSanitizer, routes::rest::handler::R
 /// stream instead, which is the same bound with none of the confusion. `offset` is
 /// left alone: it costs `O(offset)` once, not once per batch.
 ///
+/// # The charge
+///
+/// The export is charged once, to the request's budget, before the statement opens: as
+/// the read of its projection over a page of `total_limit` rows, or of the page ceiling
+/// when it has none (see `routes::rest::cost`). A refused export sends no byte.
+///
 /// # Errors
 ///
 /// Returns `RestError` when the read is refused before its first row —
@@ -46,12 +53,19 @@ use crate::{config::error_sanitization::ErrorSanitizer, routes::rest::handler::R
 /// query. A failure after that point cannot be an HTTP status any more (the
 /// response has begun) and arrives as an `Err` item in the stream.
 pub(super) async fn export_rows(
-    executor: &Arc<Executor>,
+    handler: &RestHandler<'_>,
     mut query_match: QueryMatch,
     variables: serde_json::Value,
     security_ctx: Option<SecurityContext>,
     total_limit: Option<u64>,
 ) -> Result<JsonRowStream, RestError> {
+    let executor = handler.executor();
+    handler.request_budget().charge_cost(crate::routes::rest::cost::export_cost(
+        executor,
+        &query_match,
+        total_limit,
+    ))?;
+
     query_match.arguments.remove("limit");
 
     let variables = if variables.as_object().is_none_or(serde_json::Map::is_empty) {

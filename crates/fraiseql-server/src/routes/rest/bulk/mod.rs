@@ -48,6 +48,7 @@ pub struct BulkHandler<'a> {
     schema:      &'a CompiledSchema,
     config:      &'a RestConfig,
     route_table: &'a RestRouteTable,
+    cost_meter:  Option<Arc<dyn fraiseql_core::security::CostMeter>>,
 }
 
 impl<'a> BulkHandler<'a> {
@@ -64,7 +65,29 @@ impl<'a> BulkHandler<'a> {
             schema,
             config,
             route_table,
+            cost_meter: None,
         }
+    }
+
+    /// Charge each bulk write to `meter` too, beside the compiled per-request ceiling, as
+    /// [`RestHandler::with_cost_meter`](super::handler::RestHandler::with_cost_meter) does.
+    #[must_use]
+    pub fn with_cost_meter(
+        mut self,
+        meter: Option<Arc<dyn fraiseql_core::security::CostMeter>>,
+    ) -> Self {
+        self.cost_meter = meter;
+        self
+    }
+
+    /// Charge `writes` writes of `mutation_name`, before any of them runs.
+    fn charge_writes(&self, mutation_name: &str, writes: u64) -> Result<(), RestError> {
+        let cost = super::cost::write_cost(self.executor, mutation_name).saturating_mul(writes);
+        self.executor
+            .request_budget()
+            .with_meter(self.cost_meter.clone())
+            .charge_cost(cost)?;
+        Ok(())
     }
 
     /// Handle a bulk POST (array body → batch insert or upsert).
@@ -115,6 +138,9 @@ impl<'a> BulkHandler<'a> {
         };
 
         // Every item in one transaction (#1574): all inserted, or none.
+        // Each item is a write, charged before any is written.
+        self.charge_writes(effective_mutation, u64::try_from(items.len()).unwrap_or(u64::MAX))?;
+
         let results = self
             .executor
             .execute_mutation_batch(effective_mutation, items, security_context)
@@ -274,6 +300,10 @@ impl<'a> BulkHandler<'a> {
         let max_affected = prefer
             .max_affected
             .map_or(self.config.max_bulk_affected, |n| n.min(self.config.max_bulk_affected));
+
+        // A write per row the filter may touch, at most `max_affected`, charged before the
+        // filter is read: the rows it matches are not known until then.
+        self.charge_writes(mutation_name, max_affected)?;
 
         let query_match = self.build_filter_query_match(
             list_query_name,

@@ -169,12 +169,16 @@ struct Rig {
 
 impl Rig {
     async fn get(&self, uri: &str) -> (StatusCode, Value) {
-        let response = self
-            .router
-            .clone()
-            .oneshot(Request::builder().method("GET").uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        self.get_accepting(uri, "application/json").await
+    }
+
+    async fn get_accepting(&self, uri: &str, accept: &str) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("accept", accept)
+            .body(Body::empty());
+        let response = self.router.clone().oneshot(request.unwrap()).await.unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let json = serde_json::from_slice(&bytes)
@@ -243,6 +247,13 @@ async fn compile_document(
         false,
     )
     .expect("the compiler's own output must survive load");
+    // `users` is offered as an export too, which the authoring layer opts a query into and
+    // the TOML cannot: an export's charge is one of the per-request costs bounded here.
+    for query in &mut schema.queries {
+        if query.name == "users" {
+            query.rest_stream = true;
+        }
+    }
     schema.build_indexes();
     (schema, temp_dir)
 }
@@ -388,6 +399,23 @@ async fn assert_charged(uri: &str, charge: u64) {
         return;
     };
     let (status, body) = rig.get(uri).await;
+    assert_cost_refused(status, &body);
+}
+
+/// **An export with no total is charged at the page ceiling, with no tenancy.** It reads
+/// the whole table, which `max_page_size` does not bound, so it scores a page of 100
+/// rather than the ×1 a read with no page scores: `users` projects two scalars, 1 + 2×100.
+#[tokio::test]
+async fn an_unbounded_export_is_charged_the_page_ceiling() {
+    let Some(rig) = rig_cost(201).await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let (status, body) = rig.get_accepting("/rest/v1/users", "application/x-ndjson").await;
+    assert_eq!(status, StatusCode::OK, "the export fits under its charge of 201: {body}");
+
+    let rig = rig_cost(200).await.unwrap();
+    let (status, body) = rig.get_accepting("/rest/v1/users", "application/x-ndjson").await;
     assert_cost_refused(status, &body);
 }
 

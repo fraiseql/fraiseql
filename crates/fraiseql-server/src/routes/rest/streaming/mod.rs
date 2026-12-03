@@ -104,7 +104,7 @@ pub async fn handle_ndjson_get(
     // a gated field, a tenant-scoped query with no principal — is still an ordinary
     // HTTP error rather than an error line inside a 200 (#958).
     let rows = helpers::export_rows(
-        handler.executor(),
+        handler,
         query_match,
         variables,
         security_context.cloned(),

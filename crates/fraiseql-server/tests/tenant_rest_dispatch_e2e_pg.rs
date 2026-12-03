@@ -315,6 +315,33 @@ async fn a_tenants_rest_reads_are_charged_to_its_cost_window() {
     .await;
 }
 
+/// A tenant's per-minute cost window is charged by its REST writes, refused as a read is.
+#[tokio::test]
+async fn a_tenants_rest_writes_are_charged_to_its_cost_window() {
+    assert_window_refuses(|| {
+        Request::post("/rest/v1/probes")
+            .header("x-tenant-id", TENANT)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "label": "W" }).to_string()))
+            .unwrap()
+    })
+    .await;
+}
+
+/// A tenant's per-minute cost window is charged by its REST exports, refused as a read
+/// is.
+#[tokio::test]
+async fn a_tenants_rest_exports_are_charged_to_its_cost_window() {
+    assert_window_refuses(|| {
+        Request::get("/rest/v1/probes")
+            .header("x-tenant-id", TENANT)
+            .header("accept", "application/x-ndjson")
+            .body(Body::empty())
+            .unwrap()
+    })
+    .await;
+}
+
 /// A tenant's REST write runs the tenant's function and lands in the tenant's schema.
 #[tokio::test]
 async fn a_tenants_rest_write_lands_in_its_own_schema() {
@@ -759,6 +786,121 @@ mod function_writes {
         bridge.execute_query(WRITE, Some(&variables)).await.expect("the write runs");
         assert_eq!(labels_in(&admin, &format!("tenant_{TENANT}")).await, [TENANT_ROW]);
         assert_eq!(labels_in(&admin, "public").await, ["BRIDGED", PUBLIC_DECOY]);
+    }
+}
+
+/// A tenant's REST writes, exports and counts are charged what the engine scores for
+/// them, pinned through the tenant's per-request budget: one under the score is refused
+/// before the database is written, the score itself is served. The suite's type returns two
+/// scalars (`id`, `label`), so its write scores as the mutation selecting both: 1 + 2 = 3.
+mod cost_budget {
+    use axum::http::Method;
+
+    use super::*;
+
+    /// `request` sent for the tenant, registered with a per-request cost budget of
+    /// `budget`: its status, and the tenant's labels afterwards.
+    async fn under(budget: usize, request: Request<Body>) -> Option<(StatusCode, Vec<String>)> {
+        let (admin, state) = setup_with(|r| r.cost_budget = Some(budget)).await?;
+        let response = router(&state).oneshot(request).await.unwrap();
+        let status = response.status();
+        let _ = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        Some((status, labels_in(&admin, &format!("tenant_{TENANT}")).await))
+    }
+
+    fn post(body: &Value) -> Request<Body> {
+        Request::post("/rest/v1/probes")
+            .header("x-tenant-id", TENANT)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    fn get(query: &str, accept: Option<&str>, prefer: Option<&str>) -> Request<Body> {
+        let mut request =
+            Request::get(format!("/rest/v1/probes{query}")).header("x-tenant-id", TENANT);
+        if let Some(accept) = accept {
+            request = request.header("accept", accept);
+        }
+        if let Some(prefer) = prefer {
+            request = request.header("prefer", prefer);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    /// Served at `score`, and refused one under it with nothing written.
+    async fn costs(score: usize, request: impl Fn() -> Request<Body>) {
+        let Some((under_score, labels)) = under(score - 1, request()).await else {
+            eprintln!("skipping: DATABASE_URL not set");
+            return;
+        };
+        assert_eq!(under_score, StatusCode::BAD_REQUEST, "served one under its score {score}");
+        assert_eq!(labels, [TENANT_ROW], "written before the charge was refused");
+        let (at_score, _) = under(score, request()).await.unwrap();
+        assert!(at_score.is_success(), "refused at its score {score}: {at_score}");
+    }
+
+    /// A write scores as the GraphQL mutation selecting what it returns: 1 + 2.
+    #[tokio::test]
+    async fn a_write_is_charged_its_mutations_score() {
+        costs(3, || post(&json!({ "label": "W" }))).await;
+    }
+
+    /// A bulk insert of two items scores two writes: 2 × 3.
+    #[tokio::test]
+    async fn a_bulk_insert_is_charged_each_item() {
+        costs(6, || post(&json!([{ "label": "B1" }, { "label": "B2" }]))).await;
+    }
+
+    /// A bulk update by filter scores a write per row it may touch, at most
+    /// `Prefer: max-affected`: 2 × 3.
+    #[tokio::test]
+    async fn a_bulk_update_by_filter_is_charged_its_cap() {
+        let request = || {
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/rest/v1/probes?label[eq]={TENANT_ROW}"))
+                .header("x-tenant-id", TENANT)
+                .header("content-type", "application/json")
+                .header("prefer", "max-affected=2")
+                .body(Body::from(json!({ "label": "U" }).to_string()))
+                .unwrap()
+        };
+        costs(6, request).await;
+    }
+
+    /// An NDJSON export of two rows scores the read of a page of two: 1 + 2 × 2.
+    #[tokio::test]
+    async fn an_ndjson_export_is_charged_its_page() {
+        costs(5, || get("?limit=2", Some("application/x-ndjson"), None)).await;
+    }
+
+    /// An export with no total scores at the page ceiling: 1 + 2 × 100.
+    #[tokio::test]
+    async fn an_unbounded_export_is_charged_the_page_ceiling() {
+        costs(201, || get("", Some("application/x-ndjson"), None)).await;
+    }
+
+    /// A CSV export of two rows scores as the NDJSON one: 1 + 2 × 2.
+    #[cfg(feature = "export-csv")]
+    #[tokio::test]
+    async fn a_csv_export_is_charged_its_page() {
+        costs(5, || get("?limit=2", Some("text/csv"), None)).await;
+    }
+
+    /// An XLSX export of two rows scores as the NDJSON one: 1 + 2 × 2.
+    #[cfg(feature = "export-xlsx")]
+    #[tokio::test]
+    async fn an_xlsx_export_is_charged_its_page() {
+        let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        costs(5, || get("?limit=2", Some(xlsx), None)).await;
+    }
+
+    /// The read of a page of one scores 1 + 2 × 1 = 3, and the exact count beside it 1.
+    #[tokio::test]
+    async fn an_exact_count_is_charged_one_beside_its_read() {
+        costs(3, || get("?limit=1", None, None)).await;
+        costs(4, || get("?limit=1", None, Some("count=exact"))).await;
     }
 }
 

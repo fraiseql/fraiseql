@@ -86,9 +86,9 @@ levels:
 
 | Level | Config | Rejection | Scope |
 |-------|--------|-----------|-------|
-| Schema-wide per-request ceiling | `[security.cost_budget] per_request_max` | `OPERATION_COST_EXCEEDED` (200 + `errors[]`, not retryable); `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | **Inside the executor** — every transport that executes a GraphQL document (`/graphql` POST/GET/QUERY, MCP, the functions bridge, direct embedders), **and** every direct read that never had a document (the REST read surface, both gRPC read arms) |
-| Per-tenant per-request budget | tenant-quota admin API `cost_budget` | `OPERATION_COST_EXCEEDED` | `/graphql`, at the shared tenant-dispatch seam |
-| Per-tenant rolling minute window | tenant-quota admin API `cost_budget_per_minute`, defaulted by `[security.cost_budget] per_tenant_per_minute_default` | `COST_BUDGET_EXHAUSTED` (429 + `Retry-After`) | `/graphql`, same seam |
+| Schema-wide per-request ceiling | `[security.cost_budget] per_request_max` | `OPERATION_COST_EXCEEDED` (200 + `errors[]`, not retryable); `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | **Inside the executor** — every transport that executes a GraphQL document (`/graphql` POST/GET/QUERY, MCP, the functions bridge, direct embedders), **and** every direct read that never had a document (the REST read surface, both gRPC read arms); **and** every REST write, bulk write, export and exact count, scored as below |
+| Per-tenant per-request budget | tenant-quota admin API `cost_budget` | `OPERATION_COST_EXCEEDED`; `BAD_REQUEST` 400 over REST | `/graphql` at the shared tenant-dispatch seam; REST reads, writes, exports and counts with the request's budget |
+| Per-tenant rolling minute window | tenant-quota admin API `cost_budget_per_minute`, defaulted by `[security.cost_budget] per_tenant_per_minute_default` | `COST_BUDGET_EXHAUSTED` (429 + `Retry-After`, over REST too) | the same paths as the per-tenant per-request budget |
 
 It is a ceiling on **one request**, not on one read. A GraphQL document states
 its whole shape and is scored whole. A REST `?select=` embed is scored whole too:
@@ -106,15 +106,37 @@ and `[rest] default_embed_page_size` (50) otherwise.
 `1 + 100 × (1 + 1 + 2 × 50)` = 10 201 on a table of two users. Pass `?limit=` and
 `?orders.limit=` to be charged for the pages you read.
 
-The `Prefer: count=exact` total is the exception, and a known gap: it is
-answered through a second read chokepoint that carries no cost gate at all.
+### REST writes, exports and counts
+
+A REST request that is not a plain read is scored before the database is asked, in the
+same units, and charged to the same budgets: `per_request_max` first, then the tenant's
+per-request budget and minute window when the request names a tenant with one. A
+refused write writes nothing; a refused export sends no byte.
+
+| Request | Score |
+|---------|-------|
+| `POST`, `PUT`, `PATCH`, `DELETE` of one row | As the GraphQL mutation selecting every field the write returns: its `[cost_weights]` weight when it has one, else `1 +` the scalars it returns. `createOrder { id total }` is 3. |
+| Bulk insert of N items | N × the write's score |
+| Bulk update or delete by filter | The write's score × the rows it may touch: `[rest] max_bulk_affected`, or a lower `Prefer: max-affected` |
+| NDJSON, CSV or XLSX export | As the read of its rows over a page of its total (`?limit=` or `?first=`): `1 + fields × page`, the page clamped to 100 |
+| Export with no total | At the page ceiling: `1 + fields × 100` |
+| `Prefer: count=exact` | 1, beside the read it counts |
+
+**An export with no total is a deliberate difference.** A read or a GraphQL list with no
+page argument scores ×1, because `max_page_size` bounds what it returns. An export is
+not held to `max_page_size` and reads the whole table, so it scores the ceiling.
+
+**`per_request_max` now applies to these requests without tenancy too.** A deployment
+that sets it refuses a REST write, bulk write or export whose score exceeds it, with 400.
+An export with no total of a type with 20 scalars scores 2001, over a ceiling of 1000:
+pass `?limit=` or raise the ceiling.
 
 Declared `[validation]` depth/complexity limits likewise bind **inside the
 executor** (derived at construction), so a bound declared in the compiled
 schema holds on every transport, not only at the HTTP stage. Transports that
 never execute client-authored documents are bounded structurally: MCP builds
-its documents from the schema (constant cost per tool — the per-tenant budget
-deliberately does not meter it), subscriptions honor only the root field name,
+its documents from the schema (constant cost per tool, which a tenant's budgets are
+charged), subscriptions honor only the root field name,
 and the Flight service refuses ad-hoc GraphQL outright (no executor attached).
 
 Observability: every `/graphql` request logs its estimated cost with tenant

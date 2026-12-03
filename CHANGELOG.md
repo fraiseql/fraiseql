@@ -2809,6 +2809,24 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **REST writes, exports and exact counts are charged to the cost budgets.** A REST write,
+  bulk write, NDJSON/CSV/XLSX export or `Prefer: count=exact` count was charged to no
+  budget: neither `[security.cost_budget] per_request_max` nor a tenant's per-request
+  budget and minute window, so a budgeted tenant could write and export without limit.
+  Each is now scored before the database is asked and charged as a read is:
+  - a write as the GraphQL mutation selecting what it returns (its `[cost_weights]`
+    weight, else `1 +` the scalars it returns), a bulk insert per item, and a bulk update
+    or delete by filter per row it may touch (`max_bulk_affected`, or a lower
+    `Prefer: max-affected`);
+  - an export as the read of its rows over a page of its total, and an export with no
+    total at the page ceiling (×100), a deliberate difference from a read with no page,
+    which scores ×1 because `max_page_size` bounds it and nothing bounds an export;
+  - an exact count as 1, beside its read.
+
+  A deployment that sets `per_request_max` now refuses, with 400, a REST write, bulk
+  write or export over it, without tenancy too: an export with no total of a type with
+  20 scalars scores 2001. A refused write writes nothing; a refused export sends no byte.
+
 - **A REST refusal that names a wait sends `Retry-After`.** A tenant whose per-minute cost
   window was spent was refused a REST request with 429 and no `Retry-After`, though the
   engine named when the window rolls over and GraphQL sent it; a rate-limit refusal that
