@@ -108,6 +108,7 @@ impl Fixture {
             config,
             security_context: None,
             error_sanitizer: &self.sanitizer,
+            charge_cost: None,
         }
     }
 }
@@ -428,6 +429,7 @@ async fn database_errors_are_sanitized_before_reaching_the_mcp_client() {
             config:           &cfg,
             security_context: None,
             error_sanitizer:  &sanitizer,
+            charge_cost:      None,
         },
     )
     .await;
@@ -472,6 +474,7 @@ async fn errors_are_left_intact_when_sanitization_is_disabled() {
             config:           &cfg,
             security_context: None,
             error_sanitizer:  &sanitizer,
+            charge_cost:      None,
         },
     )
     .await;

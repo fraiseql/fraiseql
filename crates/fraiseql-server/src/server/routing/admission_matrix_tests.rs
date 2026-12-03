@@ -455,14 +455,18 @@ enum Check {
     ExecutionRecheck,
     /// A stored result is read through the caller's own request admission.
     ResultRead,
+    /// The tenant's cost budgets (per request and per minute) are charged with the
+    /// request's estimated cost, by `admission::Tenant::charge` or the seam it wraps.
+    TenantCostBudget,
 }
 
-const CHECKS: [Check; 5] = [
+const CHECKS: [Check; 6] = [
     Check::TrustedDocuments,
     Check::StructuralLimits,
     Check::SingleRootField,
     Check::ExecutionRecheck,
     Check::ResultRead,
+    Check::TenantCostBudget,
 ];
 
 /// Where a call is made: `function` in `file` (under `crates/`), calling `callee`. A callee
@@ -502,7 +506,8 @@ const NO_STORED_RESULT: &str = "no result is stored to be read later";
 fn cell(surface: Surface, check: Check) -> Cell {
     use Cell::{Applied, Different, NotApplicable};
     use Check::{
-        ExecutionRecheck, ResultRead, SingleRootField, StructuralLimits, TrustedDocuments,
+        ExecutionRecheck, ResultRead, SingleRootField, StructuralLimits, TenantCostBudget,
+        TrustedDocuments,
     };
 
     const STAGES: &str = "fraiseql-server/src/routes/graphql/handler/stages.rs";
@@ -526,6 +531,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 ".recheck",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => Applied(at(
+                "fraiseql-server/src/routes/graphql/handler.rs",
+                "execute_admitted",
+                ".charge",
+            )),
         },
         Surface::Subscriptions => match check {
             TrustedDocuments => {
@@ -539,6 +549,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             // connection's one principal and its guard are bound where it is admitted.
             ExecutionRecheck => Applied(at(WS, "subscription_handler", "StreamPrincipal::new")),
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => Applied(at(WS, "admit_subscription", ".charge")),
         },
         Surface::AsyncOperations => match check {
             TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
@@ -550,6 +561,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             // A poll is mounted behind the deployment's auth layer, whose revocation check
             // `mount_authz_tests::async_operations_revocation` holds it to.
             ResultRead => Applied(at(ASYNC, "lookup_tenant", "admission::identify")),
+            TenantCostBudget => Applied(at(ASYNC, "submit", ".charge")),
         },
         Surface::Rest => match check {
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
@@ -565,6 +577,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 ".replan",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => Different(
+                Some(at("fraiseql-server/src/routes/rest/router/mod.rs", "scope", ".charge")),
+                "dispatched to the tenant, whose concurrency and per-second quotas apply; its \
+                 cost budgets are not charged",
+            ),
         },
         Surface::Mcp => match check {
             TrustedDocuments | SingleRootField => NotApplicable(
@@ -578,12 +595,20 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
             ExecutionRecheck => NotApplicable(AT_REQUEST_TIME),
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => Applied(at(
+                "fraiseql-server/src/mcp/handler.rs",
+                "call_tool_authenticated",
+                "tenant_dispatch::charge_cost_budget",
+            )),
         },
         Surface::Storage => match check {
             TrustedDocuments | StructuralLimits | SingleRootField | ExecutionRecheck => {
                 NotApplicable(NO_DOCUMENT)
             },
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => {
+                NotApplicable("an object request has no query cost; the storage quota bounds it")
+            },
         },
         Surface::Flight => match check {
             TrustedDocuments => {
@@ -600,6 +625,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 ".admit_principal",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => {
+                Applied(at(FLIGHT, "execute_with_security", "tenant_dispatch::charge_cost_budget"))
+            },
         },
         Surface::FunctionsBridge => match check {
             TrustedDocuments => {
@@ -619,6 +647,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "readmit_stored_caller",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
+            TenantCostBudget => Different(
+                None,
+                "the document is the deployed function's code, run by the server's dispatch, \
+                 not a caller's request: the tenant's cost budgets meter callers",
+            ),
         },
         Surface::Explain => match check {
             TrustedDocuments => Different(
@@ -633,7 +666,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => {
                 NotApplicable("a request names what it plans; no route names an operation")
             },
-            ExecutionRecheck => NotApplicable("the document is planned, never executed"),
+            ExecutionRecheck | TenantCostBudget => {
+                NotApplicable("the document is planned, never executed")
+            },
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
     }

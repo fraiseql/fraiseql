@@ -2881,6 +2881,11 @@ disagreed, and the promise was the part that was wrong.
   their client cannot be built (the TLS backend cannot initialise), the server stops,
   instead of calling the hooks with a client that follows redirects and has no timeout.
 
+- **A tenant's cost budgets are charged by its MCP tool calls.** Each call is charged the
+  estimated cost of the document it builds, against the per-request budget and the
+  per-minute window, as a GraphQL request is; a call over budget is refused with the
+  same error.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

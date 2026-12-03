@@ -94,6 +94,7 @@ fn call_ctx<'a>(
         config,
         security_context,
         error_sanitizer: &SANITIZER,
+        charge_cost: None,
     }
 }
 

@@ -332,6 +332,15 @@ impl FraiseQLMcpService {
             Ok(scope) => scope,
             Err(e) => return error_result(&sanitize(sanitizer, &e)),
         };
+        let state = &self.state;
+        let charge_cost = |cost: Option<u64>| {
+            crate::routes::graphql::tenant_dispatch::charge_cost_budget(
+                state,
+                tenant.key(),
+                security_context,
+                cost,
+            )
+        };
         let mut result = crate::request_scope::scoped(
             scope,
             Box::pin(super::executor::call_tool(
@@ -343,6 +352,7 @@ impl FraiseQLMcpService {
                     config: &self.config,
                     security_context,
                     error_sanitizer: sanitizer,
+                    charge_cost: Some(&charge_cost),
                 },
             )),
         )

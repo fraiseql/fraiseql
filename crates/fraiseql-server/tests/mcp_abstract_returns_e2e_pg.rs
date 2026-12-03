@@ -528,6 +528,7 @@ async fn call_as(
             config:           &config,
             security_context: caller,
             error_sanitizer:  &sanitizer,
+            charge_cost:      None,
         },
     )
     .await;

@@ -30,7 +30,14 @@ pub struct McpCallContext<'a> {
     pub security_context: Option<&'a SecurityContext>,
     /// Applied to every execution error before it reaches the MCP client.
     pub error_sanitizer:  &'a ErrorSanitizer,
+    /// Charges the tenant's cost budgets with the estimated cost of the document the call
+    /// builds, before it runs; `None` charges nothing. The estimate is `None` for a document
+    /// that does not parse.
+    pub charge_cost:      Option<&'a CostCharge<'a>>,
 }
+
+/// What [`McpCallContext::charge_cost`] holds.
+pub type CostCharge<'a> = dyn Fn(Option<u64>) -> fraiseql_error::Result<()> + Send + Sync + 'a;
 
 /// Execute an MCP tool call by building and running a GraphQL query.
 ///
@@ -72,19 +79,35 @@ pub async fn call_tool(
     // closed if the schema enforces RLS or authentication is required — running
     // such a query through the unauthenticated path would bypass tenant
     // isolation and `@inject` JWT resolution.
+    if ctx.security_context.is_none()
+        && (ctx.config.require_auth || ctx.schema.has_rls_configured())
+    {
+        return error_result(
+            "Authentication required: this MCP server enforces row-level security \
+             or requires authentication, but the request carried no validated \
+             security context. Provide a Bearer token over the HTTP transport, or \
+             disable require_auth and RLS for unauthenticated use.",
+        );
+    }
+
+    // The call is charged as a GraphQL request is: the estimated cost of the document,
+    // before it runs.
+    if let Some(charge_cost) = ctx.charge_cost {
+        let cost = crate::routes::graphql::tenant_dispatch::estimate_request_cost(
+            &operation.document,
+            Some(&variables),
+            ctx.executor,
+        );
+        if let Err(e) = charge_cost(cost) {
+            return error_result(&super::handler::sanitize(ctx.error_sanitizer, &e));
+        }
+    }
+
     let exec_result = if let Some(security) = ctx.security_context {
         ctx.executor
             .execute_with_security(&operation.document, Some(&variables), security)
             .await
     } else {
-        if ctx.config.require_auth || ctx.schema.has_rls_configured() {
-            return error_result(
-                "Authentication required: this MCP server enforces row-level security \
-                 or requires authentication, but the request carried no validated \
-                 security context. Provide a Bearer token over the HTTP transport, or \
-                 disable require_auth and RLS for unauthenticated use.",
-            );
-        }
         ctx.executor.execute(&operation.document, Some(&variables)).await
     };
 

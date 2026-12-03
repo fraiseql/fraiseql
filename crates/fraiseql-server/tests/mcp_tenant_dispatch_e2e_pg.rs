@@ -34,7 +34,10 @@ use fraiseql_core::{
 };
 use fraiseql_server::{
     mcp::handler::FraiseQLMcpService,
-    routes::graphql::{AppState, tenant_registry::TenantExecutorRegistry},
+    routes::graphql::{
+        AppState,
+        tenant_registry::{TenantExecutorRegistry, TenantQuota},
+    },
     tenancy::{TenantPoolConfig, create_tenant_executor},
 };
 use fraiseql_test_support::try_database_url;
@@ -370,6 +373,45 @@ async fn a_suspended_tenant_is_refused_over_mcp() {
     let (is_error, text) = call_as(&state, Some(TENANT_B)).await;
     assert!(!is_error, "resume must restore MCP service: {text}");
     assert!(text.contains(&marker(TENANT_B)), "{text}");
+
+    teardown(&admin).await;
+}
+
+/// A tenant's per-minute cost window is charged by its MCP tool calls, as by its GraphQL
+/// requests: with a window of 1, the calls after the one that exhausts it are refused
+/// until it rolls over.
+#[tokio::test]
+async fn a_tenants_mcp_tool_calls_are_charged_to_its_cost_window() {
+    let Some((admin, state)) = setup().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let url = try_database_url().expect("setup found it");
+    let executor = create_tenant_executor::<PostgresAdapter>(
+        TENANT_B,
+        &schema_json(),
+        &pool_config(&url),
+        &fraiseql_core::runtime::RuntimeConfig::default(),
+    )
+    .await
+    .expect("provision the tenant again");
+    state.tenant_registry().expect("registry wired").upsert_with_quota(
+        TENANT_B,
+        executor,
+        TenantQuota {
+            cost_budget_per_minute: Some(1),
+            ..TenantQuota::default()
+        },
+    );
+
+    let mut refused = Vec::new();
+    for _ in 0..3 {
+        refused.push(call_as(&state, Some(TENANT_B)).await.0);
+    }
+    assert!(
+        refused.contains(&true),
+        "three tool calls against a window of 1 were all served: {refused:?}"
+    );
 
     teardown(&admin).await;
 }

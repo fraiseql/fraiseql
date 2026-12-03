@@ -106,6 +106,7 @@ fn call_ctx<'a>(
         config,
         security_context: None,
         error_sanitizer: &SANITIZER,
+        charge_cost: None,
     }
 }
 

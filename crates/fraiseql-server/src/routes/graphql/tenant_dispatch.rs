@@ -129,19 +129,13 @@ pub fn estimate_request_cost(
 /// belongs to the same chokepoint; it is separate only because it needs the
 /// document's cost.
 ///
-/// **Deliberately not called by the MCP transport.** `estimate_query_cost` scores
-/// the *shape* of the document — root fields against
-/// `operation_cost_weights`, and the selection set — none of which an MCP caller
-/// can vary: the document is built from the schema, carries exactly one root
-/// field and a fixed scalar projection, and argument values travel as variables
-/// (#808). The score for a given tool is therefore constant, so the check would
-/// either always pass or permanently disable that tool for a budgeted tenant,
-/// rather than metering anything. Volume over MCP is bounded by the concurrency
-/// permit and the per-second limiter in [`dispatch_to_tenant`], which do apply.
-/// (The schema-wide `[security.cost_budget] per_request_max` is different: it
-/// is the operator capping their own schema, enforced inside the executor for
-/// every transport including MCP.) If a future MCP surface lets the caller
-/// shape the document, this is the call to add.
+/// The MCP transport charges here too: a tool call is charged the estimated cost of the
+/// document it builds. The caller does not write that
+/// document, but chooses the tool, so a budgeted tenant's tool calls are metered by tool;
+/// a tool whose cost exceeds the per-request budget is refused every time, as a GraphQL
+/// document that exceeds it is. (The schema-wide `[security.cost_budget]
+/// per_request_max` is separate: the operator capping their own schema, enforced inside
+/// the executor for every transport.)
 ///
 /// # Errors
 ///
