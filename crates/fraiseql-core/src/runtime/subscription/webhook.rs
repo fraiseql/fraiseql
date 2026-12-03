@@ -118,12 +118,7 @@ impl WebhookAdapter {
     /// or if the underlying HTTP client cannot be initialized.
     pub fn new(config: WebhookTransportConfig) -> Result<Self, SubscriptionError> {
         validate_webhook_url(&config.url)?;
-
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(config.timeout_ms))
-            .build()
-            .map_err(|e| SubscriptionError::Internal(format!("HTTP client init failed: {e}")))?;
-
+        let client = delivery_client(config.timeout_ms)?;
         Ok(Self { config, client })
     }
 
@@ -260,6 +255,17 @@ impl std::fmt::Debug for WebhookAdapter {
             .field("has_secret", &self.config.secret.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// The client a webhook adapter delivers with. [`validate_webhook_url`] checks the URL
+/// configured, so the client follows no redirect: a 3xx is the receiver's answer, a
+/// delivery that did not succeed.
+fn delivery_client(timeout_ms: u64) -> Result<reqwest::Client, SubscriptionError> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(timeout_ms))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| SubscriptionError::Internal(format!("HTTP client init failed: {e}")))
 }
 
 /// Validate a webhook target URL for SSRF risks.

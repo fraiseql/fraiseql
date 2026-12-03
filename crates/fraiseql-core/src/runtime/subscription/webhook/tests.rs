@@ -110,3 +110,37 @@ async fn the_delivery_error_log_hides_the_query_token() {
     assert!(log.contains("Webhook delivery error"), "the error log was not reached:\n{log}");
     assert!(!log.contains(SECRET), "the error log wrote the query token:\n{log}");
 }
+
+/// The receiver answers a delivery with a redirect to a second listener the test owns.
+/// The adapter's client does not follow it, so that listener never sees the event or its
+/// signature.
+#[tokio::test]
+async fn a_delivery_does_not_follow_a_redirect() {
+    use wiremock::matchers::any;
+
+    let target = MockServer::start().await;
+    Mock::given(any()).respond_with(ResponseTemplate::new(200)).mount(&target).await;
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("Location", format!("{}/hook", target.uri())),
+        )
+        .mount(&receiver)
+        .await;
+    let adapter = WebhookAdapter {
+        config: WebhookTransportConfig {
+            max_retries: 1,
+            retry_delay_ms: 1,
+            ..WebhookTransportConfig::new(format!("{}/hook", receiver.uri()))
+        },
+        client: delivery_client(5_000).unwrap(),
+    };
+    let event =
+        SubscriptionEvent::new("Order", "1", SubscriptionOperation::Create, serde_json::json!({}));
+
+    let delivered = adapter.deliver(&event, "orderCreated").await;
+
+    let seen = target.received_requests().await.unwrap_or_default();
+    assert!(seen.is_empty(), "the redirect target received {} request(s)", seen.len());
+    assert!(delivered.is_err(), "a redirect is not a delivery");
+}
