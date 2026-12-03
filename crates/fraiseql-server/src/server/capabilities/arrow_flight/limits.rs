@@ -27,13 +27,15 @@ impl fraiseql_arrow::SessionCallLimit for UserLimit {
     fn admit<'a>(
         &'a self,
         user_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), tonic::Status>> + Send + 'a>>
+    {
         Box::pin(async move {
-            if self.0.check_user_limit(user_id).await.allowed {
+            let checked = self.0.check_user_limit(user_id).await;
+            if checked.allowed {
                 Ok(())
             } else {
                 warn!(user_id, "Arrow Flight rate limit exceeded for a user");
-                Err(USER_REFUSAL.to_string())
+                Err(refusal(USER_REFUSAL, checked.retry_after_secs))
             }
         })
     }
@@ -98,8 +100,11 @@ where
         );
         let limiter = Arc::clone(&self.limiter);
         Box::pin(async move {
-            if before && !limiter.check_ip_limit(&address).await.allowed {
-                return Ok(refuse_address(&address));
+            if before {
+                let checked = limiter.check_ip_limit(&address).await;
+                if !checked.allowed {
+                    return Ok(refuse_address(&address, checked.retry_after_secs));
+                }
             }
             let response = inner.call(req).await?;
             // A call whose `authorization` failed the session check had no session: it is
@@ -109,9 +114,11 @@ where
             if !before
                 && tonic::Status::from_header_map(response.headers())
                     .is_some_and(|status| status.code() == tonic::Code::Unauthenticated)
-                && !limiter.check_ip_limit(&address).await.allowed
             {
-                return Ok(refuse_address(&address));
+                let checked = limiter.check_ip_limit(&address).await;
+                if !checked.allowed {
+                    return Ok(refuse_address(&address, checked.retry_after_secs));
+                }
             }
             Ok(response)
         })
@@ -119,9 +126,21 @@ where
 }
 
 /// The refusal of a call over its client address's budget.
-fn refuse_address(address: &str) -> http::Response<tonic::body::Body> {
+fn refuse_address(address: &str, retry_after_secs: u32) -> http::Response<tonic::body::Body> {
     warn!(ip = %address, "Arrow Flight rate limit exceeded for a client address");
-    tonic::Status::resource_exhausted(ADDRESS_REFUSAL).into_http()
+    refusal(ADDRESS_REFUSAL, retry_after_secs).into_http()
+}
+
+/// A refusal over a rate limit, naming the limiter's wait in `retry-after-ms` metadata:
+/// the wait HTTP names in seconds in `Retry-After`, in the milliseconds gRPC clients
+/// read. A wait of 0 names none.
+fn refusal(message: &str, retry_after_secs: u32) -> tonic::Status {
+    let mut status = tonic::Status::resource_exhausted(message);
+    if retry_after_secs > 0 {
+        let millis = u64::from(retry_after_secs) * 1000;
+        status.metadata_mut().insert("retry-after-ms", millis.into());
+    }
+    status
 }
 
 /// The connection's peer, as tonic records it.

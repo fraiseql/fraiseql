@@ -253,7 +253,7 @@ impl SessionGate {
         // Charged to the user once the session is admitted, as HTTP and gRPC charge a
         // verified caller: to the user, not also to the address it shares.
         if let Some(limit) = self.call_limit.as_ref() {
-            limit.admit(&user.user_id.0).await.map_err(Status::resource_exhausted)?;
+            limit.admit(&user.user_id.0).await?;
         }
         Ok(user)
     }

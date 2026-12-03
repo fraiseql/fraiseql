@@ -2906,8 +2906,10 @@ disagreed, and the promise was the part that was wrong.
   it; a stream already flowing is not bounded by it. Rate limiting charges the handshake
   and every call without a session to the client address, read by the same rule as HTTP
   and gRPC (`trust_proxy_headers`, `trusted_proxy_cidrs`), and a session call to its user
-  only, from the same per-user budget HTTP and gRPC charge. `SessionCallLimit` is the
-  per-user seam the server installs on `FraiseQLFlightService`.
+  only, from the same per-user budget HTTP and gRPC charge. A refusal is
+  `RESOURCE_EXHAUSTED` with the wait HTTP names in `Retry-After`, in milliseconds, in
+  `retry-after-ms` metadata. `SessionCallLimit` is the per-user seam the server installs
+  on `FraiseQLFlightService`; its refusal is the `Status` returned to the caller.
 
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role

@@ -68,11 +68,12 @@ pub use self::convert::build_insert_query;
 /// a session and is not charged here: the server charges it, and every call without a
 /// session, to the client address.
 pub trait SessionCallLimit: Send + Sync {
-    /// `Ok` when `user_id` may make another call; otherwise the refusal's message.
+    /// `Ok` when `user_id` may make another call; otherwise the refusal, returned to the
+    /// caller as it is, with any metadata it carries.
     fn admit<'a>(
         &'a self,
         user_id: &'a str,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), Status>> + Send + 'a>>;
 }
 #[cfg(not(feature = "testing"))]
 pub(crate) use self::convert::build_insert_query;

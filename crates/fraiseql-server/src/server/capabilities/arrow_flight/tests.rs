@@ -502,6 +502,65 @@ mod limits_e2e {
         .await;
     }
 
+    /// The wait a refusal names, in its `retry-after-ms` metadata.
+    fn retry_after_ms(result: Result<impl std::fmt::Debug, tonic::Status>) -> Option<String> {
+        let status = result.expect_err("served past the limit");
+        retry_after_ms_of(&status)
+    }
+
+    /// [`retry_after_ms`] of a refusal already in hand.
+    fn retry_after_ms_of(status: &tonic::Status) -> Option<String> {
+        status
+            .metadata()
+            .get("retry-after-ms")
+            .map(|value| value.to_str().expect("an ASCII wait").to_string())
+    }
+
+    /// An address refusal names the limiter's wait, as HTTP's `Retry-After` does: one
+    /// token a second refills in 1 s, so 1000 ms.
+    #[tokio::test]
+    async fn an_address_refusal_names_the_wait() {
+        within_refill(|| async {
+            let mut served = served(
+                |c| c.rate_limiting = Some(limits(1, UNLIMITED, None)),
+                FailingAdapter::new(),
+            )
+            .await;
+            let start = Instant::now();
+            handshake(&mut served, "a", None).await.expect("the first handshake is served");
+            let second = handshake(&mut served, "b", None).await;
+            let elapsed = start.elapsed();
+            if elapsed < REFILL {
+                assert_eq!(retry_after_ms(second).as_deref(), Some("1000"));
+            }
+            Some(elapsed)
+        })
+        .await;
+    }
+
+    /// A user refusal names the limiter's wait, as HTTP's `Retry-After` does: one token
+    /// a second refills in 1 s, so 1000 ms.
+    #[tokio::test]
+    async fn a_user_refusal_names_the_wait() {
+        within_refill(|| async {
+            let mut served = served(
+                |c| c.rate_limiting = Some(limits(UNLIMITED, 1, None)),
+                FailingAdapter::new(),
+            )
+            .await;
+            let session = handshake(&mut served, "u", None).await.unwrap();
+            let start = Instant::now();
+            health(&mut served, &session).await.expect("the first call is served");
+            let second = health(&mut served, &session).await;
+            let elapsed = start.elapsed();
+            if elapsed < REFILL {
+                assert_eq!(retry_after_ms(second).as_deref(), Some("1000"));
+            }
+            Some(elapsed)
+        })
+        .await;
+    }
+
     /// A session call is not also charged to the address: with the address's one token
     /// spent (a second handshake from it is refused), a session call from the same
     /// address is still served.
@@ -584,8 +643,9 @@ mod limits_e2e {
     }
 
     /// A call whose token is not a session is charged to its client address: once the
-    /// address's budget is spent, the next such call is refused as over it, not answered
-    /// as unauthenticated. A valid session call from the same address is still served.
+    /// address's budget is spent, the next such call is refused as over it, naming the
+    /// wait, not answered as unauthenticated. A valid session call from the same address
+    /// is still served.
     #[tokio::test]
     async fn a_call_without_a_valid_session_is_charged_to_the_client_address() {
         within_refill(|| async {
@@ -606,7 +666,9 @@ mod limits_e2e {
             if elapsed < REFILL {
                 let first = first.expect_err("a call without a valid session was served");
                 assert_eq!(first.code(), Code::Unauthenticated, "{first:?}");
-                assert_limited(second, "address");
+                let second = second.expect_err("served past the limit");
+                assert_eq!(retry_after_ms_of(&second).as_deref(), Some("1000"));
+                assert_limited(Err::<(), _>(second), "address");
                 valid.expect("a valid session call was charged to the spent address budget");
             }
             Some(elapsed)
