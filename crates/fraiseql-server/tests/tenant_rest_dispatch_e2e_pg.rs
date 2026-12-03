@@ -282,27 +282,37 @@ async fn a_tenants_rest_read_runs_on_its_own_executor() {
     assert!(!text.contains(PUBLIC_DECOY), "never the default schema's: {body}");
 }
 
-/// A tenant's per-minute cost window is charged by its REST reads, as by its GraphQL
-/// requests: with a window of 1, the reads after the first that exhausts it are refused
-/// with 429 until it rolls over.
-#[tokio::test]
-async fn a_tenants_rest_reads_are_charged_to_its_cost_window() {
+/// The window refusal `requests` meet against a window of 1: three are sent, and the last
+/// is refused as a spent window is, with 429 and a `Retry-After`, never as the 400 of a
+/// request over the per-request budget or a 500.
+async fn assert_window_refuses(requests: impl Fn() -> Request<Body>) {
     let Some((_admin, state)) = setup_with(|r| r.cost_budget_per_minute = Some(1)).await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
-    let mut statuses = Vec::new();
+    let mut last = None;
     for _ in 0..3 {
-        let request = Request::get("/rest/v1/probes")
+        let response = router(&state).oneshot(requests()).await.unwrap();
+        let retry_after = response.headers().get("retry-after").cloned();
+        last = Some((response.status(), retry_after));
+    }
+    let (status, retry_after) = last.unwrap();
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "the third against a window of 1");
+    assert!(retry_after.is_some(), "a spent window names when to retry");
+}
+
+/// A tenant's per-minute cost window is charged by its REST reads, as by its GraphQL
+/// requests: with a window of 1, a read after it is spent is refused with 429 and a
+/// `Retry-After` until it rolls over.
+#[tokio::test]
+async fn a_tenants_rest_reads_are_charged_to_its_cost_window() {
+    assert_window_refuses(|| {
+        Request::get("/rest/v1/probes")
             .header("x-tenant-id", TENANT)
             .body(Body::empty())
-            .unwrap();
-        statuses.push(send(router(&state), request).await.0);
-    }
-    assert!(
-        statuses.contains(&StatusCode::TOO_MANY_REQUESTS),
-        "three reads against a window of 1 were all served: {statuses:?}"
-    );
+            .unwrap()
+    })
+    .await;
 }
 
 /// A tenant's REST write runs the tenant's function and lands in the tenant's schema.

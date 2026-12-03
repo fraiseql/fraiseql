@@ -842,6 +842,25 @@ mod error_status {
         );
     }
 
+    /// An error that names a wait carries it to the response's `Retry-After`: a spent
+    /// cost window and a rate limit. A cost ceiling names none, and the error none either.
+    #[test]
+    fn rest_error_carries_the_wait_an_error_names() {
+        let cost = |retry_after_secs| FraiseQLError::CostExceeded {
+            message: "x".into(),
+            cost: 2,
+            limit: 1,
+            retry_after_secs,
+        };
+        assert_eq!(RestError::from(cost(Some(7))).retry_after_secs.map(u32::from), Some(7));
+        assert_eq!(RestError::from(cost(None)).retry_after_secs, None);
+        let limited = FraiseQLError::RateLimited {
+            message:          "x".into(),
+            retry_after_secs: 3,
+        };
+        assert_eq!(RestError::from(limited).retry_after_secs.map(u32::from), Some(3));
+    }
+
     /// #413: client-input DB faults (SQLSTATE 22xxx/23xxx) are 400 — the one place
     /// the REST status intentionally diverges from `status_code()` (which is 500 for
     /// all `Database`). Genuine server DB faults stay 500.
@@ -907,10 +926,11 @@ mod database_text_provenance {
             assert_eq!(rendered, format!("\"{wire}\""), "wire spelling of {code:?}");
 
             let rest = RestError {
-                status:  code.status_code(),
-                code:    wire,
-                message: "x".to_string(),
-                details: None,
+                status:           code.status_code(),
+                code:             wire,
+                message:          "x".to_string(),
+                details:          None,
+                retry_after_secs: None,
             };
             assert_eq!(
                 rest.carries_database_text(),
@@ -932,10 +952,11 @@ mod database_text_provenance {
         ];
         for (wire, expected) in cases {
             let rest = RestError {
-                status:  expected.status_code(),
-                code:    wire,
-                message: "x".to_string(),
-                details: None,
+                status:           expected.status_code(),
+                code:             wire,
+                message:          "x".to_string(),
+                details:          None,
+                retry_after_secs: None,
             };
             assert_eq!(rest.database_error_code(), expected, "{wire}");
         }

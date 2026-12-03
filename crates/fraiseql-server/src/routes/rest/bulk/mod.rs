@@ -297,13 +297,14 @@ impl<'a> BulkHandler<'a> {
 
         if u64::try_from(ids.len()).unwrap_or(u64::MAX) > max_affected {
             return Err(RestError {
-                status:  StatusCode::PAYLOAD_TOO_LARGE,
-                code:    "TOO_MANY_AFFECTED",
-                message: format!(
+                status:           StatusCode::PAYLOAD_TOO_LARGE,
+                code:             "TOO_MANY_AFFECTED",
+                message:          format!(
                     "Bulk {operation} matches more than the maximum of {max_affected} rows. \
                      Narrow the filter, or lower `Prefer: max-affected`."
                 ),
-                details: None,
+                details:          None,
+                retry_after_secs: None,
             });
         }
 

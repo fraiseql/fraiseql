@@ -569,11 +569,12 @@ impl RestHandler<'_> {
             Some(query) => Some(
                 plan_search(query, type_def, self.schema.security.as_ref(), security_context)
                     .ok_or_else(|| RestError {
-                        status:  http::StatusCode::FORBIDDEN,
-                        code:    "FORBIDDEN",
-                        message: "`?search=` has no field this request may read to search"
+                        status:           http::StatusCode::FORBIDDEN,
+                        code:             "FORBIDDEN",
+                        message:          "`?search=` has no field this request may read to search"
                             .to_string(),
-                        details: None,
+                        details:          None,
+                        retry_after_secs: None,
                     })?,
             ),
         };

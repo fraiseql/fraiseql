@@ -108,10 +108,11 @@ pub fn format_heartbeat() -> String {
 #[must_use]
 pub fn observers_not_available() -> RestError {
     RestError {
-        status:  StatusCode::NOT_IMPLEMENTED,
-        code:    "NOT_IMPLEMENTED",
-        message: "SSE streaming requires the observers feature".to_string(),
-        details: None,
+        status:           StatusCode::NOT_IMPLEMENTED,
+        code:             "NOT_IMPLEMENTED",
+        message:          "SSE streaming requires the observers feature".to_string(),
+        details:          None,
+        retry_after_secs: None,
     }
 }
 
@@ -188,13 +189,15 @@ pub fn stream_tenant_scope(
     security_ctx.and_then(|ctx| ctx.tenant_id.as_ref()).map_or_else(
         || {
             Err(RestError {
-                status:  StatusCode::FORBIDDEN,
-                code:    "TENANT_SCOPE_REQUIRED",
-                message: "This deployment is multi-tenant and the request carries no tenant, \
+                status:           StatusCode::FORBIDDEN,
+                code:             "TENANT_SCOPE_REQUIRED",
+                message:
+                    "This deployment is multi-tenant and the request carries no tenant, \
                           so an event stream cannot be scoped to one. Present a credential \
                           carrying a tenant."
-                    .to_string(),
-                details: None,
+                        .to_string(),
+                details:          None,
+                retry_after_secs: None,
             })
         },
         |tenant| Ok(TenantScope::Tenant(tenant.as_str().to_string())),
@@ -268,14 +271,15 @@ pub fn stream_resume_request(
 #[must_use]
 pub fn resumption_unsupported(id: &str) -> RestError {
     RestError {
-        status:  StatusCode::NOT_IMPLEMENTED,
-        code:    "RESUMPTION_UNSUPPORTED",
-        message: format!(
+        status:           StatusCode::NOT_IMPLEMENTED,
+        code:             "RESUMPTION_UNSUPPORTED",
+        message:          format!(
             "Last-Event-ID {id} cannot be honoured: this deployment keeps no record of \
              what this stream delivered, so the events since {id} cannot be \
              established. Reconnect without the header to receive events from now on."
         ),
-        details: None,
+        details:          None,
+        retry_after_secs: None,
     }
 }
 
@@ -289,15 +293,16 @@ pub fn resumption_unsupported(id: &str) -> RestError {
 #[must_use]
 pub fn resume_point_unknown(id: &str) -> RestError {
     RestError {
-        status:  StatusCode::GONE,
-        code:    "RESUME_POINT_UNKNOWN",
-        message: format!(
+        status:           StatusCode::GONE,
+        code:             "RESUME_POINT_UNKNOWN",
+        message:          format!(
             "Last-Event-ID {id} names no event on this stream: it has aged out of the \
              change log, or it was issued by a different stream. What followed it \
              cannot be established, so it is refused rather than answered with a replay \
              that might skip. Reconnect without the header to receive events from now on."
         ),
-        details: None,
+        details:          None,
+        retry_after_secs: None,
     }
 }
 
@@ -311,15 +316,16 @@ pub fn resume_point_unknown(id: &str) -> RestError {
 #[must_use]
 pub fn resume_too_far_behind(id: &str, cap: u64) -> RestError {
     RestError {
-        status:  StatusCode::PAYLOAD_TOO_LARGE,
-        code:    "RESUME_TOO_FAR_BEHIND",
-        message: format!(
+        status:           StatusCode::PAYLOAD_TOO_LARGE,
+        code:             "RESUME_TOO_FAR_BEHIND",
+        message:          format!(
             "Last-Event-ID {id} is more than {cap} delivered events behind, which is \
              this deployment's replay bound (`[rest].sse_max_replay_events`). Refusing \
              rather than replaying part of the gap. Reconnect without the header to \
              receive events from now on, or raise the bound."
         ),
-        details: None,
+        details:          None,
+        retry_after_secs: None,
     }
 }
 

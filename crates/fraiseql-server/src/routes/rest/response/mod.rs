@@ -357,10 +357,11 @@ impl RestError {
     #[must_use]
     pub fn method_not_allowed() -> Self {
         Self {
-            status:  StatusCode::METHOD_NOT_ALLOWED,
-            code:    "METHOD_NOT_ALLOWED",
-            message: "Method not allowed".to_string(),
-            details: None,
+            status:           StatusCode::METHOD_NOT_ALLOWED,
+            code:             "METHOD_NOT_ALLOWED",
+            message:          "Method not allowed".to_string(),
+            details:          None,
+            retry_after_secs: None,
         }
     }
 }

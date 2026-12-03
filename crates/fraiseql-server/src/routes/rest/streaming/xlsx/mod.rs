@@ -375,13 +375,14 @@ fn truncate_for_xlsx(s: &str) -> String {
 
 fn too_many_rows_error(max_rows: u64) -> RestError {
     RestError {
-        status:  StatusCode::PAYLOAD_TOO_LARGE,
-        code:    "XLSX_ROW_LIMIT_EXCEEDED",
-        message: format!(
+        status:           StatusCode::PAYLOAD_TOO_LARGE,
+        code:             "XLSX_ROW_LIMIT_EXCEEDED",
+        message:          format!(
             "XLSX export exceeds the {max_rows}-row cap; request `Accept: text/csv` for larger \
              result sets"
         ),
-        details: None,
+        details:          None,
+        retry_after_secs: None,
     }
 }
 

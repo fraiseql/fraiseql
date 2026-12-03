@@ -18,6 +18,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`RestError` gains `retry_after_secs: Option<NonZeroU32>`**, sent as `Retry-After`. A
+  wait of 0 names no wait and is sent as none; a wait past `u32::MAX` seconds is clamped
+  to it. A `RestError` written as a struct literal names it, or takes it from a
+  constructor with `..RestError::bad_request(..)`.
+
 - **`fraiseql_server::federation::health_checker` is removed**, with
   `SubgraphHealthChecker`, `SubgraphConfig` and `RollingErrorWindow`. Nothing in the server
   built a checker; the federation health route answers from the circuit breaker.
@@ -2803,6 +2808,11 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **A REST refusal that names a wait sends `Retry-After`.** A tenant whose per-minute cost
+  window was spent was refused a REST request with 429 and no `Retry-After`, though the
+  engine named when the window rolls over and GraphQL sent it; a rate-limit refusal that
+  reached a REST handler dropped its wait the same way. Both now carry it.
 
 - **The trusted-documents manifest poll checks the addresses its host resolves to.**
   `trusted_documents.manifest_url` was checked as written when the reload started, and a

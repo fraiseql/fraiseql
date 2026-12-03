@@ -92,9 +92,12 @@ pub(super) fn rest_result_to_response(
             sanitize(&mut e, sanitizer);
             // Render via `RestError::to_json` so structured `details` (e.g. a 422's
             // `missing_fields`) reach the client — `error_response` drops them.
-            Response::builder()
-                .status(e.status)
-                .header("content-type", "application/json")
+            let mut response =
+                Response::builder().status(e.status).header("content-type", "application/json");
+            if let Some(secs) = e.retry_after_secs {
+                response = response.header("retry-after", secs.get());
+            }
+            response
                 .body(axum::body::Body::from(e.to_json().to_string()))
                 .expect("Unable to construct error response")
         },

@@ -131,10 +131,12 @@ impl RestHandler<'_> {
                 },
                 IdempotencyCheck::Conflict => {
                     return Err(RestError {
-                        status:  StatusCode::UNPROCESSABLE_ENTITY,
-                        code:    "IDEMPOTENCY_CONFLICT",
-                        message: "Idempotency-Key reused with different request body".to_string(),
-                        details: None,
+                        status:           StatusCode::UNPROCESSABLE_ENTITY,
+                        code:             "IDEMPOTENCY_CONFLICT",
+                        message:          "Idempotency-Key reused with different request body"
+                            .to_string(),
+                        details:          None,
+                        retry_after_secs: None,
                     });
                 },
                 IdempotencyCheck::New => {
