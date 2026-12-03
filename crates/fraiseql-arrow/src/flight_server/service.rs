@@ -141,6 +141,7 @@ impl FraiseQLFlightService {
             cache: None,
             identity_enricher: None,
             revocation_check: None,
+            session_call_limit: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: None,
@@ -194,6 +195,7 @@ impl FraiseQLFlightService {
             cache: None,
             identity_enricher: None,
             revocation_check: None,
+            session_call_limit: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: None,
@@ -245,6 +247,7 @@ impl FraiseQLFlightService {
             cache: Some(Arc::new(QueryCache::new(cache_ttl_secs))),
             identity_enricher: None,
             revocation_check: None,
+            session_call_limit: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: None,
@@ -332,6 +335,7 @@ impl FraiseQLFlightService {
             cache,
             identity_enricher: None,
             revocation_check: None,
+            session_call_limit: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: Some(oidc_validator),
@@ -569,6 +573,12 @@ impl FraiseQLFlightService {
         check: Arc<dyn fraiseql_core::security::TokenRevocationCheck>,
     ) {
         self.revocation_check = Some(check);
+    }
+
+    /// Install the per-user rate limit every session-authenticated call is charged to, at
+    /// serve time, as [`set_revocation_check`](Self::set_revocation_check) is.
+    pub fn set_session_call_limit(&mut self, limit: Arc<dyn super::SessionCallLimit>) {
+        self.session_call_limit = Some(limit);
     }
 
     /// Get a reference to the query executor, if set.

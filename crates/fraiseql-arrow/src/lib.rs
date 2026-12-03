@@ -110,7 +110,7 @@ pub use exchange_protocol::{ExchangeMessage, RequestType};
 pub use export::{BatchExportWriter, BatchStats, BulkExporter, ExportFormat};
 pub use flight_server::{
     FLIGHT_SESSION_SECRET, FlightSessionSecret, FraiseQLFlightService, GENERATE_A_SECRET,
-    MissingFlightSessionSecret, QueryExecutor,
+    MissingFlightSessionSecret, QueryExecutor, SessionCallLimit,
 };
 /// The instant type this crate's public API is built against (#1198).
 pub use fraiseql_time;

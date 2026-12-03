@@ -396,7 +396,10 @@ pub const DEFAULT_RATE_LIMIT_MAX_BUCKETS: usize = 100_000;
 pub struct RateLimitingSecurityConfig {
     /// Enable the global limit (default: true, when the table is written).
     pub enabled: bool,
-    /// Global request rate cap (requests per second, per IP).
+    /// Global request rate cap (requests per second, per client address).
+    ///
+    /// A request without a verified user is charged here: on Arrow Flight, the handshake
+    /// and every call without a session.
     pub requests_per_second: u32,
     /// Burst allowance above the steady-state rate.
     pub burst_size: u32,
@@ -469,6 +472,10 @@ pub struct RateLimitingSecurityConfig {
     pub failed_login_lockout_secs: u64,
     /// Per-authenticated-user request rate in requests/second.
     /// Defaults to 10× `requests_per_second` if not set.
+    ///
+    /// A request with a verified user is charged here, and not also to its client address:
+    /// on Arrow Flight, every session call. A user's budget is one budget across HTTP, gRPC
+    /// and Flight.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requests_per_second_per_user: Option<u32>,
     /// Redis URL for distributed rate limiting.
@@ -490,6 +497,8 @@ pub struct RateLimitingSecurityConfig {
     /// Set to `true` only when FraiseQL is deployed behind a trusted reverse
     /// proxy that appends to that header. Enabling without a trusted proxy allows
     /// clients to spoof their IP address.
+    ///
+    /// Arrow Flight reads the client address by the same rule as HTTP and gRPC.
     pub trust_proxy_headers: bool,
     /// CIDR ranges trusted as proxy IPs (e.g. `["10.0.0.0/8"]`).
     ///

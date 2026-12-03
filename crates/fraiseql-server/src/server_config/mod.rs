@@ -901,6 +901,9 @@ pub struct ServerConfig {
     ///
     /// **Recommendation**: set to `60` for production deployments.
     ///
+    /// It bounds Arrow Flight calls too: a call whose answer has not started within the
+    /// timeout ends with a status. A stream already flowing is not bounded by it.
+    ///
     /// # Why this is not defaulted
     ///
     /// Its only consumer is a `TimeoutLayer` applied to the **whole** application

@@ -1,6 +1,9 @@
 //! Arrow Flight, on a port of its own.
 
 #[cfg(feature = "arrow")]
+use std::sync::Arc;
+
+#[cfg(feature = "arrow")]
 use tracing::{error, info};
 
 #[cfg(feature = "arrow")]
@@ -55,6 +58,14 @@ impl Capability for ArrowFlight {
         let _ = server.flight_bound_addr.set(flight_addr);
 
         wire_policy(&mut flight_service, cx.app.clone());
+        // The server's rate limits, as HTTP and gRPC charge them; none when it sets none.
+        let limiter = server.rate_limiter.clone().filter(|limiter| limiter.config().enabled);
+        if let Some(limiter) = limiter.as_ref() {
+            flight_service.set_session_call_limit(Arc::new(limits::UserLimit(Arc::clone(limiter))));
+        }
+        // `[server] request_timeout_secs` bounds a call until its answer starts; a stream
+        // already flowing is not bounded by it.
+        let timeout = server.config.request_timeout_secs.map(std::time::Duration::from_secs);
 
         info!("Arrow Flight server listening on grpc://{}", flight_addr);
 
@@ -62,7 +73,12 @@ impl Capability for ArrowFlight {
         // JoinSet. The set's `shutdown` step abort-then-awaits the gRPC
         // server when the HTTP server exits.
         server.tasks.spawn(async move {
-            if let Err(e) = tonic::transport::Server::builder()
+            let mut builder = tonic::transport::Server::builder();
+            if let Some(timeout) = timeout {
+                builder = builder.timeout(timeout);
+            }
+            if let Err(e) = builder
+                .layer(tower::util::option_layer(limiter.map(limits::AddressLimitLayer)))
                 .add_service(flight_service.into_server())
                 .serve_with_incoming(incoming)
                 .await
@@ -121,3 +137,6 @@ fn wire_policy(
 
 #[cfg(all(test, feature = "arrow"))]
 mod tests;
+
+#[cfg(feature = "arrow")]
+mod limits;

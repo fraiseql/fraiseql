@@ -213,6 +213,7 @@ pub(super) struct SessionGate {
     revocation_check:  Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
     identity_enricher: Option<Arc<dyn fraiseql_core::security::IdentityEnricher>>,
     tenant_claim:      Option<String>,
+    call_limit:        Option<Arc<dyn super::SessionCallLimit>>,
 }
 
 impl SessionGate {
@@ -222,6 +223,7 @@ impl SessionGate {
             revocation_check:  svc.revocation_check.clone(),
             identity_enricher: svc.identity_enricher.clone(),
             tenant_claim:      svc.tenant_claim.clone(),
+            call_limit:        svc.session_call_limit.clone(),
         }
     }
 
@@ -248,6 +250,11 @@ impl SessionGate {
     ) -> Result<fraiseql_core::security::AuthenticatedUser, Status> {
         let (user, source) = super::validate_session(token, secret)?;
         self.revocation_refusal(&source, &user.user_id.0).await?;
+        // Charged to the user once the session is admitted, as HTTP and gRPC charge a
+        // verified caller: to the user, not also to the address it shares.
+        if let Some(limit) = self.call_limit.as_ref() {
+            limit.admit(&user.user_id.0).await.map_err(Status::resource_exhausted)?;
+        }
         Ok(user)
     }
 

@@ -58,6 +58,22 @@ pub(crate) use self::auth::{
 // tests/insert_sql_pg.rs) can run the generated INSERT against real Postgres.
 #[cfg(feature = "testing")]
 pub use self::convert::build_insert_query;
+
+/// The per-user rate limit a session-authenticated call is charged to.
+///
+/// The server's limiter lives in `fraiseql-server`; this crate holds the seam and the server
+/// installs it at serve time ([`FraiseQLFlightService::set_session_call_limit`]), as it does
+/// the revocation check. Every session-authenticated call is admitted through one gate,
+/// which charges it here after the session and its token are admitted. The handshake opens
+/// a session and is not charged here: the server charges it, and every call without a
+/// session, to the client address.
+pub trait SessionCallLimit: Send + Sync {
+    /// `Ok` when `user_id` may make another call; otherwise the refusal's message.
+    fn admit<'a>(
+        &'a self,
+        user_id: &'a str,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+}
 #[cfg(not(feature = "testing"))]
 pub(crate) use self::convert::build_insert_query;
 #[cfg(any(test, feature = "testing"))]
@@ -225,6 +241,9 @@ pub struct FraiseQLFlightService {
     /// revocation store: the handshake and every session-authenticated call consult it,
     /// as `/graphql` does. `None`: no store, nothing to consult.
     pub(crate) revocation_check: Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
+    /// The per-user rate limit a session-authenticated call is charged to, installed at
+    /// serve time when the server limits requests. `None`: no limit.
+    pub(crate) session_call_limit: Option<Arc<dyn SessionCallLimit>>,
     /// The claim a session token names its tenant by: the compiled schema's tenant claim,
     /// installed at serve time. `None` gives a principal no tenant.
     pub(crate) tenant_claim: Option<String>,

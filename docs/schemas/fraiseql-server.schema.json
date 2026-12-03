@@ -544,7 +544,7 @@
       "default": 32768
     },
     "request_timeout_secs": {
-      "description": "Per-request processing timeout in seconds (default: `None` — no timeout).\n\nWhen set, each HTTP request must complete within this many seconds or\nthe server returns **408 Request Timeout**.  This is a defence-in-depth\nmeasure against slow or runaway database queries.\n\n**Recommendation**: set to `60` for production deployments.\n\n# Why this is not defaulted\n\nIts only consumer is a `TimeoutLayer` applied to the **whole** application\n(`server::routing::middleware`), so a default here would also cap the responses\nthat are long-lived by design: the NDJSON, CSV and XLSX exports, and every SSE\nstream. A deployment that set it to bound a runaway read would be truncating its\nown exports as the price, and an export cut at the timeout is a partial file\ndelivered under a `200` — the failure this codebase refuses elsewhere by\nrefusing up front (`RESUME_TOO_FAR_BEHIND`).\n\nSo it stays opt-in, and work that needs bounding is bounded where it is decided:\n`?select=` embedding, the runaway this note was written for, is one composed\nstatement scored by `[security.cost_budget] per_request_max` before it is sent.\nDefaulting this knob would require moving the layer off the global router and\nonto the non-streaming routes first.\n\n# Example (TOML)\n\n```toml\nrequest_timeout_secs = 60\n```",
+      "description": "Per-request processing timeout in seconds (default: `None` — no timeout).\n\nWhen set, each HTTP request must complete within this many seconds or\nthe server returns **408 Request Timeout**.  This is a defence-in-depth\nmeasure against slow or runaway database queries.\n\n**Recommendation**: set to `60` for production deployments.\n\nIt bounds Arrow Flight calls too: a call whose answer has not started within the\ntimeout ends with a status. A stream already flowing is not bounded by it.\n\n# Why this is not defaulted\n\nIts only consumer is a `TimeoutLayer` applied to the **whole** application\n(`server::routing::middleware`), so a default here would also cap the responses\nthat are long-lived by design: the NDJSON, CSV and XLSX exports, and every SSE\nstream. A deployment that set it to bound a runaway read would be truncating its\nown exports as the price, and an export cut at the timeout is a partial file\ndelivered under a `200` — the failure this codebase refuses elsewhere by\nrefusing up front (`RESUME_TOO_FAR_BEHIND`).\n\nSo it stays opt-in, and work that needs bounding is bounded where it is decided:\n`?select=` embedding, the runaway this note was written for, is one composed\nstatement scored by `[security.cost_budget] per_request_max` before it is sent.\nDefaulting this knob would require moving the layer off the global router and\nonto the non-streaming routes first.\n\n# Example (TOML)\n\n```toml\nrequest_timeout_secs = 60\n```",
       "type": [
         "integer",
         "null"
@@ -1599,7 +1599,7 @@
           "default": true
         },
         "requests_per_second": {
-          "description": "Global request rate cap (requests per second, per IP).",
+          "description": "Global request rate cap (requests per second, per client address).\n\nA request without a verified user is charged here: on Arrow Flight, the handshake\nand every call without a session.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
@@ -1772,7 +1772,7 @@
           "default": 900
         },
         "requests_per_second_per_user": {
-          "description": "Per-authenticated-user request rate in requests/second.\nDefaults to 10× `requests_per_second` if not set.",
+          "description": "Per-authenticated-user request rate in requests/second.\nDefaults to 10× `requests_per_second` if not set.\n\nA request with a verified user is charged here, and not also to its client address:\non Arrow Flight, every session call. A user's budget is one budget across HTTP, gRPC\nand Flight.",
           "type": [
             "integer",
             "null"
@@ -1795,7 +1795,7 @@
           ]
         },
         "trust_proxy_headers": {
-          "description": "Read the client address of a request from a trusted proxy from\n`X-Forwarded-For`. `X-Real-IP` is never read.\n\nSet to `true` only when FraiseQL is deployed behind a trusted reverse\nproxy that appends to that header. Enabling without a trusted proxy allows\nclients to spoof their IP address.",
+          "description": "Read the client address of a request from a trusted proxy from\n`X-Forwarded-For`. `X-Real-IP` is never read.\n\nSet to `true` only when FraiseQL is deployed behind a trusted reverse\nproxy that appends to that header. Enabling without a trusted proxy allows\nclients to spoof their IP address.\n\nArrow Flight reads the client address by the same rule as HTTP and gRPC.",
           "type": "boolean",
           "default": false
         },
