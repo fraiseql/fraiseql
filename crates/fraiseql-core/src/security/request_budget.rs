@@ -42,7 +42,10 @@
 //! same work under the same ceiling. The arithmetic for scoring a nested projection is
 //! the composition's to supply; the budget that score charges is this one, unchanged.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use super::response_budget::ResponseBudget;
 use crate::error::{FraiseQLError, Result};
@@ -137,6 +140,23 @@ impl CostBudget {
     }
 }
 
+/// A budget outside the engine that a request's operation cost is also charged to: a
+/// tenant's cost budgets, which the server keeps.
+///
+/// Lent with a [`RequestBudget`] ([`RequestBudget::with_meter`]) and charged at the same
+/// site, with the same figure, as `[security.cost_budget] per_request_max`: the cost the
+/// engine scores for each read, flat or composed, before its statement is sent. A
+/// request whose reads are charged one by one is charged as each resolves, so one refused
+/// partway keeps what its earlier reads were charged.
+pub trait CostMeter: std::fmt::Debug + Send + Sync {
+    /// Charge `cost`, refusing when the budget behind the meter is spent.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::CostExceeded`] when the budget refuses the charge.
+    fn charge(&self, cost: u64) -> Result<()>;
+}
+
 /// Everything **one request** is allowed to spend, held by the transport that answers
 /// it and borrowed by each read it issues.
 ///
@@ -149,6 +169,7 @@ impl CostBudget {
 pub struct RequestBudget {
     bytes: Option<ResponseBudget>,
     cost:  Option<CostBudget>,
+    meter: Option<Arc<dyn CostMeter>>,
 }
 
 impl RequestBudget {
@@ -162,7 +183,16 @@ impl RequestBudget {
         Self {
             bytes: ResponseBudget::new(max_response_bytes),
             cost:  CostBudget::new(max_operation_cost),
+            meter: None,
         }
+    }
+
+    /// The same allowances, with each cost charge also made to `meter`; `None` leaves the
+    /// budget as it is.
+    #[must_use]
+    pub fn with_meter(mut self, meter: Option<Arc<dyn CostMeter>>) -> Self {
+        self.meter = meter;
+        self
     }
 
     /// The response-bytes allowance, or `None` when no ceiling is configured.
@@ -175,6 +205,28 @@ impl RequestBudget {
     #[must_use]
     pub const fn cost(&self) -> Option<&CostBudget> {
         self.cost.as_ref()
+    }
+
+    /// Whether a cost charge goes anywhere: a ceiling is configured or a meter is lent.
+    #[must_use]
+    pub const fn charges_cost(&self) -> bool {
+        self.cost.is_some() || self.meter.is_some()
+    }
+
+    /// Charge `cost` to the per-request ceiling, then to the meter. The ceiling refuses
+    /// first, so a read over it charges the meter nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::CostExceeded`] from whichever refuses.
+    pub fn charge_cost(&self, cost: u64) -> Result<()> {
+        if let Some(budget) = &self.cost {
+            budget.charge(cost)?;
+        }
+        if let Some(meter) = &self.meter {
+            meter.charge(cost)?;
+        }
+        Ok(())
     }
 }
 

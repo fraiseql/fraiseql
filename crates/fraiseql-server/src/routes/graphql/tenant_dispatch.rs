@@ -19,7 +19,7 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use fraiseql_core::{runtime::Executor, security::SecurityContext};
 
-use super::{AppState, TenantKeyResolver};
+use super::{AppState, TenantKeyResolver, tenant_registry::TenantExecutorRegistry};
 
 /// The executor a request must run on, plus the quota permits it holds.
 pub struct TenantDispatch {
@@ -160,12 +160,92 @@ pub fn charge_cost_budget(
     // only safe reading, since `ActorType::default()` is `HumanUser` and
     // defaulting would hand anonymous traffic whatever allowance the humans got.
     let actor = security_context.map(fraiseql_core::security::SecurityContext::actor_type);
+    charge_registry(registry, key, actor, cost, cost)
+}
+
+/// Charge `cost` to `key`'s budgets, `request_total` being what the request has been
+/// charged so far, this charge included: the per-request ceiling bounds the total, and the
+/// window takes the charge.
+fn charge_registry(
+    registry: &TenantExecutorRegistry,
+    key: &str,
+    actor: Option<fraiseql_core::security::ActorType>,
+    request_total: u64,
+    cost: u64,
+) -> fraiseql_error::Result<()> {
     #[allow(clippy::cast_possible_truncation)]
     // Reason: cost values are bounded by document size; u64→usize is lossless on 64-bit
-    let cost = cost as usize;
+    let (request_total, cost) = (request_total as usize, cost as usize);
     // Per-request ceiling first — an operation that can never run must not
     // consume any of the rolling window (#379).
-    registry.check_cost_budget(key, actor, cost)?;
+    registry.check_cost_budget(key, actor, request_total)?;
     registry.charge_cost_window(key, actor, cost)?;
     Ok(())
+}
+
+/// The meter a request whose cost the engine scores read by read lends with its request
+/// budget, charging the tenant's budgets as [`charge_cost_budget`] does: the per-request
+/// budget bounds the request's running total, and the per-minute window takes each charge
+/// as the read it scores resolves. A request refused partway keeps what its earlier reads
+/// were charged.
+///
+/// `None` when the request names no registered tenant with a cost budget.
+#[must_use]
+pub fn cost_meter(
+    state: &AppState,
+    tenant_key: Option<&str>,
+    security_context: Option<&fraiseql_core::security::SecurityContext>,
+) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
+    registry_cost_meter(
+        state.tenant_registry()?,
+        tenant_key?,
+        security_context.map(fraiseql_core::security::SecurityContext::actor_type),
+    )
+}
+
+/// [`cost_meter`] over `registry`, for `key` and `actor`.
+#[must_use]
+pub fn registry_cost_meter(
+    registry: &Arc<TenantExecutorRegistry>,
+    key: &str,
+    actor: Option<fraiseql_core::security::ActorType>,
+) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
+    if !registry.has_cost_budget(key) {
+        return None;
+    }
+    Some(Arc::new(TenantCostMeter {
+        registry: Arc::clone(registry),
+        key: key.to_string(),
+        actor,
+        charged: std::sync::atomic::AtomicU64::new(0),
+    }))
+}
+
+/// See [`cost_meter`].
+struct TenantCostMeter {
+    registry: Arc<TenantExecutorRegistry>,
+    key:      String,
+    actor:    Option<fraiseql_core::security::ActorType>,
+    /// What the request has been charged so far.
+    charged:  std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for TenantCostMeter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantCostMeter")
+            .field("key", &self.key)
+            .field("actor", &self.actor)
+            .field("charged", &self.charged)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fraiseql_core::security::CostMeter for TenantCostMeter {
+    fn charge(&self, cost: u64) -> fraiseql_error::Result<()> {
+        let total = self
+            .charged
+            .fetch_add(cost, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(cost);
+        charge_registry(&self.registry, &self.key, self.actor, total, cost)
+    }
 }

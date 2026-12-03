@@ -52,6 +52,8 @@ pub struct RestHandler<'a> {
     pub(super) route_table:       &'a RestRouteTable,
     pub(super) idempotency_store: Option<&'a Arc<dyn IdempotencyStore>>,
     pub(super) tenant:            Option<&'a str>,
+    /// Charged with the cost the engine scores for each read, beside `per_request_max`.
+    pub(super) cost_meter:        Option<Arc<dyn fraiseql_core::security::CostMeter>>,
 }
 
 impl<'a> RestHandler<'a> {
@@ -70,7 +72,19 @@ impl<'a> RestHandler<'a> {
             route_table,
             idempotency_store: None,
             tenant: None,
+            cost_meter: None,
         }
+    }
+
+    /// Lend `meter` with the request budget, so the tenant's cost budgets are charged what
+    /// the engine scores for the request's reads.
+    #[must_use]
+    pub fn with_cost_meter(
+        mut self,
+        meter: Option<Arc<dyn fraiseql_core::security::CostMeter>>,
+    ) -> Self {
+        self.cost_meter = meter;
+        self
     }
 
     /// Access the underlying executor.

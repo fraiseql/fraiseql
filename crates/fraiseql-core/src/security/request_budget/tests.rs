@@ -104,3 +104,64 @@ fn either_ceiling_may_be_absent_on_its_own() {
     assert!(neither.bytes().is_none());
     assert!(neither.cost().is_none());
 }
+
+/// A meter that records what it is charged, refusing past `limit`.
+#[derive(Debug)]
+struct Recording {
+    limit:   u64,
+    charged: std::sync::Mutex<Vec<u64>>,
+}
+
+impl super::CostMeter for Recording {
+    fn charge(&self, cost: u64) -> crate::error::Result<()> {
+        self.charged.lock().unwrap().push(cost);
+        if cost > self.limit {
+            return Err(crate::error::FraiseQLError::CostExceeded {
+                message: "over".to_string(),
+                cost,
+                limit: self.limit,
+                retry_after_secs: Some(1),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn recording(limit: u64) -> std::sync::Arc<Recording> {
+    std::sync::Arc::new(Recording {
+        limit,
+        charged: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
+/// A lent meter is charged every charge the request makes, with the same figure.
+#[test]
+fn a_lent_meter_is_charged_each_cost() {
+    let meter = recording(u64::MAX);
+    let budget = RequestBudget::new(None, None).with_meter(Some(meter.clone()));
+    assert!(budget.charges_cost());
+    budget.charge_cost(3).unwrap();
+    budget.charge_cost(4).unwrap();
+    assert_eq!(*meter.charged.lock().unwrap(), [3, 4]);
+}
+
+/// The meter's refusal is the request's.
+#[test]
+fn a_meters_refusal_refuses_the_charge() {
+    let budget = RequestBudget::new(None, None).with_meter(Some(recording(2)));
+    assert!(budget.charge_cost(3).is_err());
+}
+
+/// `per_request_max` refuses first: a read over it charges the meter nothing.
+#[test]
+fn the_ceiling_refuses_before_the_meter_is_charged() {
+    let meter = recording(u64::MAX);
+    let budget = RequestBudget::new(None, Some(5)).with_meter(Some(meter.clone()));
+    assert!(budget.charge_cost(6).is_err());
+    assert!(meter.charged.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_budget_with_no_ceiling_and_no_meter_charges_nothing() {
+    assert!(!RequestBudget::new(None, None).charges_cost());
+}

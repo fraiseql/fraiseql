@@ -577,11 +577,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 ".replan",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
-            TenantCostBudget => Different(
-                Some(at("fraiseql-server/src/routes/rest/router/mod.rs", "scope", ".charge")),
-                "dispatched to the tenant, whose concurrency and per-second quotas apply; its \
-                 cost budgets are not charged",
-            ),
+            // The meter is lent with the request budget, and charged what the engine scores
+            // for each read. Writes, bulk, counts, exports and search are not charged yet.
+            TenantCostBudget => {
+                Applied(at("fraiseql-server/src/routes/rest/router/mod.rs", "scope", ".cost_meter"))
+            },
         },
         Surface::Mcp => match check {
             TrustedDocuments | SingleRootField => NotApplicable(

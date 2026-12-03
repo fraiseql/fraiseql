@@ -1448,6 +1448,58 @@ mod tenant_registry_tests {
         );
     }
 
+    fn cost_quota(per_request: Option<usize>, per_minute: Option<usize>) -> TenantQuota {
+        TenantQuota {
+            cost_budget: per_request,
+            cost_budget_per_minute: per_minute,
+            ..TenantQuota::default()
+        }
+    }
+
+    /// The meter a REST request lends bounds the request's running total by the tenant's
+    /// per-request budget: two reads of 2 against a budget of 3, the second refused.
+    #[test]
+    fn a_cost_meter_bounds_the_requests_running_total() {
+        let registry = Arc::new(TenantExecutorRegistry::new(default_executor()));
+        registry.upsert_with_quota("t", tenant_executor("t"), cost_quota(Some(3), None));
+        let meter = super::super::tenant_dispatch::registry_cost_meter(&registry, "t", None)
+            .expect("a tenant with a cost budget has a meter");
+
+        meter.charge(2).expect("the first read is within the budget");
+        let refused = meter.charge(2).expect_err("the request's total of 4 was admitted");
+        assert!(matches!(refused, FraiseQLError::CostExceeded { cost: 4, .. }), "{refused:?}");
+    }
+
+    /// The per-minute window takes each charge, across meters: a second request's meter
+    /// finds the window the first spent.
+    #[test]
+    fn a_cost_meter_charges_the_tenants_window() {
+        let registry = Arc::new(TenantExecutorRegistry::new(default_executor()));
+        registry.upsert_with_quota("t", tenant_executor("t"), cost_quota(None, Some(3)));
+        let meter =
+            || super::super::tenant_dispatch::registry_cost_meter(&registry, "t", None).unwrap();
+
+        meter().charge(2).expect("within the window");
+        let refused = meter().charge(2).expect_err("the window of 3 took 4");
+        assert!(
+            matches!(
+                refused,
+                FraiseQLError::CostExceeded {
+                    retry_after_secs: Some(_),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_tenant_without_a_cost_budget_has_no_meter() {
+        let registry = Arc::new(TenantExecutorRegistry::new(default_executor()));
+        registry.upsert_with_quota("t", tenant_executor("t"), TenantQuota::default());
+        assert!(super::super::tenant_dispatch::registry_cost_meter(&registry, "t", None).is_none());
+    }
+
     #[test]
     fn test_cost_budget_rejects_over_budget_and_admits_within() {
         let registry = TenantExecutorRegistry::new(default_executor());

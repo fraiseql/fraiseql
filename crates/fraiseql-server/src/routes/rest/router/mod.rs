@@ -433,6 +433,8 @@ struct RestScope {
     /// The tenant key the request resolved to, which scopes its idempotency keys: two
     /// callers addressed to different tenants never replay each other's responses.
     tenant:      Option<String>,
+    /// Charged with the cost of the request's reads, when its tenant has a cost budget.
+    cost_meter:  Option<Arc<dyn fraiseql_core::security::CostMeter>>,
     _dispatch:   Option<crate::routes::graphql::tenant_dispatch::TenantDispatch>,
 }
 
@@ -471,7 +473,11 @@ impl RestState {
     /// own compiled schema. An unregistered or suspended tenant, or an exhausted quota, is
     /// refused by the same `dispatch_to_tenant` `/graphql` uses: never answered from the
     /// default executor.
-    fn scope(&self, tenant: &admission::Tenant) -> Result<RestScope, Box<Response>> {
+    fn scope(
+        &self,
+        tenant: &admission::Tenant,
+        security_context: Option<&SecurityContext>,
+    ) -> Result<RestScope, Box<Response>> {
         let refuse = |error: super::handler::RestError| {
             Box::new(rest_result_to_response(Err(error), &self.error_sanitizer))
         };
@@ -483,6 +489,7 @@ impl RestState {
                 executor:    Arc::clone(&self.executor),
                 route_table: Arc::clone(&self.route_table),
                 tenant:      tenant.key().map(str::to_owned),
+                cost_meter:  None,
                 _dispatch:   None,
             });
         };
@@ -495,6 +502,7 @@ impl RestState {
             executor,
             route_table,
             tenant: Some(key.to_string()),
+            cost_meter: tenant.cost_meter(&self.app, security_context),
             _dispatch: Some(dispatch),
         })
     }
@@ -658,7 +666,7 @@ impl FromRequestParts<RestState> for RestSecurityContext {
             if require_auth && identified.security_context().is_none() {
                 return Err(rest_result_to_response(Err(RestError::unauthenticated()), &sanitizer));
             }
-            let rest_scope = state.scope(&tenant).map_err(|r| *r)?;
+            let rest_scope = state.scope(&tenant, identified.security_context()).map_err(|r| *r)?;
             let executor = Arc::clone(&rest_scope.executor);
             let security_ctx = identified.into_security_context();
 
@@ -834,7 +842,8 @@ async fn rest_get_handler_in_scope(
     let schema = scope.executor.schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
     let handler = RestHandler::new(&scope.executor, schema, config, &scope.route_table)
-        .with_tenant(scope.tenant.as_deref());
+        .with_tenant(scope.tenant.as_deref())
+        .with_cost_meter(scope.cost_meter.clone());
 
     let result = handler
         .handle_get(&relative_path, &query_refs, &parts.headers, security_ctx.as_ref())

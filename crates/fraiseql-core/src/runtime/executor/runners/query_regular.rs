@@ -1183,8 +1183,8 @@ impl QueryRunner {
     }
 
     /// Charge a direct read's projection against `[security.cost_budget]
-    /// per_request_max` — the caller's request budget when it lends one, a budget of
-    /// this read's own otherwise.
+    /// per_request_max`, and to the meter the caller's request budget lends — the caller's
+    /// request budget when it lends one, a budget of this read's own otherwise.
     ///
     /// One charge site for a flat read and a composed one, so the two cannot come to
     /// score the same projection differently.
@@ -1198,20 +1198,22 @@ impl QueryRunner {
         projection: &crate::graphql::DirectReadProjection,
         request_budget: Option<&crate::security::RequestBudget>,
     ) -> Result<()> {
-        let own_cost = match request_budget {
+        let own = match request_budget {
             Some(_) => None,
-            None => crate::security::CostBudget::new(self.ctx.config.max_operation_cost),
+            None => {
+                Some(crate::security::RequestBudget::new(None, self.ctx.config.max_operation_cost))
+            },
         };
-        if let Some(budget) = request_budget
-            .and_then(crate::security::RequestBudget::cost)
-            .or(own_cost.as_ref())
-        {
+        let Some(budget) = request_budget.or(own.as_ref()) else {
+            return Ok(());
+        };
+        if budget.charges_cost() {
             let cost = crate::graphql::estimate_direct_read_cost(
                 query_name,
                 &self.ctx.schema.operation_cost_weights,
                 projection,
             ) as u64;
-            budget.charge(cost)?;
+            budget.charge_cost(cost)?;
         }
         Ok(())
     }

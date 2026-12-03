@@ -78,7 +78,7 @@ pub use mutation_gate::{BeforeMutationGate, BeforeMutationOutcome, BeforeMutatio
 pub use oidc::{OidcConfig, OidcValidator};
 pub use provenance::Provenance;
 pub use query_validator::{QueryValidator, QueryValidatorConfig};
-pub use request_budget::{CostBudget, RequestBudget};
+pub use request_budget::{CostBudget, CostMeter, RequestBudget};
 pub use response_budget::{ResponseBudget, column_bytes, json_bytes};
 #[allow(clippy::disallowed_types)]
 // Reason: the policies' public names; naming one is still refused at its use

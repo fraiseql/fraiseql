@@ -299,6 +299,18 @@ impl Tenant {
         tenant_dispatch::dispatch_to_tenant(state, self.key()).map_err(Refusal::Dispatch)
     }
 
+    /// The meter a request whose cost the engine scores read by read lends with its request
+    /// budget: `tenant_dispatch::cost_meter`, keyed on the principal's actor class. `None`
+    /// when the tenant has no cost budget.
+    #[must_use]
+    pub fn cost_meter(
+        &self,
+        state: &AppState,
+        security_context: Option<&SecurityContext>,
+    ) -> Option<std::sync::Arc<dyn fraiseql_core::security::CostMeter>> {
+        tenant_dispatch::cost_meter(state, self.key(), security_context)
+    }
+
     /// Charge the tenant's cost budget with the operation's estimated `cost`, keyed on the
     /// principal's actor class. `None` is a document that does not parse, which the
     /// executor refuses.

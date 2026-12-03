@@ -184,6 +184,13 @@ fn registration(url: &str) -> TenantRegistrationRequest {
 /// An `AppState` wired as the binary wires it for multi-tenant mode, the default executor
 /// serving the same schema over `public`, and the tenant registered over `tenant_<key>`.
 async fn setup() -> Option<(PostgresAdapter, AppState)> {
+    setup_with(|_| {}).await
+}
+
+/// [`setup`], the tenant registered with what `adjust` sets on its registration.
+async fn setup_with(
+    adjust: impl FnOnce(&mut TenantRegistrationRequest),
+) -> Option<(PostgresAdapter, AppState)> {
     let url = try_database_url()?;
     let admin = PostgresAdapter::new(&url).await.expect("connect to the test database");
     let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
@@ -224,7 +231,11 @@ async fn setup() -> Option<(PostgresAdapter, AppState)> {
         State(state.clone()),
         Path(TENANT.to_string()),
         OptionalSecurityContext(None),
-        axum::Json(registration(&url)),
+        axum::Json({
+            let mut registration = registration(&url);
+            adjust(&mut registration);
+            registration
+        }),
     )
     .await
     .expect("tenant registration");
@@ -269,6 +280,29 @@ async fn a_tenants_rest_read_runs_on_its_own_executor() {
     let text = body.to_string();
     assert!(text.contains(TENANT_ROW), "the tenant's row: {body}");
     assert!(!text.contains(PUBLIC_DECOY), "never the default schema's: {body}");
+}
+
+/// A tenant's per-minute cost window is charged by its REST reads, as by its GraphQL
+/// requests: with a window of 1, the reads after the first that exhausts it are refused
+/// with 429 until it rolls over.
+#[tokio::test]
+async fn a_tenants_rest_reads_are_charged_to_its_cost_window() {
+    let Some((_admin, state)) = setup_with(|r| r.cost_budget_per_minute = Some(1)).await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let mut statuses = Vec::new();
+    for _ in 0..3 {
+        let request = Request::get("/rest/v1/probes")
+            .header("x-tenant-id", TENANT)
+            .body(Body::empty())
+            .unwrap();
+        statuses.push(send(router(&state), request).await.0);
+    }
+    assert!(
+        statuses.contains(&StatusCode::TOO_MANY_REQUESTS),
+        "three reads against a window of 1 were all served: {statuses:?}"
+    );
 }
 
 /// A tenant's REST write runs the tenant's function and lands in the tenant's schema.

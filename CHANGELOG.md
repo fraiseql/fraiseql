@@ -2886,6 +2886,13 @@ disagreed, and the promise was the part that was wrong.
   per-minute window, as a GraphQL request is; a call over budget is refused with the
   same error.
 
+- **A tenant's cost budgets are charged by its REST reads.** A read is charged the cost
+  the engine scores for it, the same figure `[security.cost_budget] per_request_max`
+  bounds: the per-request budget bounds the request's total and the per-minute window
+  takes each charge, before the statement is sent. A request refused partway keeps what
+  its earlier reads were charged. REST writes, bulk reads, counts, exports and search are
+  not charged yet. `RequestBudget::with_meter` and the `CostMeter` trait carry the charge.
+
 - **A root the caller cannot see is refused as unknown before its arguments are checked
   (#1876).** A `requires_role` query was answered "not found" to a caller without the role
   only after what the document wrote on it (its argument names, the literal at each, an enum

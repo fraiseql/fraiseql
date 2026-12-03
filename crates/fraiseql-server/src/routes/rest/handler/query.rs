@@ -733,7 +733,7 @@ impl RestHandler<'_> {
         // The request's per-request allowances, charged by its one read: the cost of
         // everything it composes, before the statement is sent, and the bytes of what the
         // statement returns. Built by the engine so the ceilings are the compiled ones.
-        let request_budget = self.executor.request_budget();
+        let request_budget = self.executor.request_budget().with_meter(self.cost_meter.clone());
 
         // One statement, whether or not it embeds. An embed is composed into the parent's
         // statement by the engine, which gates every embedded level as a read of its own

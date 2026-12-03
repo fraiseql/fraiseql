@@ -425,7 +425,7 @@ fn rest_state(state: &AppState) -> RestState {
 }
 
 fn scope_of(rest: &RestState, tenant: &str) -> RestScope {
-    let scope = rest.scope(&crate::admission::Tenant::named(tenant));
+    let scope = rest.scope(&crate::admission::Tenant::named(tenant), None);
     assert!(scope.is_ok(), "{tenant} refused");
     scope.ok().unwrap()
 }
