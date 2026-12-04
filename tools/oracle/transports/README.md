@@ -166,6 +166,7 @@ is equality in both directions, as for the graphql-js oracle:
 
 ```bash
 make oracle-transports        # builds the server with every transport, then runs the oracle (Docker, uv)
+make oracle-transports-bless  # re-records baseline.json, with the same build
 tools/oracle/transports/run.sh --report /tmp/transports.json   # every disagreeing cell, both responses
 ```
 
@@ -182,6 +183,11 @@ tools/oracle/transports/run.sh --report /tmp/transports.json   # every disagreei
 | `FRAISEQL_CLI`, `FRAISEQL_SERVER` | The binaries under test. The server needs the features `cli,rest,grpc,mcp,arrow,observers`. |
 | `ORACLE_ADMIN_URL` | A PostgreSQL URL allowed to create databases. When unset, a throwaway container is started and removed on exit. |
 | `ORACLE_PRIVATE_MODULE` | A Python file, kept outside the repository, that may export `REQUESTS`, `PRINCIPALS` and `PROBES` (see [Probe cells](#probe-cells)), and extend the generator's corpus with `ROOTS`, `ORDER_FIELDS`, `FILTERS`, `ORDER_GATED`, `HEADERS` (values for the `x-probe` header) and `WS_SELECTIONS`. It runs against its own `--baseline`. |
+
+The binaries are debug builds, each package built on its own, with the toolchain
+`rust-toolchain.toml` pins (the MSRV): the build the Dagger `TransportsOracle` leg runs, and
+the one the `make` targets run. The baseline holds for that build only: bless with
+`make oracle-transports-bless`, not with a release build.
 
 Exit codes: 0 means the run matches the baseline; 1 means the gate failed; 2 means the
 harness itself failed, and `run.sh` then prints the end of the server's log.
@@ -240,7 +246,7 @@ make oracle-transports
 ```
 
 The metric lines show the change from the baseline. A fix that removes divergences fails
-the run as unrecorded progress until `run.sh --bless` records it, and the `baseline.json`
+the run as unrecorded progress until `make oracle-transports-bless` records it, and the `baseline.json`
 diff is then part of the change.
 
 ## Development

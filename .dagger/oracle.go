@@ -68,7 +68,8 @@ func (m *FraiseqlCi) GraphqlJsOracle(
 
 // transportsOracleFeatures is the server build the cross-transport oracle needs: every
 // transport it compares, and the observer runtime the WS column's events come from.
-// SYNC: the Makefile's ORACLE_TRANSPORTS_FEATURES.
+// SYNC: the Makefile's ORACLE_TRANSPORTS_FEATURES and oracle-transports-server, which
+// builds the binaries as transportsOracleBinaries does.
 const transportsOracleFeatures = "cli,rest,grpc,mcp,arrow,observers"
 
 // transportsUvVersion pins the uv that installs the oracle's locked Python environment
