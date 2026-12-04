@@ -39,8 +39,8 @@ pub(in super::super) struct CallerScopedReader {
     /// could do. Owned because the bridge outlives this call: the gate hands it to
     /// guest code that the Deno runtime runs on its own OS thread.
     principal: Option<SecurityContext>,
-    /// The meter each read is charged to: the request's, for a write's hook. `None`
-    /// charges nothing.
+    /// The meter each read is charged to: the request's, for a write's hook and for a
+    /// function-backed query's function. `None` charges nothing.
     meter:     Option<Arc<dyn CostMeter>>,
 }
 

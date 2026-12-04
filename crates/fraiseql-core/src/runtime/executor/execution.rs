@@ -497,12 +497,12 @@ impl Executor {
     /// `runners::mutation::tests::before_mutation_read_bridge` does not fail an
     /// assertion, it overflows the stack.
     ///
-    /// # A hook's read is charged to its request
+    /// # A guest's read is charged to its request
     ///
     /// With `meter`, the request's, the read is charged the cost a transport's admission
-    /// scores a document at, after the refusals above and before it runs: a hook reads on
-    /// the request's behalf, so its reads spend the request's cost budgets. A refused
-    /// charge is the read's error, unchanged.
+    /// scores a document at, after the refusals above and before it runs: a hook or a
+    /// function-backed query's function reads on the request's behalf, so its reads spend
+    /// the request's cost budgets. A refused charge is the read's error, unchanged.
     ///
     /// # Re-entry into a function is refused (#1329)
     ///
@@ -544,7 +544,7 @@ impl Executor {
         if let Some(parsed) = parsed.as_ref() {
             self.refuse_function_backed_roots(parsed)?;
         }
-        // A hook's read is the request's: charged to its meter, before it runs, the cost
+        // A guest's read is the request's: charged to its meter, before it runs, the cost
         // a transport's admission scores a document at. An unparseable document is left
         // for the dispatch's own parse-error path.
         if let Some(meter) = meter {

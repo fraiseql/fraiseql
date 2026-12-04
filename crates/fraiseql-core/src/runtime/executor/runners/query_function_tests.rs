@@ -846,3 +846,91 @@ async fn a_rejected_field_nested_in_a_function_result_refuses_before_the_invocat
         resolver.calls()
     );
 }
+
+// ── The function's reads are charged to the request's meter ──────────────────
+
+/// A meter that records each charge, refusing with `refusal` once set.
+#[derive(Debug, Default)]
+struct RecordingMeter {
+    charges: Mutex<Vec<u64>>,
+    refusal: Option<fn() -> FraiseQLError>,
+}
+
+impl crate::security::CostMeter for RecordingMeter {
+    fn charge(&self, cost: u64) -> Result<()> {
+        self.charges.lock().unwrap().push(cost);
+        self.refusal.map_or(Ok(()), |refusal| Err(refusal()))
+    }
+}
+
+impl RecordingMeter {
+    fn charges(&self) -> Vec<u64> {
+        self.charges.lock().unwrap().clone()
+    }
+}
+
+/// The read a reading function makes.
+const READ: &str = "{ rows { id } }";
+
+/// `DOCUMENT` as alice, answered by a function reading [`READ`], in a scope whose reads
+/// are charged to `meter`.
+async fn read_metered(meter: &Arc<RecordingMeter>) -> Result<serde_json::Value> {
+    let executor = Executor::with_config(
+        readable_schema(),
+        Arc::new(MockAdapter::new(vec![])),
+        RuntimeConfig::default()
+            .with_query_function_resolver(Arc::new(ReadingResolver { document: READ })),
+    );
+    let meter: Arc<dyn crate::security::CostMeter> = Arc::clone(meter) as _;
+    crate::security::with_request_read_meter(
+        crate::security::RequestReadMeter::Metered(meter),
+        executor.execute_with_security(DOCUMENT, None, &principal("alice")),
+    )
+    .await
+}
+
+/// The function's read is charged to the scope's meter, once, the cost the engine
+/// scores its document at; the field's own document is not charged there.
+#[tokio::test]
+async fn a_functions_read_is_charged_to_the_requests_meter() {
+    let meter = Arc::new(RecordingMeter::default());
+
+    read_metered(&meter).await.unwrap();
+
+    let schema = readable_schema();
+    let cost = crate::graphql::estimate_query_cost(
+        &crate::graphql::parse_graphql_document(READ).unwrap(),
+        &schema.operation_cost_weights,
+        None,
+    ) as u64;
+    assert!(cost > 0, "the fixture's read has a cost to charge");
+    assert_eq!(meter.charges(), vec![cost]);
+}
+
+/// A read the meter refuses fails the field with the meter's refusal, unchanged, so a
+/// spent window's wait reaches the caller.
+#[tokio::test]
+async fn a_functions_read_the_meter_refuses_fails_with_its_refusal() {
+    let meter = Arc::new(RecordingMeter {
+        refusal: Some(|| FraiseQLError::CostExceeded {
+            message:          "Tenant 't' per-minute cost budget of 1 is exhausted".to_string(),
+            cost:             2,
+            limit:            1,
+            retry_after_secs: Some(7),
+        }),
+        ..RecordingMeter::default()
+    });
+
+    let err = read_metered(&meter).await.expect_err("the read is refused");
+
+    assert!(
+        matches!(
+            err,
+            FraiseQLError::CostExceeded {
+                retry_after_secs: Some(7),
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}

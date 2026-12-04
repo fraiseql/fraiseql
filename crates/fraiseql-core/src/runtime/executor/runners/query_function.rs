@@ -134,11 +134,16 @@ impl QueryRunner {
 
         // The caller-scoped read bridge (#1328), built from this executor and this
         // principal — the same object a `before:mutation` hook reads through, and
-        // deliberately not a second one.
-        let reader = Arc::new(super::super::support::hook_reader::CallerScopedReader::new(
-            Arc::clone(&self.ctx),
-            security_context,
-        ));
+        // deliberately not a second one. Each read is charged to the request's meter,
+        // taken from the transport's scope here, on the request's task, before the guest
+        // runs on its own thread.
+        let reader = Arc::new(
+            super::super::support::hook_reader::CallerScopedReader::new(
+                Arc::clone(&self.ctx),
+                security_context,
+            )
+            .with_meter(crate::security::request_read_meter::scoped_request_read_meter()),
+        );
 
         // The matcher holds the resolved arguments in a `HashMap`, whose iteration
         // order is not stable across processes. Sorted into a `Map` here so the guest
