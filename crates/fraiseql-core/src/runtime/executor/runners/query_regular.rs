@@ -791,14 +791,18 @@ impl QueryRunner {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         columns: &[fraiseql_db::types::ColumnSpec],
+        budget: &crate::security::RequestBudget,
     ) -> Result<RowReadPlan> {
+        // Charged to the caller's budget, once, before the statement: its per-request
+        // ceiling, and the tenant's cost budgets when it lends a meter. A streaming read
+        // is charged here too, before its first row, and never per row.
         let resolved = self.resolve_rows(
             query_match,
             variables,
             security_context,
             Door::Direct {
                 gated:   GatedFieldHandling::AdjudicatePerRow,
-                cost:    DirectReadCost::Flat(None),
+                cost:    DirectReadCost::Flat(Some(budget)),
                 nesting: None,
             },
         )?;
@@ -1009,8 +1013,10 @@ impl QueryRunner {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         columns: &[fraiseql_db::types::ColumnSpec],
+        budget: &crate::security::RequestBudget,
     ) -> Result<RowRead> {
-        let plan = self.resolve_row_read(query_match, variables, security_context, columns)?;
+        let plan =
+            self.resolve_row_read(query_match, variables, security_context, columns, budget)?;
         let session_pairs = plan.resolved.session_pairs();
 
         let mut rows = self
@@ -1074,8 +1080,10 @@ impl QueryRunner {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         columns: &[fraiseql_db::types::ColumnSpec],
+        budget: &crate::security::RequestBudget,
     ) -> Result<StreamedRowRead> {
-        let plan = self.resolve_row_read(query_match, variables, security_context, columns)?;
+        let plan =
+            self.resolve_row_read(query_match, variables, security_context, columns, budget)?;
         let session_pairs = plan.resolved.session_pairs();
 
         let stream = self

@@ -857,13 +857,17 @@ mod enrichment_entry_point_tests {
             "execute_query_composed must refuse; got: {composed:?}"
         );
 
-        let row = executor.execute_row_read(&query_match, None, Some(&principal), &[]).await;
+        let row = executor
+            .execute_row_read(&query_match, None, Some(&principal), &[], &executor.request_budget())
+            .await;
         assert!(
             matches!(row, Err(ref e) if is_refusal(e)),
             "execute_row_read must refuse an unresolved principal"
         );
 
-        let streamed = executor.stream_row_read(&query_match, None, Some(&principal), &[]).await;
+        let streamed = executor
+            .stream_row_read(&query_match, None, Some(&principal), &[], &executor.request_budget())
+            .await;
         assert!(
             matches!(streamed, Err(ref e) if is_refusal(e)),
             "stream_row_read must refuse an unresolved principal"

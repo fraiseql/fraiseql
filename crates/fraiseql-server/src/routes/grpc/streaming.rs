@@ -123,6 +123,7 @@ pub async fn build_streaming_body(
     type_def: &TypeDefinition,
     request_msg: &prost_reflect::DynamicMessage,
     security_context: Option<&SecurityContext>,
+    budget: &fraiseql_core::security::RequestBudget,
     batch_size: u32,
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
 ) -> impl futures::Stream<Item = Result<Frame<Bytes>, std::convert::Infallible>> + Send {
@@ -145,7 +146,10 @@ pub async fn build_streaming_body(
     // The engine narrows the projection when field-level RBAC withholds a field,
     // and the values it streams are positional — so the columns the frames are
     // encoded with must be the ones the read used, never the ones asked for.
-    let opened = executor.stream_row_read(&query_match, None, security_context, &columns).await;
+    // Charged once, before the statement opens: the stream's whole read, not each frame.
+    let opened = executor
+        .stream_row_read(&query_match, None, security_context, &columns, budget)
+        .await;
 
     let (columns, rows) = match opened {
         Ok(read) => (read.columns, read.stream),

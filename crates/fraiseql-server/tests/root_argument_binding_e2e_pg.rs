@@ -518,6 +518,7 @@ async fn a_transport_with_structured_arguments_binds_them_by_name() {
         &message,
         false,
         None,
+        &executor.request_budget(),
     )
     .await
     .unwrap_or_else(|e| panic!("gRPC write: {e}"));

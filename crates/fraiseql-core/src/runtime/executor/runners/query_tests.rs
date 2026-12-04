@@ -2138,7 +2138,7 @@ mod row_read {
             Executor::with_config(schema, adapter.clone(), with_authorizer(Arc::new(DenyAll)));
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap_err();
 
@@ -2163,7 +2163,7 @@ mod row_read {
             Executor::with_config(schema, adapter.clone(), with_authorizer(Arc::new(AllowAll)));
 
         let out = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap();
 
@@ -2187,7 +2187,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap();
 
@@ -2213,7 +2213,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap_err();
 
@@ -2235,7 +2235,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap();
 
@@ -2265,7 +2265,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap();
 
@@ -2293,7 +2293,13 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                None,
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap_err();
 
@@ -2314,7 +2320,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let out = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap();
 
@@ -2359,7 +2365,13 @@ mod row_read {
         // A principal without `read:salary`.
         let ctx = principal();
         let out = executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap();
 
@@ -2403,7 +2415,13 @@ mod row_read {
 
         let ctx = principal();
         executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap();
 
@@ -2439,7 +2457,13 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                None,
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap();
 
@@ -2476,7 +2500,13 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let res = executor
-            .execute_row_read(&qm, None, Some(&principal()), &cols(&["id", "name"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&principal()),
+                &cols(&["id", "name"]),
+                &executor.request_budget(),
+            )
             .await;
         assert!(
             matches!(res, Err(crate::error::FraiseQLError::Authorization { .. })),
@@ -2511,7 +2541,13 @@ mod row_read {
 
         let ctx = principal();
         executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id", "name"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap();
 
@@ -2613,7 +2649,13 @@ mod row_read {
 
         let ctx = principal_named("stranger");
         let out = executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .expect("a Mask decision serves the row");
 
@@ -2652,7 +2694,9 @@ mod row_read {
         );
 
         let ctx = principal_named("stranger");
-        let result = executor.execute_row_read(&qm, None, Some(&ctx), &cols(&["id"])).await;
+        let result = executor
+            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id"]), &executor.request_budget())
+            .await;
         let err = result.expect_err("a nested gated field is refused");
         assert!(
             matches!(&err, crate::FraiseQLError::Authorization { message, .. } if message.contains("nested fields")),
@@ -2698,7 +2742,13 @@ mod row_read {
 
         let ctx = principal_named("owner");
         let out = executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .expect("an Allow decision serves the value");
 
@@ -2747,7 +2797,13 @@ mod row_read {
 
         let ctx = principal_named("owner");
         executor
-            .execute_row_read(&qm, Some(&variables), Some(&ctx), &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                Some(&variables),
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .expect("an Allow decision serves the row");
         let seen = authorizer.seen.lock().unwrap().clone();
@@ -2771,7 +2827,13 @@ mod row_read {
 
         let ctx = principal_named("owner");
         let err = executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap_err();
 
@@ -2798,7 +2860,13 @@ mod row_read {
         );
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name", "salary"]))
+            .execute_row_read(
+                &qm,
+                None,
+                None,
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap_err();
 
@@ -2842,7 +2910,13 @@ mod row_read {
 
         let ctx = principal_named("stranger");
         let read = executor
-            .stream_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .stream_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .expect("a Mask decision serves the stream");
         let rows = drain(read).await.expect("no frame errors");
@@ -2866,7 +2940,13 @@ mod row_read {
 
         let ctx = principal_named("owner");
         let read = executor
-            .stream_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .stream_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .expect("an Allow decision serves the stream");
         let rows = drain(read).await.expect("no frame errors");
@@ -2892,7 +2972,13 @@ mod row_read {
 
         let ctx = principal_named("owner");
         let read = executor
-            .stream_row_read(&qm, None, Some(&ctx), &cols(&["id", "name", "salary"]))
+            .stream_row_read(
+                &qm,
+                None,
+                Some(&ctx),
+                &cols(&["id", "name", "salary"]),
+                &executor.request_budget(),
+            )
             .await
             .expect("the refusal is per frame, so opening the stream succeeds");
         let err = drain(read).await.unwrap_err();
@@ -2930,7 +3016,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_cost_cap(100));
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap_err();
 
@@ -2954,7 +3040,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_cost_cap(100));
 
         executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("1 + 2 x 49 = 99, under the cap");
 
@@ -2971,7 +3057,9 @@ mod row_read {
 
         // `StreamedRowRead` holds a stream and carries no `Debug`, so the Result
         // cannot be `unwrap_err`'d.
-        let Err(err) = executor.stream_row_read(&qm, None, None, &cols(&["id", "name"])).await
+        let Err(err) = executor
+            .stream_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
+            .await
         else {
             panic!("an over-budget stream must not open")
         };
@@ -2992,7 +3080,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_cost_cap(100));
 
         let read = executor
-            .stream_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .stream_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("under the cap");
         let rows = drain(read).await.expect("no frame errors");
@@ -3015,7 +3103,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_cost_cap(100));
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap_err();
 
@@ -3042,7 +3130,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_cost_cap(200));
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap_err();
 
@@ -3064,7 +3152,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("no cap declared, so nothing to exceed");
 
@@ -3113,7 +3201,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_response_bytes(5));
 
         let err = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .unwrap_err();
 
@@ -3136,7 +3224,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_response_bytes(6));
 
         let out = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("exactly at the ceiling is under it");
 
@@ -3160,7 +3248,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_response_bytes(12));
 
         let read = executor
-            .stream_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .stream_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("the ceiling is charged per frame, so opening the stream succeeds");
 
@@ -3196,7 +3284,7 @@ mod row_read {
         let executor = Executor::with_config(schema, adapter.clone(), with_response_bytes(18));
 
         let read = executor
-            .stream_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .stream_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("under the ceiling");
         let frames = drain(read).await.expect("no frame errors");
@@ -3282,7 +3370,7 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let out = executor
-            .execute_row_read(&qm, None, None, &cols(&["id", "name"]))
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
             .await
             .expect("no ceiling declared, so nothing to exceed");
 
@@ -3381,7 +3469,13 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let out = executor
-            .execute_row_read(&qm, None, Some(&principal()), &json_cols(&["id", "meta"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&principal()),
+                &json_cols(&["id", "meta"]),
+                &executor.request_budget(),
+            )
             .await
             .unwrap();
 
@@ -3403,7 +3497,13 @@ mod row_read {
         let executor = Executor::new(schema, adapter.clone());
 
         let result = executor
-            .execute_row_read(&qm, None, Some(&principal()), &json_cols(&["id", "team"]))
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&principal()),
+                &json_cols(&["id", "team"]),
+                &executor.request_budget(),
+            )
             .await;
 
         assert!(result.is_err(), "Team served as a column: {:?}", result.map(|r| r.rows));
@@ -3422,7 +3522,13 @@ mod row_read {
         let executor = Executor::new(schema, adapter);
 
         let opened = executor
-            .stream_row_read(&qm, None, Some(&principal()), &json_cols(&["id", "team"]))
+            .stream_row_read(
+                &qm,
+                None,
+                Some(&principal()),
+                &json_cols(&["id", "team"]),
+                &executor.request_budget(),
+            )
             .await;
 
         assert!(opened.is_err(), "Team streamed as a column");

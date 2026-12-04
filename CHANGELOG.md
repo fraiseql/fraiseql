@@ -25,6 +25,11 @@ disagreed, and the promise was the part that was wrong.
   out is what passing `None` was. `.build()` returns what the function returned and
   refuses what it refused.
 
+- **`Executor::execute_row_read` and `Executor::stream_row_read` take the
+  `&RequestBudget` the read is charged to**, as their last argument. A caller with no
+  tenant meter passes `&executor.request_budget()`, which charges `per_request_max` as
+  before.
+
 - **`RestError` gains `retry_after_secs: Option<NonZeroU32>`**, sent as `Retry-After`. A
   wait of 0 names no wait and is sent as none; a wait past `u32::MAX` seconds is clamped
   to it. A `RestError` written as a struct literal names it, or takes it from a
@@ -2815,6 +2820,17 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **gRPC calls are charged to the cost budgets.** A gRPC mutation is scored as a REST
+  write of one row and charged to `per_request_max` before it runs; a refused mutation
+  writes nothing. With the tenant registry lent through the new
+  `GrpcServiceBuilder::cost_budgets(..)`, unary reads, server streams and mutations are
+  charged to the per-tenant budgets of the authenticated principal's `tenant_id` claim (a
+  stream once, before its first message), and a spent window answers
+  `RESOURCE_EXHAUSTED` with `retry-after-ms`. A tenant named in request metadata is never
+  charged. `build()` refuses a schema that sets `[security.cost_budget]
+  per_tenant_per_minute_default` when no registry is lent; budgets set only through the
+  tenant-quota API apply over gRPC only when the registry is lent.
 
 - **A gRPC refusal names its wait and its own status.** A call refused over the rate limit,
   or by an engine error naming a wait, carries `retry-after-ms` metadata (the wait HTTP

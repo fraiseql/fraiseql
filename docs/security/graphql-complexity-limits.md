@@ -86,9 +86,9 @@ levels:
 
 | Level | Config | Rejection | Scope |
 |-------|--------|-----------|-------|
-| Schema-wide per-request ceiling | `[security.cost_budget] per_request_max` | `OPERATION_COST_EXCEEDED` (200 + `errors[]`, not retryable); `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | **Inside the executor** — every transport that executes a GraphQL document (`/graphql` POST/GET/QUERY, MCP, the functions bridge, direct embedders), **and** every direct read that never had a document (the REST read surface, both gRPC read arms); **and** every REST write, bulk write, export and exact count, scored as below |
-| Per-tenant per-request budget | tenant-quota admin API `cost_budget` | `OPERATION_COST_EXCEEDED`; `BAD_REQUEST` 400 over REST | `/graphql` at the shared tenant-dispatch seam; REST reads, writes, exports and counts with the request's budget |
-| Per-tenant rolling minute window | tenant-quota admin API `cost_budget_per_minute`, defaulted by `[security.cost_budget] per_tenant_per_minute_default` | `COST_BUDGET_EXHAUSTED` (429 + `Retry-After`, over REST too) | the same paths as the per-tenant per-request budget |
+| Schema-wide per-request ceiling | `[security.cost_budget] per_request_max` | `OPERATION_COST_EXCEEDED` (200 + `errors[]`, not retryable); `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | **Inside the executor** — every transport that executes a GraphQL document (`/graphql` POST/GET/QUERY, MCP, the functions bridge, direct embedders), **and** every direct read that never had a document (the REST read surface, both gRPC read arms); **and** every REST write, bulk write, export and exact count, and every gRPC mutation, scored as below |
+| Per-tenant per-request budget | tenant-quota admin API `cost_budget` | `OPERATION_COST_EXCEEDED`; `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | `/graphql` at the shared tenant-dispatch seam; REST reads, writes, exports and counts with the request's budget; gRPC reads, streams and mutations when the embedder lends the tenant registry (see [gRPC](#grpc)) |
+| Per-tenant rolling minute window | tenant-quota admin API `cost_budget_per_minute`, defaulted by `[security.cost_budget] per_tenant_per_minute_default` | `COST_BUDGET_EXHAUSTED` (429 + `Retry-After`, over REST too); `RESOURCE_EXHAUSTED` + `retry-after-ms` over gRPC | the same paths as the per-tenant per-request budget |
 
 It is a ceiling on **one request**, not on one read. A GraphQL document states
 its whole shape and is scored whole. A REST `?select=` embed is scored whole too:
@@ -130,6 +130,22 @@ not held to `max_page_size` and reads the whole table, so it scores the ceiling.
 that sets it refuses a REST write, bulk write or export whose score exceeds it, with 400.
 An export with no total of a type with 20 scalars scores 2001, over a ceiling of 1000:
 pass `?limit=` or raise the ceiling.
+
+### gRPC
+
+A gRPC call is charged once, before the database is asked: a unary read and a
+server stream as the read they make (a stream before its first message, never per
+message), and a mutation as a REST write of one row. `per_request_max` applies to every
+call. A refused mutation writes nothing; a refused stream sends no row.
+
+The tenant budgets apply when the embedder lends the server's tenant registry with
+`GrpcServiceBuilder::cost_budgets(..)`. The tenant charged is the `tenant_id` claim of
+the call's authenticated principal; a call with no claim, anonymous or not, is held to
+`per_request_max` alone, and a tenant named in request metadata (`x-tenant-id`) is never
+charged. A schema that sets `per_tenant_per_minute_default` refuses to build a service
+without the registry. A tenant's own budgets, set through the tenant-quota API, live only
+in the registry, so a deployment that sets them and not the default must lend it too, or
+its gRPC calls are held to `per_request_max` alone.
 
 Declared `[validation]` depth/complexity limits likewise bind **inside the
 executor** (derived at construction), so a bound declared in the compiled

@@ -806,6 +806,7 @@ mod chokepoint {
             &request(),
             false,
             Some(&caller),
+            &executor.request_budget(),
         )
         .await;
 
@@ -831,6 +832,7 @@ mod chokepoint {
             &request(),
             false,
             Some(&caller),
+            &executor.request_budget(),
         )
         .await;
 
@@ -850,8 +852,15 @@ mod chokepoint {
             Arc::new(adapter.clone()),
         );
 
-        let result =
-            handler::execute_grpc_mutation(&executor, "createUser", &request(), false, None).await;
+        let result = handler::execute_grpc_mutation(
+            &executor,
+            "createUser",
+            &request(),
+            false,
+            None,
+            &executor.request_budget(),
+        )
+        .await;
 
         assert!(result.is_err(), "#966: an unauthenticated caller cannot satisfy requires_actor");
         assert_eq!(adapter.calls(), 0);
@@ -872,6 +881,7 @@ mod chokepoint {
             &request(),
             false,
             Some(&caller),
+            &executor.request_budget(),
         )
         .await;
 
@@ -885,8 +895,15 @@ mod chokepoint {
         let adapter = RecordingAdapter::default();
         let executor = Executor::new(gated_schema(None, vec![]), Arc::new(adapter.clone()));
 
-        let _ =
-            handler::execute_grpc_mutation(&executor, "createUser", &request(), false, None).await;
+        let _ = handler::execute_grpc_mutation(
+            &executor,
+            "createUser",
+            &request(),
+            false,
+            None,
+            &executor.request_budget(),
+        )
+        .await;
 
         assert_eq!(adapter.calls(), 1);
     }
@@ -898,10 +915,16 @@ mod chokepoint {
         let adapter = RecordingAdapter::default();
         let executor = Executor::new(gated_schema(None, vec![]), Arc::new(adapter.clone()));
 
-        let result =
-            handler::execute_grpc_mutation(&executor, "createUser", &request(), false, None)
-                .await
-                .expect("an ungated mutation succeeds");
+        let result = handler::execute_grpc_mutation(
+            &executor,
+            "createUser",
+            &request(),
+            false,
+            None,
+            &executor.request_budget(),
+        )
+        .await
+        .expect("an ungated mutation succeeds");
 
         assert!(result.success);
         assert_eq!(
@@ -920,10 +943,16 @@ mod chokepoint {
         let adapter = RecordingAdapter::refusing("conflict", "email already exists");
         let executor = Executor::new(gated_schema(None, vec![]), Arc::new(adapter.clone()));
 
-        let result =
-            handler::execute_grpc_mutation(&executor, "createUser", &request(), false, None)
-                .await
-                .expect("a declined write is still a completed call");
+        let result = handler::execute_grpc_mutation(
+            &executor,
+            "createUser",
+            &request(),
+            false,
+            None,
+            &executor.request_budget(),
+        )
+        .await
+        .expect("a declined write is still a completed call");
 
         assert!(!result.success, "the envelope carries the refusal");
         assert_eq!(result.error.as_deref(), Some("email already exists"));

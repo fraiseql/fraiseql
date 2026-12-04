@@ -600,6 +600,9 @@ pub fn extract_order_by_pair(
 /// gate or a selected gated field is refused; `FraiseQLError::Validation` when an
 /// argument does not parse, the page exceeds the compiled ceiling, or a policy has
 /// no principal to evaluate for; `FraiseQLError::Database` on read failure.
+// Reason: the streaming arm's twin (`build_streaming_body`), which takes the same
+// arguments; the two arms stay parallel rather than one grouping them in a struct.
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_grpc_read(
     executor: &fraiseql_core::runtime::Executor,
     query_name: &str,
@@ -608,6 +611,7 @@ pub async fn execute_grpc_read(
     request_msg: &DynamicMessage,
     type_def: &TypeDefinition,
     security_context: Option<&SecurityContext>,
+    budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<fraiseql_core::runtime::RowRead, FraiseQLError> {
     let query_match = grpc_query_match(
         executor.schema(),
@@ -625,7 +629,9 @@ pub async fn execute_grpc_read(
         "Executing gRPC row read through the engine"
     );
 
-    executor.execute_row_read(&query_match, None, security_context, columns).await
+    executor
+        .execute_row_read(&query_match, None, security_context, columns, budget)
+        .await
 }
 
 /// Build the [`QueryMatch`] a gRPC read resolves through.
@@ -673,7 +679,14 @@ pub async fn execute_grpc_mutation(
     request_msg: &DynamicMessage,
     recase_input_keys: bool,
     security_context: Option<&fraiseql_core::security::SecurityContext>,
+    budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<MutationResult, FraiseQLError> {
+    // Charged before it runs, as the GraphQL mutation selecting what it returns is scored:
+    // a mutation refused here writes nothing.
+    budget.charge_cost(fraiseql_core::runtime::mutation_write_cost(
+        executor.schema(),
+        mutation_name,
+    ))?;
     // #1330: this used to call `adapter.execute_function_call` directly, which
     // reached the database without passing `execute_mutation_impl` — the single
     // point every other write converges on. `requires_role`, `requires_actor`, the

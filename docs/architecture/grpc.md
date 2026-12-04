@@ -146,15 +146,22 @@ A refusal that names no wait, such as the per-request cost ceiling, carries none
 `fraiseql_server::routes::grpc::GrpcServiceBuilder` builds the tonic service (and the
 reflection descriptor bytes) for a compiled schema and an executor:
 `GrpcServiceBuilder::new(schema, executor, identity, error_sanitizer)` (`identity` under
-the `auth` feature), then the optional `.oidc_validator(..)`, `.rate_limiter(..)` and
-`.revocation(..)`, then `.build()`, which returns `None` when gRPC is not enabled. Two
-things are the embedder's to get right:
+the `auth` feature), then the optional `.oidc_validator(..)`, `.rate_limiter(..)`,
+`.revocation(..)` and `.cost_budgets(..)`, then `.build()`, which returns `None` when gRPC
+is not enabled. Three things are the embedder's to get right:
 
 - **Revocation.** Pass the store the HTTP transports check with `.revocation(..)`;
   without it, a revoked token keeps working over gRPC until it expires.
 - **Tenancy.** The service answers every caller from the one executor it is given; it
   does not dispatch tenants ([#1550](https://github.com/fraiseql/fraiseql/issues/1550)).
   Do not mount it over the default executor for tenant traffic.
+- **Cost budgets.** `per_request_max` applies to every call. Lend the tenant registry with
+  `.cost_budgets(..)` to charge a call to the per-tenant budgets of its authenticated
+  principal's `tenant_id` claim: a read and a stream once, before the database is asked,
+  and a mutation before it writes. `.build()` refuses when the schema sets
+  `[security.cost_budget] per_tenant_per_minute_default` and no registry is lent. Budgets
+  set only through the tenant-quota API are charged only when the registry is lent. See
+  [GraphQL complexity limits](../security/graphql-complexity-limits.md#grpc).
 
 ## See also
 

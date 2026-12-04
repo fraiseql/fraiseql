@@ -24,7 +24,7 @@ use prost_reflect::DescriptorPool;
 use tonic::{body::Body as TonicBody, server::NamedService};
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
-use crate::middleware::RateLimiter;
+use crate::{middleware::RateLimiter, routes::graphql::tenant_registry::TenantExecutorRegistry};
 
 // ---------------------------------------------------------------------------
 // Service bundle returned by `GrpcServiceBuilder::build()`
@@ -91,6 +91,9 @@ pub struct DynamicGrpcService {
     /// The deployment's error sanitizer (#1638): the instance `/graphql` uses, passed in
     /// rather than built here, so a status message carries what a GraphQL error would.
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
+    /// The tenant registry whose cost budgets a call is charged to, keyed on the
+    /// authenticated principal's tenant claim.
+    cost_budgets:    Option<Arc<TenantExecutorRegistry>>,
 }
 
 impl Clone for DynamicGrpcService {
@@ -103,6 +106,7 @@ impl Clone for DynamicGrpcService {
             service_name: Arc::clone(&self.service_name),
             oidc_validator: self.oidc_validator.as_ref().map(Arc::clone),
             rate_limiter: self.rate_limiter.as_ref().map(Arc::clone),
+            cost_budgets: self.cost_budgets.as_ref().map(Arc::clone),
             #[cfg(feature = "auth")]
             identity: self.identity.clone(),
             revocation: self.revocation.as_ref().map(Arc::clone),
@@ -277,6 +281,9 @@ impl DynamicGrpcService {
             },
         };
 
+        // Every arm charges this budget before the database is asked.
+        let budget = self.request_budget(security_context.as_ref());
+
         // Dispatch based on RPC kind.
         //
         // Server-streaming RPCs return early with a streaming body;
@@ -305,6 +312,7 @@ impl DynamicGrpcService {
                 type_def,
                 &request_msg,
                 security_context.as_ref(),
+                &budget,
                 batch_size,
                 Arc::clone(&self.error_sanitizer),
             )
@@ -340,6 +348,7 @@ impl DynamicGrpcService {
                     &request_msg,
                     type_def,
                     security_context.as_ref(),
+                    &budget,
                 )
                 .await
                 {
@@ -420,6 +429,7 @@ impl DynamicGrpcService {
                     &request_msg,
                     recase_input_keys,
                     security_context.as_ref(),
+                    &budget,
                 )
                 .await
                 {
@@ -640,6 +650,26 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
 }
 
 impl DynamicGrpcService {
+    /// The budget a call is charged to: `per_request_max`, and the cost budgets of the
+    /// caller's tenant when a registry was lent and holds one. The tenant is the
+    /// authenticated principal's claim, and nothing else: a tenant named in request
+    /// metadata is not one the caller has proved it belongs to, and charging it would let
+    /// any caller spend another tenant's window.
+    fn request_budget(
+        &self,
+        security_context: Option<&SecurityContext>,
+    ) -> fraiseql_core::security::RequestBudget {
+        let meter = self.cost_budgets.as_ref().zip(security_context).and_then(|(registry, ctx)| {
+            let tenant = ctx.tenant_id.as_ref()?;
+            crate::routes::graphql::tenant_dispatch::registry_cost_meter(
+                registry,
+                tenant.0.as_str(),
+                Some(ctx.actor_type()),
+            )
+        });
+        self.executor.request_budget().with_meter(meter)
+    }
+
     /// The status for an engine error: its code, and its text as the deployment's
     /// sanitizer lets a client see it (#1638).
     fn engine_error(&self, error: FraiseQLError) -> http::Response<TonicBody> {
@@ -779,6 +809,7 @@ pub struct GrpcServiceBuilder {
     oidc_validator:  Option<Arc<OidcValidator>>,
     rate_limiter:    Option<Arc<RateLimiter>>,
     revocation:      Option<Arc<crate::token_revocation::TokenRevocationManager>>,
+    cost_budgets:    Option<Arc<TenantExecutorRegistry>>,
 }
 
 impl GrpcServiceBuilder {
@@ -800,7 +831,21 @@ impl GrpcServiceBuilder {
             oidc_validator: None,
             rate_limiter: None,
             revocation: None,
+            cost_budgets: None,
         }
+    }
+
+    /// Charge each call to the cost budgets `registry` holds for the caller's tenant: the
+    /// tenant claim of an authenticated principal, never a tenant a request names in its
+    /// metadata. A call with no tenant claim is charged `per_request_max` alone.
+    ///
+    /// Required when the schema sets `[security.cost_budget]
+    /// per_tenant_per_minute_default`; a tenant's own budgets, set through the tenant-quota
+    /// API, live only in the registry, so they apply only when it is lent here.
+    #[must_use]
+    pub fn cost_budgets(mut self, registry: Arc<TenantExecutorRegistry>) -> Self {
+        self.cost_budgets = Some(registry);
+        self
     }
 
     /// Require a bearer token on every call, validated by `validator`.
@@ -840,7 +885,10 @@ impl GrpcServiceBuilder {
     /// # Errors
     ///
     /// Returns an error if the descriptor file cannot be read or decoded, names no
-    /// service, or the dispatch table cannot be built from it.
+    /// service, or the dispatch table cannot be built from it; and if the schema sets a
+    /// per-tenant cost window (`[security.cost_budget] per_tenant_per_minute_default`) and
+    /// no registry was lent with [`cost_budgets`](Self::cost_budgets), whose calls would
+    /// otherwise go uncharged.
     pub fn build(self) -> Result<Option<GrpcServices>, FraiseQLError> {
         let Self {
             schema,
@@ -851,11 +899,25 @@ impl GrpcServiceBuilder {
             oidc_validator,
             rate_limiter,
             revocation,
+            cost_budgets,
         } = self;
         let grpc_config = match schema.grpc_config.as_ref() {
             Some(cfg) if cfg.enabled => cfg,
             _ => return Ok(None),
         };
+
+        let tenant_window = schema
+            .security
+            .as_ref()
+            .and_then(|s| s.cost_budget.as_ref())
+            .and_then(|c| c.per_tenant_per_minute_default);
+        if tenant_window.is_some() && cost_budgets.is_none() {
+            return Err(FraiseQLError::validation(
+                "gRPC: `[security.cost_budget] per_tenant_per_minute_default` is set, and the \
+                 service was built without the tenant registry that charges it. Lend it with \
+                 `GrpcServiceBuilder::cost_budgets(..)`.",
+            ));
+        }
 
         // Load the FileDescriptorSet from the descriptor file.
         let descriptor_path = &grpc_config.descriptor_path;
@@ -951,6 +1013,7 @@ impl GrpcServiceBuilder {
             identity,
             revocation,
             error_sanitizer,
+            cost_budgets,
         };
 
         Ok(Some(GrpcServices {

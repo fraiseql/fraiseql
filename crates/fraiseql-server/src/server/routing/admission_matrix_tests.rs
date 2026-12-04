@@ -422,13 +422,15 @@ enum Surface {
     Storage,
     /// Arrow Flight, served by its own listener.
     Flight,
+    /// gRPC, the service an embedder builds with `GrpcServiceBuilder` and mounts itself.
+    Grpc,
     /// GraphQL a deployed function runs through the server.
     FunctionsBridge,
     /// The query-explain endpoint, which plans a document without executing it.
     Explain,
 }
 
-const SURFACES: [Surface; 9] = [
+const SURFACES: [Surface; 10] = [
     Surface::GraphQl,
     Surface::Subscriptions,
     Surface::AsyncOperations,
@@ -436,6 +438,7 @@ const SURFACES: [Surface; 9] = [
     Surface::Mcp,
     Surface::Storage,
     Surface::Flight,
+    Surface::Grpc,
     Surface::FunctionsBridge,
     Surface::Explain,
 ];
@@ -632,6 +635,27 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => {
                 Applied(at(FLIGHT, "execute_with_security", "tenant_dispatch::charge_cost_budget"))
             },
+        },
+        Surface::Grpc => match check {
+            TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
+                "the client sends no GraphQL document: a call names its method, which the \
+                 descriptor maps to one query or mutation; the compiled page ceiling, \
+                 response bytes and cost bound it",
+            ),
+            // A server stream is one statement, opened before its first message.
+            ExecutionRecheck => NotApplicable(
+                "the one statement a call runs, streamed or not, runs within the request \
+                 that admitted it",
+            ),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+            // Each call's budget carries the meter of the authenticated principal's tenant,
+            // and every method charges it before the database is asked: a read and a
+            // stream their read's score, once, and a mutation its write score.
+            TenantCostBudget => Applied(at(
+                "fraiseql-server/src/routes/grpc/mod.rs",
+                "request_budget",
+                "tenant_dispatch::registry_cost_meter",
+            )),
         },
         Surface::FunctionsBridge => match check {
             TrustedDocuments => {

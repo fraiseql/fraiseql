@@ -1203,6 +1203,7 @@ async fn query_with_security_context_applies_rls_where_clause() {
         &req_msg,
         type_def,
         Some(&ctx),
+        &executor.request_budget(),
     )
     .await
     .expect("query should succeed");
@@ -1244,10 +1245,18 @@ async fn query_without_security_context_has_no_rls() {
     // Execute WITHOUT SecurityContext → no RLS.
     let adapter = Arc::new(adapter);
     let executor = executor_with_policy(&schema, Arc::clone(&adapter), None);
-    let _result =
-        handler::execute_grpc_read(&executor, "user", &columns, false, &req_msg, type_def, None)
-            .await
-            .expect("query should succeed");
+    let _result = handler::execute_grpc_read(
+        &executor,
+        "user",
+        &columns,
+        false,
+        &req_msg,
+        type_def,
+        None,
+        &executor.request_budget(),
+    )
+    .await
+    .expect("query should succeed");
 
     // Verify no WHERE clause was passed (no RLS, no user filters).
     let where_clauses = adapter.recorded_where_clauses();
@@ -1625,9 +1634,18 @@ async fn a_configured_rls_policy_is_the_one_a_grpc_read_applies() {
     let adapter = Arc::new(adapter);
     let executor =
         executor_with_policy(&schema, Arc::clone(&adapter), Some(Arc::new(marker_policy())));
-    handler::execute_grpc_read(&executor, "user", &columns, false, &req_msg, type_def, Some(&ctx))
-        .await
-        .expect("query should succeed");
+    handler::execute_grpc_read(
+        &executor,
+        "user",
+        &columns,
+        false,
+        &req_msg,
+        type_def,
+        Some(&ctx),
+        &executor.request_budget(),
+    )
+    .await
+    .expect("query should succeed");
 
     let where_clauses = adapter.recorded_where_clauses();
     let where_sql = where_clauses.first().cloned().flatten().unwrap_or_default();
@@ -1684,9 +1702,18 @@ async fn an_unconfigured_policy_is_not_invented_for_a_grpc_read() {
     let executor = executor_with_policy(&schema, Arc::clone(&adapter), None);
     // A principal IS present — that is the whole point. The old code keyed on the
     // context's presence and invented a policy from it.
-    handler::execute_grpc_read(&executor, "user", &columns, false, &req_msg, type_def, Some(&ctx))
-        .await
-        .expect("query should succeed");
+    handler::execute_grpc_read(
+        &executor,
+        "user",
+        &columns,
+        false,
+        &req_msg,
+        type_def,
+        Some(&ctx),
+        &executor.request_budget(),
+    )
+    .await
+    .expect("query should succeed");
 
     let where_clauses = adapter.recorded_where_clauses();
     assert_eq!(
@@ -1769,6 +1796,7 @@ async fn a_streaming_read_refuses_when_its_rls_policy_fails() {
         std::sync::Arc::clone(&adapter),
         Some(Arc::new(failing_policy())),
     ));
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -1777,6 +1805,7 @@ async fn a_streaming_read_refuses_when_its_rls_policy_fails() {
         type_def,
         &req_msg,
         Some(&ctx),
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -1825,6 +1854,7 @@ async fn a_streaming_read_applies_a_working_rls_policy() {
         std::sync::Arc::clone(&adapter),
         Some(Arc::new(marker_policy())),
     ));
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -1833,6 +1863,7 @@ async fn a_streaming_read_applies_a_working_rls_policy() {
         type_def,
         &req_msg,
         Some(&ctx),
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -1973,6 +2004,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_unary_arm() {
         &list_users_request(None),
         type_def,
         Some(&ctx),
+        &executor.request_budget(),
     )
     .await
     .expect_err("a denied operation must be refused");
@@ -2013,6 +2045,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_unary_arm
         &list_users_request(None),
         type_def,
         Some(&ctx),
+        &executor.request_budget(),
     )
     .await
     .expect("a permitted operation must be served");
@@ -2044,6 +2077,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_streaming_arm() {
     ));
     let ctx = p1348_principal();
 
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2052,6 +2086,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_streaming_arm() {
         type_def,
         &list_users_request(None),
         Some(&ctx),
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2084,6 +2119,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_streaming
     ));
     let ctx = p1348_principal();
 
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2092,6 +2128,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_streaming
         type_def,
         &list_users_request(None),
         Some(&ctx),
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2131,6 +2168,7 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_unary_arm() {
         &list_users_request(Some(5000)),
         type_def,
         None,
+        &executor.request_budget(),
     )
     .await
     .expect_err("a page over the compiled ceiling must be refused");
@@ -2171,6 +2209,7 @@ async fn a_page_under_the_compiled_ceiling_is_read_on_the_unary_arm() {
         &list_users_request(Some(10)),
         type_def,
         None,
+        &executor.request_budget(),
     )
     .await
     .expect("a page under the ceiling must be served");
@@ -2194,6 +2233,7 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_streaming_arm() {
         fraiseql_core::runtime::RuntimeConfig::default(),
     ));
 
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2202,6 +2242,7 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_streaming_arm() {
         type_def,
         &list_users_request(Some(5000)),
         None,
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2238,6 +2279,7 @@ async fn a_streaming_read_over_the_cost_ceiling_is_resource_exhausted() {
         },
     ));
 
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2246,6 +2288,7 @@ async fn a_streaming_read_over_the_cost_ceiling_is_resource_exhausted() {
         type_def,
         &list_users_request(Some(5)),
         None,
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2272,6 +2315,7 @@ async fn a_page_under_the_compiled_ceiling_is_read_on_the_streaming_arm() {
         fraiseql_core::runtime::RuntimeConfig::default(),
     ));
 
+    let budget = executor.request_budget();
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2280,6 +2324,7 @@ async fn a_page_under_the_compiled_ceiling_is_read_on_the_streaming_arm() {
         type_def,
         &list_users_request(Some(10)),
         None,
+        &budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2931,5 +2976,373 @@ mod refusal_cells {
             ])
             .await;
         assert_eq!((status.as_deref(), served), (Some("0"), true), "#1550 closed? update cell 5");
+    }
+}
+
+/// gRPC calls are charged to the cost budgets: `per_request_max` for every call, and the
+/// per-minute window of the authenticated principal's tenant when the embedder lends the
+/// tenant registry. A tenant named in request metadata is never the one charged. A tenant
+/// is an authenticated principal's claim, which a build without `auth` has none of.
+#[cfg(feature = "auth")]
+mod cost_budgets {
+    use fraiseql_core::{
+        schema::CostBudgetConfig,
+        security::{OidcConfig, OidcValidator},
+    };
+    use fraiseql_server::routes::graphql::{TenantExecutorRegistry, tenant_registry::TenantQuota};
+    use fraiseql_test_support::issuer::TestIssuer;
+
+    use super::*;
+
+    /// A per-minute window larger than any call here costs, so a charge shows as a
+    /// smaller remainder rather than a refusal.
+    const WINDOW: usize = 400;
+
+    /// `createUser`'s SQL function: its presence in the call log is a write.
+    const WRITE: &str = "fn_create_user";
+
+    struct Budgeted {
+        svc:      DynamicGrpcService,
+        issuer:   TestIssuer,
+        registry: Arc<TenantExecutorRegistry>,
+        adapter:  Arc<FailingAdapter>,
+    }
+
+    /// The gRPC test schema, with `[security.cost_budget] per_request_max` set to
+    /// `per_request_max`.
+    fn schema(dir: &std::path::Path, per_request_max: Option<u64>) -> CompiledSchema {
+        let mut schema = build_grpc_schema(&write_descriptor(dir));
+        let mut security = schema.security.clone().unwrap_or_default();
+        security.cost_budget = Some(CostBudgetConfig {
+            per_request_max,
+            per_tenant_per_minute_default: None,
+        });
+        schema.security = Some(security);
+        schema
+    }
+
+    impl Budgeted {
+        /// A service over three users that charges the registry's tenants `ta` and `tb`,
+        /// each with a window of [`WINDOW`]. A token is optional: a call without one is
+        /// anonymous.
+        async fn start(per_request_max: Option<u64>) -> Self {
+            Self::serving(per_request_max, vec![alice_row(), bob_row(), alice_row()]).await
+        }
+
+        /// As [`start`](Self::start), reading `rows`.
+        async fn serving(per_request_max: Option<u64>, rows: Vec<Vec<ColumnValue>>) -> Self {
+            let issuer = TestIssuer::start().await;
+            let validator = OidcValidator::new(OidcConfig {
+                issuer: Some(issuer.issuer().to_string()),
+                audience: Some(issuer.audience().to_string()),
+                required: false,
+                allowed_algorithms: vec!["ES256".to_string()],
+                ..OidcConfig::default()
+            })
+            .await
+            .expect("the test issuer is discoverable");
+            let tmp = tempfile::tempdir().unwrap();
+            let schema = Arc::new(schema(tmp.path(), per_request_max));
+            let adapter = Arc::new(
+                FailingAdapter::new()
+                    .with_row_response("vr_tb_users", rows)
+                    .with_function_response(WRITE, vec![created_row()]),
+            );
+            // The executor the server builds: its runtime config derived from the schema,
+            // so `per_request_max` is the ceiling in force.
+            let config = fraiseql_core::runtime::RuntimeConfig::from_compiled_schema(&schema)
+                .expect("the schema's runtime config");
+            let executor =
+                Arc::new(Executor::with_config((*schema).clone(), Arc::clone(&adapter), config));
+            let registry = Arc::new(TenantExecutorRegistry::new(Arc::new(
+                arc_swap::ArcSwap::from(Arc::clone(&executor)),
+            )));
+            for tenant in ["ta", "tb"] {
+                registry.upsert_with_quota(
+                    tenant,
+                    Arc::clone(&executor),
+                    TenantQuota {
+                        cost_budget_per_minute: Some(WINDOW),
+                        ..TenantQuota::default()
+                    },
+                );
+            }
+            let svc = grpc::GrpcServiceBuilder::new(
+                Arc::clone(&schema),
+                Arc::clone(&executor),
+                fraiseql_server::identity::RequestIdentity::default(),
+                Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+            )
+            .oidc_validator(Arc::new(validator))
+            .cost_budgets(Arc::clone(&registry))
+            .build()
+            .unwrap()
+            .unwrap()
+            .service;
+            Self {
+                svc,
+                issuer,
+                registry,
+                adapter,
+            }
+        }
+
+        /// A bearer token for `sub` in `tenant`.
+        fn bearer(&self, sub: &str, tenant: &str) -> (&'static str, String) {
+            let token =
+                self.issuer.mint(&self.issuer.claims().set("sub", sub).set("tenant_id", tenant));
+            ("authorization", format!("Bearer {token}"))
+        }
+
+        /// Spend all of `tenant`'s window.
+        fn spend(&self, tenant: &str) {
+            self.registry.charge_cost_window(tenant, None, WINDOW).unwrap();
+        }
+
+        /// What `tenant`'s window has been charged: [`WINDOW`] less the largest charge it
+        /// still accepts. Fills the window, so it is read once, last.
+        fn charged(&self, tenant: &str) -> usize {
+            (0..=WINDOW)
+                .rev()
+                .find(|&left| self.registry.charge_cost_window(tenant, None, left).is_ok())
+                .map(|left| WINDOW - left)
+                .unwrap()
+        }
+
+        /// Whether `createUser` reached the database.
+        fn wrote(&self) -> bool {
+            self.adapter.recorded_queries().iter().any(|q| q == WRITE)
+        }
+
+        /// Whether a read reached the database.
+        fn read(&self) -> bool {
+            self.adapter.recorded_queries().iter().any(|q| q == "vr_tb_users")
+        }
+
+        /// The `grpc-status`, `retry-after-ms` and body text of a call to `method`, from
+        /// its headers on a trailers-only answer and from its trailers on a stream.
+        async fn call(
+            &self,
+            method: &str,
+            message: &[u8],
+            metadata: &[(&str, String)],
+        ) -> (String, Option<String>, String) {
+            let mut request = grpc_request(method, message);
+            for (name, value) in metadata {
+                request.headers_mut().insert(
+                    http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    http::HeaderValue::from_str(value).unwrap(),
+                );
+            }
+            let response = self.svc.clone().oneshot(request).await.expect("service call");
+            let headers = response.headers().clone();
+            let collected = response.into_body().collect().await.unwrap();
+            let trailers = collected.trailers().cloned().unwrap_or_default();
+            let text = |name: &str| {
+                headers
+                    .get(name)
+                    .or_else(|| trailers.get(name))
+                    .map(|v| v.to_str().unwrap().to_string())
+            };
+            let body = String::from_utf8_lossy(&collected.to_bytes()).into_owned();
+            (text("grpc-status").unwrap(), text("retry-after-ms"), body)
+        }
+
+        async fn get_user(&self, metadata: &[(&str, String)]) -> (String, Option<String>, String) {
+            let message = prost_reflect::DynamicMessage::new(
+                descriptor_pool().get_message_by_name("fraiseql.v1.GetUserRequest").unwrap(),
+            );
+            self.call("GetUser", &message.encode_to_vec(), metadata).await
+        }
+
+        async fn list_users(
+            &self,
+            metadata: &[(&str, String)],
+        ) -> (String, Option<String>, String) {
+            self.call("ListUsers", &list_users_request(Some(3)).encode_to_vec(), metadata)
+                .await
+        }
+
+        async fn create_user(
+            &self,
+            metadata: &[(&str, String)],
+        ) -> (String, Option<String>, String) {
+            let desc =
+                descriptor_pool().get_message_by_name("fraiseql.v1.CreateUserRequest").unwrap();
+            let mut message = prost_reflect::DynamicMessage::new(desc.clone());
+            message.set_field(
+                &desc.get_field_by_name("name").unwrap(),
+                prost_reflect::Value::String("Carol".to_string()),
+            );
+            self.call("CreateUser", &message.encode_to_vec(), metadata).await
+        }
+    }
+
+    fn descriptor_pool() -> prost_reflect::DescriptorPool {
+        prost_reflect::DescriptorPool::decode(build_descriptor_set().encode_to_vec().as_slice())
+            .unwrap()
+    }
+
+    /// `fn_create_user`'s answer: a created user, in the canonical mutation response.
+    fn created_row() -> std::collections::HashMap<String, serde_json::Value> {
+        std::collections::HashMap::from([
+            ("succeeded".to_string(), serde_json::json!(true)),
+            ("state_changed".to_string(), serde_json::json!(true)),
+            (
+                "entity_id".to_string(),
+                serde_json::json!("3f2504e0-4f89-11d3-9a0c-0305e82c3301"),
+            ),
+        ])
+    }
+
+    /// R1: a mutation over `per_request_max`, from a caller with no tenant, is refused
+    /// before it runs: `RESOURCE_EXHAUSTED`, naming no wait, and nothing written.
+    #[tokio::test]
+    async fn a_mutation_over_the_request_ceiling_is_refused_before_it_writes() {
+        let rig = Budgeted::start(Some(1)).await;
+        let (status, wait, _) = rig.create_user(&[]).await;
+        assert_eq!((status.as_str(), wait), ("8", None));
+        assert!(!rig.wrote(), "a refused mutation writes nothing");
+    }
+
+    /// R1's control: the same mutation under a ceiling it fits is written.
+    #[tokio::test]
+    async fn a_mutation_under_the_request_ceiling_is_written() {
+        let rig = Budgeted::start(Some(1_000)).await;
+        let (status, ..) = rig.create_user(&[]).await;
+        assert_eq!(status, "0");
+        assert!(rig.wrote());
+    }
+
+    /// R2: a tenant's mutation against its spent window is refused with the window's wait,
+    /// and nothing is written. The same call is written while the window has room, and
+    /// charged to it.
+    #[tokio::test]
+    async fn a_tenant_mutation_against_a_spent_window_is_refused_before_it_writes() {
+        let rig = Budgeted::start(None).await;
+        let (status, ..) = rig.create_user(&[rig.bearer("u1", "ta")]).await;
+        assert_eq!(status, "0", "served while the window has room");
+        assert!(rig.wrote());
+        assert!(rig.charged("ta") > 0, "and charged to the tenant");
+
+        let rig = Budgeted::start(None).await;
+        rig.spend("ta");
+        let (status, wait, _) = rig.create_user(&[rig.bearer("u1", "ta")]).await;
+        assert_eq!(status, "8");
+        let wait: u64 = wait.expect("the window's wait").parse().unwrap();
+        assert!((1..=60_000).contains(&wait), "a wait within the minute window: {wait}");
+        assert!(!rig.wrote(), "a refused mutation writes nothing");
+    }
+
+    /// R3: a unary read is charged to the caller's tenant, as its GraphQL twin would be.
+    #[tokio::test]
+    async fn a_unary_read_is_charged_to_the_tenant() {
+        let rig = Budgeted::start(None).await;
+        let (status, ..) = rig.get_user(&[rig.bearer("u1", "ta")]).await;
+        assert_eq!(status, "0");
+        assert!(rig.charged("ta") > 0);
+    }
+
+    /// R4: a stream is charged once, before its first message: what it is charged does not
+    /// grow with the rows it delivers, and a second stream is charged as much again.
+    #[tokio::test]
+    async fn a_stream_is_charged_once_whatever_it_delivers() {
+        let rig = Budgeted::start(None).await;
+        let (status, _, body) = rig.list_users(&[rig.bearer("u1", "ta")]).await;
+        assert_eq!(status, "0");
+        assert!(body.contains("Bob"), "the stream delivered its rows");
+        let three_rows = rig.charged("ta");
+        assert!(three_rows > 0, "a stream is charged");
+
+        let rig = Budgeted::serving(None, vec![alice_row()]).await;
+        let (status, ..) = rig.list_users(&[rig.bearer("u1", "tb")]).await;
+        assert_eq!(status, "0");
+        let (status, ..) = rig.list_users(&[rig.bearer("u1", "tb")]).await;
+        assert_eq!(status, "0");
+        assert_eq!(rig.charged("tb"), 2 * three_rows, "each stream charged once, the same");
+    }
+
+    /// R5: a stream against a spent window is refused before its first message, as
+    /// `RESOURCE_EXHAUSTED` naming the window's wait, and no statement runs.
+    #[tokio::test]
+    async fn a_stream_against_a_spent_window_is_refused_with_its_wait() {
+        let rig = Budgeted::start(None).await;
+        rig.spend("ta");
+        let (status, wait, body) = rig.list_users(&[rig.bearer("u1", "ta")]).await;
+        assert_eq!(status, "8");
+        let wait: u64 = wait.expect("the window's wait").parse().unwrap();
+        assert!((1..=60_000).contains(&wait), "a wait within the minute window: {wait}");
+        assert!(!body.contains("Alice"), "no row is delivered");
+        assert!(!rig.read(), "no statement runs");
+    }
+
+    /// R8: a tenant named in request metadata is not the caller's: an anonymous call naming
+    /// a spent tenant is served, under `per_request_max` alone, and charges no tenant.
+    #[tokio::test]
+    async fn a_tenant_named_in_metadata_is_not_charged() {
+        let rig = Budgeted::start(Some(1_000)).await;
+        rig.spend("ta");
+        let named = [("x-tenant-id", "ta".to_string())];
+        let (status, _, body) = rig.get_user(&named).await;
+        assert_eq!(status, "0", "served: the metadata names no tenant the caller proved");
+        assert!(body.contains("Alice"));
+        let (status, ..) = rig.create_user(&named).await;
+        assert_eq!(status, "0");
+        assert_eq!(rig.charged("tb"), 0, "and no other tenant is charged in its place");
+    }
+
+    /// R8, the ceiling: an anonymous call is still held to `per_request_max`.
+    #[tokio::test]
+    async fn an_anonymous_call_is_held_to_the_request_ceiling() {
+        let rig = Budgeted::start(Some(1)).await;
+        let (status, ..) = rig.get_user(&[("x-tenant-id", "ta".to_string())]).await;
+        assert_eq!(status, "8");
+        assert!(!rig.read());
+    }
+
+    /// R9: one tenant's spent window refuses that tenant alone.
+    #[tokio::test]
+    async fn a_spent_window_refuses_its_own_tenant_alone() {
+        let rig = Budgeted::start(None).await;
+        rig.spend("ta");
+        let (status, ..) = rig.get_user(&[rig.bearer("u1", "ta")]).await;
+        assert_eq!(status, "8");
+        let (status, _, body) = rig.get_user(&[rig.bearer("u2", "tb")]).await;
+        assert_eq!(status, "0");
+        assert!(body.contains("Alice"));
+        assert!(rig.charged("tb") > 0, "charged to its own window");
+    }
+
+    /// R10: a schema with a per-tenant window is refused a service that could not charge
+    /// it, naming the setting and the builder call that lends the registry.
+    #[tokio::test]
+    async fn a_tenant_window_without_the_registry_refuses_the_service() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut schema = schema(tmp.path(), None);
+        let mut security = schema.security.clone().unwrap_or_default();
+        security.cost_budget = Some(CostBudgetConfig {
+            per_request_max:               None,
+            per_tenant_per_minute_default: Some(100),
+        });
+        schema.security = Some(security);
+        let refusal = build_refusal(schema);
+        assert!(refusal.contains("per_tenant_per_minute_default"), "{refusal}");
+        assert!(refusal.contains("GrpcServiceBuilder::cost_budgets"), "{refusal}");
+    }
+
+    /// R10's control: `per_request_max` alone needs no registry; the executor charges it.
+    #[tokio::test]
+    async fn a_request_ceiling_alone_needs_no_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let schema = Arc::new(schema(tmp.path(), Some(1)));
+        let adapter = Arc::new(FailingAdapter::new());
+        let built = grpc::GrpcServiceBuilder::new(
+            Arc::clone(&schema),
+            Arc::new(Executor::new((*schema).clone(), adapter)),
+            fraiseql_server::identity::RequestIdentity::default(),
+            Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+        )
+        .build();
+        assert!(matches!(built, Ok(Some(_))), "{:?}", built.err());
     }
 }

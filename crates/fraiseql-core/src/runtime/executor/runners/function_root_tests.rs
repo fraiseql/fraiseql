@@ -479,7 +479,7 @@ async fn a_row_shaped_read_of_a_function_root_is_refused() {
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
     let err = executor
-        .execute_row_read(&qm, None, Some(&principal()), &[])
+        .execute_row_read(&qm, None, Some(&principal()), &[], &executor.request_budget())
         .await
         .expect_err("a row-shaped read reads the type's row view, not the call");
     assert!(is_unsupported(&err), "{err:?}");

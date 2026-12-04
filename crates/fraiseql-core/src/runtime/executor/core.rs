@@ -1227,6 +1227,7 @@ impl Executor {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         columns: &[fraiseql_db::types::ColumnSpec],
+        budget: &crate::security::RequestBudget,
     ) -> Result<super::RowRead> {
         // #1336 backstop: a gRPC read enters here rather than through the GraphQL
         // document path, so the guard cannot live in `execute_with_timeout` alone.
@@ -1236,7 +1237,7 @@ impl Executor {
         )?;
 
         self.query_runner()
-            .execute_row_read(query_match, variables, security_context, columns)
+            .execute_row_read(query_match, variables, security_context, columns, budget)
             .await
     }
 
@@ -1260,6 +1261,7 @@ impl Executor {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         columns: &[fraiseql_db::types::ColumnSpec],
+        budget: &crate::security::RequestBudget,
     ) -> Result<super::StreamedRowRead> {
         // #1336 backstop — the streaming twin of `execute_row_read`.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
@@ -1268,7 +1270,7 @@ impl Executor {
         )?;
 
         self.query_runner()
-            .stream_row_read(query_match, variables, security_context, columns)
+            .stream_row_read(query_match, variables, security_context, columns, budget)
             .await
     }
 }
