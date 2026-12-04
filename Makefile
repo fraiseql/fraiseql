@@ -55,6 +55,7 @@ help:
 	@echo "  make oracle-graphql-js-bless - Re-record that oracle's baseline, with the same build"
 	@echo "  make oracle-transports  - Every transport vs POST /graphql on the same requests, gated by its baseline (Docker, uv)"
 	@echo "  make oracle-transports-selftest - Prove that oracle's gate goes red on each kind of change"
+	@echo "  make oracle-transports-bless - Re-record that oracle's baseline, with the same build"
 	@echo "  make oracle-concurrency - What clients read while writes happen, gated by its baseline (Docker, uv)"
 	@echo "  make oracle-concurrency-selftest - Prove its checker and gate go red on each kind of change"
 	@echo ""
@@ -2765,21 +2766,31 @@ oracle-graphql-js-selftest: oracle-graphql-js-bins
 oracle-graphql-js-bless: oracle-graphql-js-bins
 	@bash tools/oracle/graphql-js/run.sh --bless
 
-# The transports oracle needs every transport compiled in. Its server is copied to
-# target/oracle, so a later default-feature build of target/release/fraiseql-server
-# cannot change what this oracle measured.
-# SYNC: transportsOracleFeatures in .dagger/oracle.go.
+# The transports oracle needs every transport compiled in. The binaries are built as the
+# Dagger TransportsOracle leg builds them: debug, each package on its own, with the
+# toolchain rust-toolchain.toml pins. The baseline holds for that build only, so bless
+# with `make oracle-transports-bless`. The server is copied to target/oracle, so a later
+# default-feature build of target/debug/fraiseql-server cannot change what this oracle
+# measured.
+# SYNC: transportsOracleBinaries and transportsOracleFeatures in .dagger/oracle.go.
 ORACLE_TRANSPORTS_FEATURES := cli,rest,grpc,mcp,arrow,observers
+.PHONY: oracle-transports-bless
 oracle-transports-server:
-	@cargo build --release -p fraiseql-cli --bin fraiseql-cli
-	@cargo build --release -p fraiseql-server --bin fraiseql-server --features $(ORACLE_TRANSPORTS_FEATURES)
-	@mkdir -p target/oracle && cp target/release/fraiseql-server target/oracle/fraiseql-server-transports
+	@cargo build -p fraiseql-cli --bin fraiseql-cli
+	@cargo build -p fraiseql-server --bin fraiseql-server --features $(ORACLE_TRANSPORTS_FEATURES)
+	@mkdir -p target/oracle && cp target/debug/fraiseql-server target/oracle/fraiseql-server-transports
 
 oracle-transports: oracle-transports-server
-	@FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-transports bash tools/oracle/transports/run.sh
+	@FRAISEQL_CLI=$(CURDIR)/target/debug/fraiseql-cli \
+	 FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-transports bash tools/oracle/transports/run.sh
 
 oracle-transports-selftest: oracle-transports-server
-	@FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-transports bash tools/oracle/transports/run.sh --selftest
+	@FRAISEQL_CLI=$(CURDIR)/target/debug/fraiseql-cli \
+	 FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-transports bash tools/oracle/transports/run.sh --selftest
+
+oracle-transports-bless: oracle-transports-server
+	@FRAISEQL_CLI=$(CURDIR)/target/debug/fraiseql-cli \
+	 FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-transports bash tools/oracle/transports/run.sh --bless
 
 # ============================================================================
 # Legacy database commands (local PostgreSQL)
