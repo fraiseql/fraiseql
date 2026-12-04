@@ -183,7 +183,9 @@ pub(in super::super) async fn handle_sse(
     // passes the executor's own GATE-1 / max_operation_cost checks. The request's scope
     // (its locale, #1512, and session headers, #1520) is resolved here, once, and carried to
     // every batch: continuation batches run after this handler returns, where neither the
-    // headers nor a scope reach them.
+    // headers nor a scope reach them. So is the meter the reads made on the request's
+    // behalf are charged to, seeded with the cost charged here: every batch's reads count
+    // toward one per-request total.
     let scope = {
         let dispatch = tenant
             .dispatch(&state)
@@ -196,13 +198,21 @@ pub(in super::super) async fn handle_sse(
         tenant
             .charge(&state, security_context.as_ref(), estimated_cost)
             .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
-        crate::request_scope::RequestScope::resolve(
-            dispatch.executor.schema(),
-            Some(&headers),
-            Some(&crate::request_scope::json_argument(request.extensions.as_ref())),
-            security_context.as_ref(),
-        )
-        .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?
+        BatchScope {
+            request: crate::request_scope::RequestScope::resolve(
+                dispatch.executor.schema(),
+                Some(&headers),
+                Some(&crate::request_scope::json_argument(request.extensions.as_ref())),
+                security_context.as_ref(),
+            )
+            .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?,
+            reads:   tenant_dispatch::admitted_request_read_meter(
+                &state,
+                tenant.key(),
+                security_context.as_ref(),
+                estimated_cost,
+            ),
+        }
     };
 
     let base_variables = match request.variables.clone() {
@@ -511,8 +521,8 @@ struct BatchState {
     /// principal that re-check identified.
     principal:      StreamPrincipal,
     tenant:         admission::Tenant,
-    /// The request's scope (#1512, #1520), resolved before the first batch.
-    scope:          crate::request_scope::RequestScope,
+    /// The request's scope (#1512, #1520) and read meter, resolved before the first batch.
+    scope:          BatchScope,
     response_key:   String,
     client_limit:   Option<u64>,
     batch_size:     u64,
@@ -641,6 +651,14 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
     }
 }
 
+/// What every batch of a delivery runs in: the request's scope, and the meter the reads
+/// made on its behalf are charged to.
+#[derive(Clone)]
+struct BatchScope {
+    request: crate::request_scope::RequestScope,
+    reads:   fraiseql_core::security::RequestReadMeter,
+}
+
 /// Execute one batch through the SAME executor entry points the buffered
 /// transport uses — GATE-1, authorization, RLS session variables and the result
 /// cache all re-apply per batch. No second execution path.
@@ -655,16 +673,17 @@ async fn run_batch(
     variables: &Value,
     security_context: Option<&SecurityContext>,
     operation_name: Option<&str>,
-    scope: &crate::request_scope::RequestScope,
+    scope: &BatchScope,
 ) -> Result<Value, GraphQLError> {
     let dispatch = tenant.dispatch(state).map_err(|refusal| super::admission_error(&refusal))?;
     let executor = &dispatch.executor;
 
-    // A batch is a query (`@stream` is queries-only), so no `before:mutation` hook
-    // runs in it and there are no hook reads to charge.
+    // A batch is a query (`@stream` is queries-only), so no `before:mutation` hook runs in
+    // it; a function-backed field's reads are charged to the request's meter, whatever
+    // the field's declaration lets a batch select.
     let result = crate::request_scope::scoped(
-        scope.clone(),
-        fraiseql_core::security::RequestReadMeter::Unmetered,
+        scope.request.clone(),
+        scope.reads.clone(),
         Box::pin(async {
             if let Some(ctx) = security_context {
                 executor

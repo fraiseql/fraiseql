@@ -385,6 +385,14 @@ answer, a BFF-style aggregation) are outbound calls. What it must not do is **ca
 anything: it answers a read, on a path that is cached, that clients retry freely, and
 that anyone who can issue the query can reach. So no store, no mail, no env.
 
+Its reads go through the same read-only bridge, as its caller, and are the request's
+in the same way: each is charged its estimated cost, before it runs, against the tenant's
+per-request budget together with the document the request was admitted for, and against
+the tenant's minute window. A function that lets a refused read fail it fails the field
+with that refusal: a 429 with `Retry-After` for a spent window and, for a ceiling, the
+operation's cost refusal, which is not retried (`OPERATION_COST_EXCEEDED` in `errors` on
+`/graphql`).
+
 Both narrow surfaces are types — `BeforeMutationHost` and `RequestQueryHost` — not
 wiring conventions: every op is written out, and the refused ones name themselves, so
 the table above is checked against code rather than maintained by hand. The outbound

@@ -18,8 +18,9 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
-- **`request_scope::scoped` takes the meter a request's `before:mutation` hooks' reads are
-  charged to** as its second argument: a `fraiseql_core::security::RequestReadMeter`,
+- **`request_scope::scoped` takes the meter the reads made on a request's behalf are
+  charged to** (its `before:mutation` hooks' and its function-backed queries') as its
+  second argument: a `fraiseql_core::security::RequestReadMeter`,
   `RequestReadMeter::Unmetered` when the request has no cost budget.
 
 - **`routes::after_mutation::run_recorded`, `replay_recorded`, `spawn_after_ingest` and
@@ -1990,8 +1991,8 @@ disagreed, and the promise was the part that was wrong.
 ### Added
 
 - **`fraiseql_core::security::with_request_read_meter` scopes the meter a
-  `before:mutation` hook's reads are charged to**, for an embedder that runs the executor
-  itself.
+  `before:mutation` hook's and a function-backed query's reads are charged to**, for an
+  embedder that runs the executor itself.
 
 - **`fraiseql setup --change-log-rls` turns on Row-Level Security for the change-log.**
   After installing `core.tb_entity_change_log`, setup enables Row-Level Security on it (not
@@ -2834,13 +2835,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
-- **Reads a before:mutation hook makes are charged to the tenant's cost budgets.** Each read
-  is charged its estimated cost, before it runs, to the budgets of the request whose write
-  the hook gates, on every transport; the per-request budget bounds the request's document
-  and its hooks' reads together. A hook that lets a refused read fail it refuses the write
-  with that refusal: 429 with `Retry-After` for a spent window; for a ceiling, the
-  operation's cost refusal, which is not retried: `OPERATION_COST_EXCEEDED` in `errors` on
-  `/graphql`, 400 over REST.
+- **Reads a before:mutation hook or a function-backed query makes are charged to the
+  tenant's cost budgets.** Each read is charged its estimated cost, before it runs, to the
+  budgets of the request that ran the hook or the function, on every transport that can run
+  one; the per-request budget bounds the request's document and those reads together. A
+  hook that lets a refused read fail it refuses the write with that refusal, and a function
+  that does fails the field with it: 429 with `Retry-After` for a spent window; for a
+  ceiling, the operation's cost refusal, which is not retried: `OPERATION_COST_EXCEEDED` in
+  `errors` on `/graphql`, 400 over REST.
 
 - **gRPC calls are charged to the cost budgets.** A gRPC mutation is scored as a REST
   write of one row and charged to `per_request_max` before it runs; a refused mutation
