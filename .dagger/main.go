@@ -2092,6 +2092,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// completion's words. #2192: an `ID` is read as text, as GraphQL serves it.
 		// Needs `grpc` (in serverLegFeatures, required-features).
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test grpc_row_view_e2e_pg -- --test-threads=1",
+		// A gRPC call is charged to its tenant's cost window before it runs, over a real
+		// table: a refused write leaves it as it was, and a stream is charged once.
+		// Needs `grpc` and `auth` (in serverLegFeatures, required-features).
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test grpc_cost_budget_e2e_pg -- --test-threads=1",
 		// #1520 — a `source = "header"` session variable is the request's header, never a
 		// claim of the same name, on every transport the suite drives; an anonymous request
 		// gets its header and literal variables.

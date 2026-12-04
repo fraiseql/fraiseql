@@ -506,6 +506,12 @@ required-features = ["rest", "export-csv", "export-xlsx"]
 name = "grpc_row_view_e2e_pg"
 required-features = ["grpc"]
 
+# A gRPC call is charged to its tenant's cost window over a real database. The tenant is
+# the `tenant_id` claim of a token the test issuer signs, so it needs `auth` too.
+[[test]]
+name = "grpc_cost_budget_e2e_pg"
+required-features = ["grpc", "auth"]
+
 [[test]]
 name = "secrets_manager_integration_test"
 required-features = ["secrets"]
