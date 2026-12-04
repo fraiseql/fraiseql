@@ -93,8 +93,9 @@ pub use config::{
     RetryConfig, SmtpTlsMode,
 };
 pub use dispatch::{
-    DispatchPolicy, DispatchSource, FunctionDispatchRecord, RetryDecision, derive_address_hash_key,
-    derive_idempotency_subkey, derive_idempotency_token, hash_address, run_with_retry,
+    DispatchPolicy, DispatchSource, FunctionDispatchRecord, RetryDecision, RetryStop,
+    derive_address_hash_key, derive_idempotency_subkey, derive_idempotency_token, hash_address,
+    run_with_retry, run_with_retry_until,
 };
 pub use error::{ObserverError, ObserverErrorCode, Result};
 pub use event::{CAPTURED_WRITE_MARKER, EntityEvent, EventKind, FieldChanges};

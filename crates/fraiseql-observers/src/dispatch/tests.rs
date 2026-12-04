@@ -375,3 +375,107 @@ fn address_hash_binds_to_the_key() {
     assert_ne!(hash_address(&key_a, "bob@example.com"), hash_address(&key_b, "bob@example.com"));
     assert_ne!(hash_address(&key_a, "bob@example.com"), hash_address(&key_a, "eve@example.com"));
 }
+
+/// A run whose next attempt would start past its deadline stops at once, naming the wait
+/// it did not sleep.
+#[tokio::test(start_paused = true)]
+async fn a_retry_past_the_deadline_is_not_slept() {
+    let start = tokio::time::Instant::now();
+    let calls = AtomicU32::new(0);
+    let result: Result<u32, RetryStop<&str>> = run_with_retry_until(
+        &zero_delay_policy(3),
+        Some(start + Duration::from_secs(10)),
+        |_error| true,
+        |_error| Some(Duration::from_secs(30)),
+        |n| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move { if n < 2 { Err("window spent") } else { Ok(n) } }
+        },
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(RetryStop::Deadline {
+            error: "window spent",
+            wait:  Duration::from_secs(30),
+        })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no attempt after the deadline");
+    assert_eq!(start.elapsed(), Duration::ZERO, "the wait was not slept");
+}
+
+/// A next attempt that would start exactly at the deadline is past it too.
+#[tokio::test(start_paused = true)]
+async fn a_retry_ending_at_the_deadline_is_not_slept() {
+    let start = tokio::time::Instant::now();
+    let result: Result<u32, RetryStop<&str>> = run_with_retry_until(
+        &zero_delay_policy(3),
+        Some(start + Duration::from_secs(5)),
+        |_error| true,
+        |_error| Some(Duration::from_secs(5)),
+        |n| async move { if n < 2 { Err("window spent") } else { Ok(n) } },
+    )
+    .await;
+    assert!(matches!(result, Err(RetryStop::Deadline { .. })), "{result:?}");
+    assert_eq!(start.elapsed(), Duration::ZERO);
+}
+
+/// A retry that ends before the deadline is slept and runs.
+#[tokio::test(start_paused = true)]
+async fn a_retry_within_the_deadline_runs() {
+    let start = tokio::time::Instant::now();
+    let result: Result<u32, RetryStop<&str>> = run_with_retry_until(
+        &zero_delay_policy(3),
+        Some(start + Duration::from_secs(60)),
+        |_error| true,
+        |_error| Some(Duration::from_secs(5)),
+        |n| async move { if n < 2 { Err("window spent") } else { Ok(n) } },
+    )
+    .await;
+    assert_eq!(result, Ok(2));
+    assert!(start.elapsed() >= Duration::from_secs(5), "the window's wait was slept");
+}
+
+/// The deadline also bounds the policy's own delay, with no hint.
+#[tokio::test(start_paused = true)]
+async fn the_deadline_bounds_the_policys_delay() {
+    let start = tokio::time::Instant::now();
+    let policy = DispatchPolicy::new(
+        RetryConfig {
+            max_attempts:     3,
+            initial_delay_ms: 20_000,
+            max_delay_ms:     20_000,
+            backoff_strategy: BackoffStrategy::Fixed,
+        },
+        FailurePolicy::Dlq,
+    );
+    let result: Result<u32, RetryStop<&str>> = run_with_retry_until(
+        &policy,
+        Some(start + Duration::from_secs(10)),
+        |_error| true,
+        |_error| None,
+        |n| async move { if n < 2 { Err("boom") } else { Ok(n) } },
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(RetryStop::Deadline {
+            error: "boom",
+            wait:  Duration::from_secs(20),
+        })
+    );
+}
+
+/// No deadline is the plain retry loop: it fails as `run_with_retry` does.
+#[tokio::test]
+async fn no_deadline_fails_as_the_plain_loop() {
+    let result: Result<u32, RetryStop<&str>> = run_with_retry_until(
+        &zero_delay_policy(2),
+        None,
+        |_error| true,
+        |_error| None,
+        |_n| async { Err::<u32, &str>("always fails") },
+    )
+    .await;
+    assert_eq!(result, Err(RetryStop::Failed("always fails")));
+}

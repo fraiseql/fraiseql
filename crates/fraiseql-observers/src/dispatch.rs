@@ -356,8 +356,59 @@ pub async fn run_with_retry<T, E, F, Fut>(
     policy: &DispatchPolicy,
     is_transient: impl Fn(&E) -> bool,
     retry_after: impl Fn(&E) -> Option<std::time::Duration>,
-    mut attempt: F,
+    attempt: F,
 ) -> Result<T, E>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    run_with_retry_until(policy, None, is_transient, retry_after, attempt)
+        .await
+        .map_err(RetryStop::into_error)
+}
+
+/// Why [`run_with_retry_until`] stopped without a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetryStop<E> {
+    /// The last attempt's error: a permanent one, or the last of the policy's attempts.
+    Failed(E),
+    /// A transient error whose next attempt would have started at or past the deadline:
+    /// `wait` is the wait that was not slept.
+    Deadline {
+        /// The last attempt's error.
+        error: E,
+        /// The wait before the next attempt, not slept.
+        wait:  std::time::Duration,
+    },
+}
+
+impl<E> RetryStop<E> {
+    /// The last attempt's error, however the run stopped.
+    pub fn into_error(self) -> E {
+        match self {
+            Self::Failed(error) | Self::Deadline { error, .. } => error,
+        }
+    }
+}
+
+/// [`run_with_retry`], never sleeping to a next attempt that would start at or past
+/// `deadline`: such a run stops at once with [`RetryStop::Deadline`], naming the wait.
+///
+/// The deadline is the end of the lease a dispatch ledger holds the run under. Past it,
+/// the ledger's sweep takes the dispatch over and runs it again, so a retry that slept
+/// past it would run alongside its own replay. `None` is no deadline.
+///
+/// # Errors
+///
+/// [`RetryStop::Failed`] as [`run_with_retry`] fails; [`RetryStop::Deadline`] when the
+/// next attempt would start at or past `deadline`.
+pub async fn run_with_retry_until<T, E, F, Fut>(
+    policy: &DispatchPolicy,
+    deadline: Option<tokio::time::Instant>,
+    is_transient: impl Fn(&E) -> bool,
+    retry_after: impl Fn(&E) -> Option<std::time::Duration>,
+    mut attempt: F,
+) -> Result<T, RetryStop<E>>
 where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Result<T, E>>,
@@ -369,16 +420,19 @@ where
             Ok(value) => return Ok(value),
             Err(error) => {
                 if !is_transient(&error) {
-                    return Err(error);
+                    return Err(RetryStop::Failed(error));
                 }
                 match policy.after_transient_failure(n) {
                     // Honor an error-supplied backoff floor (greylisting): wait the
                     // longer of the policy delay and the error's hint.
                     RetryDecision::Retry(delay) => {
                         let wait = retry_after(&error).map_or(delay, |hint| delay.max(hint));
+                        if deadline.is_some_and(|end| tokio::time::Instant::now() + wait >= end) {
+                            return Err(RetryStop::Deadline { error, wait });
+                        }
                         tokio::time::sleep(wait).await;
                     },
-                    RetryDecision::GiveUp => return Err(error),
+                    RetryDecision::GiveUp => return Err(RetryStop::Failed(error)),
                 }
             },
         }
