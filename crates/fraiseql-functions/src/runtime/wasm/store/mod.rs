@@ -170,7 +170,7 @@ impl context::Host for StoreData {
 /// is left untagged, as on the Deno path.
 #[allow(clippy::needless_pass_by_value)] // Reason: consumed via `.map_err` at each WIT call site
 fn host_err_string(error: fraiseql_error::FraiseQLError) -> String {
-    if error.is_client_error() && !crate::host::window_refusal::is_window_refusal(&error) {
+    if error.is_client_error() && !crate::host::cost_refusal::is_window_refusal(&error) {
         format!("{} {error}", crate::types::PERMANENT_ERROR_MARKER)
     } else {
         error.to_string()

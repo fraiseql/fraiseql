@@ -58,9 +58,9 @@ fn require_host_rc(state: &Rc<RefCell<OpState>>) -> Result<Arc<dyn DynHostContex
 /// dead-letters immediately rather than exhausting retries. A 5xx stays untagged
 /// (transient, retried), and so does a spent cost window's refusal, which can succeed
 /// once the window resets: the runtime names a run that fails with it by what the host
-/// recorded (`host::window_refusal`).
+/// recorded (`host::cost_refusal`).
 fn op_error(error: fraiseql_error::FraiseQLError) -> AnyError {
-    if error.is_client_error() && !crate::host::window_refusal::is_window_refusal(&error) {
+    if error.is_client_error() && !crate::host::cost_refusal::is_window_refusal(&error) {
         deno_core::anyhow::anyhow!("{} {error}", crate::types::PERMANENT_ERROR_MARKER)
     } else {
         AnyError::new(error)

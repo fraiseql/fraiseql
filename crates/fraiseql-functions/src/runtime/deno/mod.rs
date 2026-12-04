@@ -247,8 +247,8 @@ fn run_guest(
         // long-lived runtime that owns those pools. A host with no runtime
         // context is refused loudly rather than left to fail intermittently.
         // A run whose query is refused by a spent window, and which fails with that
-        // refusal, fails as it: see `host::window_refusal`.
-        let refusals = crate::host::window_refusal::Refusals::default();
+        // refusal, fails as it: see `host::cost_refusal`.
+        let refusals = crate::host::cost_refusal::Refusals::default();
         let host = match host.map(|h| refusals.host(h)) {
             Some(h) => Some(
                 tokio::runtime::Handle::try_current()

@@ -10,7 +10,7 @@ pub mod deno;
 mod parity_tests;
 
 #[cfg(all(test, any(feature = "runtime-wasm", feature = "runtime-deno")))]
-mod window_refusal_tests;
+mod cost_refusal_tests;
 
 use std::future::Future;
 
