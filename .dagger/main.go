@@ -1596,9 +1596,11 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// `server::initialization::tests::static_enriched_fields::functions::`, and
 		// `server::declared_observer_env_tests::`, whose refused-boot case needs this
 		// leg's database and self-skipped in the DB-less `Test` leg.
-		// `routes::before_mutation::tests::refused_read::`: a hook's read refused by its
-		// request's cost budget, run by the Deno runtime that records the refusal.
-		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib -- cron:: routes::after_mutation:: routes::before_mutation::tests::refused_read:: server::after_mutation_wiring_tests:: server::functions_setup:: query_bridge:: subsystems::loader:: schema::tests:: function_metrics:: observers::pg_function_dlq:: identity:: observers::changelog_handlers:: function_dispatch:: stored_caller::replay_tests:: server::provision_tests:: server::entry_point_parity_tests:: server::health_capabilities_tests:: server::initialization::tests::static_enriched_fields::functions:: server::declared_observer_env_tests:: --test-threads=1",
+		// `routes::before_mutation::tests::refused_read::` and
+		// `routes::query_function::tests::refused_read::`: a hook's and a function-backed
+		// query's read refused by its request's cost budget, run by the Deno runtime that
+		// records the refusal.
+		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib -- cron:: routes::after_mutation:: routes::before_mutation::tests::refused_read:: routes::query_function::tests::refused_read:: server::after_mutation_wiring_tests:: server::functions_setup:: query_bridge:: subsystems::loader:: schema::tests:: function_metrics:: observers::pg_function_dlq:: identity:: observers::changelog_handlers:: function_dispatch:: stored_caller::replay_tests:: server::provision_tests:: server::entry_point_parity_tests:: server::health_capabilities_tests:: server::initialization::tests::static_enriched_fields::functions:: server::declared_observer_env_tests:: --test-threads=1",
 		// The entry-point parity and `/health` capability suites boot a server with the
 		// observer runtime, through a skip-clean `postgres()` getter. The `Test` leg
 		// compiles them with no database, where they returned early and read as a pass.

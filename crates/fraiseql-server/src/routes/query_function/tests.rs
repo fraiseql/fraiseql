@@ -212,3 +212,187 @@ mod isolate_limits {
         assert_eq!(limits.max_duration, ResourceLimits::default().max_duration);
     }
 }
+
+// ── A function's refused read, through a running guest ───────────────────────
+
+#[cfg(feature = "functions-runtime-deno")]
+mod refused_read {
+    use std::sync::Arc;
+
+    use fraiseql_core::{
+        runtime::{Executor, RuntimeConfig},
+        schema::CompiledSchema,
+        security::{CostMeter, RequestReadMeter, with_request_read_meter},
+    };
+    use fraiseql_functions::{
+        FunctionModule, FunctionObserver, RuntimeType, TriggerRegistry,
+        runtime::deno::{DenoConfig, DenoRuntime},
+    };
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    use super::*;
+
+    /// A request meter that answers every charge with `refusal`, or admits it.
+    struct Meter(Option<fn() -> FraiseQLError>);
+
+    impl CostMeter for Meter {
+        fn charge(&self, _cost: u64) -> Result<()> {
+            self.0.map_or(Ok(()), |refusal| Err(refusal()))
+        }
+    }
+
+    impl std::fmt::Debug for Meter {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Meter")
+        }
+    }
+
+    /// What a spent per-minute window answers a read: its wait.
+    fn window_refusal() -> FraiseQLError {
+        FraiseQLError::CostExceeded {
+            message:          "Tenant 'acme' per-minute cost budget of 10 is exhausted; retry \
+                               in 7s"
+                .to_string(),
+            cost:             4,
+            limit:            10,
+            retry_after_secs: Some(7),
+        }
+    }
+
+    /// What a per-request ceiling answers a read: no wait.
+    fn ceiling_refusal() -> FraiseQLError {
+        FraiseQLError::CostExceeded {
+            message:          "Tenant 'acme' operation cost 40 exceeds the per-request cost \
+                               budget of 10"
+                .to_string(),
+            cost:             40,
+            limit:            10,
+            retry_after_secs: None,
+        }
+    }
+
+    /// A function that lets its read's error fail it.
+    const PROPAGATE: &str = r"
+export default async () => {
+    await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
+    return [{ id: 1 }];
+};
+";
+
+    /// A schema with a readable `users` and `preview`, answered by `preview_users`.
+    fn schema() -> CompiledSchema {
+        let mut schema: CompiledSchema = serde_json::from_value(serde_json::json!({
+            "types": [{
+                "name": "User",
+                "sql_source": "v_user",
+                "fields": [ { "name": "id", "field_type": "Int" } ]
+            }],
+            "queries": [
+                {
+                    "name": "users",
+                    "return_type": "User",
+                    "sql_source": "v_user",
+                    "returns_list": true
+                },
+                {
+                    "name": "preview",
+                    "return_type": "User",
+                    "function": "preview_users",
+                    "returns_list": true
+                }
+            ]
+        }))
+        .unwrap();
+        schema.build_indexes();
+        schema
+    }
+
+    /// `{ preview { id } }`, answered by `preview_users` running `source` on Deno, in a
+    /// request whose meter answers the function's reads with `refusal`.
+    async fn query(source: &str, refusal: Option<fn() -> FraiseQLError>) -> FraiseQLError {
+        let mut observer = FunctionObserver::new();
+        observer
+            .register_runtime(RuntimeType::Deno, DenoRuntime::new(&DenoConfig::default()).unwrap());
+        let mut hooks = BeforeMutationHooks::new(
+            TriggerRegistry::new(),
+            std::collections::HashMap::new(),
+            Arc::new(observer),
+        );
+        hooks.module_registry.insert(
+            "preview_users".to_string(),
+            FunctionModule::from_source(
+                "preview_users".to_string(),
+                source.to_string(),
+                RuntimeType::Deno,
+            ),
+        );
+        let resolver = FunctionQueryResolver::new(Arc::new(hooks))
+            .with_budget(QueryFunctionBudget::from_millis(0));
+        let adapter = FailingAdapter::new().with_response(
+            "v_user",
+            vec![fraiseql_core::db::types::JsonbValue::new(
+                serde_json::json!({ "id": 1 }),
+            )],
+        );
+        let executor = Executor::with_config(
+            schema(),
+            Arc::new(adapter),
+            RuntimeConfig::default().with_query_function_resolver(Arc::new(resolver)),
+        );
+        with_request_read_meter(
+            RequestReadMeter::Metered(Arc::new(Meter(refusal))),
+            executor.execute("{ preview { id } }", None),
+        )
+        .await
+        .expect_err("the function failed")
+    }
+
+    /// A spent window's refusal of the read fails the field as itself, with its wait.
+    #[tokio::test]
+    async fn a_window_refusal_of_a_functions_read_fails_the_field_with_its_wait() {
+        let err = query(PROPAGATE, Some(window_refusal)).await;
+        assert!(
+            matches!(
+                &err,
+                FraiseQLError::CostExceeded {
+                    retry_after_secs: Some(7),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A ceiling's refusal of the read fails the field as itself: a 400.
+    #[tokio::test]
+    async fn a_ceiling_refusal_of_a_functions_read_fails_the_field_as_a_client_error() {
+        let err = query(PROPAGATE, Some(ceiling_refusal)).await;
+        assert!(
+            matches!(
+                &err,
+                FraiseQLError::CostExceeded {
+                    retry_after_secs: None,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+
+    /// A function that writes a refusal's text itself, with its read admitted, does not
+    /// fail as a refusal: it fails attributed to its field, as any failure does.
+    #[tokio::test]
+    async fn a_function_writing_a_refusals_text_is_not_a_refusal() {
+        let source = format!(
+            "export default async () => {{ throw new Error({}); }};",
+            serde_json::to_string(&window_refusal().to_string()).unwrap()
+        );
+        let err = query(&source, None).await;
+        assert!(
+            matches!(&err, FraiseQLError::Validation { message, .. }
+                if message.contains("preview")),
+            "{err:?}"
+        );
+    }
+}

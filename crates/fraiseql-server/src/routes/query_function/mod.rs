@@ -191,7 +191,13 @@ impl FunctionQueryResolver {
                 self.isolate_limits(request.function),
             )
             .await
-            .map_err(|error| attribute(request.field, request.function, &error))?;
+            .map_err(|error| match error {
+                // A read the request's cost budgets refused fails the field as that refusal:
+                // the runtime names a failure one only from what its host recorded, and a
+                // window's wait or a ceiling's client error is the caller's to act on.
+                refusal @ FraiseQLError::CostExceeded { .. } => refusal,
+                error => attribute(request.field, request.function, &error),
+            })?;
         Ok(interpret_query_answer(result.value))
     }
 
