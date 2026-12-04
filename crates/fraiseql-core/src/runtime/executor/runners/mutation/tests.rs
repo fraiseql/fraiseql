@@ -7407,6 +7407,139 @@ mod before_mutation_read_bridge {
             other => panic!("expected the anonymous read to fail closed, got {other:?}"),
         }
     }
+
+    // ── Cycle 3: a hook's reads are charged to the request's meter ───────
+
+    /// A meter that records each charge, refusing with `refusal` once set.
+    #[derive(Debug, Default)]
+    struct RecordingMeter {
+        charges: Mutex<Vec<u64>>,
+        refusal: Option<fn() -> FraiseQLError>,
+    }
+
+    impl crate::security::CostMeter for RecordingMeter {
+        fn charge(&self, cost: u64) -> Result<()> {
+            self.charges.lock().unwrap().push(cost);
+            self.refusal.map_or(Ok(()), |refusal| Err(refusal()))
+        }
+    }
+
+    impl RecordingMeter {
+        fn charges(&self) -> Vec<u64> {
+            self.charges.lock().unwrap().clone()
+        }
+    }
+
+    /// The cost the engine scores `document` at, on the fixture schema.
+    fn estimate(document: &str) -> u64 {
+        let schema = schema_with_a_readable_query();
+        crate::graphql::estimate_query_cost(
+            &crate::graphql::parse_graphql_document(document).unwrap(),
+            &schema.operation_cost_weights,
+            None,
+        ) as u64
+    }
+
+    /// `WRITE` as `user`, in a scope whose hooks' reads are charged to `meter`.
+    async fn write_metered(
+        executor: &Executor,
+        meter: &Arc<RecordingMeter>,
+    ) -> Result<serde_json::Value> {
+        let meter: Arc<dyn crate::security::CostMeter> = Arc::clone(meter) as _;
+        crate::security::with_hook_read_meter(
+            crate::security::HookReadMeter::Metered(meter),
+            executor.execute_with_security(WRITE, None, &principal("u1")),
+        )
+        .await
+    }
+
+    /// A hook's read is charged to the scope's meter, once, the cost the engine scores
+    /// its document at.
+    #[tokio::test]
+    async fn a_hook_read_is_charged_to_the_requests_meter() {
+        let (executor, _adapter) = executor_reading("{ users { id } }");
+        let meter = Arc::new(RecordingMeter::default());
+
+        let err = write_metered(&executor, &meter).await.expect_err("the gate aborts");
+
+        assert!(err.to_string().contains("read: "), "the read ran: {err}");
+        let cost = estimate("{ users { id } }");
+        assert!(cost > 0, "the fixture's read has a cost to charge");
+        assert_eq!(meter.charges(), vec![cost]);
+    }
+
+    /// A read the meter refuses fails with the meter's refusal, unchanged, so a spent
+    /// window's wait reaches the caller.
+    #[tokio::test]
+    async fn a_hook_read_the_meter_refuses_fails_with_its_refusal() {
+        let (executor, _adapter) = executor_reading("{ users { id } }");
+        let meter = Arc::new(RecordingMeter {
+            refusal: Some(|| FraiseQLError::CostExceeded {
+                message:          "Tenant 't' per-minute cost budget of 1 is exhausted".to_string(),
+                cost:             2,
+                limit:            1,
+                retry_after_secs: Some(7),
+            }),
+            ..RecordingMeter::default()
+        });
+
+        let err = write_metered(&executor, &meter).await.expect_err("the read is refused");
+
+        assert!(
+            matches!(
+                err,
+                FraiseQLError::CostExceeded {
+                    retry_after_secs: Some(7),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A write document through the bridge is refused before anything is charged.
+    #[tokio::test]
+    async fn a_write_through_the_bridge_is_refused_before_it_is_charged() {
+        let (executor, _adapter) =
+            executor_reading(r#"mutation { guarded(input: { name: "SNEAK" }) { id } }"#);
+        let meter = Arc::new(RecordingMeter::default());
+
+        let err = write_metered(&executor, &meter).await.expect_err("the write is refused");
+
+        assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err:?}");
+        assert!(meter.charges().is_empty(), "{:?}", meter.charges());
+    }
+
+    /// Only a hook's reads reach the scope's meter: a request's own read is charged
+    /// where its transport charges it, never here a second time.
+    #[tokio::test]
+    async fn a_requests_own_read_is_not_charged_to_the_hook_meter() {
+        let (executor, _adapter) = executor_reading("{ users { id } }");
+        let meter = Arc::new(RecordingMeter::default());
+        let dyn_meter: Arc<dyn crate::security::CostMeter> = Arc::clone(&meter) as _;
+
+        crate::security::with_hook_read_meter(
+            crate::security::HookReadMeter::Metered(dyn_meter),
+            executor.execute_with_security("{ users { id } }", None, &principal("u1")),
+        )
+        .await
+        .expect("the read answers");
+
+        assert!(meter.charges().is_empty(), "{:?}", meter.charges());
+    }
+
+    /// Outside any scope, as an embedder calls the executor, a hook still reads.
+    #[tokio::test]
+    async fn outside_a_scope_a_hook_reads_unmetered() {
+        let (executor, _adapter) = executor_reading("{ users { id } }");
+
+        let err = executor
+            .execute_with_security(WRITE, None, &principal("u1"))
+            .await
+            .expect_err("the gate aborts");
+
+        assert!(err.to_string().contains("read: "), "the read ran: {err}");
+    }
 }
 
 // ── mod rest_write_body: #1331 + #1352 — a REST write carries the body it was given,

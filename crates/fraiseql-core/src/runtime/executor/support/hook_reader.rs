@@ -27,7 +27,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use super::super::{Executor, context::ExecutorContext};
 use crate::{
     error::Result,
-    security::{GuestQueryBridge, SecurityContext},
+    security::{CostMeter, GuestQueryBridge, SecurityContext},
 };
 
 /// A read-only GraphQL bridge bound to one executor and one principal.
@@ -39,6 +39,9 @@ pub(in super::super) struct CallerScopedReader {
     /// could do. Owned because the bridge outlives this call: the gate hands it to
     /// guest code that the Deno runtime runs on its own OS thread.
     principal: Option<SecurityContext>,
+    /// The meter each read is charged to: the request's, for a write's hook. `None`
+    /// charges nothing.
+    meter:     Option<Arc<dyn CostMeter>>,
 }
 
 impl CallerScopedReader {
@@ -50,7 +53,14 @@ impl CallerScopedReader {
         Self {
             ctx,
             principal: principal.cloned(),
+            meter: None,
         }
+    }
+
+    /// The same bridge, charging each read's estimated cost to `meter`.
+    pub(in super::super) fn with_meter(mut self, meter: Option<Arc<dyn CostMeter>>) -> Self {
+        self.meter = meter;
+        self
     }
 }
 
@@ -62,7 +72,14 @@ impl GuestQueryBridge for CallerScopedReader {
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>> {
         let executor = Executor::from_ctx(Arc::clone(&self.ctx));
         Box::pin(async move {
-            executor.execute_read_only(graphql, variables, self.principal.as_ref()).await
+            executor
+                .execute_read_only(
+                    graphql,
+                    variables,
+                    self.principal.as_ref(),
+                    self.meter.as_deref(),
+                )
+                .await
         })
     }
 }

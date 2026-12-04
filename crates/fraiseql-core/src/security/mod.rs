@@ -26,6 +26,7 @@ pub mod errors;
 pub mod field_authorizer;
 pub mod field_masking;
 pub mod guest_query_bridge;
+pub mod hook_read_meter;
 pub mod introspection_enforcer;
 pub mod kms;
 pub mod mutation_gate;
@@ -69,6 +70,9 @@ pub use errors::SecurityError;
 pub use field_authorizer::{FieldAuthorizer, FieldAuthzDecision, FieldAuthzRequest};
 pub use field_masking::{FieldMasker, FieldSensitivity};
 pub use guest_query_bridge::GuestQueryBridge;
+#[cfg(any(test, feature = "test-utils"))]
+pub use hook_read_meter::hook_read_scope;
+pub use hook_read_meter::{HookReadMeter, HookReadScope, with_hook_read_meter};
 pub use introspection_enforcer::{IntrospectionEnforcer, IntrospectionPolicy};
 pub use kms::{
     BaseKmsProvider, DataKeyPair, EncryptedData, KeyPurpose, KeyReference, KeyState, KmsError,

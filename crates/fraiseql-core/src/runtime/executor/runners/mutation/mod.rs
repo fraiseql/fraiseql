@@ -1817,7 +1817,8 @@ async fn prepare_write<'a>(
                 crate::runtime::executor::support::hook_reader::CallerScopedReader::new(
                     std::sync::Arc::clone(ctx),
                     security_ctx,
-                ),
+                )
+                .with_meter(crate::security::hook_read_meter::scoped_hook_read_meter()),
             )
         },
     )

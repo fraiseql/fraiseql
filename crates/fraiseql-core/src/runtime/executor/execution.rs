@@ -497,6 +497,13 @@ impl Executor {
     /// `runners::mutation::tests::before_mutation_read_bridge` does not fail an
     /// assertion, it overflows the stack.
     ///
+    /// # A hook's read is charged to its request
+    ///
+    /// With `meter`, the request's, the read is charged the cost a transport's admission
+    /// scores a document at, after the refusals above and before it runs: a hook reads on
+    /// the request's behalf, so its reads spend the request's cost budgets. A refused
+    /// charge is the read's error, unchanged.
+    ///
     /// # Re-entry into a function is refused (#1329)
     ///
     /// A document whose root field is **function-backed** is refused here too, and
@@ -514,12 +521,14 @@ impl Executor {
     ///
     /// - [`FraiseQLError::Authorization`] — the document's operation is a mutation.
     /// - [`FraiseQLError::Validation`] — a root field is function-backed (#1329).
+    /// - [`FraiseQLError::CostExceeded`] — `meter` refused the read's cost.
     /// - Any error returned by [`execute_with_timeout`](Self::execute_with_timeout).
     pub(super) async fn execute_read_only(
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
+        meter: Option<&dyn crate::security::CostMeter>,
     ) -> Result<serde_json::Value> {
         let entry = self.classify_cached(query, None, security_context)?;
         let (query_type, parsed, ..) = &entry.classification;
@@ -534,6 +543,18 @@ impl Executor {
         }
         if let Some(parsed) = parsed.as_ref() {
             self.refuse_function_backed_roots(parsed)?;
+        }
+        // A hook's read is the request's: charged to its meter, before it runs, the cost
+        // a transport's admission scores a document at. An unparseable document is left
+        // for the dispatch's own parse-error path.
+        if let Some(meter) = meter {
+            if let Ok(document) = crate::graphql::parse_graphql_document(query) {
+                meter.charge(crate::graphql::estimate_query_cost(
+                    &document,
+                    &self.ctx.schema.operation_cost_weights,
+                    variables,
+                ) as u64)?;
+            }
         }
         self.execute_with_timeout(query, variables, security_context, None).await
     }

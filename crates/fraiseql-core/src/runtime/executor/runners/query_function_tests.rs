@@ -407,7 +407,7 @@ async fn the_read_bridge_refuses_a_function_backed_field() {
     );
 
     let error = executor
-        .execute_read_only(DOCUMENT, None, None)
+        .execute_read_only(DOCUMENT, None, None, None)
         .await
         .expect_err("a guest may not invoke a function from inside one")
         .to_string();
@@ -431,7 +431,7 @@ async fn an_alias_does_not_get_a_function_backed_field_past_the_bridge() {
     );
 
     executor
-        .execute_read_only(r#"{ preview: quotePreview(sku: "ABC-1") { id } }"#, None, None)
+        .execute_read_only(r#"{ preview: quotePreview(sku: "ABC-1") { id } }"#, None, None, None)
         .await
         .expect_err("an alias must not reach a function the bare name cannot");
 }
@@ -462,7 +462,7 @@ async fn the_read_bridge_still_serves_a_sql_backed_field() {
         RuntimeConfig::default(),
     );
 
-    let response = executor.execute_read_only("{ rows { id } }", None, None).await.unwrap();
+    let response = executor.execute_read_only("{ rows { id } }", None, None, None).await.unwrap();
     assert_eq!(response["data"]["rows"][0]["id"], "r-1");
 }
 
