@@ -293,8 +293,8 @@ macro_rules! rig_or_skip {
 /// NDJSON: `?select=id,author(name)` used to answer `200` with `{"id":10}` per line.
 ///
 /// The refusal has to arrive as an HTTP status with a JSON error body, not as the
-/// `{"error":"…"}` line the streaming body uses for mid-stream failures — the row source
-/// has not opened yet, so this is still an ordinary request error (#958).
+/// `{"error":"…","code":"…"}` line the streaming body uses for mid-stream failures — the
+/// row source has not opened yet, so this is still an ordinary request error (#958).
 #[tokio::test]
 async fn an_ndjson_export_refuses_an_embedded_relationship() {
     let rig = rig_or_skip!();

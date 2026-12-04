@@ -8,10 +8,11 @@
 //!
 //! Each row of a stream is now completed as that row of the buffered read is. A refused
 //! row ends the stream: the rows before it are served, then the format's terminal line
-//! (`{"error":…}` for NDJSON, `# error: …` for CSV) carrying the buffered body's message,
-//! and nothing after it. An XLSX workbook is sent only once built, so it answers the
-//! buffered read's `500` itself. Each case runs with error sanitization off and on: the
-//! terminal text is the buffered body's, sanitized as that body is.
+//! (`{"error":…,"code":…}` for NDJSON, `# error: …` for CSV) carrying the buffered body's
+//! message, for NDJSON its code too, and nothing after it. An XLSX workbook is sent only
+//! once built, so it answers the buffered read's `500` itself. Each case runs with error
+//! sanitization off and on: the terminal text is the buffered body's, sanitized as that
+//! body is.
 //!
 //! Each route reads three rows in `id` order: a clean one, the defect, a clean one.
 //!
@@ -171,13 +172,14 @@ fn json_body(case: &str, body: &[u8]) -> Value {
         .unwrap_or_else(|e| panic!("{case}: not JSON ({e}): {}", String::from_utf8_lossy(body)))
 }
 
-/// The buffered read: its `500` body, and the message it carries.
-async fn buffered_refusal(server: &TestServer, case: &str) -> (Value, String) {
+/// The buffered read: its `500` body, and the message and code it carries.
+async fn buffered_refusal(server: &TestServer, case: &str) -> (Value, String, String) {
     let (status, body) = get(server, case, "application/json").await;
     let body = json_body(case, &body);
     assert_eq!(status, 500, "{case}: the buffered read refuses the row: {body}");
     let message = body["error"]["message"].as_str().unwrap().to_string();
-    (body, message)
+    let code = body["error"]["code"].as_str().unwrap().to_string();
+    (body, message, code)
 }
 
 async fn assert_streams_end_at_the_refused_row(sanitized: bool) {
@@ -186,7 +188,7 @@ async fn assert_streams_end_at_the_refused_row(sanitized: bool) {
         return;
     };
     for (case, field) in REFUSED {
-        let (buffered, message) = buffered_refusal(&server, case).await;
+        let (buffered, message, code) = buffered_refusal(&server, case).await;
         assert_eq!(message.contains(&format!("Note.{field}")), !sanitized, "{case}: {message}");
         assert!(!message.contains("PURPLE") && !message.contains("12:00:00\""), "{message}");
 
@@ -199,8 +201,8 @@ async fn assert_streams_end_at_the_refused_row(sanitized: bool) {
             .collect();
         assert_eq!(
             lines,
-            [clean(1), json!({"error": message})],
-            "{case} NDJSON: row 1, then the buffered message, and no row 3"
+            [clean(1), json!({"error": message, "code": code})],
+            "{case} NDJSON: row 1, then the buffered message and code, no wait, and no row 3"
         );
 
         let (status, body) = get(&server, case, CSV).await;

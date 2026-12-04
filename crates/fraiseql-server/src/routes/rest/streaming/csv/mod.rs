@@ -241,7 +241,7 @@ async fn serialize_next_csv_chunk(state: &mut CsvStreamState) -> Option<Bytes> {
         match row {
             Ok(row) => rows.push(row),
             Err(e) => {
-                failure = Some(super::helpers::failure_text(e, &state.sanitizer));
+                failure = Some(super::helpers::failure(e, &state.sanitizer).text);
                 break;
             },
         }

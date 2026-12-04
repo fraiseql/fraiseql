@@ -1277,9 +1277,10 @@ disagreed, and the promise was the part that was wrong.
   without an offset, all of which the same read buffered refuses with `500`. Each streamed
   row is now completed as that row of the buffered read is, its rewrites included (`"7"`
   at an `integer` is `7`). A row it refuses ends the export after the rows before it, with
-  the format's terminal line (`{"error": …}`, `# error: …`) carrying the buffered body's
-  message, sanitized as that body is; an XLSX export answers that `500` itself. An export
-  that ran to its end over such rows now stops at the first. See `docs/architecture/rest.md`.
+  the format's terminal line (`{"error": …, "code": …}`, `# error: …`) carrying the
+  buffered body's message, sanitized as that body is; an XLSX export answers that `500`
+  itself. An export that ran to its end over such rows now stops at the first. See
+  `docs/architecture/rest.md`.
 - **A `DateTime`, `Date` or `Time` value is held to its scalar's format (#2179).** Such a
   value was checked only for being a string, then cast `::timestamptz`, `::date` or `::time`
   by PostgreSQL, whose parser reads far more and answered without an error: an offset-less
@@ -1994,6 +1995,12 @@ disagreed, and the promise was the part that was wrong.
   identity resolver refused; `StreamRefusal::reason()` is the text it returned before.
 
 ### Added
+
+- **An NDJSON export's terminal line carries the error's code, and its wait.** The line
+  that ends an export after its rows began, whatever error ended it, reads
+  `{"error": "…", "code": "…"}`, `code` being the one the same error's JSON body carries.
+  An error that names a wait adds `"retry_after"`, the seconds its `Retry-After` would
+  send.
 
 - **`fraiseql_core::security::with_request_read_meter` scopes the meter a
   `before:mutation` hook's and a function-backed query's reads are charged to**, for an

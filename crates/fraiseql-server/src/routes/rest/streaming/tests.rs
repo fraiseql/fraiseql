@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use serde_json::json;
 
 use super::{
-    helpers::{error_ndjson_line, ndjson_chunk},
+    helpers::{Failure, error_ndjson_line, ndjson_chunk},
     *,
 };
 
@@ -14,9 +14,17 @@ use super::{
 // helpers tests
 // ---------------------------------------------------------------------------
 
+fn failure_of(text: &str) -> Failure {
+    Failure {
+        text:             text.to_string(),
+        code:             "INTERNAL_SERVER_ERROR",
+        retry_after_secs: None,
+    }
+}
+
 #[test]
 fn error_ndjson_line_valid_json() {
-    let line = error_ndjson_line("something went wrong");
+    let line = error_ndjson_line(&failure_of("something went wrong"));
     let s = String::from_utf8(line.to_vec()).unwrap();
     assert!(s.ends_with('\n'));
     let parsed: serde_json::Value = serde_json::from_str(s.trim()).unwrap();
@@ -25,7 +33,7 @@ fn error_ndjson_line_valid_json() {
 
 #[test]
 fn error_ndjson_line_escapes_special_chars() {
-    let line = error_ndjson_line("bad \"quote\" and \nnewline");
+    let line = error_ndjson_line(&failure_of("bad \"quote\" and \nnewline"));
     let s = String::from_utf8(line.to_vec()).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(s.trim()).unwrap();
     assert!(parsed["error"].as_str().unwrap().contains("quote"));
@@ -182,6 +190,47 @@ fn ndjson_chunk_emits_preceding_rows_then_the_error() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(lines[0]).unwrap()["id"], 1);
     let err: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     assert!(err["error"].as_str().unwrap().contains("connection reset"));
+}
+
+fn cost_refusal(retry_after_secs: Option<u64>) -> fraiseql_core::error::FraiseQLError {
+    fraiseql_core::error::FraiseQLError::CostExceeded {
+        message: "over budget".to_string(),
+        cost: 9,
+        limit: 8,
+        retry_after_secs,
+    }
+}
+
+/// The terminal line of an export a spent window ended says what the same refusal's
+/// REST response says before the first row: its code, and the wait it sends as
+/// `Retry-After`.
+#[test]
+fn a_spent_window_ends_the_export_with_its_code_and_wait() {
+    let (bytes, failed) =
+        ndjson_chunk(vec![Ok(json!({"id": 1})), Err(cost_refusal(Some(7)))], &sanitizer(false));
+    assert!(failed);
+
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let before_the_first_row = crate::routes::rest::handler::RestError::from(cost_refusal(Some(7)));
+    assert_eq!(before_the_first_row.status, axum::http::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        last,
+        json!({"error": before_the_first_row.message, "code": before_the_first_row.code, "retry_after": 7}),
+    );
+    assert_eq!(last["code"], "RATE_LIMITED");
+}
+
+/// A ceiling is permanent for the request: the code, and no wait.
+#[test]
+fn a_ceiling_ends_the_export_with_its_code_and_no_wait() {
+    let (bytes, failed) =
+        ndjson_chunk(vec![Ok(json!({"id": 1})), Err(cost_refusal(None))], &sanitizer(false));
+    assert!(failed);
+
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last, json!({"error": cost_refusal(None).to_string(), "code": "BAD_REQUEST"}));
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +400,11 @@ fn a_refused_rows_terminal_line_is_the_buffered_bodys_message_sanitized_alike() 
         assert!(failed);
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-        assert_eq!(last, json!({"error": body.message}), "sanitization {enabled}");
+        assert_eq!(
+            last,
+            json!({"error": body.message, "code": body.code}),
+            "sanitization {enabled}"
+        );
         assert_eq!(body.message.contains("Note.n"), !enabled, "sanitization {enabled}");
     }
 }
