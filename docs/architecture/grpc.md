@@ -131,8 +131,15 @@ Errors map to status codes as follows, with sanitized messages:
 | unsupported | `UNIMPLEMENTED` |
 | authorization | `PERMISSION_DENIED` |
 | service unavailable | `UNAVAILABLE` |
-| cost, response size, storage quota | `RESOURCE_EXHAUSTED` |
+| cost, rate limit, response size, storage quota | `RESOURCE_EXHAUSTED` |
 | anything else | `INTERNAL` |
+
+A server-streaming call refused before its first message answers with the same code, in
+its one trailers frame.
+
+A refusal that names a wait (the rate limit, or a spent per-minute cost window) carries
+it as `retry-after-ms` metadata: the wait HTTP sends in `Retry-After`, in milliseconds.
+A refusal that names no wait, such as the per-request cost ceiling, carries none.
 
 ## Mounting it as an embedder
 

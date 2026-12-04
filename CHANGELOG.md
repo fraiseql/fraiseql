@@ -2816,6 +2816,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A gRPC refusal names its wait and its own status.** A call refused over the rate limit,
+  or by an engine error naming a wait, carries `retry-after-ms` metadata (the wait HTTP
+  sends in `Retry-After`, in milliseconds; none for a wait of 0). An engine rate-limit
+  error is `RESOURCE_EXHAUSTED`, where it was `INTERNAL`. A server-streaming call refused
+  before its first message answers with the error's own status and wait, where every such
+  refusal was `INTERNAL`: a page over the ceiling is `INVALID_ARGUMENT`, a read over the
+  cost ceiling `RESOURCE_EXHAUSTED`.
+
 - **REST writes, exports and exact counts are charged to the cost budgets.** A REST write,
   bulk write, NDJSON/CSV/XLSX export or `Prefer: count=exact` count was charged to no
   budget: neither `[security.cost_budget] per_request_max` nor a tenant's per-request

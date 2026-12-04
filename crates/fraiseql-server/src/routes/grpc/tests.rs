@@ -1254,3 +1254,78 @@ fn a_grpc_filter_on_a_valued_enum_reaches_sql_as_the_stored_value() {
 
     assert_eq!(query_match.arguments["where"], serde_json::json!({"name": {"eq": "shipped"}}));
 }
+
+// ── a refusal that names a wait ──────────────────────────────────────
+
+mod refusal_wait {
+    use fraiseql_error::FraiseQLError;
+
+    use crate::config::ErrorSanitizer;
+
+    fn cost(retry_after_secs: Option<u64>) -> FraiseQLError {
+        FraiseQLError::CostExceeded {
+            message: "spent".to_string(),
+            cost: 2,
+            limit: 1,
+            retry_after_secs,
+        }
+    }
+
+    fn limited(retry_after_secs: u64) -> FraiseQLError {
+        FraiseQLError::RateLimited {
+            message: "limited".to_string(),
+            retry_after_secs,
+        }
+    }
+
+    /// The `retry-after-ms` a unary refusal of `error` carries.
+    fn unary_wait(error: FraiseQLError) -> Option<String> {
+        let response = super::super::engine_error_response(&ErrorSanitizer::disabled(), error);
+        response
+            .headers()
+            .get("retry-after-ms")
+            .map(|v| v.to_str().unwrap().to_string())
+    }
+
+    /// The `grpc-status` and `retry-after-ms` of a streaming refusal of `error`.
+    fn streaming_refusal(error: FraiseQLError) -> (String, Option<String>) {
+        let frame = super::super::streaming::refusal_trailers(error, &ErrorSanitizer::disabled());
+        let trailers = frame.into_trailers().unwrap();
+        let text = |name: &str| trailers.get(name).map(|v| v.to_str().unwrap().to_string());
+        (text("grpc-status").unwrap(), text("retry-after-ms"))
+    }
+
+    #[test]
+    fn a_unary_refusal_carries_the_wait_it_names_in_milliseconds() {
+        assert_eq!(unary_wait(cost(Some(7))).as_deref(), Some("7000"));
+        assert_eq!(unary_wait(limited(3)).as_deref(), Some("3000"));
+    }
+
+    /// A rate limit is an exhausted quota, as a spent cost window is: never `INTERNAL`.
+    #[test]
+    fn a_unary_rate_limit_refusal_is_resource_exhausted() {
+        let response = super::super::engine_error_response(&ErrorSanitizer::disabled(), limited(3));
+        assert_eq!(response.headers().get("grpc-status").unwrap(), "8");
+    }
+
+    #[test]
+    fn a_unary_refusal_naming_no_wait_carries_none() {
+        assert_eq!(unary_wait(cost(None)), None);
+        assert_eq!(unary_wait(cost(Some(0))), None);
+        assert_eq!(unary_wait(limited(0)), None);
+    }
+
+    #[test]
+    fn a_streaming_refusal_carries_its_code_and_the_wait_it_names() {
+        assert_eq!(streaming_refusal(cost(Some(7))), ("8".to_string(), Some("7000".to_string())));
+        assert_eq!(streaming_refusal(limited(3)), ("8".to_string(), Some("3000".to_string())));
+        assert_eq!(streaming_refusal(cost(None)), ("8".to_string(), None));
+        assert_eq!(streaming_refusal(limited(0)), ("8".to_string(), None));
+    }
+
+    #[test]
+    fn a_streaming_refusal_that_is_not_about_cost_carries_its_own_code() {
+        let invalid = FraiseQLError::validation("a page over the ceiling");
+        assert_eq!(streaming_refusal(invalid), ("3".to_string(), None));
+    }
+}

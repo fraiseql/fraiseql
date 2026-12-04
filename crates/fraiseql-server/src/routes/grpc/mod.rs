@@ -195,7 +195,10 @@ impl DynamicGrpcService {
                     method = %method,
                     "gRPC rate limit exceeded"
                 );
-                return grpc_error_response(tonic::Code::ResourceExhausted, "Rate limit exceeded");
+                let mut response =
+                    grpc_error_response(tonic::Code::ResourceExhausted, "Rate limit exceeded");
+                insert_wait(response.headers_mut(), u64::from(result.retry_after_secs));
+                return response;
             }
         }
 
@@ -627,7 +630,9 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
         // A read over `max_response_bytes` or `per_request_max` asked for more than the
         // operator allows (#1543), or a write by a tenant over its storage quota (#633):
         // gRPC's code for an exceeded quota or size.
+        // A rate limit is an exhausted quota too, and retryable once it refills.
         FraiseQLError::CostExceeded { .. }
+        | FraiseQLError::RateLimited { .. }
         | FraiseQLError::ResponseTooLarge { .. }
         | FraiseQLError::StorageQuotaExceeded { .. } => tonic::Code::ResourceExhausted,
         _ => tonic::Code::Internal,
@@ -638,8 +643,48 @@ impl DynamicGrpcService {
     /// The status for an engine error: its code, and its text as the deployment's
     /// sanitizer lets a client see it (#1638).
     fn engine_error(&self, error: FraiseQLError) -> http::Response<TonicBody> {
-        let code = grpc_code_for(&error);
-        grpc_error_response(code, &self.error_sanitizer.sanitize_error(error).to_string())
+        engine_error_response(&self.error_sanitizer, error)
+    }
+}
+
+/// The response to an engine error: its status code, and its text as `sanitizer` lets a
+/// client see it.
+pub(crate) fn engine_error_response(
+    sanitizer: &crate::config::ErrorSanitizer,
+    error: FraiseQLError,
+) -> http::Response<TonicBody> {
+    let code = grpc_code_for(&error);
+    let wait = wait_secs(&error);
+    let mut response = grpc_error_response(code, &sanitizer.sanitize_error(error).to_string());
+    insert_wait(response.headers_mut(), wait);
+    response
+}
+
+/// The metadata key a refusal names its wait in, in milliseconds: the wait HTTP sends in
+/// `Retry-After`, as the Arrow Flight refusals name it.
+const RETRY_AFTER_MS: &str = "retry-after-ms";
+
+/// The seconds `error` says to wait before retrying: a spent cost window's or a rate
+/// limit's. `0` when it names none, as a per-request cost ceiling does.
+pub(crate) const fn wait_secs(error: &FraiseQLError) -> u64 {
+    match error {
+        FraiseQLError::CostExceeded {
+            retry_after_secs: Some(secs),
+            ..
+        }
+        | FraiseQLError::RateLimited {
+            retry_after_secs: secs,
+            ..
+        } => *secs,
+        _ => 0,
+    }
+}
+
+/// Name a wait of `secs` in `metadata` as [`RETRY_AFTER_MS`]. A wait of 0 names none, and
+/// sends nothing.
+pub(crate) fn insert_wait(metadata: &mut http::HeaderMap, secs: u64) {
+    if secs > 0 {
+        metadata.insert(RETRY_AFTER_MS, http::HeaderValue::from(secs.saturating_mul(1000)));
     }
 }
 

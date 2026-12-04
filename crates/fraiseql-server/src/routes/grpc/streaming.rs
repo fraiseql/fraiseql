@@ -63,9 +63,26 @@ struct StreamState {
 /// added two of those returns (a failing RLS evaluation and a clause that cannot
 /// generate, both of which used to be swallowed into "no filter").
 fn error_body(
-    message: String,
+    error: FraiseQLError,
+    sanitizer: &crate::config::ErrorSanitizer,
 ) -> impl futures::Stream<Item = Result<Frame<Bytes>, std::convert::Infallible>> + Send {
-    stream::once(async move { Ok(error_trailers(&message)) })
+    let trailers = refusal_trailers(error, sanitizer);
+    stream::once(async move { Ok(trailers) })
+}
+
+/// The one trailers frame a read refused before its first row answers with: the error's own
+/// status code, as the unary arm answers it, and the wait it names.
+pub(super) fn refusal_trailers(
+    error: FraiseQLError,
+    sanitizer: &crate::config::ErrorSanitizer,
+) -> Frame<Bytes> {
+    let code = super::grpc_code_for(&error);
+    let wait = super::wait_secs(&error);
+    let mut frame = error_trailers_coded(code, &sanitizer.sanitize_error(error).to_string());
+    if let Some(trailers) = frame.trailers_mut() {
+        super::insert_wait(trailers, wait);
+    }
+    frame
 }
 
 /// Build a gRPC server-streaming response body for a list query.
@@ -119,9 +136,7 @@ pub async fn build_streaming_body(
     ) {
         Ok(qm) => qm,
         Err(e) => {
-            return futures::future::Either::Left(error_body(
-                error_sanitizer.sanitize_error(e).to_string(),
-            ));
+            return futures::future::Either::Left(error_body(e, &error_sanitizer));
         },
     };
 
@@ -136,9 +151,7 @@ pub async fn build_streaming_body(
         Ok(read) => (read.columns, read.stream),
         Err(e) => {
             // The read never started, so the whole response is one trailers frame.
-            return futures::future::Either::Left(error_body(
-                error_sanitizer.sanitize_error(e).to_string(),
-            ));
+            return futures::future::Either::Left(error_body(e, &error_sanitizer));
         },
     };
 

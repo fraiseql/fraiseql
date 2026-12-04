@@ -1328,6 +1328,42 @@ async fn rate_limited_request_returns_resource_exhausted() {
     );
 }
 
+/// A call refused over the rate limit names the limiter's wait in `retry-after-ms`, as
+/// HTTP names it in `Retry-After`: one token a second is a wait of 1000 ms.
+#[tokio::test]
+async fn a_rate_limited_call_names_the_wait() {
+    use fraiseql_server::middleware::rate_limit::RateLimitConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let schema = build_grpc_schema(&write_descriptor(tmp.path()));
+    let adapter = FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]);
+    let limiter = Arc::new(fraiseql_server::middleware::RateLimiter::new(RateLimitConfig {
+        enabled:               true,
+        rps_per_ip:            1,
+        rps_per_user:          1,
+        burst_size:            1,
+        cleanup_interval_secs: 300,
+        trust_proxy_headers:   false,
+        trusted_proxy_cidrs:   Vec::new(),
+        max_buckets:           100_000,
+    }));
+    let svc = build_service_with_rate_limiter(adapter, schema, limiter);
+    let fds = build_descriptor_set();
+    let pool = prost_reflect::DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
+    let request = prost_reflect::DynamicMessage::new(
+        pool.get_message_by_name("fraiseql.v1.GetUserRequest").unwrap(),
+    )
+    .encode_to_vec();
+
+    let served = svc.clone().oneshot(grpc_request("GetUser", &request)).await.unwrap();
+    assert_eq!(served.headers().get("grpc-status").unwrap(), "0");
+    assert!(served.headers().get("retry-after-ms").is_none(), "a served call names no wait");
+
+    let refused = svc.clone().oneshot(grpc_request("GetUser", &request)).await.unwrap();
+    assert_eq!(refused.headers().get("grpc-status").unwrap(), "8");
+    assert_eq!(refused.headers().get("retry-after-ms").unwrap(), "1000");
+}
+
 #[tokio::test]
 async fn rate_limiter_allows_requests_within_budget() {
     use fraiseql_server::middleware::rate_limit::RateLimitConfig;
@@ -1897,6 +1933,19 @@ async fn drain(
     futures::StreamExt::collect::<Vec<_>>(body).await.len()
 }
 
+/// The `grpc-status` of the trailers a streaming body ends with.
+async fn final_status(
+    body: impl futures::Stream<Item = Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>>,
+) -> String {
+    let frames = futures::StreamExt::collect::<Vec<_>>(body).await;
+    let trailers = frames
+        .into_iter()
+        .filter_map(|frame| frame.unwrap().into_trailers().ok())
+        .next_back()
+        .expect("the body ends with trailers");
+    trailers.get("grpc-status").unwrap().to_str().unwrap().to_string()
+}
+
 // ---- the operation Authorizer (#422), unary -------------------------------
 
 #[tokio::test]
@@ -2157,7 +2206,7 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_streaming_arm() {
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
     .await;
-    let frames = drain(body).await;
+    let status = final_status(body).await;
 
     assert_eq!(
         adapter.recorded_queries(),
@@ -2165,7 +2214,46 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_streaming_arm() {
         "#1351: the streaming arm is where a missing ceiling costs the most — it used \
          to pass `None` for the limit, so there was no bound at all"
     );
-    assert!(frames > 0, "the client must be told, as one trailers frame");
+    assert_eq!(status, "3", "a page over the ceiling is INVALID_ARGUMENT, not INTERNAL");
+}
+
+/// A streaming read over `per_request_max` is refused before the statement, as
+/// `RESOURCE_EXHAUSTED`: gRPC's code for an exceeded quota, as the unary arm answers it.
+#[tokio::test]
+async fn a_streaming_read_over_the_cost_ceiling_is_resource_exhausted() {
+    use fraiseql_server::routes::grpc::{handler, streaming};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let schema = build_grpc_schema(&write_descriptor(tmp.path()));
+    let adapter =
+        Arc::new(FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]));
+    let type_def = schema.find_type("User").unwrap();
+    let columns = handler::column_specs_from_type(type_def);
+    let executor = Arc::new(executor_with_runtime_config(
+        &schema,
+        Arc::clone(&adapter),
+        fraiseql_core::runtime::RuntimeConfig {
+            max_operation_cost: Some(1),
+            ..fraiseql_core::runtime::RuntimeConfig::default()
+        },
+    ));
+
+    let body = streaming::build_streaming_body(
+        executor,
+        "users".to_string(),
+        columns,
+        user_row_descriptor(),
+        type_def,
+        &list_users_request(Some(5)),
+        None,
+        10,
+        Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+    )
+    .await;
+    let status = final_status(body).await;
+
+    assert_eq!(adapter.recorded_queries(), Vec::<String>::new(), "refused before the statement");
+    assert_eq!(status, "8", "a read over the cost ceiling is RESOURCE_EXHAUSTED, not INTERNAL");
 }
 
 #[tokio::test]
