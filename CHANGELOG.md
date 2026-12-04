@@ -2846,6 +2846,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A gRPC server stream cut part-way delivers the rows encoded before the cut.** A stream
+  is written in groups of `stream_batch_size` rows. When a row of a group failed (the
+  response-bytes ceiling, a row the schema forbids, a value the encoder cannot write, a
+  failed read), the stream ended with its status alone, and the rows of that group encoded
+  before the failure were not sent. They are now sent, then the status.
+
 - **Reads a before:mutation hook or a function-backed query makes are charged to the
   tenant's cost budgets.** Each read is charged its estimated cost, before it runs, to the
   budgets of the request that ran the hook or the function, on every transport that can run
