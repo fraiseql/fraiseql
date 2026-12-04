@@ -77,6 +77,10 @@ pub(super) enum DirectReadCost<'a> {
     /// Score this read flat and charge it: against the caller's request budget when it
     /// lends one, against a budget of this read's own otherwise.
     Flat(Option<&'a crate::security::RequestBudget>),
+    /// The caller scored this read in units of its own and charged that to the request's
+    /// budget before asking for it: a REST export, scored over its total. Scored flat as
+    /// well, it would be charged twice.
+    ChargedByCaller,
     /// This read is one level of a composed statement. Its composer scores the whole
     /// tree and charges it once, before the statement is sent.
     Composed,
@@ -123,7 +127,7 @@ impl Door<'_> {
             self,
             Self::Document
                 | Self::Direct {
-                    cost: DirectReadCost::Flat(_),
+                    cost: DirectReadCost::Flat(_) | DirectReadCost::ChargedByCaller,
                     ..
                 }
         )

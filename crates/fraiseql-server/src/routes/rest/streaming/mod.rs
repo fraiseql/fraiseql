@@ -37,6 +37,10 @@ mod export_pagination_tests;
 #[cfg(all(test, feature = "export-csv"))]
 mod export_embedding_filter_tests;
 
+// What an export charges the request's meter. NDJSON needs no writer feature.
+#[cfg(test)]
+mod export_cost_tests;
+
 use axum::http::{HeaderMap, HeaderValue};
 use bytes::Bytes;
 use fraiseql_core::security::SecurityContext;

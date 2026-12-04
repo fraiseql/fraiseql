@@ -3088,6 +3088,32 @@ mod row_read {
         assert_eq!(rows.len(), 1);
     }
 
+    /// A streamed direct read is its caller's to charge: the REST export scores it over
+    /// the export's total and charges that before asking. Scored flat here as well, the
+    /// read was charged twice, and a ceiling under its flat score (`1 + 2 × 1 = 3`)
+    /// refused it.
+    #[tokio::test]
+    async fn a_streamed_direct_read_is_charged_by_its_caller() {
+        use futures::StreamExt as _;
+
+        let schema = user_schema();
+        let qm = match_on(&schema, "{ users { id name } }");
+        let adapter = Arc::new(CapturingMockAdapter::new(vec![JsonbValue::new(
+            serde_json::json!({"id": "1", "name": "Alice"}),
+        )]));
+        let executor = Executor::with_config(schema, adapter, with_cost_cap(2));
+
+        let rows: Vec<_> = executor
+            .stream_query_direct(qm, None, None)
+            .await
+            .expect("the caller charged the read, so the engine does not score it again")
+            .collect()
+            .await;
+
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].is_ok(), "{rows:?}");
+    }
+
     /// An `@cost` weight on the query name is the whole score, subtree unwalked.
     ///
     /// The declared-weight branch, which the arithmetic cases above never reach. It is

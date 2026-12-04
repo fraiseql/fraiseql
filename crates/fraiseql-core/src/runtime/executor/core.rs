@@ -1168,6 +1168,10 @@ impl Executor {
     /// [`CompletionRefused`](crate::runtime::CompletionRefused), and the stream's
     /// consumer ends there.
     ///
+    /// The read is not scored here. Its caller scores it and charges the request's
+    /// budget before asking for it, as the REST export does over the export's total:
+    /// scored flat here as well, the same read would be charged twice.
+    ///
     /// ⚠ On PostgreSQL the returned stream holds a pooled connection until it is
     /// dropped. Consume it promptly and drop it when the response ends.
     ///

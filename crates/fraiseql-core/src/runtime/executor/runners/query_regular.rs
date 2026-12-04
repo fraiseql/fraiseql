@@ -1262,7 +1262,7 @@ impl QueryRunner {
             security_context.as_ref(),
             Door::Direct {
                 gated:   GatedFieldHandling::RefuseAsUnsupported,
-                cost:    DirectReadCost::Flat(None),
+                cost:    DirectReadCost::ChargedByCaller,
                 nesting: None,
             },
         )?;

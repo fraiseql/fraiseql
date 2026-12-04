@@ -40,6 +40,11 @@ disagreed, and the promise was the part that was wrong.
   tenant meter passes `&executor.request_budget()`, which charges `per_request_max` as
   before.
 
+- **`Executor::stream_query_direct` does not score its read.** Its caller charges the read
+  before asking for it, as a REST export does over the export's total; the engine scored
+  the same read a second time, at a page of one row. A caller that relied on that check
+  charges `executor.request_budget()` itself.
+
 - **`RestError` gains `retry_after_secs: Option<NonZeroU32>`**, sent as `Retry-After`. A
   wait of 0 names no wait and is sent as none; a wait past `u32::MAX` seconds is clamped
   to it. A `RestError` written as a struct literal names it, or takes it from a
