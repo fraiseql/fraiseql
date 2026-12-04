@@ -357,7 +357,7 @@ impl FraiseQLMcpService {
         };
         let mut result = crate::request_scope::scoped(
             scope,
-            fraiseql_core::security::HookReadMeter::from_meter(
+            fraiseql_core::security::RequestReadMeter::from_meter(
                 hook_meter.clone().map(|meter| meter as _),
             ),
             Box::pin(super::executor::call_tool(

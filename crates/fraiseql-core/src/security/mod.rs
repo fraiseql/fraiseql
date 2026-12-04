@@ -26,7 +26,6 @@ pub mod errors;
 pub mod field_authorizer;
 pub mod field_masking;
 pub mod guest_query_bridge;
-pub mod hook_read_meter;
 pub mod introspection_enforcer;
 pub mod kms;
 pub mod mutation_gate;
@@ -34,6 +33,7 @@ pub mod oidc;
 pub mod provenance;
 pub mod query_validator;
 pub mod request_budget;
+pub mod request_read_meter;
 pub mod response_budget;
 pub mod rls_policy;
 pub mod role_gate;
@@ -70,9 +70,6 @@ pub use errors::SecurityError;
 pub use field_authorizer::{FieldAuthorizer, FieldAuthzDecision, FieldAuthzRequest};
 pub use field_masking::{FieldMasker, FieldSensitivity};
 pub use guest_query_bridge::GuestQueryBridge;
-#[cfg(any(test, feature = "test-utils"))]
-pub use hook_read_meter::hook_read_scope;
-pub use hook_read_meter::{HookReadMeter, HookReadScope, with_hook_read_meter};
 pub use introspection_enforcer::{IntrospectionEnforcer, IntrospectionPolicy};
 pub use kms::{
     BaseKmsProvider, DataKeyPair, EncryptedData, KeyPurpose, KeyReference, KeyState, KmsError,
@@ -83,6 +80,9 @@ pub use oidc::{OidcConfig, OidcValidator};
 pub use provenance::Provenance;
 pub use query_validator::{QueryValidator, QueryValidatorConfig};
 pub use request_budget::{CostBudget, CostMeter, RequestBudget};
+#[cfg(any(test, feature = "test-utils"))]
+pub use request_read_meter::request_read_scope;
+pub use request_read_meter::{RequestReadMeter, RequestReadScope, with_request_read_meter};
 pub use response_budget::{ResponseBudget, column_bytes, json_bytes};
 #[allow(clippy::disallowed_types)]
 // Reason: the policies' public names; naming one is still refused at its use

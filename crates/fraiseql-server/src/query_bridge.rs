@@ -46,7 +46,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use arc_swap::ArcSwap;
 use fraiseql_core::{
     runtime::Executor,
-    security::{HookReadMeter, SecurityContext, with_hook_read_meter},
+    security::{RequestReadMeter, SecurityContext, with_request_read_meter},
 };
 use fraiseql_error::Result;
 use fraiseql_functions::host::live::QueryExecutor;
@@ -293,7 +293,7 @@ impl QueryExecutor for RunAsQueryExecutor {
         // The reads the query's `before:mutation` hooks make are charged to the same
         // tenant, as they run, with the query's charge counted toward the per-request
         // budget.
-        let (charged, hook_reads) = match (&executor, self.source.registry()) {
+        let (charged, request_reads) = match (&executor, self.source.registry()) {
             (Ok(executor), Some(registry)) => {
                 let key = self
                     .charged_tenant
@@ -304,7 +304,7 @@ impl QueryExecutor for RunAsQueryExecutor {
                     variables.as_ref(),
                     executor,
                 );
-                key.map_or((Ok(()), HookReadMeter::Unmetered), |key| {
+                key.map_or((Ok(()), RequestReadMeter::Unmetered), |key| {
                     (
                         crate::routes::graphql::tenant_dispatch::charge_tenant_cost(
                             registry,
@@ -312,7 +312,7 @@ impl QueryExecutor for RunAsQueryExecutor {
                             Some(identity.actor_type()),
                             cost,
                         ),
-                        crate::routes::graphql::tenant_dispatch::registry_admitted_hook_read_meter(
+                        crate::routes::graphql::tenant_dispatch::registry_admitted_request_read_meter(
                             registry,
                             key,
                             Some(identity.actor_type()),
@@ -321,7 +321,7 @@ impl QueryExecutor for RunAsQueryExecutor {
                     )
                 })
             },
-            _ => (Ok(()), HookReadMeter::Unmetered),
+            _ => (Ok(()), RequestReadMeter::Unmetered),
         };
         let query = query.to_owned();
         // Every write a bridge makes is a dispatched function's or a scheduled source's,
@@ -331,8 +331,8 @@ impl QueryExecutor for RunAsQueryExecutor {
         Box::pin(fraiseql_core::runtime::dispatched_at(1, async move {
             charged?;
             let executor = executor?;
-            with_hook_read_meter(
-                hook_reads,
+            with_request_read_meter(
+                request_reads,
                 executor.execute_with_security(&query, variables.as_ref(), &identity),
             )
             .await

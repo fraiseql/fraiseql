@@ -1818,7 +1818,7 @@ async fn prepare_write<'a>(
                     std::sync::Arc::clone(ctx),
                     security_ctx,
                 )
-                .with_meter(crate::security::hook_read_meter::scoped_hook_read_meter()),
+                .with_meter(crate::security::request_read_meter::scoped_request_read_meter()),
             )
         },
     )

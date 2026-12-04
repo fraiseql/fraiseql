@@ -5,12 +5,12 @@
 //! write, so each read is charged to that request's cost budgets as its own reads are. The
 //! transport that admitted the request holds its meter; the bridge is built deep in the
 //! engine, from the write's own context. So the transport scopes the meter around the work
-//! it hands the engine ([`with_hook_read_meter`]), and the engine takes it from the scope
+//! it hands the engine ([`with_request_read_meter`]), and the engine takes it from the scope
 //! when it builds a write's bridge, on the request's task, before the hook runs anywhere
 //! else.
 //!
-//! A transport's scope is explicit either way: [`HookReadMeter::Metered`] when the
-//! request's tenant has cost budgets, [`HookReadMeter::Unmetered`] when it has none. A write
+//! A transport's scope is explicit either way: [`RequestReadMeter::Metered`] when the
+//! request's tenant has cost budgets, [`RequestReadMeter::Unmetered`] when it has none. A write
 //! adjudicated outside any scope, as an embedder calling the executor directly makes, reads
 //! unmetered; the first such read in a process logs a warning, as that is also what a
 //! transport that did not scope looks like.
@@ -24,14 +24,14 @@ use super::CostMeter;
 
 /// What a hook's reads are charged to, for the work a transport scopes.
 #[derive(Debug, Clone)]
-pub enum HookReadMeter {
+pub enum RequestReadMeter {
     /// The request's meter: each read is charged its estimated cost.
     Metered(Arc<dyn CostMeter>),
     /// The request has no cost budget to charge.
     Unmetered,
 }
 
-impl HookReadMeter {
+impl RequestReadMeter {
     /// `Metered` with `meter`, or `Unmetered` when there is none.
     #[must_use]
     pub fn from_meter(meter: Option<Arc<dyn CostMeter>>) -> Self {
@@ -40,17 +40,17 @@ impl HookReadMeter {
 }
 
 tokio::task_local! {
-    static HOOK_READ_METER: HookReadMeter;
+    static REQUEST_READ_METER: RequestReadMeter;
 }
 
 /// Run `future` as the work of a request whose hooks' reads are charged to `meter`.
-pub async fn with_hook_read_meter<F: Future>(meter: HookReadMeter, future: F) -> F::Output {
-    HOOK_READ_METER.scope(meter, future).await
+pub async fn with_request_read_meter<F: Future>(meter: RequestReadMeter, future: F) -> F::Output {
+    REQUEST_READ_METER.scope(meter, future).await
 }
 
 /// The scope a hook's reads would be charged in, here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookReadScope {
+pub enum RequestReadScope {
     /// Inside a scope with a meter.
     Metered,
     /// Inside a scope with no meter.
@@ -63,27 +63,27 @@ pub enum HookReadScope {
 /// transport scoped the work it hands the engine.
 #[cfg(any(test, feature = "test-utils"))]
 #[must_use]
-pub fn hook_read_scope() -> HookReadScope {
-    match HOOK_READ_METER.try_with(|meter| matches!(meter, HookReadMeter::Metered(_))) {
-        Ok(true) => HookReadScope::Metered,
-        Ok(false) => HookReadScope::Unmetered,
-        Err(_) => HookReadScope::Absent,
+pub fn request_read_scope() -> RequestReadScope {
+    match REQUEST_READ_METER.try_with(|meter| matches!(meter, RequestReadMeter::Metered(_))) {
+        Ok(true) => RequestReadScope::Metered,
+        Ok(false) => RequestReadScope::Unmetered,
+        Err(_) => RequestReadScope::Absent,
     }
 }
 
 /// The meter a hook's reads are charged to here: the scope's, or `None` when it has none
 /// or there is no scope, which warns once per process.
-pub(crate) fn scoped_hook_read_meter() -> Option<Arc<dyn CostMeter>> {
+pub(crate) fn scoped_request_read_meter() -> Option<Arc<dyn CostMeter>> {
     static UNSCOPED: Once = Once::new();
-    match HOOK_READ_METER.try_with(Clone::clone) {
-        Ok(HookReadMeter::Metered(meter)) => Some(meter),
-        Ok(HookReadMeter::Unmetered) => None,
+    match REQUEST_READ_METER.try_with(Clone::clone) {
+        Ok(RequestReadMeter::Metered(meter)) => Some(meter),
+        Ok(RequestReadMeter::Unmetered) => None,
         Err(_) => {
             UNSCOPED.call_once(|| {
                 tracing::warn!(
                     "a before:mutation hook's reads ran outside a hook-read meter scope and \
                      were charged to no cost budget; a transport serving tenants with cost \
-                     budgets scopes its requests with `with_hook_read_meter`"
+                     budgets scopes its requests with `with_request_read_meter`"
                 );
             });
             None
@@ -92,5 +92,5 @@ pub(crate) fn scoped_hook_read_meter() -> Option<Arc<dyn CostMeter>> {
 }
 
 #[cfg(test)]
-#[path = "hook_read_meter_tests.rs"]
+#[path = "request_read_meter_tests.rs"]
 mod tests;

@@ -664,7 +664,7 @@ async fn run_batch(
     // runs in it and there are no hook reads to charge.
     let result = crate::request_scope::scoped(
         scope.clone(),
-        fraiseql_core::security::HookReadMeter::Unmetered,
+        fraiseql_core::security::RequestReadMeter::Unmetered,
         Box::pin(async {
             if let Some(ctx) = security_context {
                 executor

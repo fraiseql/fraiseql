@@ -229,7 +229,7 @@ impl DynamicGrpcService {
         let meter = self.cost_meter(security_context.as_ref());
         crate::request_scope::scoped(
             scope,
-            fraiseql_core::security::HookReadMeter::from_meter(meter.clone()),
+            fraiseql_core::security::RequestReadMeter::from_meter(meter.clone()),
             Box::pin(self.handle_authenticated(method, op, req, security_context, meter)),
         )
         .await

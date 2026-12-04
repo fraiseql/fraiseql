@@ -687,7 +687,7 @@ async fn execute_admitted(
 
     // A `before:mutation` hook's reads are the request's: charged to its tenant's budgets,
     // the per-request one bounding them with the document admission just charged.
-    let hook_reads = super::tenant_dispatch::admitted_hook_read_meter(
+    let request_reads = super::tenant_dispatch::admitted_request_read_meter(
         &state,
         tenant.key(),
         security_context.as_ref(),
@@ -720,7 +720,7 @@ async fn execute_admitted(
     // takes a tree whatever this says.
     let raw = method != Method::Get && !stages::decrypts_response(&state);
     // Boxed for the reason the stages above are: the executor future is deep.
-    let exec_result = Box::pin(crate::request_scope::scoped(scope, hook_reads, async {
+    let exec_result = Box::pin(crate::request_scope::scoped(scope, request_reads, async {
         match (security_context, raw) {
             (Some(sec_ctx), true) => {
                 executor

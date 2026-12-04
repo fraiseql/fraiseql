@@ -236,12 +236,12 @@ pub fn registry_cost_meter(
 /// toward its per-request budget, so that budget bounds the document and its hooks' reads
 /// together. `Unmetered` when the request names no registered tenant with a cost budget.
 #[must_use]
-pub fn admitted_hook_read_meter(
+pub fn admitted_request_read_meter(
     state: &AppState,
     tenant_key: Option<&str>,
     security_context: Option<&fraiseql_core::security::SecurityContext>,
     admitted: Option<u64>,
-) -> fraiseql_core::security::HookReadMeter {
+) -> fraiseql_core::security::RequestReadMeter {
     let meter = state.tenant_registry().zip(tenant_key).and_then(|(registry, key)| {
         tenant_cost_meter(
             registry,
@@ -252,26 +252,26 @@ pub fn admitted_hook_read_meter(
     admitted_meter(meter, admitted)
 }
 
-/// [`admitted_hook_read_meter`] over `registry`, for `key` and `actor`.
+/// [`admitted_request_read_meter`] over `registry`, for `key` and `actor`.
 #[cfg(feature = "functions-runtime")]
 #[must_use]
-pub fn registry_admitted_hook_read_meter(
+pub fn registry_admitted_request_read_meter(
     registry: &Arc<TenantExecutorRegistry>,
     key: &str,
     actor: Option<fraiseql_core::security::ActorType>,
     admitted: Option<u64>,
-) -> fraiseql_core::security::HookReadMeter {
+) -> fraiseql_core::security::RequestReadMeter {
     admitted_meter(tenant_cost_meter(registry, key, actor), admitted)
 }
 
 fn admitted_meter(
     meter: Option<Arc<TenantCostMeter>>,
     admitted: Option<u64>,
-) -> fraiseql_core::security::HookReadMeter {
+) -> fraiseql_core::security::RequestReadMeter {
     if let (Some(meter), Some(cost)) = (&meter, admitted) {
         meter.admitted(cost);
     }
-    fraiseql_core::security::HookReadMeter::from_meter(meter.map(|meter| meter as _))
+    fraiseql_core::security::RequestReadMeter::from_meter(meter.map(|meter| meter as _))
 }
 
 /// The meter [`cost_meter`] lends, as itself, for a transport that records what its

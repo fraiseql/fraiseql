@@ -547,7 +547,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost => Applied(at(
                 "fraiseql-server/src/routes/graphql/handler.rs",
                 "execute_admitted",
-                "tenant_dispatch::admitted_hook_read_meter",
+                "tenant_dispatch::admitted_request_read_meter",
             )),
         },
         Surface::Subscriptions => match check {
@@ -577,9 +577,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ResultRead => Applied(at(ASYNC, "lookup_tenant", "admission::identify")),
             TenantCostBudget => Applied(at(ASYNC, "submit", ".charge")),
             // The write runs in the worker, which charges its hooks' reads as they run.
-            HookReadCost => {
-                Applied(at(WORKER, "execute_claimed", "tenant_dispatch::admitted_hook_read_meter"))
-            },
+            HookReadCost => Applied(at(
+                WORKER,
+                "execute_claimed",
+                "tenant_dispatch::admitted_request_read_meter",
+            )),
         },
         Surface::Rest => match check {
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
@@ -608,7 +610,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost => Applied(at(
                 "fraiseql-server/src/routes/rest/router/mod.rs",
                 "rest_post_handler",
-                ".hook_reads",
+                ".request_reads",
             )),
         },
         Surface::Mcp => match check {
@@ -665,7 +667,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost => Applied(at(
                 FLIGHT,
                 "execute_with_security",
-                "tenant_dispatch::admitted_hook_read_meter",
+                "tenant_dispatch::admitted_request_read_meter",
             )),
         },
         Surface::Grpc => match check {
@@ -692,7 +694,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost => Applied(at(
                 "fraiseql-server/src/routes/grpc/mod.rs",
                 "handle_request",
-                "HookReadMeter::from_meter",
+                "RequestReadMeter::from_meter",
             )),
         },
         Surface::FunctionsBridge => match check {
@@ -722,7 +724,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost => Applied(at(
                 "fraiseql-server/src/query_bridge.rs",
                 "execute_query",
-                "tenant_dispatch::registry_admitted_hook_read_meter",
+                "tenant_dispatch::registry_admitted_request_read_meter",
             )),
         },
         Surface::Explain => match check {

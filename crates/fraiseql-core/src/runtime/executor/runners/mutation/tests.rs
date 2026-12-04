@@ -7446,8 +7446,8 @@ mod before_mutation_read_bridge {
         meter: &Arc<RecordingMeter>,
     ) -> Result<serde_json::Value> {
         let meter: Arc<dyn crate::security::CostMeter> = Arc::clone(meter) as _;
-        crate::security::with_hook_read_meter(
-            crate::security::HookReadMeter::Metered(meter),
+        crate::security::with_request_read_meter(
+            crate::security::RequestReadMeter::Metered(meter),
             executor.execute_with_security(WRITE, None, &principal("u1")),
         )
         .await
@@ -7518,8 +7518,8 @@ mod before_mutation_read_bridge {
         let meter = Arc::new(RecordingMeter::default());
         let dyn_meter: Arc<dyn crate::security::CostMeter> = Arc::clone(&meter) as _;
 
-        crate::security::with_hook_read_meter(
-            crate::security::HookReadMeter::Metered(dyn_meter),
+        crate::security::with_request_read_meter(
+            crate::security::RequestReadMeter::Metered(dyn_meter),
             executor.execute_with_security("{ users { id } }", None, &principal("u1")),
         )
         .await

@@ -113,7 +113,7 @@ pub(crate) async fn execute_claimed(
     // Submission charged the document to the tenant's budgets; its `before:mutation`
     // hooks' reads are charged here, as they run, with that charge counted toward the
     // per-request budget.
-    let hook_reads = tenant_dispatch::admitted_hook_read_meter(
+    let request_reads = tenant_dispatch::admitted_request_read_meter(
         state,
         op.tenant_key.as_deref(),
         Some(&ctx),
@@ -128,7 +128,7 @@ pub(crate) async fn execute_claimed(
             locale:          op.locale.clone(),
             session_headers: op.session_headers.clone(),
         },
-        hook_reads,
+        request_reads,
         dispatch
             .executor
             .execute_with_security(&op.document, op.variables.as_ref(), &ctx),

@@ -19,8 +19,8 @@ disagreed, and the promise was the part that was wrong.
 ### Breaking
 
 - **`request_scope::scoped` takes the meter a request's `before:mutation` hooks' reads are
-  charged to** as its second argument: a `fraiseql_core::security::HookReadMeter`,
-  `HookReadMeter::Unmetered` when the request has no cost budget.
+  charged to** as its second argument: a `fraiseql_core::security::RequestReadMeter`,
+  `RequestReadMeter::Unmetered` when the request has no cost budget.
 
 - **`routes::after_mutation::run_recorded`, `replay_recorded`, `spawn_after_ingest` and
   `HooksIngestDispatcher::new` take the dispatch ledger's lease** as their last argument,
@@ -1989,8 +1989,9 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
-- **`fraiseql_core::security::with_hook_read_meter` scopes the meter a `before:mutation`
-  hook's reads are charged to**, for an embedder that runs the executor itself.
+- **`fraiseql_core::security::with_request_read_meter` scopes the meter a
+  `before:mutation` hook's reads are charged to**, for an embedder that runs the executor
+  itself.
 
 - **`fraiseql setup --change-log-rls` turns on Row-Level Security for the change-log.**
   After installing `core.tb_entity_change_log`, setup enables Row-Level Security on it (not

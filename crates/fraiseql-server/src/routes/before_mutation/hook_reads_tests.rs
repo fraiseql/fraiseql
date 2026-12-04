@@ -20,7 +20,7 @@ use fraiseql_core::{
     runtime::{Executor, RuntimeConfig},
     schema::CompiledSchema,
     security::{
-        BeforeMutationGate, BeforeMutationOutcome, BeforeMutationRequest, HookReadScope,
+        BeforeMutationGate, BeforeMutationOutcome, BeforeMutationRequest, RequestReadScope,
         SecurityContext,
     },
     types::TenantId,
@@ -56,7 +56,7 @@ const WRITE: &str = "mutation { createUser { id } }";
 /// when there was one, else by aborting.
 #[derive(Default)]
 struct Witness {
-    scopes: Mutex<Vec<HookReadScope>>,
+    scopes: Mutex<Vec<RequestReadScope>>,
     reads:  bool,
 }
 
@@ -68,7 +68,7 @@ impl Witness {
         })
     }
 
-    fn scopes(&self) -> Vec<HookReadScope> {
+    fn scopes(&self) -> Vec<RequestReadScope> {
         self.scopes.lock().unwrap().clone()
     }
 }
@@ -79,7 +79,7 @@ impl BeforeMutationGate for Witness {
         &self,
         request: &BeforeMutationRequest<'_>,
     ) -> CoreResult<BeforeMutationOutcome> {
-        self.scopes.lock().unwrap().push(fraiseql_core::security::hook_read_scope());
+        self.scopes.lock().unwrap().push(fraiseql_core::security::request_read_scope());
         if self.reads {
             let reader = request.reader.as_ref().expect("the engine hands every write a bridge");
             if let Err(error @ FraiseQLError::CostExceeded { .. }) = reader.query(READ, None).await
@@ -264,7 +264,7 @@ mod graphql {
 
         let (_, _, body) = post_write(state).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered], "{body}");
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered], "{body}");
     }
 
     /// The window takes exactly the document admission charged and the hook's read: the
@@ -276,7 +276,7 @@ mod graphql {
 
         let (_, _, body) = post_write(state.clone()).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered], "{body}");
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered], "{body}");
         assert!(cost(READ) > 0 && cost(WRITE) > 0);
         assert_eq!(spent(&state, 1_000), cost(WRITE) + cost(READ), "{body}");
     }
@@ -329,7 +329,7 @@ mod flight {
 
         let _ = seam.execute_with_security(WRITE, None, &principal()).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered]);
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
     }
 }
 
@@ -356,7 +356,7 @@ mod functions_bridge {
 
         let _ = bridge(&witness, 1_000).execute_query(WRITE, None).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered]);
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
     }
 
     /// The per-request budget bounds the query and its hook's read together.
@@ -456,7 +456,7 @@ mod rest {
 
         let (status, ..) = post_write(&witness, 1_000).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered], "{status}");
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered], "{status}");
     }
 
     /// The write's own charge leaves no room for the hook's read: the read is refused,
@@ -471,7 +471,7 @@ mod rest {
         let witness = Witness::reading();
         let (status, headers, _) = post_write(&witness, write).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered]);
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(headers.contains_key("retry-after"), "{headers:?}");
     }
@@ -515,7 +515,7 @@ mod mcp {
 
         let text = call(state(&executor(schema(), &witness), 1_000)).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered], "{text}");
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered], "{text}");
     }
 
     /// The per-request budget bounds the call's document and its hook's read together.
@@ -658,7 +658,7 @@ mod grpc {
 
         let (status, ..) = create(&witness, 1_000).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered], "{status}");
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered], "{status}");
     }
 
     /// The call's own charge leaves no room for the hook's read: the call is refused
@@ -673,7 +673,7 @@ mod grpc {
         let witness = Witness::reading();
         let (status, waits, _) = create(&witness, write).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered]);
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
         assert_eq!(status, "8", "RESOURCE_EXHAUSTED");
         assert!(waits, "the refusal names the window's wait");
     }
@@ -738,6 +738,6 @@ mod async_operations {
 
         Box::pin(execute_claimed(&runtime, &state, claimed)).await;
 
-        assert_eq!(witness.scopes(), [HookReadScope::Metered]);
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
     }
 }
