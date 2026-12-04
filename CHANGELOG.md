@@ -18,6 +18,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`routes::grpc::build_grpc_service` is replaced by `routes::grpc::GrpcServiceBuilder`.**
+  `GrpcServiceBuilder::new(schema, executor, identity, error_sanitizer)` takes what the
+  function required (`identity` under the `auth` feature); its optional arguments are
+  setters, `.oidc_validator(..)`, `.rate_limiter(..)` and `.revocation(..)`, and leaving one
+  out is what passing `None` was. `.build()` returns what the function returned and
+  refuses what it refused.
+
 - **`RestError` gains `retry_after_secs: Option<NonZeroU32>`**, sent as `Retry-After`. A
   wait of 0 names no wait and is sent as none; a wait past `u32::MAX` seconds is clamped
   to it. A `RestError` written as a struct literal names it, or takes it from a

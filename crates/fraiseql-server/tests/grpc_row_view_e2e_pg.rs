@@ -499,16 +499,14 @@ async fn build(
     std::fs::write(&path, descriptor.encode_to_vec()).unwrap();
     let schema = schema(path.to_str().unwrap());
     let executor = Arc::new(Executor::new(schema.clone(), adapter));
-    let services = grpc::build_grpc_service(
+    let services = grpc::GrpcServiceBuilder::new(
         Arc::new(schema),
         Arc::clone(&executor),
-        None,
-        None,
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
-        None,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
+    .build()
     .map(|services| services.expect("gRPC is enabled").service)
     .map_err(|e| e.to_string());
     Some((executor, services))

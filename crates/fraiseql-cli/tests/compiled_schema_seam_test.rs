@@ -1174,7 +1174,7 @@ fn a_function_definition_cannot_carry_a_toml_owned_setting() {
 
 /// `[grpc] enabled = true` without a `descriptor_path` must fail the compile.
 ///
-/// `build_grpc_service` reads the `FileDescriptorSet` from that path, so an empty one
+/// `GrpcServiceBuilder::build` reads the `FileDescriptorSet` from that path, so an empty one
 /// guarantees a server that cannot mount the transport it was told to enable. Failing at
 /// compile time is the difference between a message naming the TOML key and a runtime file
 /// read error on boot.

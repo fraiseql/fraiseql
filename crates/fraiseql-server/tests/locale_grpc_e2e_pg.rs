@@ -4,7 +4,7 @@
 //! over `[validation] max_response_bytes` is refused as `RESOURCE_EXHAUSTED` on both arms.
 //!
 //! gRPC reads native columns, so the probe view carries the setting as a column. The service is
-//! built with `build_grpc_service` over a real `PostgresAdapter` and driven with
+//! built with `GrpcServiceBuilder` over a real `PostgresAdapter` and driven with
 //! `tower::ServiceExt::oneshot`; the streaming read opens its statement in the handler and its
 //! frames are encoded as the body is pulled.
 //!
@@ -224,16 +224,14 @@ async fn service_bounded(
         Executor::new(schema.clone(), adapter)
     };
     let schema = Arc::new(schema);
-    let services = grpc::build_grpc_service(
+    let services = grpc::GrpcServiceBuilder::new(
         Arc::clone(&schema),
         Arc::new(executor),
-        None,
-        None,
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
-        None,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
+    .build()
     .unwrap()
     .expect("gRPC is enabled");
     Some(services.service)

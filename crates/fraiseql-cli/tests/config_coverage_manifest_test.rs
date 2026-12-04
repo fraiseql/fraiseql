@@ -82,7 +82,7 @@ const MANIFEST: &[(&str, &str)] = &[
     ("mcp.*", "fraiseql-server `mcp` feature (McpConfig)"),
     (
         "grpc.*",
-        "fraiseql-server `grpc` feature (GrpcConfig → build_grpc_service); producer added in \
+        "fraiseql-server `grpc` feature (GrpcConfig → GrpcServiceBuilder); producer added in \
          #780, which this section had documented but no compile path could emit",
     ),
     // ── Functions: the operational half of the functions surface (#1325) ─────

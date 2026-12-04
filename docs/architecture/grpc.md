@@ -136,12 +136,15 @@ Errors map to status codes as follows, with sanitized messages:
 
 ## Mounting it as an embedder
 
-`fraiseql_server::routes::grpc::build_grpc_service` returns the tonic service (and the
-reflection descriptor bytes) for a compiled schema and an executor, or `None` when
-gRPC is not enabled. Two things are the embedder's to get right:
+`fraiseql_server::routes::grpc::GrpcServiceBuilder` builds the tonic service (and the
+reflection descriptor bytes) for a compiled schema and an executor:
+`GrpcServiceBuilder::new(schema, executor, identity, error_sanitizer)` (`identity` under
+the `auth` feature), then the optional `.oidc_validator(..)`, `.rate_limiter(..)` and
+`.revocation(..)`, then `.build()`, which returns `None` when gRPC is not enabled. Two
+things are the embedder's to get right:
 
-- **Revocation.** Pass the store the HTTP transports check; with `None`, a revoked token
-  keeps working over gRPC until it expires.
+- **Revocation.** Pass the store the HTTP transports check with `.revocation(..)`;
+  without it, a revoked token keeps working over gRPC until it expires.
 - **Tenancy.** The service answers every caller from the one executor it is given; it
   does not dispatch tenants ([#1550](https://github.com/fraiseql/fraiseql/issues/1550)).
   Do not mount it over the default executor for tenant traffic.

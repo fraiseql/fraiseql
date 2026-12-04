@@ -27,10 +27,10 @@ use tracing::{Instrument as _, debug, info, info_span, warn};
 use crate::middleware::RateLimiter;
 
 // ---------------------------------------------------------------------------
-// Service bundle returned by `build_grpc_service()`
+// Service bundle returned by `GrpcServiceBuilder::build()`
 // ---------------------------------------------------------------------------
 
-/// Bundle of services produced by [`build_grpc_service()`].
+/// Bundle of services produced by [`GrpcServiceBuilder::build()`].
 ///
 /// Contains the dynamic gRPC service, optional descriptor bytes for
 /// reflection, and the fully-qualified service name.
@@ -716,140 +716,204 @@ impl tower::Service<http::Request<TonicBody>> for DynamicGrpcService {
 // Service construction
 // ---------------------------------------------------------------------------
 
-/// Build a [`DynamicGrpcService`] from a compiled schema and descriptor file.
+/// Builds a [`DynamicGrpcService`] from a compiled schema and descriptor file.
 ///
 /// The service serves the one `executor` it is given, for every caller: it does not
 /// dispatch tenants (#1550). The server binary mounts no gRPC service; an embedder that
 /// runs the tenancy runtime must not mount this over the default executor for tenant
 /// traffic, since a tenant's request would be answered from the default database.
 ///
-/// `revocation` must be the store the deployment's HTTP auth middlewares check (the
-/// server's `[security.token_revocation]` manager): with `None`, a revoked token keeps
-/// working on this transport until it expires.
-///
-/// Returns `None` if gRPC is not configured or not enabled.
-/// Returns `Some(GrpcServices)` on success, containing the dynamic service,
-/// an optional reflection service, and the service name.
-///
-/// # Errors
-///
-/// Returns an error if the descriptor file is invalid or the dispatch table
-/// cannot be built.
-pub fn build_grpc_service(
-    schema: Arc<CompiledSchema>,
-    executor: Arc<fraiseql_core::runtime::Executor>,
-    oidc_validator: Option<Arc<OidcValidator>>,
-    rate_limiter: Option<Arc<RateLimiter>>,
-    #[cfg(feature = "auth")] identity: crate::identity::RequestIdentity,
-    revocation: Option<Arc<crate::token_revocation::TokenRevocationManager>>,
+/// What [`new`](Self::new) takes, an embedder must decide about. What a setter takes is
+/// optional, and leaving the setter out means the service goes without it.
+pub struct GrpcServiceBuilder {
+    schema:          Arc<CompiledSchema>,
+    executor:        Arc<fraiseql_core::runtime::Executor>,
+    #[cfg(feature = "auth")]
+    identity:        crate::identity::RequestIdentity,
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
-) -> Result<Option<GrpcServices>, FraiseQLError> {
-    let grpc_config = match schema.grpc_config.as_ref() {
-        Some(cfg) if cfg.enabled => cfg,
-        _ => return Ok(None),
-    };
+    oidc_validator:  Option<Arc<OidcValidator>>,
+    rate_limiter:    Option<Arc<RateLimiter>>,
+    revocation:      Option<Arc<crate::token_revocation::TokenRevocationManager>>,
+}
 
-    // Load the FileDescriptorSet from the descriptor file.
-    let descriptor_path = &grpc_config.descriptor_path;
-    let descriptor_bytes = std::fs::read(descriptor_path).map_err(|e| {
-        FraiseQLError::validation(format!(
-            "Failed to read gRPC descriptor file '{descriptor_path}': {e}"
-        ))
-    })?;
-
-    let pool = DescriptorPool::decode(descriptor_bytes.as_slice()).map_err(|e| {
-        FraiseQLError::validation(format!(
-            "Failed to decode gRPC descriptor file '{descriptor_path}': {e}"
-        ))
-    })?;
-
-    // Find the service name. Convention: first service in the descriptor pool.
-    let service_name =
-        pool.services().next().map(|s| s.full_name().to_string()).ok_or_else(|| {
-            FraiseQLError::validation("No gRPC service found in descriptor pool".to_string())
-        })?;
-
-    info!(
-        service = %service_name,
-        descriptor_path = %descriptor_path,
-        "Building gRPC dispatch table"
-    );
-
-    let dispatch = build_dispatch_table(&schema, &service_name, &pool)?;
-
-    info!(
-        service = %service_name,
-        rpc_count = dispatch.len(),
-        "gRPC dispatch table built"
-    );
-
-    for (method, op) in &dispatch {
-        match &op.kind {
-            handler::RpcKind::Query {
-                columns,
-                returns_list,
-                ..
-            } => {
-                debug!(
-                    method = %method,
-                    columns = columns.len(),
-                    list = returns_list,
-                    "Registered gRPC query RPC"
-                );
-            },
-            handler::RpcKind::ServerStream { columns, .. } => {
-                debug!(
-                    method = %method,
-                    columns = columns.len(),
-                    "Registered gRPC server-streaming RPC"
-                );
-            },
-            handler::RpcKind::Mutation { function_name } => {
-                debug!(
-                    method = %method,
-                    function = %function_name,
-                    "Registered gRPC mutation RPC"
-                );
-            },
+impl GrpcServiceBuilder {
+    /// A builder for the service over `schema`, serving every call on `executor`, resolving
+    /// principals against `identity`, and sanitizing error text with `error_sanitizer`.
+    #[must_use]
+    pub const fn new(
+        schema: Arc<CompiledSchema>,
+        executor: Arc<fraiseql_core::runtime::Executor>,
+        #[cfg(feature = "auth")] identity: crate::identity::RequestIdentity,
+        error_sanitizer: Arc<crate::config::ErrorSanitizer>,
+    ) -> Self {
+        Self {
+            schema,
+            executor,
+            #[cfg(feature = "auth")]
+            identity,
+            error_sanitizer,
+            oidc_validator: None,
+            rate_limiter: None,
+            revocation: None,
         }
     }
 
-    if oidc_validator.is_some() {
-        info!("gRPC transport: OIDC authentication enabled");
-    }
-    // A limiter exists in every deployment for the HTTP auth endpoint rules;
-    // gRPC has no auth paths, so what applies to it is the global limit.
-    if rate_limiter.as_ref().is_some_and(|rl| rl.config().enabled) {
-        info!("gRPC transport: rate limiting enabled");
+    /// Require a bearer token on every call, validated by `validator`.
+    #[must_use]
+    pub fn oidc_validator(mut self, validator: Arc<OidcValidator>) -> Self {
+        self.oidc_validator = Some(validator);
+        self
     }
 
-    // Preserve descriptor bytes for reflection service (built at serve time).
-    let reflection_descriptor_bytes = if grpc_config.reflection {
-        info!("gRPC server reflection enabled");
-        Some(descriptor_bytes)
-    } else {
-        None
-    };
+    /// Throttle calls per address and per user with `limiter`, the instance the HTTP
+    /// transports share.
+    #[must_use]
+    pub fn rate_limiter(mut self, limiter: Arc<RateLimiter>) -> Self {
+        self.rate_limiter = Some(limiter);
+        self
+    }
 
-    let service = DynamicGrpcService {
-        executor,
-        schema,
-        dispatch: Arc::new(dispatch),
-        pool: Arc::new(pool),
-        service_name: service_name.clone().into(),
-        oidc_validator,
-        rate_limiter,
-        #[cfg(feature = "auth")]
-        identity,
-        revocation,
-        error_sanitizer,
-    };
+    /// Check each validated token against `revocation`, which must be the store the
+    /// deployment's HTTP auth middlewares check (the server's `[security.token_revocation]`
+    /// manager). Without it, a revoked token keeps working on this transport until it
+    /// expires.
+    #[must_use]
+    pub fn revocation(
+        mut self,
+        revocation: Arc<crate::token_revocation::TokenRevocationManager>,
+    ) -> Self {
+        self.revocation = Some(revocation);
+        self
+    }
 
-    Ok(Some(GrpcServices {
-        service,
-        reflection_descriptor_bytes,
-        service_name,
-    }))
+    /// Build the service.
+    ///
+    /// Returns `None` if gRPC is not configured or not enabled.
+    /// Returns `Some(GrpcServices)` on success, containing the dynamic service,
+    /// an optional reflection service, and the service name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the descriptor file cannot be read or decoded, names no
+    /// service, or the dispatch table cannot be built from it.
+    pub fn build(self) -> Result<Option<GrpcServices>, FraiseQLError> {
+        let Self {
+            schema,
+            executor,
+            #[cfg(feature = "auth")]
+            identity,
+            error_sanitizer,
+            oidc_validator,
+            rate_limiter,
+            revocation,
+        } = self;
+        let grpc_config = match schema.grpc_config.as_ref() {
+            Some(cfg) if cfg.enabled => cfg,
+            _ => return Ok(None),
+        };
+
+        // Load the FileDescriptorSet from the descriptor file.
+        let descriptor_path = &grpc_config.descriptor_path;
+        let descriptor_bytes = std::fs::read(descriptor_path).map_err(|e| {
+            FraiseQLError::validation(format!(
+                "Failed to read gRPC descriptor file '{descriptor_path}': {e}"
+            ))
+        })?;
+
+        let pool = DescriptorPool::decode(descriptor_bytes.as_slice()).map_err(|e| {
+            FraiseQLError::validation(format!(
+                "Failed to decode gRPC descriptor file '{descriptor_path}': {e}"
+            ))
+        })?;
+
+        // Find the service name. Convention: first service in the descriptor pool.
+        let service_name =
+            pool.services().next().map(|s| s.full_name().to_string()).ok_or_else(|| {
+                FraiseQLError::validation("No gRPC service found in descriptor pool".to_string())
+            })?;
+
+        info!(
+            service = %service_name,
+            descriptor_path = %descriptor_path,
+            "Building gRPC dispatch table"
+        );
+
+        let dispatch = build_dispatch_table(&schema, &service_name, &pool)?;
+
+        info!(
+            service = %service_name,
+            rpc_count = dispatch.len(),
+            "gRPC dispatch table built"
+        );
+
+        for (method, op) in &dispatch {
+            match &op.kind {
+                handler::RpcKind::Query {
+                    columns,
+                    returns_list,
+                    ..
+                } => {
+                    debug!(
+                        method = %method,
+                        columns = columns.len(),
+                        list = returns_list,
+                        "Registered gRPC query RPC"
+                    );
+                },
+                handler::RpcKind::ServerStream { columns, .. } => {
+                    debug!(
+                        method = %method,
+                        columns = columns.len(),
+                        "Registered gRPC server-streaming RPC"
+                    );
+                },
+                handler::RpcKind::Mutation { function_name } => {
+                    debug!(
+                        method = %method,
+                        function = %function_name,
+                        "Registered gRPC mutation RPC"
+                    );
+                },
+            }
+        }
+
+        if oidc_validator.is_some() {
+            info!("gRPC transport: OIDC authentication enabled");
+        }
+        // A limiter exists in every deployment for the HTTP auth endpoint rules;
+        // gRPC has no auth paths, so what applies to it is the global limit.
+        if rate_limiter.as_ref().is_some_and(|rl| rl.config().enabled) {
+            info!("gRPC transport: rate limiting enabled");
+        }
+
+        // Preserve descriptor bytes for reflection service (built at serve time).
+        let reflection_descriptor_bytes = if grpc_config.reflection {
+            info!("gRPC server reflection enabled");
+            Some(descriptor_bytes)
+        } else {
+            None
+        };
+
+        let service = DynamicGrpcService {
+            executor,
+            schema,
+            dispatch: Arc::new(dispatch),
+            pool: Arc::new(pool),
+            service_name: service_name.clone().into(),
+            oidc_validator,
+            rate_limiter,
+            #[cfg(feature = "auth")]
+            identity,
+            revocation,
+            error_sanitizer,
+        };
+
+        Ok(Some(GrpcServices {
+            service,
+            reflection_descriptor_bytes,
+            service_name,
+        }))
+    }
 }
 
 #[cfg(test)]
