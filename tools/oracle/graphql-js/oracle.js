@@ -145,15 +145,23 @@ function setDiff(now, before) {
 const pct = (a, b) => (b ? `${((100 * a) / b).toFixed(1)}%` : "n/a");
 const clip = (v, n = 400) => JSON.stringify(v).slice(0, n);
 
-function showCase(r) {
+/** A gated result as report lines: its document, then both responses. */
+function caseLines(r) {
   const c = r.case;
-  console.log(`  ${c.name} [${r.fp}] ${r.valid ? "valid" : "invalid"}: ${r.refusal ? `refused:${r.refusal}` : r.issues.join(",")}`);
-  console.log(`    query: ${c.query}`);
-  if (c.variables !== undefined) console.log(`    variables: ${clip(c.variables)}`);
-  if (c.operationName !== undefined) console.log(`    operationName: ${clip(c.operationName)}`);
-  console.log(`    FQ  (${r.fq.status}): ${clip(r.fq.body)}`);
-  console.log(`    REF (${r.ref.status}): ${clip(r.ref.body)}`);
+  const out = [`  ${c.name} [${r.fp}] ${r.valid ? "valid" : "invalid"}: ${r.refusal ? `refused:${r.refusal}` : r.issues.join(",")}`];
+  out.push(`    query: ${c.query}`);
+  if (c.variables !== undefined) out.push(`    variables: ${clip(c.variables)}`);
+  if (c.operationName !== undefined) out.push(`    operationName: ${clip(c.operationName)}`);
+  out.push(`    FQ  (${r.fq.status}): ${clip(r.fq.body)}`);
+  out.push(`    REF (${r.ref.status}): ${clip(r.ref.body)}`);
+  return out;
 }
+
+// Printed under every failed gate. It is not an instruction to bless: a moved or new
+// entry is a change in how FraiseQL answers, and most such changes are defects.
+const BLESS_HINT =
+  "If every MOVED, NEW and GONE entry above is intended, rerun tools/oracle/graphql-js/run.sh --bless " +
+  "with the binaries the baseline was blessed with, and commit baseline.json with the change; otherwise fix the engine.";
 
 /** The key a result is gated under, or null when it agrees with graphql-js outright. */
 function keyOf(r) {
@@ -264,34 +272,79 @@ function gate(current, base) {
   return { ok: count(regressions) === 0 && count(progress) === 0, corpusChanged: false, regressions, progress, count };
 }
 
-function printGate(g, current, base, failing) {
+/**
+ * Pairs the disagreement side of a gate verdict by request fingerprint. A document that
+ * disagreed before and disagrees differently now is listed twice by `gate`: its new key
+ * as a regression and its old key as progress. Here it is one moved entry, `from` the
+ * baseline's labels `to` the measured ones; what remains is genuinely new or gone.
+ * Pure: the gate's verdict is unchanged, only how it reads.
+ */
+function pairMoved(g) {
+  const fp = (k) => k.split(" ")[0];
+  const labels = (k) => k.slice(k.indexOf(" ") + 1);
+  const was = new Map((g.progress.disagreements || []).map((k) => [fp(k), k]));
+  const moved = [];
+  const added = [];
+  for (const k of g.regressions.disagreements || []) {
+    const old = was.get(fp(k));
+    if (old === undefined) added.push(k);
+    else {
+      moved.push({ fp: fp(k), from: labels(old), to: labels(k), key: k });
+      was.delete(fp(k));
+    }
+  }
+  return { moved, added, gone: [...was.values()] };
+}
+
+/** A gate verdict as report lines. Pure, so the self-test can read what a run prints. */
+function gateReport(g, current, base, failing) {
+  const out = [];
   if (g.corpusChanged) {
-    console.log(`FAIL: the corpus changed (${clip(base.corpus)} -> ${clip(current.corpus)}); re-bless the baseline`);
-    return;
+    out.push(`FAIL: the corpus changed (${clip(base.corpus)} -> ${clip(current.corpus)}); re-bless the baseline`);
+    return out;
   }
   const r = g.regressions;
   const p = g.progress;
-  if (r.disagreements.length) {
-    console.log(`\nREGRESSION: ${r.disagreements.length} disagreement(s) not in the baseline:`);
-    for (const k of r.disagreements.slice(0, SHOWN)) showCase(failing[k]);
-    if (r.disagreements.length > SHOWN) {
-      console.log(`  ... and ${r.disagreements.length - SHOWN} more; --report <file> writes every one with both responses`);
-    }
+  const d = pairMoved(g);
+  const more = (n) => {
+    if (n > SHOWN) out.push(`  ... and ${n - SHOWN} more; --report <file> writes every one with both responses`);
+  };
+  if (d.moved.length) {
+    out.push(`\nMOVED: ${d.moved.length} baseline entr${d.moved.length === 1 ? "y now disagrees" : "ies now disagree"} differently:`);
+    for (const m of d.moved.slice(0, SHOWN)) out.push(`MOVED ${m.fp}: ${m.from} -> ${m.to}`, ...caseLines(failing[m.key]));
+    more(d.moved.length);
   }
-  for (const l of r.introspection) console.log(`REGRESSION: introspection: ${l}`);
-  for (const l of r.audit) console.log(`REGRESSION: audit: ${l}`);
-  for (const l of r.restrictions) console.log(`REGRESSION: ${l}`);
-  const progress = g.count(p);
+  if (d.added.length) {
+    out.push(`\nREGRESSION: ${d.added.length} disagreement(s) not in the baseline:`);
+    for (const k of d.added.slice(0, SHOWN)) out.push(`NEW ${k}`, ...caseLines(failing[k]));
+    more(d.added.length);
+  }
+  for (const l of r.introspection) out.push(`REGRESSION: introspection: ${l}`);
+  for (const l of r.audit) out.push(`REGRESSION: audit: ${l}`);
+  for (const l of r.restrictions) out.push(`REGRESSION: ${l}`);
+  const progress = d.gone.length + p.introspection.length + p.audit.length + p.restrictions.length;
   if (progress) {
-    console.log(`\nPROGRESS not yet recorded: ${progress} baseline entr${progress === 1 ? "y" : "ies"} no longer occur:`);
-    for (const k of p.disagreements) console.log(`  ${k}`);
-    for (const l of p.introspection) console.log(`  introspection: ${l}`);
-    for (const l of p.audit) console.log(`  audit: ${l}`);
-    for (const l of p.restrictions) console.log(`  ${l}`);
-    console.log("Record it: rerun with --bless and commit baseline.json with the change.");
+    out.push(`\nGONE: ${progress} baseline entr${progress === 1 ? "y no longer occurs" : "ies no longer occur"}, progress not yet recorded:`);
+    for (const k of d.gone) out.push(`GONE ${k}`);
+    for (const l of p.introspection) out.push(`  introspection: ${l}`);
+    for (const l of p.audit) out.push(`  audit: ${l}`);
+    for (const l of p.restrictions) out.push(`  ${l}`);
   }
-  if (g.ok) console.log("\nOK: agreement matches the baseline exactly");
-  else console.log(`\nFAIL: ${g.count(r)} regression(s), ${progress} unrecorded improvement(s)`);
+  if (g.ok) {
+    out.push("\nOK: agreement matches the baseline exactly");
+    return out;
+  }
+  const others = g.count(r) - d.moved.length - d.added.length + progress - d.gone.length;
+  out.push(
+    `\nFAIL: ${d.moved.length} moved, ${d.added.length} new, ${d.gone.length} gone` +
+      (others ? `, ${others} other finding(s)` : ""),
+  );
+  out.push(BLESS_HINT);
+  return out;
+}
+
+function printGate(g, current, base, failing) {
+  for (const l of gateReport(g, current, base, failing)) console.log(l);
 }
 
 const readBaseline = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
@@ -355,7 +408,7 @@ async function selftest(servers, database, priv, base) {
     );
   }
 
-  const { current } = await measure(servers, database, priv);
+  const { current, failing } = await measure(servers, database, priv);
   const g0 = gate(current, base);
   if (!g0.ok) throw new Error("the self-test needs a server that matches the baseline; run the oracle first");
   check("unchanged server matches the baseline", g0.ok);
@@ -369,6 +422,39 @@ async function selftest(servers, database, priv, base) {
     const fake = `selftest-${k}-entry`;
     const extra = { ...base, [k]: [...base[k], fake] };
     check(`${k}: a baseline entry that no longer occurs is unrecorded progress`, only(gate(current, extra), ["progress", k], [fake]));
+  }
+  // One entry's labels changed: the same document now disagrees differently. It must
+  // read as exactly one moved entry, from the baseline's labels to the measured ones,
+  // and as nothing new or gone.
+  {
+    const entry = base.disagreements[0];
+    const fp = entry.split(" ")[0];
+    const altered = { ...base, disagreements: [`${fp} selftest-moved`, ...base.disagreements.slice(1)] };
+    const g = gate(current, altered);
+    const d = pairMoved(g);
+    const quiet = ["introspection", "audit", "restrictions"].every(
+      (k) => g.regressions[k].length === 0 && g.progress[k].length === 0,
+    );
+    check(
+      "disagreements: an entry whose labels changed is one moved entry, nothing new or gone",
+      !g.ok &&
+        quiet &&
+        d.added.length === 0 &&
+        d.gone.length === 0 &&
+        d.moved.length === 1 &&
+        d.moved[0].fp === fp &&
+        d.moved[0].from === "selftest-moved" &&
+        d.moved[0].to === entry.slice(entry.indexOf(" ") + 1),
+      `${d.moved.length} moved, ${d.added.length} new, ${d.gone.length} gone`,
+    );
+    // The bless hint is printed under a failure and never under a pass.
+    const failed = gateReport(g, current, altered, failing);
+    const passed = gateReport(g0, current, base, failing);
+    check(
+      "a failed run prints the bless hint, and a passing run does not",
+      failed.includes(BLESS_HINT) && failed.some((l) => l.startsWith(`MOVED ${fp}: `)) && !passed.includes(BLESS_HINT),
+      `failed: ${failed.includes(BLESS_HINT) ? "hint" : "no hint"}, passed: ${passed.includes(BLESS_HINT) ? "hint" : "no hint"}`,
+    );
   }
   const otherCorpus = { ...base, corpus: { ...base.corpus, seeds: [...base.corpus.seeds, 1] } };
   check("a changed corpus fails", gate(current, otherCorpus).corpusChanged === true);
