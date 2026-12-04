@@ -1604,6 +1604,7 @@ impl Server {
                 Some(crate::routes::after_mutation::make_query_executor_factory(
                     crate::query_bridge::ExecutorSource::of(state),
                 )),
+                settings.lease,
             ));
         self.tasks
             .spawn(crate::inbound::dispatch_ledger::run_sweeper(pool, dispatcher, settings));

@@ -167,7 +167,14 @@ impl EmailIngestSink {
         }
         // #594: after:ingest functions write back under their `run_as` ceiling via
         // the request-path executor factory threaded onto the sink at mount time.
-        spawn_after_ingest(hooks, id, plans, self.query_executor_factory.as_ref(), &self.pool)
+        spawn_after_ingest(
+            hooks,
+            id,
+            plans,
+            self.query_executor_factory.as_ref(),
+            &self.pool,
+            self.dispatch_lease,
+        )
     }
 }
 

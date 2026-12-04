@@ -317,6 +317,7 @@ impl AfterMutationObserver for FunctionDispatchObserver {
             mutation.security_ctx.cloned(),
             self.tenant.as_deref(),
             source.as_ref(),
+            self.ledger_lease(),
         );
     }
 }
@@ -325,6 +326,7 @@ impl AfterMutationObserver for FunctionDispatchObserver {
 /// settle the durable ones' rows when they end (#1628). A dispatch that does not settle is
 /// left `pending`, and the sweep runs it again once its lease runs out.
 #[cfg(feature = "functions-runtime")]
+#[allow(clippy::too_many_arguments)] // Reason: each is what one recorded write hands its runs, resolved by the caller
 pub fn run_recorded(
     hooks: &std::sync::Arc<BeforeMutationHooks>,
     staged: Vec<fraiseql_core::db::PendingDispatch>,
@@ -333,9 +335,16 @@ pub fn run_recorded(
     caller: Option<fraiseql_core::security::SecurityContext>,
     tenant: Option<&str>,
     executors: Option<&crate::query_bridge::ExecutorSource>,
+    lease: Option<std::time::Duration>,
 ) {
-    let base =
-        base_dispatcher(hooks, source, query_executor_factory, caller, tenant.map(str::to_owned));
+    let base = base_dispatcher(
+        hooks,
+        source,
+        query_executor_factory,
+        caller,
+        tenant.map(str::to_owned),
+        lease,
+    );
     for dispatch in staged {
         let Some(plan) = recorded_plan(hooks, &dispatch) else {
             continue;
@@ -406,6 +415,7 @@ pub async fn replay_recorded(
     query_executor_factory: Option<QueryExecutorFactory>,
     due: &fraiseql_core::db::DueDispatch,
     tenant: Option<&str>,
+    lease: std::time::Duration,
 ) -> Result<DispatchOutcome, String> {
     let hooks = &replay.hooks;
     let source = match due.source.as_str() {
@@ -423,8 +433,14 @@ pub async fn replay_recorded(
     let payload: EventPayload = serde_json::from_value(due.payload.clone())
         .map_err(|e| format!("the recorded payload cannot be read: {e}"))?;
     let caller = crate::function_dispatch::replayed_caller(replay, due.caller.as_ref()).await?;
-    let base =
-        base_dispatcher(hooks, source, query_executor_factory, caller, tenant.map(str::to_owned));
+    let base = base_dispatcher(
+        hooks,
+        source,
+        query_executor_factory,
+        caller,
+        tenant.map(str::to_owned),
+        Some(lease),
+    );
     let plan = AfterMutationDispatch { module, payload };
     let (dispatcher, setting) = plan_dispatcher(&base, hooks, &plan);
     Ok(dispatcher
@@ -854,6 +870,10 @@ struct DurableDispatcher {
     /// after:mutation path of a tenant's executor, whoever made the write. The
     /// bridge writes within it ([`build_host`](Self::build_host)).
     tenant:                 Option<String>,
+    /// The lease the dispatch ledger holds this run under, counted from when it starts.
+    /// Past it the ledger's sweep runs the dispatch again, so no retry is slept past it.
+    /// `None` when no ledger records the run.
+    lease:                  Option<std::time::Duration>,
 }
 
 #[cfg(feature = "functions-runtime")]
@@ -1022,18 +1042,28 @@ impl DurableDispatcher {
         // Durable dispatch: retry transient failures with backoff.
         let trigger_type = payload.trigger_type.clone();
         let attempts = std::sync::atomic::AtomicU32::new(0);
+        let deadline = self.lease.map(|lease| tokio::time::Instant::now() + lease);
         let result =
-            fraiseql_observers::run_with_retry(
+            fraiseql_observers::run_with_retry_until(
                 &setting.policy,
+                deadline,
                 // A 4xx client error (e.g. a malformed payload) will not succeed on
-                // retry; everything else (5xx, timeouts, execution failures) is
-                // treated as transient and retried.
-                |error: &fraiseql_error::FraiseQLError| !error.is_client_error(),
+                // retry, but a spent cost window's refusal will once the window resets;
+                // everything else (5xx, timeouts, execution failures) is treated as
+                // transient and retried.
+                |error: &fraiseql_error::FraiseQLError| {
+                    !error.is_client_error() || is_window_refusal(error)
+                },
                 // A transient error may request a minimum backoff (greylisting: an
-                // SMTP tempfail clears in minutes, not the policy's seconds).
+                // SMTP tempfail clears in minutes, not the policy's seconds; a spent
+                // cost window names when it resets).
                 |error: &fraiseql_error::FraiseQLError| match error {
                     fraiseql_error::FraiseQLError::ServiceUnavailable {
                         retry_after: Some(secs),
+                        ..
+                    }
+                    | fraiseql_error::FraiseQLError::CostExceeded {
+                        retry_after_secs: Some(secs),
                         ..
                     } => Some(std::time::Duration::from_secs(*secs)),
                     _ => None,
@@ -1053,7 +1083,7 @@ impl DurableDispatcher {
             )
             .await;
 
-        let Err(error) = result else {
+        let Err(stop) = result else {
             tracing::debug!(function = %function_name, "function dispatched");
             crate::function_metrics::record_dispatch(
                 &function_name,
@@ -1064,7 +1094,22 @@ impl DurableDispatcher {
             return DispatchOutcome::Dispatched;
         };
 
-        // Exhausted (or permanently failed): dead-letter for inspection/replay.
+        // Exhausted, permanently failed, or out of lease: dead-letter for inspection/replay.
+        let (error, reason) = match stop {
+            fraiseql_observers::RetryStop::Failed(error) => {
+                let reason = error.to_string();
+                (error, reason)
+            },
+            fraiseql_observers::RetryStop::Deadline { error, wait } => {
+                let reason = format!(
+                    "{error}; not retried: the next attempt would wait {}s, past the {}s lease \
+                     the dispatch ledger holds the run under",
+                    wait.as_secs(),
+                    self.lease.unwrap_or_default().as_secs()
+                );
+                (error, reason)
+            },
+        };
         let attempts = attempts.load(std::sync::atomic::Ordering::Relaxed);
         crate::function_metrics::record_dispatch(
             &function_name,
@@ -1081,17 +1126,18 @@ impl DurableDispatcher {
             trigger_type,
             idempotency_token,
             serde_json::to_value(&payload).unwrap_or(serde_json::Value::Null),
-            error.to_string(),
+            reason.clone(),
             attempts,
         );
         match self.dlq.push_function(record).await {
             Ok(_) => {
                 tracing::error!(
-                    error = %error,
+                    error = %reason,
                     function = %function_name,
                     idempotency_token = %dead_letter_token,
                     attempts,
-                    "function dead-lettered after exhausting retries"
+                    "function dead-lettered: failed permanently, exhausted its retries, or ran \
+                     out of lease"
                 );
                 DispatchOutcome::DeadLettered
             },
@@ -1107,6 +1153,19 @@ impl DurableDispatcher {
             },
         }
     }
+}
+
+/// Whether `error` is a spent cost window's refusal: a client error that can succeed once
+/// the window resets, so durable dispatch retries it after the wait it names.
+#[cfg(feature = "functions-runtime")]
+const fn is_window_refusal(error: &fraiseql_error::FraiseQLError) -> bool {
+    matches!(
+        error,
+        fraiseql_error::FraiseQLError::CostExceeded {
+            retry_after_secs: Some(_),
+            ..
+        }
+    )
 }
 
 /// Spawn each planned after:mutation invocation as a background task.
@@ -1168,6 +1227,7 @@ pub fn spawn_after_ingest(
     plans: Vec<AfterMutationDispatch>,
     query_executor_factory: Option<&QueryExecutorFactory>,
     pool: &sqlx::PgPool,
+    lease: std::time::Duration,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let base = base_dispatcher(
         hooks,
@@ -1175,6 +1235,7 @@ pub fn spawn_after_ingest(
         query_executor_factory.cloned(),
         None,
         None,
+        Some(lease),
     );
     plans
         .into_iter()
@@ -1206,19 +1267,24 @@ pub fn spawn_after_ingest(
 pub struct HooksIngestDispatcher {
     hooks:                  std::sync::Arc<BeforeMutationHooks>,
     query_executor_factory: Option<QueryExecutorFactory>,
+    /// The `after:ingest` ledger's lease, which bounds a claimed run's retries.
+    lease:                  std::time::Duration,
 }
 
 #[cfg(feature = "inbound")]
 impl HooksIngestDispatcher {
-    /// A dispatcher over the server's function hooks and its `fraiseql_query` bridge.
+    /// A dispatcher over the server's function hooks and its `fraiseql_query` bridge, for
+    /// runs the `after:ingest` ledger claims under `lease`.
     #[must_use]
     pub const fn new(
         hooks: std::sync::Arc<BeforeMutationHooks>,
         query_executor_factory: Option<QueryExecutorFactory>,
+        lease: std::time::Duration,
     ) -> Self {
         Self {
             hooks,
             query_executor_factory,
+            lease,
         }
     }
 
@@ -1248,6 +1314,7 @@ impl HooksIngestDispatcher {
             self.query_executor_factory.clone(),
             None,
             None,
+            Some(self.lease),
         );
         let (dispatcher, setting) = plan_dispatcher(&base, &self.hooks, &plan);
         dispatcher.dispatch(plan.module, plan.payload, &setting).await
@@ -1358,6 +1425,7 @@ pub async fn record_and_run_capture(
         None,
         None,
         Some(&executors),
+        Some(lease),
     );
     Ok(())
 }
@@ -1372,7 +1440,8 @@ fn spawn_dispatch(
     caller: Option<fraiseql_core::security::SecurityContext>,
     tenant: Option<String>,
 ) {
-    let base = base_dispatcher(hooks, source, query_executor_factory, caller, tenant);
+    // No ledger records these runs, so no lease bounds their retries.
+    let base = base_dispatcher(hooks, source, query_executor_factory, caller, tenant, None);
     for plan in plans {
         let (dispatcher, setting) = plan_dispatcher(&base, hooks, &plan);
         tokio::spawn(async move {
@@ -1392,6 +1461,7 @@ fn base_dispatcher(
     query_executor_factory: Option<QueryExecutorFactory>,
     caller: Option<fraiseql_core::security::SecurityContext>,
     tenant: Option<String>,
+    lease: Option<std::time::Duration>,
 ) -> DurableDispatcher {
     DurableDispatcher {
         observer: std::sync::Arc::clone(&hooks.observer),
@@ -1408,6 +1478,7 @@ fn base_dispatcher(
         run_as: None,
         caller,
         tenant,
+        lease,
     }
 }
 

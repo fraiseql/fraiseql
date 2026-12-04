@@ -134,7 +134,15 @@ pub(crate) async fn sweep_executor(
         .await?;
     let claimed = due.len();
     futures::future::join_all(due.iter().map(|dispatch| async move {
-        replay_one(executor, tenant, replay, query_executor_factory.cloned(), dispatch).await;
+        replay_one(
+            executor,
+            tenant,
+            replay,
+            query_executor_factory.cloned(),
+            dispatch,
+            settings.lease,
+        )
+        .await;
     }))
     .await;
     Ok(claimed)
@@ -194,6 +202,7 @@ async fn replay_one(
     replay: &Replay,
     query_executor_factory: Option<QueryExecutorFactory>,
     dispatch: &DueDispatch,
+    lease: std::time::Duration,
 ) {
     tracing::info!(
         source = %dispatch.source,
@@ -203,7 +212,7 @@ async fn replay_one(
     );
     let (source, ref_key, function) =
         (&dispatch.source, &dispatch.ref_key, &dispatch.function_name);
-    match replay_recorded(replay, query_executor_factory, dispatch, tenant).await {
+    match replay_recorded(replay, query_executor_factory, dispatch, tenant, lease).await {
         Ok(outcome) => settle(executor, source, ref_key, function, outcome).await,
         Err(reason) => {
             // Nothing left to run, and sweeping it forever would only repeat this line.

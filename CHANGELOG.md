@@ -18,6 +18,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`routes::after_mutation::run_recorded`, `replay_recorded`, `spawn_after_ingest` and
+  `HooksIngestDispatcher::new` take the dispatch ledger's lease** as their last argument,
+  which bounds a durable run's retries: an `Option<Duration>` for `run_recorded`, `None`
+  when no ledger records the runs, and a `Duration` for the others.
+
 - **`routes::grpc::build_grpc_service` is replaced by `routes::grpc::GrpcServiceBuilder`.**
   `GrpcServiceBuilder::new(schema, executor, identity, error_sanitizer)` takes what the
   function required (`identity` under the `auth` feature); its optional arguments are
@@ -2965,7 +2970,9 @@ disagreed, and the promise was the part that was wrong.
   write triggered the function, whatever tenant its `run_as` is pinned to, and to the
   tenant the query runs in when no triggering tenant is known. A function with no
   triggering tenant and an unscoped `run_as` is charged nothing. A refused query fails
-  with `CostExceeded` inside the function and is not retried.
+  with `CostExceeded` inside the function. A durable dispatch whose run fails with a
+  minute window's refusal is retried once the window's wait has passed, within its retry
+  policy and the dispatch ledger's lease; a per-request refusal is not retried.
 
 - **Arrow Flight is held to the server's request timeout and rate limits.**
   `[server] request_timeout_secs` ends a Flight call whose answer has not started within

@@ -360,6 +360,7 @@ mod durable_dispatch {
             run_as: None,
             caller: None,
             tenant: None,
+            lease: None,
         }
     }
 
@@ -682,6 +683,7 @@ mod query_bridge_wiring {
             run_as,
             caller: None,
             tenant: None,
+            lease: None,
         }
     }
 
@@ -1365,6 +1367,7 @@ mod declared_limits {
             None,
             None,
             None,
+            None,
         );
         let (dispatcher, _setting) = plan_dispatcher(&base, &hooks, &plans[0]);
         dispatcher.limits.max_duration
@@ -1476,6 +1479,7 @@ mod bridge_cost_budget {
             run_as: Some(run_as),
             caller,
             tenant: tenant.map(str::to_string),
+            lease: None,
         };
         let payload = EventPayload {
             trigger_type: "after:mutation:createOrder".to_string(),
@@ -1554,5 +1558,722 @@ mod bridge_cost_budget {
             !matches!(result, Err(FraiseQLError::CostExceeded { .. })),
             "a query on the default executor was charged: {result:?}"
         );
+    }
+}
+
+// ── A spent cost window is retried after its wait, within the run's lease ────
+
+/// A dispatched function whose query a spent per-minute cost window refuses is retried
+/// after the window's wait, within its retry policy, and never past the lease the dispatch
+/// ledger holds it under. A per-request ceiling stays permanent, and a `re_runnable`
+/// function still makes one attempt.
+///
+/// The guest is a real `TypeScript` function; the bridge is a scripted executor that refuses
+/// its first queries as a spent window does, then answers. Time is paused, so every wait
+/// is virtual.
+#[cfg(feature = "functions-runtime-deno")]
+mod window_retry {
+    #![allow(clippy::unwrap_used)] // Reason: test module, a wrong outcome fails loudly
+
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
+        time::Duration,
+    };
+
+    use fraiseql_error::FraiseQLError;
+    use fraiseql_functions::{
+        EventPayload, FunctionModule, FunctionObserver, ResourceLimits, RuntimeType,
+        host::live::QueryExecutor,
+        runtime::deno::{DenoConfig, DenoRuntime},
+    };
+    use fraiseql_observers::{
+        BackoffStrategy, DeadLetterQueue, DispatchPolicy, FailurePolicy, RetryConfig,
+    };
+
+    use super::super::{
+        DispatchOutcome, DurableDispatcher, FunctionDispatchSetting, QueryExecutorFactory,
+        host_context_config,
+    };
+    use crate::observers::runtime::InMemoryDlq;
+
+    /// A guest whose one write's error, if any, fails the run.
+    const GUEST: &str = r"
+export default async () => {
+    await Deno.core.ops.fraiseql_query('mutation { recordOrder { id } }', '{}');
+    return {};
+};
+";
+
+    /// What the bridge answers: `refusals` refusals, each naming `wait` (a spent window)
+    /// or none (a per-request ceiling), then answers.
+    #[derive(Clone)]
+    struct Script {
+        refusals: u32,
+        wait:     Option<u64>,
+        calls:    Arc<AtomicU32>,
+        writes:   Arc<AtomicU32>,
+    }
+
+    impl Script {
+        fn new(refusals: u32, wait: Option<u64>) -> Self {
+            Self {
+                refusals,
+                wait,
+                calls: Arc::new(AtomicU32::new(0)),
+                writes: Arc::new(AtomicU32::new(0)),
+            }
+        }
+
+        fn calls(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+
+        fn writes(&self) -> u32 {
+            self.writes.load(Ordering::SeqCst)
+        }
+
+        fn factory(&self) -> QueryExecutorFactory {
+            let script = self.clone();
+            Arc::new(move |_scope| Arc::new(script.clone()) as Arc<dyn QueryExecutor>)
+        }
+    }
+
+    impl QueryExecutor for Script {
+        fn execute_query(
+            &self,
+            _query: &str,
+            _variables: Option<&serde_json::Value>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = fraiseql_error::Result<serde_json::Value>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let answer = if call <= self.refusals {
+                Err(FraiseQLError::CostExceeded {
+                    message:          self.wait.map_or_else(
+                        || "the operation's cost of 40 exceeds per_request_max 10".to_string(),
+                        |wait| {
+                            format!(
+                                "Tenant 'acme' per-minute cost budget of 10 is exhausted; \
+                                 retry in {wait}s"
+                            )
+                        },
+                    ),
+                    cost:             4,
+                    limit:            10,
+                    retry_after_secs: self.wait,
+                })
+            } else {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                Ok(serde_json::json!({ "data": { "recordOrder": { "id": 1 } } }))
+            };
+            Box::pin(async move { answer })
+        }
+    }
+
+    fn deno_observer() -> Arc<FunctionObserver> {
+        let mut observer = FunctionObserver::new();
+        observer
+            .register_runtime(RuntimeType::Deno, DenoRuntime::new(&DenoConfig::default()).unwrap());
+        Arc::new(observer)
+    }
+
+    fn guest(name: &str) -> FunctionModule {
+        FunctionModule::from_source(name.to_string(), GUEST.to_string(), RuntimeType::Deno)
+    }
+
+    fn dispatcher(
+        script: &Script,
+        dlq: Arc<dyn DeadLetterQueue>,
+        lease: Option<Duration>,
+    ) -> DurableDispatcher {
+        DurableDispatcher {
+            observer: deno_observer(),
+            host_config: host_context_config(&[]),
+            limits: ResourceLimits::default(),
+            dlq,
+            source: fraiseql_observers::DispatchSource::AfterMutation,
+            sender_resolver: None,
+            email_transport: None,
+            idempotency_key: None,
+            query_executor_factory: Some(script.factory()),
+            run_as: None,
+            caller: None,
+            tenant: None,
+            lease,
+        }
+    }
+
+    fn payload() -> EventPayload {
+        EventPayload {
+            trigger_type: "after:mutation:createOrder".to_string(),
+            entity:       "Order".to_string(),
+            event_kind:   "insert".to_string(),
+            data:         serde_json::json!({ "new": { "id": 1 } }),
+            timestamp:    fraiseql_time::Timestamp::now(),
+        }
+    }
+
+    /// Durable, `max_attempts` attempts, no backoff of its own: every wait is the window's.
+    fn durable(max_attempts: u32) -> FunctionDispatchSetting {
+        FunctionDispatchSetting {
+            re_runnable: false,
+            policy:      DispatchPolicy::new(
+                RetryConfig {
+                    max_attempts,
+                    initial_delay_ms: 0,
+                    max_delay_ms: 0,
+                    backoff_strategy: BackoffStrategy::Fixed,
+                },
+                FailurePolicy::Dlq,
+            ),
+        }
+    }
+
+    const LEASE: Option<Duration> = Some(Duration::from_mins(5));
+
+    /// R5: the refused run is retried once the window's wait has passed, not before; the
+    /// retry writes, once, and the dispatch ends dispatched.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_refusal_is_retried_after_its_wait() {
+        let script = Script::new(1, Some(7));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+        let start = tokio::time::Instant::now();
+
+        let outcome = dispatcher(&script, dlq.clone(), LEASE)
+            .dispatch(guest("onOrder"), payload(), &durable(3))
+            .await;
+
+        assert_eq!(outcome, DispatchOutcome::Dispatched);
+        assert_eq!(script.calls(), 2, "one refused attempt, one retry");
+        assert_eq!(script.writes(), 1, "written once");
+        assert!(start.elapsed() >= Duration::from_secs(7), "the retry waited the window out");
+        assert_eq!(dlq.function_count(), 0);
+    }
+
+    /// R6: a window that never resets is dead-lettered after the policy's attempts, every
+    /// one recorded, with the window's wait named.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_that_never_resets_is_dead_lettered_after_the_policys_attempts() {
+        let script = Script::new(u32::MAX, Some(7));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+
+        let outcome = dispatcher(&script, dlq.clone(), LEASE)
+            .dispatch(guest("onOrder"), payload(), &durable(3))
+            .await;
+
+        assert_eq!(outcome, DispatchOutcome::DeadLettered);
+        assert_eq!(script.calls(), 3);
+        assert_eq!(script.writes(), 0);
+        let rows = dlq.get_pending_functions(10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attempts, 3, "every attempt recorded");
+        assert!(rows[0].error_message.contains("retry in 7s"), "{}", rows[0].error_message);
+    }
+
+    /// R3 at dispatch: a per-request ceiling cannot succeed on retry, so its first attempt
+    /// is its last.
+    #[tokio::test(start_paused = true)]
+    async fn a_ceiling_refusal_is_dead_lettered_on_its_first_attempt() {
+        let script = Script::new(u32::MAX, None);
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+
+        let outcome = dispatcher(&script, dlq.clone(), LEASE)
+            .dispatch(guest("onOrder"), payload(), &durable(3))
+            .await;
+
+        assert_eq!(outcome, DispatchOutcome::DeadLettered);
+        assert_eq!(script.calls(), 1);
+        assert_eq!(dlq.get_pending_functions(10).await.unwrap()[0].attempts, 1);
+    }
+
+    /// R7: a `re_runnable` function asks for one attempt, and gets one.
+    #[tokio::test(start_paused = true)]
+    async fn a_re_runnable_function_makes_one_attempt() {
+        let script = Script::new(1, Some(7));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+        let setting = FunctionDispatchSetting {
+            re_runnable: true,
+            ..durable(3)
+        };
+
+        dispatcher(&script, dlq.clone(), LEASE)
+            .dispatch(guest("onOrder"), payload(), &setting)
+            .await;
+
+        assert_eq!(script.calls(), 1);
+        assert_eq!(script.writes(), 0);
+        assert_eq!(dlq.function_count(), 0);
+    }
+
+    /// R10: a wait that would end past the lease is not slept: the run is dead-lettered at
+    /// once, naming the wait and the lease, before the sweep would run it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_past_the_lease_is_dead_lettered_at_once() {
+        let script = Script::new(1, Some(7));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+        let start = tokio::time::Instant::now();
+
+        let outcome = dispatcher(&script, dlq.clone(), Some(Duration::from_secs(5)))
+            .dispatch(guest("onOrder"), payload(), &durable(3))
+            .await;
+
+        assert_eq!(outcome, DispatchOutcome::DeadLettered);
+        assert_eq!(script.calls(), 1, "no attempt past the lease");
+        assert_eq!(start.elapsed(), Duration::ZERO, "the wait was not slept");
+        let rows = dlq.get_pending_functions(10).await.unwrap();
+        assert_eq!(rows[0].attempts, 1);
+        let reason = &rows[0].error_message;
+        assert!(reason.contains("wait 7s") && reason.contains("5s lease"), "{reason}");
+    }
+
+    /// With no ledger there is no lease, so no wait is cut short.
+    #[tokio::test(start_paused = true)]
+    async fn with_no_ledger_a_wait_is_not_bounded() {
+        let script = Script::new(1, Some(60));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+
+        let outcome = dispatcher(&script, dlq.clone(), None)
+            .dispatch(guest("onOrder"), payload(), &durable(3))
+            .await;
+
+        assert_eq!(outcome, DispatchOutcome::Dispatched);
+        assert_eq!(script.writes(), 1);
+    }
+
+    /// An in-memory dead-letter queue that says when a function's record lands.
+    pub(super) struct Signalled {
+        pub(super) inner:  Arc<InMemoryDlq>,
+        pub(super) landed: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl DeadLetterQueue for Signalled {
+        async fn push(
+            &self,
+            event: fraiseql_observers::EntityEvent,
+            action: fraiseql_observers::ActionConfig,
+            error: String,
+        ) -> fraiseql_observers::Result<uuid::Uuid> {
+            self.inner.push(event, action, error).await
+        }
+
+        async fn get_pending(
+            &self,
+            limit: i64,
+        ) -> fraiseql_observers::Result<Vec<fraiseql_observers::DlqItem>> {
+            self.inner.get_pending(limit).await
+        }
+
+        async fn mark_success(&self, id: uuid::Uuid) -> fraiseql_observers::Result<()> {
+            self.inner.mark_success(id).await
+        }
+
+        async fn mark_retry_failed(
+            &self,
+            id: uuid::Uuid,
+            error: &str,
+        ) -> fraiseql_observers::Result<()> {
+            self.inner.mark_retry_failed(id, error).await
+        }
+
+        async fn push_function(
+            &self,
+            record: fraiseql_observers::FunctionDispatchRecord,
+        ) -> fraiseql_observers::Result<uuid::Uuid> {
+            let id = self.inner.push_function(record).await?;
+            self.landed.notify_one();
+            Ok(id)
+        }
+    }
+
+    /// A committed `after:mutation` write recorded in the ledger runs under the ledger's
+    /// lease, and the window refusing it is the tenant registry's own. With a lease of
+    /// zero, no wait fits, so the first refusal dead-letters the run, naming the lease.
+    ///
+    /// Real time: the guest runs on its own thread, so the test awaits the dead-letter, and
+    /// nothing in the run is slept.
+    #[tokio::test]
+    async fn a_recorded_mutation_dispatch_is_bounded_by_the_ledgers_lease() {
+        use arc_swap::ArcSwap;
+        use fraiseql_core::{
+            runtime::{AfterMutationObserver, Executor},
+            schema::{CompiledSchema, QueryDefinition},
+        };
+        use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+        use crate::routes::graphql::tenant_registry::{TenantExecutorRegistry, TenantQuota};
+
+        const READ: &str = r"
+export default async () => {
+    await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
+    return {};
+};
+";
+        let mut schema = CompiledSchema::default();
+        schema.queries.push(QueryDefinition::new("users", "User"));
+        let executor = Arc::new(Executor::read_only(schema, Arc::new(FailingAdapter::new())));
+        let registry =
+            Arc::new(TenantExecutorRegistry::new(Arc::new(ArcSwap::from(executor.clone()))));
+        // A per-minute window no query fits: every query is refused until it resets.
+        registry.upsert_with_quota(
+            "acme",
+            executor,
+            TenantQuota {
+                cost_budget_per_minute: Some(0),
+                ..TenantQuota::default()
+            },
+        );
+
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+        let landed = Arc::new(tokio::sync::Notify::new());
+        let mut hooks = super::hooks(&[("onOrder", "after:mutation:Order:insert")], &["onOrder"]);
+        hooks.observer = deno_observer();
+        hooks.module_registry.insert(
+            "onOrder".to_string(),
+            FunctionModule::from_source("onOrder".to_string(), READ.to_string(), RuntimeType::Deno),
+        );
+        hooks.dlq = Arc::new(Signalled {
+            inner:  dlq.clone(),
+            landed: Arc::clone(&landed),
+        });
+        let observer = super::super::FunctionDispatchObserver::new(Arc::new(hooks));
+        // Held for the whole test: the observer holds its source weakly.
+        let source = crate::query_bridge::ExecutorSource::tenants(registry);
+        observer.bind_executor(&source);
+        observer.bind_ledger(
+            crate::function_dispatch::LedgerSettings {
+                lease: Duration::ZERO,
+                ..crate::function_dispatch::LedgerSettings::default()
+            },
+            None,
+        );
+        let observer = observer.for_tenant("acme");
+
+        let operation = super::insert("tb_order");
+        let entity = serde_json::json!({ "id": 1 });
+        let mutation = super::committed("Order", &operation, &entity, 0);
+        let staged = observer.pending(&mutation);
+        assert_eq!(staged.len(), 1, "the write records one dispatch");
+        observer.on_recorded(&mutation, staged);
+
+        tokio::time::timeout(Duration::from_secs(20), landed.notified())
+            .await
+            .expect("the run was dead-lettered within the bound, not after a slept wait");
+        let rows = dlq.get_pending_functions(10).await.unwrap();
+        assert_eq!(rows.len(), 1, "the run was dead-lettered");
+        assert_eq!(rows[0].attempts, 1, "no attempt past the lease");
+        let reason = &rows[0].error_message;
+        assert!(reason.contains("Tenant 'acme' per-minute"), "the window's refusal: {reason}");
+        assert!(reason.contains("0s lease"), "{reason}");
+        drop(source);
+    }
+
+    /// The `after:ingest` hooks: `onStripe` on Stripe webhooks, a Deno guest, and `dlq`.
+    #[cfg(feature = "inbound")]
+    fn ingest_hooks(
+        dlq: Arc<dyn DeadLetterQueue>,
+    ) -> (crate::subsystems::BeforeMutationHooks, fraiseql_functions::InboundMessage) {
+        let mut hooks = super::hooks(&[("onStripe", "after:ingest:webhook:stripe")], &["onStripe"]);
+        hooks.observer = deno_observer();
+        hooks.module_registry.insert("onStripe".to_string(), guest("onStripe"));
+        hooks.dlq = dlq;
+        let message = fraiseql_functions::InboundMessage::new(
+            fraiseql_functions::IngestSource::Webhook {
+                provider: "stripe".to_string(),
+            },
+            "evt_1",
+            fraiseql_time::Timestamp::now(),
+        );
+        (hooks, message)
+    }
+
+    /// The `after:ingest` sweep bounds a claimed run's retries by the inbound ledger's
+    /// lease, the one it claimed the run under.
+    #[cfg(feature = "inbound")]
+    #[tokio::test(start_paused = true)]
+    async fn the_ingest_sweep_bounds_a_run_by_the_inbound_lease() {
+        use crate::inbound::dispatch_ledger::IngestDispatcher;
+
+        let script = Script::new(1, Some(7));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+        let (hooks, message) = ingest_hooks(dlq.clone());
+        let sweep = super::super::HooksIngestDispatcher::new(
+            Arc::new(hooks),
+            Some(script.factory()),
+            Duration::from_secs(5),
+        );
+
+        let outcome = sweep.dispatch(&message, "onStripe").await;
+
+        assert_eq!(outcome, DispatchOutcome::DeadLettered);
+        assert_eq!(script.calls(), 1, "no attempt past the inbound lease");
+        let reason = &dlq.get_pending_functions(10).await.unwrap()[0].error_message;
+        assert!(reason.contains("wait 7s") && reason.contains("5s lease"), "{reason}");
+    }
+
+    /// The post-commit `after:ingest` dispatch is bounded by the lease its row was
+    /// recorded with.
+    #[cfg(feature = "inbound")]
+    #[tokio::test(start_paused = true)]
+    async fn the_post_commit_ingest_dispatch_is_bounded_by_its_lease() {
+        let script = Script::new(1, Some(7));
+        let dlq = Arc::new(InMemoryDlq::new_with_max(None));
+        let (hooks, message) = ingest_hooks(dlq.clone());
+        let plans = super::super::plan_after_ingest_dispatch(&hooks, &message);
+        // No database: the run's settlement fails and is logged, which this test does not
+        // read.
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+
+        let handles = super::super::spawn_after_ingest(
+            &hooks,
+            uuid::Uuid::new_v4(),
+            plans,
+            Some(&script.factory()),
+            &pool,
+            Duration::from_secs(5),
+        );
+        for handle in handles {
+            handle.await.unwrap();
+        }
+
+        assert_eq!(script.calls(), 1, "no attempt past the lease");
+        let reason = &dlq.get_pending_functions(10).await.unwrap()[0].error_message;
+        assert!(reason.contains("wait 7s") && reason.contains("5s lease"), "{reason}");
+    }
+}
+
+// ── The ledger's lease bounds the capture and sweep paths ─────────────────────
+
+/// A run the capture reader records, and one the ledger's sweep claims, is bounded by the
+/// ledger's lease, as a recorded `after:mutation` run is. Both need the ledger in
+/// PostgreSQL.
+///
+/// The function's query is refused by its `run_as` tenant's per-minute cost window, which
+/// no query fits, so the refusal is the tenant registry's own and names a wait of up to a
+/// minute. With a lease of zero no wait fits, and the first refusal dead-letters the run,
+/// naming the lease. The test awaits that dead-letter; nothing is slept, and a run that
+/// does sleep out the window fails the test at its bound.
+#[cfg(all(
+    feature = "functions-runtime-deno",
+    feature = "observers",
+    feature = "auth"
+))]
+mod ledger_lease_pg {
+    #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test module, a wrong outcome fails loudly and a skip says so
+
+    use std::{sync::Arc, time::Duration};
+
+    use arc_swap::ArcSwap;
+    use fraiseql_core::{
+        db::postgres::PostgresAdapter,
+        runtime::Executor,
+        schema::{CompiledSchema, QueryDefinition},
+    };
+    use fraiseql_functions::{
+        EventPayload, FunctionModule, FunctionObserver, RunAs, RuntimeType,
+        runtime::deno::{DenoConfig, DenoRuntime},
+    };
+    use fraiseql_observers::{DeadLetterQueue, FunctionDispatchRecord};
+    use fraiseql_test_support::boot_locks::{FreshDatabase, fresh_database};
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+    use tokio::sync::Notify;
+
+    use super::{super::AfterMutationDispatch, window_retry::Signalled};
+    use crate::{
+        observers::runtime::InMemoryDlq,
+        query_bridge::ExecutorSource,
+        routes::graphql::tenant_registry::{TenantExecutorRegistry, TenantQuota},
+        subsystems::BeforeMutationHooks,
+    };
+
+    const READ: &str = r"
+export default async () => {
+    await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
+    return {};
+};
+";
+
+    /// The longest a dead-letter is awaited: far below the minute a run that slept out the
+    /// window would take.
+    const BOUND: Duration = Duration::from_secs(30);
+
+    struct Rig {
+        db:      FreshDatabase,
+        ledger:  Arc<Executor>,
+        source:  ExecutorSource,
+        hooks:   Arc<BeforeMutationHooks>,
+        records: Arc<InMemoryDlq>,
+        landed:  Arc<Notify>,
+    }
+
+    impl Rig {
+        /// The one dead-letter the run lands, awaited within [`BOUND`].
+        async fn dead_letter(&self) -> FunctionDispatchRecord {
+            tokio::time::timeout(BOUND, self.landed.notified())
+                .await
+                .expect("the run was dead-lettered within the bound, not after a slept wait");
+            let mut rows = self.records.get_pending_functions(10).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            rows.remove(0)
+        }
+    }
+
+    /// The ledger on a database of its own, serving the default executor; tenant `acme`,
+    /// whose minute window no query fits; and `onOrder`, an `after:capture` function that
+    /// runs as `acme` and makes one query.
+    async fn rig(tag: &str) -> Option<Rig> {
+        let db = fresh_database(tag).await?;
+        let adapter = PostgresAdapter::new(&db.url()).await.unwrap();
+        let ledger = Arc::new(Executor::new(CompiledSchema::default(), Arc::new(adapter)));
+        ledger.provision_dispatch_ledger().await.unwrap();
+
+        let mut schema = CompiledSchema::default();
+        schema.queries.push(QueryDefinition::new("users", "User"));
+        let refused = Arc::new(Executor::read_only(schema, Arc::new(FailingAdapter::new())));
+        let registry =
+            Arc::new(TenantExecutorRegistry::new(Arc::new(ArcSwap::from(Arc::clone(&ledger)))));
+        registry.upsert_with_quota(
+            "acme",
+            refused,
+            TenantQuota {
+                cost_budget_per_minute: Some(0),
+                ..TenantQuota::default()
+            },
+        );
+
+        let records = Arc::new(InMemoryDlq::new_with_max(None));
+        let landed = Arc::new(Notify::new());
+        let mut hooks = super::hooks(&[("onOrder", "after:capture:Order:insert")], &["onOrder"]);
+        let mut observer = FunctionObserver::new();
+        observer
+            .register_runtime(RuntimeType::Deno, DenoRuntime::new(&DenoConfig::default()).unwrap());
+        hooks.observer = Arc::new(observer);
+        hooks.module_registry.insert(
+            "onOrder".to_string(),
+            FunctionModule::from_source("onOrder".to_string(), READ.to_string(), RuntimeType::Deno),
+        );
+        hooks.run_as.insert(
+            "onOrder".to_string(),
+            RunAs {
+                roles:           vec!["reader".to_string()],
+                scopes:          Vec::new(),
+                tenant:          Some("acme".to_string()),
+                user_id:         None,
+                static_enriched: std::collections::BTreeMap::new(),
+            },
+        );
+        hooks.dlq = Arc::new(Signalled {
+            inner:  Arc::clone(&records),
+            landed: Arc::clone(&landed),
+        });
+        Some(Rig {
+            db,
+            ledger,
+            source: ExecutorSource::tenants(registry),
+            hooks: Arc::new(hooks),
+            records,
+            landed,
+        })
+    }
+
+    fn payload() -> EventPayload {
+        EventPayload {
+            trigger_type: "after:capture:Order:insert".to_string(),
+            entity:       "Order".to_string(),
+            event_kind:   "insert".to_string(),
+            data:         serde_json::json!({ "new": { "id": 1 } }),
+            timestamp:    fraiseql_time::Timestamp::now(),
+        }
+    }
+
+    fn zero_lease() -> crate::function_dispatch::LedgerSettings {
+        crate::function_dispatch::LedgerSettings {
+            lease: Duration::ZERO,
+            ..crate::function_dispatch::LedgerSettings::default()
+        }
+    }
+
+    /// A captured write's run is recorded and bounded by the ledger's lease.
+    #[tokio::test]
+    async fn a_captured_writes_run_is_bounded_by_the_ledgers_lease() {
+        let Some(rig) = rig("capture_lease_pin").await else {
+            eprintln!("SKIP: no PostgreSQL");
+            return;
+        };
+        let plan = AfterMutationDispatch {
+            module:  rig.hooks.module_registry["onOrder"].clone(),
+            payload: payload(),
+        };
+
+        super::super::record_and_run_capture(
+            Arc::clone(&rig.hooks),
+            rig.source.clone(),
+            Some(zero_lease().lease),
+            "capture-1".to_string(),
+            vec![plan],
+        )
+        .await
+        .unwrap();
+
+        let record = rig.dead_letter().await;
+        assert_eq!(record.attempts, 1, "no attempt past the lease");
+        let reason = &record.error_message;
+        assert!(reason.contains("Tenant 'acme' per-minute"), "the window's refusal: {reason}");
+        assert!(reason.contains("0s lease"), "{reason}");
+        rig.db.drop().await;
+    }
+
+    /// A run the sweep claims is bounded by the lease it claimed the run under.
+    #[tokio::test]
+    async fn a_swept_run_is_bounded_by_the_lease_it_was_claimed_under() {
+        let Some(rig) = rig("sweep_lease_pin").await else {
+            eprintln!("SKIP: no PostgreSQL");
+            return;
+        };
+        // A dispatch recorded and never run, its lease already out: due for the sweep.
+        let payload = payload();
+        rig.ledger
+            .record_dispatches(
+                &[fraiseql_core::db::PendingDispatch {
+                    source:            crate::function_dispatch::AFTER_CAPTURE.to_owned(),
+                    ref_key:           "capture-2".to_string(),
+                    function_name:     "onOrder".to_string(),
+                    payload:           serde_json::to_value(&payload).unwrap(),
+                    idempotency_token: "tok-swept".to_string(),
+                    caller:            None,
+                    tenant:            None,
+                    durable:           true,
+                }],
+                Duration::ZERO,
+            )
+            .await
+            .unwrap();
+        let replay = crate::function_dispatch::Replay {
+            hooks:            Arc::clone(&rig.hooks),
+            revocation:       None,
+            service_accounts: None,
+            identity:         crate::identity::RequestIdentity::default(),
+        };
+
+        tokio::time::timeout(
+            BOUND,
+            crate::function_dispatch::sweep_once(&rig.source, &replay, zero_lease()),
+        )
+        .await
+        .expect("the sweep ended within the bound, not after a slept wait");
+
+        let record = rig.dead_letter().await;
+        assert_eq!(record.attempts, 1, "no attempt past the lease");
+        let reason = &record.error_message;
+        assert!(reason.contains("Tenant 'acme' per-minute"), "the window's refusal: {reason}");
+        assert!(reason.contains("0s lease"), "{reason}");
+        rig.db.drop().await;
     }
 }

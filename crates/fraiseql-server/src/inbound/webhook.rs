@@ -132,6 +132,17 @@ pub(crate) struct LedgerPlan {
     lease: std::sync::OnceLock<std::time::Duration>,
 }
 
+impl LedgerPlan {
+    /// The lease a dispatch row is recorded with and its run is bounded by: the one bound
+    /// at mount, else the ledger's default.
+    fn lease(&self) -> std::time::Duration {
+        self.lease
+            .get()
+            .copied()
+            .unwrap_or_else(|| crate::inbound::dispatch_ledger::LedgerSettings::default().lease)
+    }
+}
+
 /// A message the spine newly recorded, with its durable id: what the route dispatches on
 /// and settles the ledger by.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -178,9 +189,7 @@ impl EventHandler for SpineEventHandler {
                     .into_iter()
                     .map(|plan| plan.module.name)
                     .collect();
-            let lease = self.ledger.lease.get().copied().unwrap_or_else(|| {
-                crate::inbound::dispatch_ledger::LedgerSettings::default().lease
-            });
+            let lease = self.ledger.lease();
             crate::inbound::dispatch_ledger::record_pending_in_tx(tx, id, &functions, lease)
                 .await
                 .map_err(|error| WebhookError::Database(error.to_string()))?;
@@ -1005,6 +1014,7 @@ fn dispatch_after_ingest(state: &WebhookInboundState, id: uuid::Uuid, message: &
             plans,
             state.query_executor_factory.as_ref(),
             &state.pool,
+            state.ledger.lease(),
         ));
     }
 }

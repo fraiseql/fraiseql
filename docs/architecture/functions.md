@@ -143,9 +143,11 @@ and an unregistered or suspended tenant's write is refused (#1550). That tenant 
 `run_as` tenant; for a `run_as` scoped to no tenant, the tenant of the caller whose write
 triggered it (a narrowing, never a widening); for a scheduled source, a record's tenant
 (`__source_tenant`). An event-dispatched function's `__source_tenant` is ignored. The
-bridge takes no request quota: a tenant's `max_concurrent`, `max_requests_per_sec` and cost
-budgets bound its clients' requests, not the writes its functions make (its storage quota
-does, at the write chokepoint).
+bridge takes no request quota: a tenant's `max_concurrent` and `max_requests_per_sec` bound
+its clients' requests, not the writes its functions make (its storage quota does, at the
+write chokepoint). Its cost budgets do bound them: each bridge query is charged under the
+`SystemJob` actor class, to the tenant whose write triggered the function, else the tenant
+the query runs in.
 
 
 ### Durable After-Mutation Dispatch
@@ -171,7 +173,13 @@ invocation is dead-lettered so money- and send-path work is never silently lost.
 
 - **Retry.** Transient failures (5xx, timeouts, execution errors) are retried up
   to `max_attempts` with exponential backoff + jitter. A `4xx` client error is
-  treated as permanent and dead-lettered without retry. Backoff and the
+  treated as permanent and dead-lettered without retry, but for one: a run that fails
+  with its tenant's spent per-minute cost window's refusal is retried once the window's
+  wait has passed (at most a minute). The wait is the one the server recorded for the
+  run's query, never one the function's error names. When that wait would end past the
+  ledger's `lease_secs`, the dispatch is dead-lettered at once, naming the wait and the
+  lease, rather than run alongside the sweep's replay. A per-request cost refusal stays
+  permanent. Backoff and the
   transient/permanent split reuse the observer subsystem via a shared
   `DispatchPolicy` (`fraiseql-observers`), so retries age identically in both.
 - **Dead-letter queue.** An exhausted or permanently-failed dispatch is pushed to
