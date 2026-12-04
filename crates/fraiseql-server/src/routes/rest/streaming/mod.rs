@@ -75,7 +75,8 @@ pub fn accepts_ndjson(headers: &HeaderMap) -> bool {
 ///
 /// Returns `RestError` on route resolution, parameter extraction, or initial
 /// query setup failure.  Errors that occur mid-stream are emitted as a
-/// trailing NDJSON error line: `{"error":"..."}\n`.
+/// trailing NDJSON error line: `{"error":"...","code":"..."}\n`, with `"retry_after"`
+/// when the error names a wait.
 pub async fn handle_ndjson_get(
     handler: &RestHandler<'_>,
     relative_path: &str,

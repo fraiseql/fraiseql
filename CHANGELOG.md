@@ -1995,6 +1995,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **An NDJSON export's terminal line carries the error's code, and its wait.** The line
+  that ends an export after its rows began, whatever error ended it, reads
+  `{"error": "…", "code": "…"}`, `code` being the one the same error's JSON body carries.
+  An error that names a wait adds `"retry_after"`, the seconds its `Retry-After` would
+  send.
+
 - **`fraiseql_core::security::with_request_read_meter` scopes the meter a
   `before:mutation` hook's and a function-backed query's reads are charged to**, for an
   embedder that runs the executor itself.

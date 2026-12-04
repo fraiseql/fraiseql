@@ -163,15 +163,15 @@ where
     let mut bytes = Vec::new();
     for row in rows {
         match row
-            .map_err(|e| failure_text(e, sanitizer))
-            .and_then(|row| serde_json::to_vec(&row).map_err(|e| e.to_string()))
+            .map_err(|e| failure(e, sanitizer))
+            .and_then(|row| serde_json::to_vec(&row).map_err(|e| Failure::internal(e.to_string())))
         {
             Ok(mut line) => {
                 line.push(b'\n');
                 bytes.extend_from_slice(&line);
             },
-            Err(message) => {
-                bytes.extend_from_slice(&error_ndjson_line(&message));
+            Err(failure) => {
+                bytes.extend_from_slice(&error_ndjson_line(&failure));
                 return (Bytes::from(bytes), true);
             },
         }
@@ -179,26 +179,66 @@ where
     (Bytes::from(bytes), false)
 }
 
-/// The text an export's terminal line gives for `error`, which ended it mid-stream.
-///
-/// A row the read refuses, for a value it cannot serve as its published type or a
-/// missing one, says what the same read buffered answers: the error a `500` body
-/// carries, sanitized as that body is. Any other failure is written as it was.
-pub(super) fn failure_text(
-    error: fraiseql_core::error::FraiseQLError,
-    sanitizer: &ErrorSanitizer,
-) -> String {
-    if !fraiseql_core::runtime::CompletionRefused::refused(&error) {
-        return error.to_string();
-    }
-    let mut refusal = RestError::from(error);
-    crate::routes::rest::router::helpers::sanitize(&mut refusal, sanitizer);
-    refusal.message
+/// Why an export ended after its response began, as its terminal record states it.
+#[derive(Debug)]
+pub(super) struct Failure {
+    /// The text the record carries.
+    pub(super) text:             String,
+    /// The code the same error's REST body carries.
+    pub(super) code:             &'static str,
+    /// The wait the same error's REST response sends as `Retry-After`, if it names one.
+    pub(super) retry_after_secs: Option<std::num::NonZeroU32>,
 }
 
-/// Serialize an error as an NDJSON error line.
-pub(super) fn error_ndjson_line(message: &str) -> Bytes {
-    // Escape the message for safe JSON embedding.
-    let escaped = serde_json::to_string(message).unwrap_or_else(|_| format!("\"{message}\""));
-    Bytes::from(format!("{{\"error\":{escaped}}}\n"))
+impl Failure {
+    /// A failure of the server's own, with no error of the engine's behind it.
+    fn internal(text: String) -> Self {
+        Self {
+            text,
+            code: RestError::internal(String::new()).code,
+            retry_after_secs: None,
+        }
+    }
+}
+
+/// How an export's terminal record states `error`, which ended it mid-stream.
+///
+/// The code and the wait are the ones the same error's REST response carries, so a
+/// refusal reads alike whether it came before the first row or after. The text is the
+/// error's own, except for a row the read refuses, for a value it cannot serve as its
+/// published type or a missing one: that says what the same read buffered answers, the
+/// text a `500` body carries, sanitized as that body is.
+pub(super) fn failure(
+    error: fraiseql_core::error::FraiseQLError,
+    sanitizer: &ErrorSanitizer,
+) -> Failure {
+    let refused_row = fraiseql_core::runtime::CompletionRefused::refused(&error);
+    let text = error.to_string();
+    let mut refusal = RestError::from(error);
+    let text = if refused_row {
+        crate::routes::rest::router::helpers::sanitize(&mut refusal, sanitizer);
+        refusal.message
+    } else {
+        text
+    };
+    Failure {
+        text,
+        code: refusal.code,
+        retry_after_secs: refusal.retry_after_secs,
+    }
+}
+
+/// An export's terminal NDJSON line: `{"error": text, "code": code}`, with
+/// `"retry_after": seconds` when the failure names a wait.
+pub(super) fn error_ndjson_line(failure: &Failure) -> Bytes {
+    let mut line = serde_json::json!({
+        "error": failure.text,
+        "code": failure.code,
+    });
+    if let Some(wait) = failure.retry_after_secs {
+        line["retry_after"] = serde_json::json!(wait.get());
+    }
+    let mut bytes = serde_json::to_vec(&line).unwrap_or_else(|_| b"{}".to_vec());
+    bytes.push(b'\n');
+    Bytes::from(bytes)
 }
