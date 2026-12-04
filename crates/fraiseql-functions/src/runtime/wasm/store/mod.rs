@@ -166,10 +166,11 @@ impl context::Host for StoreData {
 
 /// Stringify a host error for the WIT `result<_, string>` boundary, tagging a
 /// client error (4xx) as permanent so the runtime dead-letters it immediately
-/// instead of retrying (parity with the Deno op path).
+/// instead of retrying (parity with the Deno op path). A spent cost window's refusal
+/// is left untagged, as on the Deno path.
 #[allow(clippy::needless_pass_by_value)] // Reason: consumed via `.map_err` at each WIT call site
 fn host_err_string(error: fraiseql_error::FraiseQLError) -> String {
-    if error.is_client_error() {
+    if error.is_client_error() && !crate::host::window_refusal::is_window_refusal(&error) {
         format!("{} {error}", crate::types::PERMANENT_ERROR_MARKER)
     } else {
         error.to_string()

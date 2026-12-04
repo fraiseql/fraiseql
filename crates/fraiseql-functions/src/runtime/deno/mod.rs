@@ -246,7 +246,10 @@ fn run_guest(
         // and hang the next user. Wrapping here routes every op onto the
         // long-lived runtime that owns those pools. A host with no runtime
         // context is refused loudly rather than left to fail intermittently.
-        let host = match host {
+        // A run whose query is refused by a spent window, and which fails with that
+        // refusal, fails as it: see `host::window_refusal`.
+        let refusals = crate::host::window_refusal::Refusals::default();
+        let host = match host.map(|h| refusals.host(h)) {
             Some(h) => Some(
                 tokio::runtime::Handle::try_current()
                     .map(|handle| {
@@ -284,6 +287,12 @@ fn run_guest(
         // the elapsed time right after spawning measured only channel setup,
         // not the actual script execution awaited on `rx`.
         let duration = start.elapsed();
+
+        if let Err(failure) = &exec_result {
+            if let Some(refusal) = refusals.of(failure) {
+                return Err(refusal);
+            }
+        }
 
         match exec_result {
             Ok(execution_result) => Ok(FunctionResult {

@@ -34,5 +34,11 @@ cd "$SCRIPT_DIR/guest-runtime-probe"
 cargo build --target wasm32-wasip2 --release
 cp target/wasm32-wasip2/release/fraiseql_guest_runtime_probe.wasm "$SCRIPT_DIR/guest-runtime-probe.wasm"
 
+# Build guest-query-error
+echo "Building guest-query-error..."
+cd "$SCRIPT_DIR/guest-query-error"
+cargo build --target wasm32-wasip2 --release
+cp target/wasm32-wasip2/release/fraiseql_guest_query_error.wasm "$SCRIPT_DIR/guest-query-error.wasm"
+
 echo "Build complete!"
 ls -lh "$SCRIPT_DIR"/*.wasm

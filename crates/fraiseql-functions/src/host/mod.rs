@@ -30,6 +30,9 @@ pub mod dyn_context;
 #[cfg(any(feature = "runtime-wasm", feature = "runtime-deno"))]
 pub mod runtime_pinned;
 
+#[cfg(any(feature = "runtime-wasm", feature = "runtime-deno"))]
+pub(crate) mod window_refusal;
+
 /// The guest-facing projection of an authenticated identity, shared by every host
 /// that answers `fraiseql_auth_context`.
 ///

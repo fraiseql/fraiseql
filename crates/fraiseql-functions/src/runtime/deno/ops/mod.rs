@@ -56,9 +56,11 @@ fn require_host_rc(state: &Rc<RefCell<OpState>>) -> Result<Arc<dyn DynHostContex
 /// identity, a rejected recipient, a validation error). The marker travels in the
 /// message so the runtime maps it to a 4xx `FraiseQLError`, which durable dispatch
 /// dead-letters immediately rather than exhausting retries. A 5xx stays untagged
-/// (transient, retried).
+/// (transient, retried), and so does a spent cost window's refusal, which can succeed
+/// once the window resets: the runtime names a run that fails with it by what the host
+/// recorded (`host::window_refusal`).
 fn op_error(error: fraiseql_error::FraiseQLError) -> AnyError {
-    if error.is_client_error() {
+    if error.is_client_error() && !crate::host::window_refusal::is_window_refusal(&error) {
         deno_core::anyhow::anyhow!("{} {error}", crate::types::PERMANENT_ERROR_MARKER)
     } else {
         AnyError::new(error)

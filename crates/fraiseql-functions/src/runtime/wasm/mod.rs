@@ -181,8 +181,11 @@ impl WasmRuntime {
             })?;
 
         // Create store with host context
+        // A run whose query is refused by a spent window, and which fails with that
+        // refusal, fails as it: see `host::window_refusal`.
+        let refusals = crate::host::window_refusal::Refusals::default();
         let mut store_data = StoreData::new(event, limits);
-        store_data.set_host_context(host_context);
+        store_data.set_host_context(refusals.host(host_context));
 
         let mut store = wasmtime::Store::new(&self.engine, store_data);
 
@@ -257,6 +260,11 @@ impl WasmRuntime {
             },
         };
 
+        if let GuestOutcome::GuestError(failure) = &outcome {
+            if let Some(refusal) = refusals.of(failure) {
+                return Err(refusal);
+            }
+        }
         let result_value = map_guest_outcome(outcome)?;
 
         Ok(FunctionResult {

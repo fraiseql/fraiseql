@@ -9,6 +9,9 @@ pub mod deno;
 #[cfg(all(test, feature = "runtime-wasm", feature = "runtime-deno"))]
 mod parity_tests;
 
+#[cfg(all(test, any(feature = "runtime-wasm", feature = "runtime-deno")))]
+mod window_refusal_tests;
+
 use std::future::Future;
 
 use async_trait::async_trait;
