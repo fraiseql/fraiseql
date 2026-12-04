@@ -2616,6 +2616,74 @@ async fn a_stream_that_fails_part_way_does_not_echo_engine_text() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// A stream cut part-way through a frame group delivers the rows before the cut
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// The `grpc-status` and the decoded `User` messages of a `ListUsers` stream over
+/// `executor`.
+async fn cut_stream(executor: Executor, schema: CompiledSchema) -> (Option<String>, Vec<String>) {
+    let schema = Arc::new(schema);
+    let svc = service_for_test(Arc::clone(&schema), Arc::new(executor), None, None)
+        .expect("the service should build")
+        .expect("gRPC should be enabled")
+        .service;
+    let fds = build_descriptor_set();
+    let pool = prost_reflect::DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
+    let request = prost_reflect::DynamicMessage::new(
+        pool.get_message_by_name("fraiseql.v1.ListUsersRequest").unwrap(),
+    );
+
+    let (status, body) = send_grpc_streaming(&svc, "ListUsers", &request.encode_to_vec()).await;
+
+    let name = pool.get_message_by_name("fraiseql.v1.User").unwrap();
+    let name = name.get_field_by_name("name").unwrap();
+    let names = decode_streaming_frames(&body, "User")
+        .iter()
+        .map(|user| user.get_field(&name).as_str().unwrap_or_default().to_string())
+        .collect();
+    (status, names)
+}
+
+/// The response-bytes ceiling cuts the stream at the row that crosses it. The row before
+/// it, in the same frame group, was charged and encoded: it is delivered, then the
+/// trailers that say why the delivery stopped.
+#[tokio::test]
+async fn a_stream_cut_by_the_bytes_ceiling_mid_group_delivers_the_rows_before_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let schema = build_grpc_schema(&write_descriptor(tmp.path()));
+    let alice = fraiseql_core::security::ResponseBudget::new(Some(u64::MAX)).unwrap();
+    alice.charge_column_row(&alice_row()).unwrap();
+    let config = fraiseql_core::runtime::RuntimeConfig {
+        max_response_bytes: Some(alice.used()),
+        ..fraiseql_core::runtime::RuntimeConfig::default()
+    };
+    let adapter =
+        FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row(), bob_row()]);
+
+    let (status, names) =
+        cut_stream(Executor::with_config(schema.clone(), Arc::new(adapter), config), schema).await;
+
+    assert_ne!(status.as_deref(), Some("0"), "the cut is not a completed delivery");
+    assert!(status.is_some(), "the trailers say why the delivery stopped");
+    assert_eq!(names, ["Alice"], "the row before the cut is delivered, the crossing one is not");
+}
+
+/// The same for a row the schema forbids: the rows encoded before it go out first.
+#[tokio::test]
+async fn a_forbidden_row_mid_group_ends_the_stream_after_the_rows_before_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let schema = build_grpc_schema(&write_descriptor(tmp.path()));
+    let adapter = FailingAdapter::new()
+        .with_row_response("vr_tb_users", vec![alice_row(), row_missing_a_non_null_field()]);
+
+    let (status, names) =
+        cut_stream(Executor::new(schema.clone(), Arc::new(adapter)), schema).await;
+
+    assert_eq!(status.as_deref(), Some("13"), "a forbidden row is INTERNAL");
+    assert_eq!(names, ["Alice"]);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // A Decimal column on the wire (#1765)
 // ═══════════════════════════════════════════════════════════════════════════
 

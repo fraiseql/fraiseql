@@ -37,23 +37,26 @@ fn grpc_frame(msg_bytes: &[u8]) -> Bytes {
 /// Internal state carried through the framing unfold loop.
 struct StreamState {
     /// Row groups from the RPC's single statement (#958).
-    chunks:          futures::stream::ReadyChunks<fraiseql_core::db::traits::ColumnRowStream>,
-    columns:         Vec<ColumnSpec>,
+    chunks:           futures::stream::ReadyChunks<fraiseql_core::db::traits::ColumnRowStream>,
+    columns:          Vec<ColumnSpec>,
     /// Which of `columns` are published non-null (#1522).
-    non_null:        Vec<bool>,
+    non_null:         Vec<bool>,
     /// The valued enum each of `columns` is typed as, if any (#1580).
-    enums:           Vec<Option<fraiseql_core::schema::EnumDefinition>>,
+    enums:            Vec<Option<fraiseql_core::schema::EnumDefinition>>,
     /// The temporal scalar each of `columns` is typed as, if any.
-    temporals:       Vec<Option<fraiseql_core::schema::FieldType>>,
+    temporals:        Vec<Option<fraiseql_core::schema::FieldType>>,
     /// Which of `columns` are `ID`s.
-    ids:             Vec<bool>,
+    ids:              Vec<bool>,
     /// The streamed type, for a refusal's message.
-    type_name:       String,
-    row_descriptor:  MessageDescriptor,
+    type_name:        String,
+    row_descriptor:   MessageDescriptor,
     /// Set once trailers have been emitted, so the next poll ends the body.
-    sent_trailers:   bool,
+    sent_trailers:    bool,
+    /// The trailers of a group that failed after some of its rows were encoded: sent on
+    /// the poll after those rows.
+    pending_trailers: Option<Frame<Bytes>>,
     /// The deployment's error sanitizer, for a failure's trailers (#1638).
-    error_sanitizer: Arc<crate::config::ErrorSanitizer>,
+    error_sanitizer:  Arc<crate::config::ErrorSanitizer>,
 }
 
 /// The whole response as a single error-trailers frame, for a failure before any row.
@@ -110,7 +113,8 @@ pub(super) fn refusal_trailers(
 /// # Errors
 ///
 /// A failure before the first row is returned as an error trailers frame;
-/// one after it is surfaced as trailers at the point the stream stops.
+/// one after it is surfaced as trailers at the point the stream stops, after every row
+/// encoded before it.
 // Reason: mirrors the unary arm's shape; grouping into a struct adds indirection
 // without reducing call-site complexity, and the two arms staying parallel is what
 // #1348 showed matters most here.
@@ -170,9 +174,16 @@ pub async fn build_streaming_body(
             columns,
             row_descriptor,
             sent_trailers: false,
+            pending_trailers: None,
             error_sanitizer,
         },
         |mut state| async move {
+            // A group that failed partway sent the rows encoded before the failure; its
+            // trailers follow them.
+            if let Some(trailers) = state.pending_trailers.take() {
+                state.sent_trailers = true;
+                return Some((Ok(trailers), state));
+            }
             if state.sent_trailers {
                 return None;
             }
@@ -184,73 +195,18 @@ pub async fn build_streaming_body(
 
             let mut all_frames = Vec::new();
             for row in chunk {
-                match row {
-                    Ok(mut row) => {
-                        if let Err(e) = handler::serve_temporal_values(
-                            &row,
-                            &state.temporals,
-                            &state.columns,
-                            &state.type_name,
-                        ) {
-                            state.sent_trailers = true;
-                            let e = state.error_sanitizer.sanitize_error(e);
-                            return Some((Ok(error_trailers(&e.to_string())), state));
-                        }
-                        if let Err(e) = handler::serve_ids(
-                            &mut row,
-                            &state.ids,
-                            &state.columns,
-                            &state.type_name,
-                        ) {
-                            state.sent_trailers = true;
-                            let e = state.error_sanitizer.sanitize_error(e);
-                            return Some((Ok(error_trailers(&e.to_string())), state));
-                        }
-                        if let Err(e) = handler::serve_enum_members(
-                            &mut row,
-                            &state.enums,
-                            &state.columns,
-                            &state.type_name,
-                        ) {
-                            state.sent_trailers = true;
-                            let e =
-                                state.error_sanitizer.sanitize_error(FraiseQLError::internal(e));
-                            return Some((Ok(error_trailers(&e.to_string())), state));
-                        }
-                        // A row the schema forbids ends the stream, as a failed read does.
-                        if let Some(e) = handler::incomplete_row(
-                            &row,
-                            &state.columns,
-                            &state.non_null,
-                            &state.type_name,
-                        ) {
-                            state.sent_trailers = true;
-                            let e = state.error_sanitizer.sanitize_error(e);
-                            return Some((Ok(error_trailers(&e.to_string())), state));
-                        }
-                        let row_msg = match handler::encode_row(
-                            &row,
-                            &state.columns,
-                            &state.row_descriptor,
-                        ) {
-                            Ok(row_msg) => row_msg,
-                            Err(e) => {
-                                state.sent_trailers = true;
-                                let e = state.error_sanitizer.sanitize_error(e);
-                                return Some((Ok(error_trailers(&e.to_string())), state));
-                            },
-                        };
-                        all_frames.extend_from_slice(&grpc_frame(&row_msg.encode_to_vec()));
-                    },
-                    Err(e) => {
-                        // Rows encoded before the failure still go out; the client
-                        // learns the delivery was cut short from the trailers, coded as
-                        // the unary arm codes the same error: a read over
-                        // `max_response_bytes` is cut here, as it is charged (#1543).
+                match encoded_row(&state, row) {
+                    Ok(frame) => all_frames.extend_from_slice(&frame),
+                    // The rows encoded before the failure still go out, then the trailers
+                    // that say why the delivery was cut short. A row that is paid for and
+                    // encoded is delivered, whatever ends the stream after it.
+                    Err(trailers) if all_frames.is_empty() => {
                         state.sent_trailers = true;
-                        let code = super::grpc_code_for(&e);
-                        let e = state.error_sanitizer.sanitize_error(e);
-                        return Some((Ok(error_trailers_coded(code, &e.to_string())), state));
+                        return Some((Ok(trailers), state));
+                    },
+                    Err(trailers) => {
+                        state.pending_trailers = Some(trailers);
+                        break;
                     },
                 }
             }
@@ -260,6 +216,40 @@ pub async fn build_streaming_body(
     );
 
     futures::future::Either::Right(framed)
+}
+
+/// One row of a stream as its gRPC frame, or the trailers that end the stream at it: a
+/// failed read (coded as the unary arm codes the same error; a read over
+/// `max_response_bytes` is cut here, as it is charged, #1543), or a row the schema
+/// forbids or the encoder cannot write.
+fn encoded_row(
+    state: &StreamState,
+    row: fraiseql_core::error::Result<Vec<fraiseql_core::db::types::ColumnValue>>,
+) -> Result<Bytes, Frame<Bytes>> {
+    let internal =
+        |e: FraiseQLError| error_trailers(&state.error_sanitizer.sanitize_error(e).to_string());
+    let mut row = match row {
+        Ok(row) => row,
+        Err(e) => {
+            let code = super::grpc_code_for(&e);
+            let e = state.error_sanitizer.sanitize_error(e);
+            return Err(error_trailers_coded(code, &e.to_string()));
+        },
+    };
+    handler::serve_temporal_values(&row, &state.temporals, &state.columns, &state.type_name)
+        .map_err(internal)?;
+    handler::serve_ids(&mut row, &state.ids, &state.columns, &state.type_name).map_err(internal)?;
+    handler::serve_enum_members(&mut row, &state.enums, &state.columns, &state.type_name)
+        .map_err(|e| internal(FraiseQLError::internal(e)))?;
+    // A row the schema forbids ends the stream, as a failed read does.
+    if let Some(e) =
+        handler::incomplete_row(&row, &state.columns, &state.non_null, &state.type_name)
+    {
+        return Err(internal(e));
+    }
+    let row_msg =
+        handler::encode_row(&row, &state.columns, &state.row_descriptor).map_err(internal)?;
+    Ok(grpc_frame(&row_msg.encode_to_vec()))
 }
 
 /// `grpc-status: 0` — the delivery completed.
