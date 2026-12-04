@@ -144,8 +144,15 @@ impl QueryExecutor for PolicyGatedExecutor {
             None,
             Some(security_context),
         )?;
+        let hook_reads = tenant_dispatch::admitted_hook_read_meter(
+            &self.state,
+            tenant_key.as_deref(),
+            Some(security_context),
+            estimated_cost,
+        );
         Box::pin(crate::request_scope::scoped(
             scope,
+            hook_reads,
             executor.execute_with_security(query, variables, security_context),
         ))
         .await

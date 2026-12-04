@@ -228,6 +228,60 @@ pub fn registry_cost_meter(
     key: &str,
     actor: Option<fraiseql_core::security::ActorType>,
 ) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
+    tenant_cost_meter(registry, key, actor).map(|meter| meter as _)
+}
+
+/// The meter a request's `before:mutation` hooks' reads are charged to: [`cost_meter`]'s,
+/// with `admitted`, what the request's admission charged its document, already counted
+/// toward its per-request budget, so that budget bounds the document and its hooks' reads
+/// together. `Unmetered` when the request names no registered tenant with a cost budget.
+#[must_use]
+pub fn admitted_hook_read_meter(
+    state: &AppState,
+    tenant_key: Option<&str>,
+    security_context: Option<&fraiseql_core::security::SecurityContext>,
+    admitted: Option<u64>,
+) -> fraiseql_core::security::HookReadMeter {
+    let meter = state.tenant_registry().zip(tenant_key).and_then(|(registry, key)| {
+        tenant_cost_meter(
+            registry,
+            key,
+            security_context.map(fraiseql_core::security::SecurityContext::actor_type),
+        )
+    });
+    admitted_meter(meter, admitted)
+}
+
+/// [`admitted_hook_read_meter`] over `registry`, for `key` and `actor`.
+#[cfg(feature = "functions-runtime")]
+#[must_use]
+pub fn registry_admitted_hook_read_meter(
+    registry: &Arc<TenantExecutorRegistry>,
+    key: &str,
+    actor: Option<fraiseql_core::security::ActorType>,
+    admitted: Option<u64>,
+) -> fraiseql_core::security::HookReadMeter {
+    admitted_meter(tenant_cost_meter(registry, key, actor), admitted)
+}
+
+fn admitted_meter(
+    meter: Option<Arc<TenantCostMeter>>,
+    admitted: Option<u64>,
+) -> fraiseql_core::security::HookReadMeter {
+    if let (Some(meter), Some(cost)) = (&meter, admitted) {
+        meter.admitted(cost);
+    }
+    fraiseql_core::security::HookReadMeter::from_meter(meter.map(|meter| meter as _))
+}
+
+/// The meter [`cost_meter`] lends, as itself, for a transport that records what its
+/// admission charged after building it ([`TenantCostMeter::admitted`]).
+#[must_use]
+pub fn tenant_cost_meter(
+    registry: &Arc<TenantExecutorRegistry>,
+    key: &str,
+    actor: Option<fraiseql_core::security::ActorType>,
+) -> Option<Arc<TenantCostMeter>> {
     if !registry.has_cost_budget(key) {
         return None;
     }
@@ -240,12 +294,20 @@ pub fn registry_cost_meter(
 }
 
 /// See [`cost_meter`].
-struct TenantCostMeter {
+pub struct TenantCostMeter {
     registry: Arc<TenantExecutorRegistry>,
     key:      String,
     actor:    Option<fraiseql_core::security::ActorType>,
     /// What the request has been charged so far.
     charged:  std::sync::atomic::AtomicU64,
+}
+
+impl TenantCostMeter {
+    /// Count `cost`, which the request's admission already charged to the tenant's
+    /// budgets, toward the request's running total, charging nothing.
+    pub fn admitted(&self, cost: u64) {
+        self.charged.fetch_add(cost, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for TenantCostMeter {

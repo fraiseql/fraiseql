@@ -224,9 +224,13 @@ impl DynamicGrpcService {
                 );
             },
         };
+        // One meter per call: the call's budget charges it, and so do the reads its
+        // `before:mutation` hooks make, so one per-request total bounds them all.
+        let meter = self.cost_meter(security_context.as_ref());
         crate::request_scope::scoped(
             scope,
-            Box::pin(self.handle_authenticated(method, op, req, security_context)),
+            fraiseql_core::security::HookReadMeter::from_meter(meter.clone()),
+            Box::pin(self.handle_authenticated(method, op, req, security_context, meter)),
         )
         .await
     }
@@ -238,6 +242,7 @@ impl DynamicGrpcService {
         op: &handler::RpcOperation,
         req: http::Request<TonicBody>,
         security_context: Option<SecurityContext>,
+        meter: Option<Arc<dyn fraiseql_core::security::CostMeter>>,
     ) -> http::Response<TonicBody> {
         use http_body_util::BodyExt as _;
 
@@ -282,7 +287,7 @@ impl DynamicGrpcService {
         };
 
         // Every arm charges this budget before the database is asked.
-        let budget = self.request_budget(security_context.as_ref());
+        let budget = self.executor.request_budget().with_meter(meter);
 
         // Dispatch based on RPC kind.
         //
@@ -650,24 +655,23 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
 }
 
 impl DynamicGrpcService {
-    /// The budget a call is charged to: `per_request_max`, and the cost budgets of the
+    /// The meter a call is charged to, beside `per_request_max`: the cost budgets of the
     /// caller's tenant when a registry was lent and holds one. The tenant is the
     /// authenticated principal's claim, and nothing else: a tenant named in request
     /// metadata is not one the caller has proved it belongs to, and charging it would let
     /// any caller spend another tenant's window.
-    fn request_budget(
+    fn cost_meter(
         &self,
         security_context: Option<&SecurityContext>,
-    ) -> fraiseql_core::security::RequestBudget {
-        let meter = self.cost_budgets.as_ref().zip(security_context).and_then(|(registry, ctx)| {
+    ) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
+        self.cost_budgets.as_ref().zip(security_context).and_then(|(registry, ctx)| {
             let tenant = ctx.tenant_id.as_ref()?;
             crate::routes::graphql::tenant_dispatch::registry_cost_meter(
                 registry,
                 tenant.0.as_str(),
                 Some(ctx.actor_type()),
             )
-        });
-        self.executor.request_budget().with_meter(meter)
+        })
     }
 
     /// The status for an engine error: its code, and its text as the deployment's

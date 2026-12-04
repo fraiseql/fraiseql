@@ -685,6 +685,14 @@ async fn execute_admitted(
         .charge(&state, security_context.as_ref(), estimated_cost)
         .map_err(|refusal| ErrorResponse::from_error(admission_error(&refusal)))?;
 
+    // A `before:mutation` hook's reads are the request's: charged to its tenant's budgets,
+    // the per-request one bounding them with the document admission just charged.
+    let hook_reads = super::tenant_dispatch::admitted_hook_read_meter(
+        &state,
+        tenant.key(),
+        security_context.as_ref(),
+        estimated_cost,
+    );
     // #1564: whether the response was produced for a principal, read before
     // `security_context` is consumed.
     let principal = security_context.is_some();
@@ -712,7 +720,7 @@ async fn execute_admitted(
     // takes a tree whatever this says.
     let raw = method != Method::Get && !stages::decrypts_response(&state);
     // Boxed for the reason the stages above are: the executor future is deep.
-    let exec_result = Box::pin(crate::request_scope::scoped(scope, async {
+    let exec_result = Box::pin(crate::request_scope::scoped(scope, hook_reads, async {
         match (security_context, raw) {
             (Some(sec_ctx), true) => {
                 executor

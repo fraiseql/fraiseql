@@ -333,16 +333,33 @@ impl FraiseQLMcpService {
             Err(e) => return error_result(&sanitize(sanitizer, &e)),
         };
         let state = &self.state;
+        // The meter the call's `before:mutation` hooks' reads are charged to. The call's
+        // document is charged below, once it is built, and counted toward the meter's
+        // per-request total, so that budget bounds the document and its hooks' reads.
+        let hook_meter = state.tenant_registry().zip(tenant.key()).and_then(|(registry, key)| {
+            crate::routes::graphql::tenant_dispatch::tenant_cost_meter(
+                registry,
+                key,
+                security_context.map(fraiseql_core::security::SecurityContext::actor_type),
+            )
+        });
         let charge_cost = |cost: Option<u64>| {
             crate::routes::graphql::tenant_dispatch::charge_cost_budget(
                 state,
                 tenant.key(),
                 security_context,
                 cost,
-            )
+            )?;
+            if let (Some(meter), Some(cost)) = (&hook_meter, cost) {
+                meter.admitted(cost);
+            }
+            Ok(())
         };
         let mut result = crate::request_scope::scoped(
             scope,
+            fraiseql_core::security::HookReadMeter::from_meter(
+                hook_meter.clone().map(|meter| meter as _),
+            ),
             Box::pin(super::executor::call_tool(
                 tool_name,
                 arguments,

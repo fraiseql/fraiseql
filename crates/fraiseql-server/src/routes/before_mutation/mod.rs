@@ -321,6 +321,19 @@ fn map_chain_outcome(
             );
             Err(error)
         },
+        // A hook whose read its request's cost budget refused, and which let that refusal
+        // fail it, refuses the write as the refusal: the caller asked for more than its
+        // budget allows, which is the caller's error to see, never a server fault. A spent
+        // window's carries its wait. Only a refusal the host made gets here: the runtime
+        // names a failure one from what it recorded, never from the guest's text.
+        Err(error @ FraiseQLError::CostExceeded { .. }) => {
+            tracing::info!(
+                error = %error,
+                mutation = %mutation,
+                "before:mutation hook's read was refused by its request's cost budget"
+            );
+            Err(error)
+        },
         Err(error) => {
             tracing::error!(
                 error = %error,
@@ -335,5 +348,7 @@ fn map_chain_outcome(
     }
 }
 
+#[cfg(test)]
+pub(crate) mod hook_reads_tests;
 #[cfg(test)]
 mod tests;

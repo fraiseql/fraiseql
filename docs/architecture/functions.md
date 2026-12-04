@@ -109,6 +109,13 @@ bridge executed as the requesting principal**. Two words, two properties:
   could not have read itself. An anonymous write reads anonymously, which under an RLS policy means
   the read fails closed rather than being promoted.
 
+Each read is the request's, and is charged to its cost budgets: its estimated cost, before it
+runs, against the tenant's per-request budget together with the document the request was
+admitted for, and against the tenant's minute window. A read that a budget or
+`[security.cost_budget] per_request_max` refuses fails inside the hook; a hook that lets it
+fail refuses the write with that refusal, which the caller sees as a 429 with `Retry-After`
+for a spent window and a 400 for a ceiling.
+
 The read runs **outside the mutation's transaction**. That is deliberate: holding a
 Postgres transaction, its row locks and a pooled connection open across a V8 isolate
 running user-supplied JavaScript would turn function latency into database lock

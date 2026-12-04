@@ -439,6 +439,13 @@ struct RestScope {
 }
 
 impl RestScope {
+    /// The meter the request's `before:mutation` hooks' reads are charged to: the one its
+    /// handler charges the request's own reads and writes to, so one per-request total
+    /// bounds them all.
+    fn hook_reads(&self) -> fraiseql_core::security::HookReadMeter {
+        fraiseql_core::security::HookReadMeter::from_meter(self.cost_meter.clone())
+    }
+
     /// The handler a request runs on: the scope's executor and routes, charging the
     /// request's costs to its tenant's meter when it has one. Every REST handler is built
     /// here, so none can be built without the meter.
@@ -724,8 +731,10 @@ async fn rest_get_handler(
     RestSecurityContext(security_ctx, scope, rest_scope): RestSecurityContext,
     request: Request<Body>,
 ) -> Response {
+    let hook_reads = rest_scope.hook_reads();
     crate::request_scope::scoped(
         scope,
+        hook_reads,
         Box::pin(rest_get_handler_in_scope(State(rest), security_ctx, rest_scope, request)),
     )
     .await
@@ -870,8 +879,10 @@ async fn rest_post_handler(
     RestSecurityContext(security_ctx, scope, rest_scope): RestSecurityContext,
     request: Request<Body>,
 ) -> Response {
+    let hook_reads = rest_scope.hook_reads();
     crate::request_scope::scoped(
         scope,
+        hook_reads,
         Box::pin(rest_post_handler_in_scope(State(rest), security_ctx, rest_scope, request)),
     )
     .await
@@ -912,8 +923,10 @@ async fn rest_put_handler(
     RestSecurityContext(security_ctx, scope, rest_scope): RestSecurityContext,
     request: Request<Body>,
 ) -> Response {
+    let hook_reads = rest_scope.hook_reads();
     crate::request_scope::scoped(
         scope,
+        hook_reads,
         Box::pin(rest_put_handler_in_scope(State(rest), security_ctx, rest_scope, request)),
     )
     .await
@@ -951,8 +964,10 @@ async fn rest_patch_handler(
     RestSecurityContext(security_ctx, scope, rest_scope): RestSecurityContext,
     request: Request<Body>,
 ) -> Response {
+    let hook_reads = rest_scope.hook_reads();
     crate::request_scope::scoped(
         scope,
+        hook_reads,
         Box::pin(rest_patch_handler_in_scope(State(rest), security_ctx, rest_scope, request)),
     )
     .await
@@ -1000,8 +1015,10 @@ async fn rest_delete_handler(
     RestSecurityContext(security_ctx, scope, rest_scope): RestSecurityContext,
     request: Request<Body>,
 ) -> Response {
+    let hook_reads = rest_scope.hook_reads();
     crate::request_scope::scoped(
         scope,
+        hook_reads,
         Box::pin(rest_delete_handler_in_scope(State(rest), security_ctx, rest_scope, request)),
     )
     .await
@@ -1113,8 +1130,10 @@ async fn rest_sse_handler(
     RestSecurityContext(security_ctx, scope, rest_scope): RestSecurityContext,
     request: Request<Body>,
 ) -> Response {
+    let hook_reads = rest_scope.hook_reads();
     crate::request_scope::scoped(
         scope,
+        hook_reads,
         Box::pin(rest_sse_handler_in_scope(State(rest), security_ctx, rest_scope, request)),
     )
     .await

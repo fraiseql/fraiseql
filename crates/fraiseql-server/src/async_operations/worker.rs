@@ -41,7 +41,7 @@ pub async fn run(runtime: AsyncOperationsRuntime, state: AppState) {
 }
 
 /// Execute one claimed operation, heartbeating while it runs.
-async fn execute_claimed(
+pub(crate) async fn execute_claimed(
     runtime: &AsyncOperationsRuntime,
     state: &AppState,
     claimed: ClaimedOperation,
@@ -110,11 +110,25 @@ async fn execute_claimed(
     let hb_interval = Duration::from_secs((runtime.config.stuck_threshold_secs / 3).max(1));
     let op_id = op.op_id;
     // Run in the scope resolved at submission (#1512, #1520).
+    // Submission charged the document to the tenant's budgets; its `before:mutation`
+    // hooks' reads are charged here, as they run, with that charge counted toward the
+    // per-request budget.
+    let hook_reads = tenant_dispatch::admitted_hook_read_meter(
+        state,
+        op.tenant_key.as_deref(),
+        Some(&ctx),
+        tenant_dispatch::estimate_request_cost(
+            &op.document,
+            op.variables.as_ref(),
+            &dispatch.executor,
+        ),
+    );
     let execution = crate::request_scope::scoped(
         crate::request_scope::RequestScope {
             locale:          op.locale.clone(),
             session_headers: op.session_headers.clone(),
         },
+        hook_reads,
         dispatch
             .executor
             .execute_with_security(&op.document, op.variables.as_ref(), &ctx),

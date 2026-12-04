@@ -112,8 +112,18 @@ pub fn json_argument(
     move |name| extensions?.get(name)?.as_str().map(str::to_string)
 }
 
-/// Run `future` in `scope`: its locale, when there is one, and its session headers.
-pub async fn scoped<F: Future>(scope: RequestScope, future: F) -> F::Output {
+/// Run `future` in `scope`: its locale, when there is one, and its session headers; and with
+/// `hook_reads`, the meter its `before:mutation` hooks' reads are charged to.
+///
+/// Every transport names that meter where it hands the engine its work, `Unmetered` when
+/// the request has no cost budget to charge, so no transport can run a write whose hooks
+/// read uncharged by leaving it out.
+pub async fn scoped<F: Future>(
+    scope: RequestScope,
+    hook_reads: fraiseql_core::security::HookReadMeter,
+    future: F,
+) -> F::Output {
+    let future = fraiseql_core::security::with_hook_read_meter(hook_reads, future);
     let future = fraiseql_core::runtime::with_session_headers(scope.session_headers, future);
     match scope.locale {
         Some(locale) => fraiseql_core::runtime::with_request_locale(locale, future).await,

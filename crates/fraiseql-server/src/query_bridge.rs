@@ -44,7 +44,10 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use arc_swap::ArcSwap;
-use fraiseql_core::{runtime::Executor, security::SecurityContext};
+use fraiseql_core::{
+    runtime::Executor,
+    security::{HookReadMeter, SecurityContext, with_hook_read_meter},
+};
 use fraiseql_error::Result;
 use fraiseql_functions::host::live::QueryExecutor;
 use serde_json::Value;
@@ -287,26 +290,38 @@ impl QueryExecutor for RunAsQueryExecutor {
         // The tenant's cost budgets are charged before the query runs, as a request's are:
         // the triggering tenant's, else the tenant the query runs in, under the job's actor
         // class. A refusal is the query's error, and is not retried.
-        let charged = match (&executor, self.source.registry()) {
+        // The reads the query's `before:mutation` hooks make are charged to the same
+        // tenant, as they run, with the query's charge counted toward the per-request
+        // budget.
+        let (charged, hook_reads) = match (&executor, self.source.registry()) {
             (Ok(executor), Some(registry)) => {
                 let key = self
                     .charged_tenant
                     .as_deref()
                     .or_else(|| identity.tenant_id.as_ref().map(|t| t.0.as_str()));
-                key.map_or(Ok(()), |key| {
-                    crate::routes::graphql::tenant_dispatch::charge_tenant_cost(
-                        registry,
-                        key,
-                        Some(identity.actor_type()),
-                        crate::routes::graphql::tenant_dispatch::estimate_request_cost(
-                            query,
-                            variables.as_ref(),
-                            executor,
+                let cost = crate::routes::graphql::tenant_dispatch::estimate_request_cost(
+                    query,
+                    variables.as_ref(),
+                    executor,
+                );
+                key.map_or((Ok(()), HookReadMeter::Unmetered), |key| {
+                    (
+                        crate::routes::graphql::tenant_dispatch::charge_tenant_cost(
+                            registry,
+                            key,
+                            Some(identity.actor_type()),
+                            cost,
+                        ),
+                        crate::routes::graphql::tenant_dispatch::registry_admitted_hook_read_meter(
+                            registry,
+                            key,
+                            Some(identity.actor_type()),
+                            cost,
                         ),
                     )
                 })
             },
-            _ => Ok(()),
+            _ => (Ok(()), HookReadMeter::Unmetered),
         };
         let query = query.to_owned();
         // Every write a bridge makes is a dispatched function's or a scheduled source's,
@@ -315,7 +330,12 @@ impl QueryExecutor for RunAsQueryExecutor {
         // triggered by cannot trigger itself (#1340, #1440).
         Box::pin(fraiseql_core::runtime::dispatched_at(1, async move {
             charged?;
-            executor?.execute_with_security(&query, variables.as_ref(), &identity).await
+            let executor = executor?;
+            with_hook_read_meter(
+                hook_reads,
+                executor.execute_with_security(&query, variables.as_ref(), &identity),
+            )
+            .await
         }))
     }
 }

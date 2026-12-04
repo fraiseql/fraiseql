@@ -87,7 +87,7 @@ levels:
 | Level | Config | Rejection | Scope |
 |-------|--------|-----------|-------|
 | Schema-wide per-request ceiling | `[security.cost_budget] per_request_max` | `OPERATION_COST_EXCEEDED` (200 + `errors[]`, not retryable); `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | **Inside the executor** — every transport that executes a GraphQL document (`/graphql` POST/GET/QUERY, MCP, the functions bridge, direct embedders), **and** every direct read that never had a document (the REST read surface, both gRPC read arms); **and** every REST write, bulk write, export and exact count, and every gRPC mutation, scored as below |
-| Per-tenant per-request budget | tenant-quota admin API `cost_budget` | `OPERATION_COST_EXCEEDED`; `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | `/graphql` at the shared tenant-dispatch seam; REST reads, writes, exports and counts with the request's budget; gRPC reads, streams and mutations when the embedder lends the tenant registry (see [gRPC](#grpc)); a dispatched function's `fraiseql_query`, under the `SystemJob` actor class |
+| Per-tenant per-request budget | tenant-quota admin API `cost_budget` | `OPERATION_COST_EXCEEDED`; `BAD_REQUEST` 400 over REST; `RESOURCE_EXHAUSTED` over gRPC | `/graphql` at the shared tenant-dispatch seam; REST reads, writes, exports and counts with the request's budget; gRPC reads, streams and mutations when the embedder lends the tenant registry (see [gRPC](#grpc)); a dispatched function's `fraiseql_query`, under the `SystemJob` actor class; the reads a `before:mutation` hook makes, with the request whose write it gates |
 | Per-tenant rolling minute window | tenant-quota admin API `cost_budget_per_minute`, defaulted by `[security.cost_budget] per_tenant_per_minute_default` | `COST_BUDGET_EXHAUSTED` (429 + `Retry-After`, over REST too); `RESOURCE_EXHAUSTED` + `retry-after-ms` over gRPC | the same paths as the per-tenant per-request budget |
 
 A dispatched function's query that one of these budgets refuses fails inside the function.
@@ -95,6 +95,11 @@ When the run fails with a minute window's refusal, a durable dispatch retries it
 window's wait has passed, within the function's retry policy and the dispatch ledger's
 lease; a `re_runnable` function still makes one attempt. A per-request refusal is not
 retried. See [Functions](../architecture/functions.md#durable-after-mutation-dispatch).
+
+A `before:mutation` hook's reads are charged to the request whose write the hook gates,
+on every transport: the tenant's per-request budget bounds the document the request was
+admitted for and its hooks' reads together. A hook that lets a refused read fail it refuses
+the write with that refusal (429 with `Retry-After` for a spent window, 400 for a ceiling).
 
 It is a ceiling on **one request**, not on one read. A GraphQL document states
 its whole shape and is scored whole. A REST `?select=` embed is scored whole too:

@@ -109,6 +109,68 @@ fn a_chain_failure_refuses_the_write() {
     );
 }
 
+/// A spent window's refusal of a hook's read, which the hook let fail its run, refuses
+/// the write as itself: the caller's 429, with the window's wait.
+#[test]
+fn a_hook_reads_window_refusal_refuses_the_write_as_itself() {
+    let err = map_chain_outcome("pay", Err(window_refusal()))
+        .expect_err("a refused read refuses the write");
+    assert!(
+        matches!(
+            &err,
+            FraiseQLError::CostExceeded {
+                retry_after_secs: Some(7),
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.status_code(), 429);
+}
+
+/// A per-request ceiling's refusal of a hook's read refuses the write as itself: the
+/// caller's 400, naming the cost, never a server fault.
+#[test]
+fn a_hook_reads_ceiling_refusal_refuses_the_write_as_itself() {
+    let err = map_chain_outcome("pay", Err(ceiling_refusal()))
+        .expect_err("a refused read refuses the write");
+    assert!(
+        matches!(
+            &err,
+            FraiseQLError::CostExceeded {
+                retry_after_secs: None,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.status_code(), 400);
+    assert!(err.to_string().contains("exceeds the per-request cost budget"), "{err}");
+}
+
+/// What a spent window answers a read: the tenant registry's text, and its wait.
+fn window_refusal() -> FraiseQLError {
+    FraiseQLError::CostExceeded {
+        message:          "Tenant 'acme' per-minute cost budget of 10 is exhausted; retry in 7s"
+            .to_string(),
+        cost:             4,
+        limit:            10,
+        retry_after_secs: Some(7),
+    }
+}
+
+/// What a per-request ceiling answers a read: no wait.
+fn ceiling_refusal() -> FraiseQLError {
+    FraiseQLError::CostExceeded {
+        message:          "Tenant 'acme' operation cost 40 exceeds the per-request cost budget \
+                           of 10"
+            .to_string(),
+        cost:             40,
+        limit:            10,
+        retry_after_secs: None,
+    }
+}
+
 // ---- the gate itself ------------------------------------------------------
 
 /// A mutation with no declared `before:mutation` trigger proceeds untouched — and
@@ -334,5 +396,121 @@ mod hook_limits {
     fn a_disabled_chain_budget_leaves_the_hooks_own_timeout() {
         let limits = gate(Some(50), 0).hook_limits("guard_guarded");
         assert_eq!(limits.max_duration, Duration::from_millis(50));
+    }
+}
+
+// ---- a hook's refused read, through a running chain ------------------------
+
+#[cfg(feature = "functions-runtime-deno")]
+mod refused_read {
+    use fraiseql_core::security::GuestQueryBridge;
+    use fraiseql_functions::{
+        FunctionModule, RuntimeType,
+        runtime::deno::{DenoConfig, DenoRuntime},
+    };
+
+    use super::*;
+
+    /// A read bridge that refuses every read with `refusal`.
+    struct Refusing(fn() -> FraiseQLError);
+
+    impl GuestQueryBridge for Refusing {
+        fn query<'a>(
+            &'a self,
+            _graphql: &'a str,
+            _variables: Option<&'a serde_json::Value>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = fraiseql_core::error::Result<serde_json::Value>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            let refusal = self.0;
+            Box::pin(async move { Err(refusal()) })
+        }
+    }
+
+    /// A gate over `guarded` whose hook runs `source` on Deno.
+    fn gate(source: &str) -> FunctionChainGate {
+        let mut observer = FunctionObserver::new();
+        observer
+            .register_runtime(RuntimeType::Deno, DenoRuntime::new(&DenoConfig::default()).unwrap());
+        let mut hooks = Arc::try_unwrap(hooks_for(&["guarded"])).ok().unwrap();
+        hooks.module_registry.insert(
+            "guard_guarded".to_string(),
+            FunctionModule::from_source(
+                "guard_guarded".to_string(),
+                source.to_string(),
+                RuntimeType::Deno,
+            ),
+        );
+        hooks.observer = Arc::new(observer);
+        FunctionChainGate::new(Arc::new(hooks)).with_budget(BeforeMutationBudget::from_millis(0))
+    }
+
+    /// A hook that lets its read's error fail it.
+    const PROPAGATE: &str = r"
+export default async () => {
+    await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
+    return {};
+};
+";
+
+    async fn adjudicate(source: &str, refusal: fn() -> FraiseQLError) -> FraiseQLError {
+        let gate = gate(source);
+        let arguments = serde_json::json!({ "id": 1 });
+        let request = BeforeMutationRequest::new(None, "guarded", "guarded", &arguments)
+            .with_reader(Arc::new(Refusing(refusal)));
+        gate.before_mutation(&request).await.expect_err("the hook's read was refused")
+    }
+
+    /// A spent window's refusal of the read refuses the write as itself, with its wait.
+    #[tokio::test]
+    async fn a_window_refusal_of_a_hooks_read_refuses_the_write_with_its_wait() {
+        let err = adjudicate(PROPAGATE, window_refusal).await;
+        assert!(
+            matches!(
+                &err,
+                FraiseQLError::CostExceeded {
+                    retry_after_secs: Some(7),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A ceiling's refusal of the read refuses the write as itself: a 400.
+    #[tokio::test]
+    async fn a_ceiling_refusal_of_a_hooks_read_refuses_the_write_as_a_client_error() {
+        let err = adjudicate(PROPAGATE, ceiling_refusal).await;
+        assert!(
+            matches!(
+                &err,
+                FraiseQLError::CostExceeded {
+                    retry_after_secs: None,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+
+    /// A hook that writes a refusal's text itself, with its read never refused, does not
+    /// refuse the write as a refusal: it fails as any hook failure does.
+    #[tokio::test]
+    async fn a_hook_writing_a_refusals_text_is_not_a_refusal() {
+        let source = format!(
+            "export default async () => {{ throw new Error({}); }};",
+            serde_json::to_string(&window_refusal().to_string()).unwrap()
+        );
+        let err = adjudicate(&source, window_refusal).await;
+        assert!(
+            matches!(&err, FraiseQLError::Internal { message, .. }
+                if message == "before:mutation hook execution failed"),
+            "{err:?}"
+        );
     }
 }

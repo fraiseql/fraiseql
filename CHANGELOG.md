@@ -18,6 +18,10 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`request_scope::scoped` takes the meter a request's `before:mutation` hooks' reads are
+  charged to** as its second argument: a `fraiseql_core::security::HookReadMeter`,
+  `HookReadMeter::Unmetered` when the request has no cost budget.
+
 - **`routes::after_mutation::run_recorded`, `replay_recorded`, `spawn_after_ingest` and
   `HooksIngestDispatcher::new` take the dispatch ledger's lease** as their last argument,
   which bounds a durable run's retries: an `Option<Duration>` for `run_recorded`, `None`
@@ -1985,6 +1989,9 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **`fraiseql_core::security::with_hook_read_meter` scopes the meter a `before:mutation`
+  hook's reads are charged to**, for an embedder that runs the executor itself.
+
 - **`fraiseql setup --change-log-rls` turns on Row-Level Security for the change-log.**
   After installing `core.tb_entity_change_log`, setup enables Row-Level Security on it (not
   forced) with a tenant read policy and a write policy, and removes any `PUBLIC` grant on
@@ -2825,6 +2832,12 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **Reads a before:mutation hook makes are charged to the tenant's cost budgets.** Each read
+  is charged its estimated cost, before it runs, to the budgets of the request whose write
+  the hook gates, on every transport; the per-request budget bounds the request's document
+  and its hooks' reads together. A hook that lets a refused read fail it refuses the write
+  with that refusal: 429 with `Retry-After` for a spent window, 400 for a ceiling.
 
 - **gRPC calls are charged to the cost budgets.** A gRPC mutation is scored as a REST
   write of one row and charged to `per_request_max` before it runs; a refused mutation

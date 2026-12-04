@@ -660,8 +660,11 @@ async fn run_batch(
     let dispatch = tenant.dispatch(state).map_err(|refusal| super::admission_error(&refusal))?;
     let executor = &dispatch.executor;
 
+    // A batch is a query (`@stream` is queries-only), so no `before:mutation` hook
+    // runs in it and there are no hook reads to charge.
     let result = crate::request_scope::scoped(
         scope.clone(),
+        fraiseql_core::security::HookReadMeter::Unmetered,
         Box::pin(async {
             if let Some(ctx) = security_context {
                 executor

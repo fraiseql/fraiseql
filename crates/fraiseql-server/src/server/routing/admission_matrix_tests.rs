@@ -461,15 +461,19 @@ enum Check {
     /// The tenant's cost budgets (per request and per minute) are charged with the
     /// request's estimated cost, by `admission::Tenant::charge` or the seam it wraps.
     TenantCostBudget,
+    /// The reads a `before:mutation` hook makes are charged to the request's cost meter:
+    /// the work the surface hands the engine runs with the meter in scope.
+    HookReadCost,
 }
 
-const CHECKS: [Check; 6] = [
+const CHECKS: [Check; 7] = [
     Check::TrustedDocuments,
     Check::StructuralLimits,
     Check::SingleRootField,
     Check::ExecutionRecheck,
     Check::ResultRead,
     Check::TenantCostBudget,
+    Check::HookReadCost,
 ];
 
 /// Where a call is made: `function` in `file` (under `crates/`), calling `callee`. A callee
@@ -509,8 +513,8 @@ const NO_STORED_RESULT: &str = "no result is stored to be read later";
 fn cell(surface: Surface, check: Check) -> Cell {
     use Cell::{Applied, Different, NotApplicable};
     use Check::{
-        ExecutionRecheck, ResultRead, SingleRootField, StructuralLimits, TenantCostBudget,
-        TrustedDocuments,
+        ExecutionRecheck, HookReadCost, ResultRead, SingleRootField, StructuralLimits,
+        TenantCostBudget, TrustedDocuments,
     };
 
     const STAGES: &str = "fraiseql-server/src/routes/graphql/handler/stages.rs";
@@ -539,6 +543,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "execute_admitted",
                 ".charge",
             )),
+            // The `@stream` / `@defer` batches carry the meter `handle_sse` seeds.
+            HookReadCost => Applied(at(
+                "fraiseql-server/src/routes/graphql/handler.rs",
+                "execute_admitted",
+                "tenant_dispatch::admitted_hook_read_meter",
+            )),
         },
         Surface::Subscriptions => match check {
             TrustedDocuments => {
@@ -553,6 +563,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ExecutionRecheck => Applied(at(WS, "subscription_handler", "StreamPrincipal::new")),
             ResultRead => NotApplicable(NO_STORED_RESULT),
             TenantCostBudget => Applied(at(WS, "admit_subscription", ".charge")),
+            HookReadCost => NotApplicable("a subscription runs no write, so no hook reads"),
         },
         Surface::AsyncOperations => match check {
             TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
@@ -565,6 +576,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             // `mount_authz_tests::async_operations_revocation` holds it to.
             ResultRead => Applied(at(ASYNC, "lookup_tenant", "admission::identify")),
             TenantCostBudget => Applied(at(ASYNC, "submit", ".charge")),
+            // The write runs in the worker, which charges its hooks' reads as they run.
+            HookReadCost => {
+                Applied(at(WORKER, "execute_claimed", "tenant_dispatch::admitted_hook_read_meter"))
+            },
         },
         Surface::Rest => match check {
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
@@ -589,6 +604,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "handler",
                 ".with_cost_meter",
             )),
+            // Every REST handler runs in a scope holding the meter its handler charges.
+            HookReadCost => Applied(at(
+                "fraiseql-server/src/routes/rest/router/mod.rs",
+                "rest_post_handler",
+                ".hook_reads",
+            )),
         },
         Surface::Mcp => match check {
             TrustedDocuments | SingleRootField => NotApplicable(
@@ -607,6 +628,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "call_tool_authenticated",
                 "tenant_dispatch::charge_cost_budget",
             )),
+            HookReadCost => Applied(at(
+                "fraiseql-server/src/mcp/handler.rs",
+                "call_tool_authenticated",
+                "tenant_dispatch::tenant_cost_meter",
+            )),
         },
         Surface::Storage => match check {
             TrustedDocuments | StructuralLimits | SingleRootField | ExecutionRecheck => {
@@ -616,6 +642,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => {
                 NotApplicable("an object request has no query cost; the storage quota bounds it")
             },
+            HookReadCost => NotApplicable(NO_DOCUMENT),
         },
         Surface::Flight => match check {
             TrustedDocuments => {
@@ -635,6 +662,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => {
                 Applied(at(FLIGHT, "execute_with_security", "tenant_dispatch::charge_cost_budget"))
             },
+            HookReadCost => Applied(at(
+                FLIGHT,
+                "execute_with_security",
+                "tenant_dispatch::admitted_hook_read_meter",
+            )),
         },
         Surface::Grpc => match check {
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
@@ -653,8 +685,14 @@ fn cell(surface: Surface, check: Check) -> Cell {
             // stream their read's score, once, and a mutation its write score.
             TenantCostBudget => Applied(at(
                 "fraiseql-server/src/routes/grpc/mod.rs",
-                "request_budget",
+                "cost_meter",
                 "tenant_dispatch::registry_cost_meter",
+            )),
+            // The call's one meter, which its budget charges too.
+            HookReadCost => Applied(at(
+                "fraiseql-server/src/routes/grpc/mod.rs",
+                "handle_request",
+                "HookReadMeter::from_meter",
             )),
         },
         Surface::FunctionsBridge => match check {
@@ -681,6 +719,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "execute_query",
                 "tenant_dispatch::charge_tenant_cost",
             )),
+            HookReadCost => Applied(at(
+                "fraiseql-server/src/query_bridge.rs",
+                "execute_query",
+                "tenant_dispatch::registry_admitted_hook_read_meter",
+            )),
         },
         Surface::Explain => match check {
             TrustedDocuments => Different(
@@ -695,7 +738,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => {
                 NotApplicable("a request names what it plans; no route names an operation")
             },
-            ExecutionRecheck | TenantCostBudget => {
+            ExecutionRecheck | TenantCostBudget | HookReadCost => {
                 NotApplicable("the document is planned, never executed")
             },
             ResultRead => NotApplicable(NO_STORED_RESULT),
@@ -869,4 +912,21 @@ fn each_cell_that_does_not_apply_its_check_says_why() {
             );
         }
     }
+}
+
+/// Every surface whose hooks' reads are charged is driven by a test that a write's hook
+/// reads in an explicit scope there (`routes::before_mutation::hook_reads_tests`), so a
+/// surface added to the column without one, or driven without a cell, fails here.
+#[test]
+fn every_surface_charging_hook_reads_is_driven() {
+    let applied: BTreeSet<String> = SURFACES
+        .iter()
+        .filter(|surface| matches!(cell(**surface, Check::HookReadCost), Cell::Applied(_)))
+        .map(|surface| format!("{surface:?}"))
+        .collect();
+    let driven: BTreeSet<String> = crate::routes::before_mutation::hook_reads_tests::DRIVEN
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(applied, driven);
 }
