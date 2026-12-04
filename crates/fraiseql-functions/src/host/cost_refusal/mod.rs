@@ -1,13 +1,15 @@
-//! A guest's query refused by a spent cost window, carried out of the run as that refusal.
+//! A guest's query refused by a cost budget, carried out of the run as that refusal.
 //!
-//! The tenant registry refuses a query against a spent per-minute window with
+//! The host refuses a query against a spent per-minute window with
 //! `CostExceeded { retry_after_secs: Some(wait) }`, which can succeed once the window
-//! resets. The guest sees it as an error. When the run fails with it, the run fails as that
-//! refusal, with its wait, so durable dispatch can retry it after the wait. A per-request
-//! ceiling (`retry_after_secs: None`) cannot succeed on retry, and stays permanent.
+//! resets, and a query over a per-request ceiling with `CostExceeded { retry_after_secs:
+//! None }`, which cannot. The guest sees either as an error. When the run fails with it,
+//! the run fails as that refusal: a window's with its wait, so durable dispatch can retry
+//! it after the wait, and a ceiling's with none, so it stays permanent and is answered as
+//! the client error it is.
 //!
 //! Which failure is a refusal is decided by what the host recorded, never by the guest's
-//! text. [`Refusals::host`] wraps a run's host so that every window refusal its queries
+//! text. [`Refusals::host`] wraps a run's host so that every cost refusal its queries
 //! return is recorded, and [`Refusals::of`] names a failure a refusal only when it carries
 //! the text the host wrote for one of them. So a guest that writes that text with no
 //! refusal made, or that drops a refusal and fails on its own, fails as it otherwise
@@ -26,34 +28,29 @@ use super::{
 /// The longest wait a window refusal can name: the window is a minute.
 pub const MAX_WINDOW_WAIT_SECS: u64 = 60;
 
-/// Whether `error` is a spent window's refusal, which can succeed once the window resets.
-pub const fn is_window_refusal(error: &FraiseQLError) -> bool {
-    matches!(
-        error,
-        FraiseQLError::CostExceeded {
-            retry_after_secs: Some(_),
-            ..
-        }
-    )
+/// Whether `error` is a cost budget's refusal: a spent window's or a per-request
+/// ceiling's. The run names a failure as one from what [`Refusals`] recorded.
+pub const fn is_cost_refusal(error: &FraiseQLError) -> bool {
+    matches!(error, FraiseQLError::CostExceeded { .. })
 }
 
-/// One window refusal a run's query was answered with.
+/// One cost refusal a run's query was answered with.
 struct Refusal {
     /// The error's text, as the guest received it.
     text:    String,
     message: String,
     cost:    u64,
     limit:   u64,
-    /// The wait, clamped to [`MAX_WINDOW_WAIT_SECS`].
-    wait:    u64,
+    /// A window's wait, clamped to [`MAX_WINDOW_WAIT_SECS`]; `None` for a ceiling.
+    wait:    Option<u64>,
 }
 
-/// The window refusals one run's queries were answered with.
+/// The cost refusals one run's queries were answered with.
 #[derive(Clone, Default)]
 pub struct Refusals(Arc<Mutex<Vec<Refusal>>>);
 
 impl Refusals {
-    /// `inner`, recording the window refusals its queries return.
+    /// `inner`, recording the cost refusals its queries return.
     pub fn host(&self, inner: Arc<dyn DynHostContext>) -> Arc<dyn DynHostContext> {
         Arc::new(RecordingHost {
             inner,
@@ -66,7 +63,7 @@ impl Refusals {
             message,
             cost,
             limit,
-            retry_after_secs: Some(wait),
+            retry_after_secs,
         } = error
         {
             self.0.lock().unwrap_or_else(PoisonError::into_inner).push(Refusal {
@@ -74,7 +71,7 @@ impl Refusals {
                 message: message.clone(),
                 cost:    *cost,
                 limit:   *limit,
-                wait:    (*wait).min(MAX_WINDOW_WAIT_SECS),
+                wait:    retry_after_secs.map(|wait| wait.min(MAX_WINDOW_WAIT_SECS)),
             });
         }
     }
@@ -92,13 +89,13 @@ impl Refusals {
                 message:          refusal.message.clone(),
                 cost:             refusal.cost,
                 limit:            refusal.limit,
-                retry_after_secs: Some(refusal.wait),
+                retry_after_secs: refusal.wait,
             }
         })
     }
 }
 
-/// A run's host, recording the window refusals its queries return.
+/// A run's host, recording the cost refusals its queries return.
 struct RecordingHost {
     inner:    Arc<dyn DynHostContext>,
     refusals: Refusals,

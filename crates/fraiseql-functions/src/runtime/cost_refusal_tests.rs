@@ -1,6 +1,6 @@
-//! A guest's query refused by a spent cost window fails the run as that refusal, with
-//! the window's wait, on both runtimes; a per-request ceiling stays permanent; and a
-//! guest cannot claim a refusal the host did not make.
+//! A guest's query refused by a cost budget fails the run as that refusal, on both
+//! runtimes: a spent window's with its wait, a per-request ceiling's with none, which
+//! keeps it permanent; and a guest cannot claim a refusal the host did not make.
 //!
 //! The wait comes from what the host recorded, never from the guest's text, and is
 //! clamped to the minute window.
@@ -41,6 +41,20 @@ fn ceiling_refusal() -> FraiseQLError {
 /// The text a guest would have to write itself: what the host writes for a seven-second wait.
 fn fabricated_text() -> String {
     window_refusal(7).to_string()
+}
+
+/// The text a guest would have to write itself to claim a ceiling's refusal.
+fn fabricated_ceiling_text() -> String {
+    ceiling_refusal().to_string()
+}
+
+/// Whether `error` is the ceiling's refusal, as the host made it.
+fn is_ceiling_refusal(error: &FraiseQLError) -> bool {
+    matches!(
+        error,
+        FraiseQLError::CostExceeded { message, cost: 40, limit: 10, retry_after_secs: None }
+            if *message == "the operation's cost of 40 exceeds per_request_max 10"
+    )
 }
 
 /// A host whose every query is refused with `refusal`, or answered when it is `None`.
@@ -189,13 +203,14 @@ export default async () => {
         assert_eq!(error.status_code(), 429, "{error:?}");
     }
 
-    /// R3: a per-request ceiling refusal stays permanent: asking again cannot work.
+    /// R3: a per-request ceiling refusal the guest propagates fails the run as that
+    /// refusal, with no wait: it stays permanent, as asking again cannot work.
     #[tokio::test]
-    async fn a_propagated_ceiling_refusal_stays_permanent() {
+    async fn a_propagated_ceiling_refusal_fails_the_run_as_itself() {
         let error = run(PROPAGATE, host(serde_json::json!({}), Some(ceiling_refusal)))
             .await
             .unwrap_err();
-        assert_eq!(window_wait(&error), None, "{error:?}");
+        assert!(is_ceiling_refusal(&error), "{error:?}");
         assert_eq!(error.status_code(), 400, "{error:?}");
     }
 
@@ -221,6 +236,19 @@ export default async () => {
         assert_eq!(error.status_code(), 501, "classified as any untagged throw: {error:?}");
     }
 
+    /// R9: a guest that throws a ceiling refusal's text, with no refusal made, is not
+    /// that refusal.
+    #[tokio::test]
+    async fn a_fabricated_ceiling_refusal_is_not_a_cost_refusal() {
+        let source = format!(
+            "export default async () => {{ throw new Error({}); }};",
+            serde_json::to_string(&fabricated_ceiling_text()).unwrap()
+        );
+        let error = run(&source, host(serde_json::json!({}), None)).await.unwrap_err();
+        assert!(!matches!(error, FraiseQLError::CostExceeded { .. }), "{error:?}");
+        assert_eq!(error.status_code(), 501, "classified as any untagged throw: {error:?}");
+    }
+
     /// R9: a guest that tags its throw permanent stays permanent, though a real refusal
     /// was made and the throw carries its text.
     #[tokio::test]
@@ -239,6 +267,26 @@ export default async () => {
             .await
             .unwrap_err();
         assert_eq!(window_wait(&error), None, "{error:?}");
+        assert_eq!(error.status_code(), 400, "{error:?}");
+    }
+
+    /// R9 for a ceiling: a guest's permanent tag outranks the ceiling's refusal too.
+    #[tokio::test]
+    async fn a_permanent_tag_outranks_a_ceiling_refusal() {
+        let source = r"
+export default async () => {
+    try {
+        await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
+    } catch (e) {
+        throw Object.assign(new Error(String(e)), { fraiseqlPermanent: true });
+    }
+    return {};
+};
+";
+        let error = run(source, host(serde_json::json!({}), Some(ceiling_refusal)))
+            .await
+            .unwrap_err();
+        assert!(!matches!(error, FraiseQLError::CostExceeded { .. }), "{error:?}");
         assert_eq!(error.status_code(), 400, "{error:?}");
     }
 
@@ -294,14 +342,24 @@ mod wasm {
         assert_eq!(error.status_code(), 429, "{error:?}");
     }
 
-    /// R3 on WASM: a per-request ceiling refusal stays permanent.
+    /// R3 on WASM: a per-request ceiling refusal fails the run as itself, permanent.
     #[tokio::test]
-    async fn a_propagated_ceiling_refusal_stays_permanent() {
+    async fn a_propagated_ceiling_refusal_fails_the_run_as_itself() {
         let error = run(serde_json::json!({ "mode": "propagate" }), Some(ceiling_refusal))
             .await
             .unwrap_err();
-        assert_eq!(window_wait(&error), None, "{error:?}");
+        assert!(is_ceiling_refusal(&error), "{error:?}");
         assert_eq!(error.status_code(), 400, "{error:?}");
+    }
+
+    /// R9 on WASM: a guest that returns a ceiling refusal's text, with no refusal made,
+    /// is not that refusal.
+    #[tokio::test]
+    async fn a_fabricated_ceiling_refusal_is_not_a_cost_refusal() {
+        let data = serde_json::json!({ "mode": "fabricate", "text": fabricated_ceiling_text() });
+        let error = run(data, None).await.unwrap_err();
+        assert!(!matches!(error, FraiseQLError::CostExceeded { .. }), "{error:?}");
+        assert_eq!(error.status_code(), 501, "classified as any untagged error: {error:?}");
     }
 
     /// R4 on WASM: a wait past the minute window is clamped to it.
