@@ -2838,7 +2838,9 @@ disagreed, and the promise was the part that was wrong.
   is charged its estimated cost, before it runs, to the budgets of the request whose write
   the hook gates, on every transport; the per-request budget bounds the request's document
   and its hooks' reads together. A hook that lets a refused read fail it refuses the write
-  with that refusal: 429 with `Retry-After` for a spent window, 400 for a ceiling.
+  with that refusal: 429 with `Retry-After` for a spent window; for a ceiling, the
+  operation's cost refusal, which is not retried: `OPERATION_COST_EXCEEDED` in `errors` on
+  `/graphql`, 400 over REST.
 
 - **gRPC calls are charged to the cost budgets.** A gRPC mutation is scored as a REST
   write of one row and charged to `per_request_max` before it runs; a refused mutation

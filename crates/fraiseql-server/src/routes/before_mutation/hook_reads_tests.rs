@@ -43,7 +43,7 @@ pub const DRIVEN: [&str; 7] = [
 ];
 
 /// The tenant every write is made for.
-const TENANT: &str = "acme";
+pub const TENANT: &str = "acme";
 
 /// The read a reading witness makes through the request's bridge.
 const READ: &str = "{ users { id } }";
@@ -156,7 +156,7 @@ fn registry(
 }
 
 /// The state every surface serves: `executor` as the default and as tenant `acme`'s.
-fn state(executor: &Arc<Executor>, window: usize) -> AppState {
+pub fn state(executor: &Arc<Executor>, window: usize) -> AppState {
     let state = AppState::new(Arc::clone(executor));
     let registry = registry(&state, executor, window);
     state.with_tenant_registry(registry)
@@ -165,10 +165,15 @@ fn state(executor: &Arc<Executor>, window: usize) -> AppState {
 /// The state every surface serves, with tenant `acme` held to a per-request budget one
 /// unit short of the write and one hook read together.
 fn per_request_state(executor: &Arc<Executor>) -> AppState {
-    let state = AppState::new(Arc::clone(executor));
-    let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
     #[allow(clippy::cast_possible_truncation)] // Reason: a test budget of a few units
     let budget = (cost(WRITE) + cost(READ) - 1) as usize;
+    budgeted_state(executor, budget)
+}
+
+/// The state every surface serves, with tenant `acme` held to a per-request `budget`.
+pub fn budgeted_state(executor: &Arc<Executor>, budget: usize) -> AppState {
+    let state = AppState::new(Arc::clone(executor));
+    let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
     registry.upsert_with_quota(
         TENANT,
         Arc::clone(executor),
@@ -181,7 +186,7 @@ fn per_request_state(executor: &Arc<Executor>) -> AppState {
 }
 
 /// A principal of tenant `acme`.
-fn principal() -> SecurityContext {
+pub fn principal() -> SecurityContext {
     SecurityContext {
         user_id:          "u-acme".into(),
         roles:            vec![],
@@ -210,7 +215,7 @@ fn cost(document: &str) -> u64 {
 }
 
 /// What `acme`'s minute window of `window` has taken: the most it still admits, subtracted.
-fn spent(state: &AppState, window: u64) -> u64 {
+pub fn spent(state: &AppState, window: u64) -> u64 {
     let registry = state.tenant_registry().unwrap();
     for spent in 0..=window {
         #[allow(clippy::cast_possible_truncation)] // Reason: a test window of a few units
@@ -296,15 +301,17 @@ mod graphql {
     }
 
     /// The per-request budget bounds the document and its hook's reads together: a read
-    /// that takes the request past it is refused as a client error, not a server fault.
+    /// that takes the request past it refuses the write as the operation's cost refusal,
+    /// answered as `/graphql` answers one at admission.
     #[tokio::test]
     async fn the_per_request_budget_bounds_the_document_and_the_hooks_read_together() {
         let witness = Witness::reading();
 
         let (status, _, body) = post_write(per_request_state(&executor(schema(), &witness))).await;
 
-        assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(status, crate::error::ErrorCode::OperationCostExceeded.status_code(), "{body}");
         let text = body.to_string();
+        assert!(text.contains("OPERATION_COST_EXCEEDED"), "{body}");
         assert!(text.contains("per-request cost budget"), "{body}");
         assert!(
             !text.contains("witnessed"),
@@ -437,7 +444,15 @@ mod rest {
         witness: &Arc<Witness>,
         window: usize,
     ) -> (StatusCode, axum::http::HeaderMap, AppState) {
-        let state = state(&executor(rest_schema(), witness), window);
+        let (status, headers, state, _) =
+            post_write_on(state(&executor(rest_schema(), witness), window)).await;
+        (status, headers, state)
+    }
+
+    /// `POST /rest/v1/users` as the `acme` principal, on `state`: with the response body.
+    async fn post_write_on(
+        state: AppState,
+    ) -> (StatusCode, axum::http::HeaderMap, AppState, String) {
         let router = rest_router(&state, &RestMountConfig::default()).unwrap();
         let mut request = Request::builder()
             .method("POST")
@@ -447,7 +462,10 @@ mod rest {
             .unwrap();
         request.extensions_mut().insert(ServicePrincipal(principal()));
         let response = router.oneshot(request).await.unwrap();
-        (response.status(), response.headers().clone(), state)
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, headers, state, String::from_utf8_lossy(&bytes).into_owned())
     }
 
     #[tokio::test]
@@ -474,6 +492,26 @@ mod rest {
         assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(headers.contains_key("retry-after"), "{headers:?}");
+    }
+
+    /// A per-request budget one unit short of the write and the hook's read together
+    /// refuses the read, and so the write, with a 400.
+    #[tokio::test]
+    async fn a_hook_read_past_the_per_request_budget_answers_400() {
+        let measured = Arc::new(Witness::default());
+        let (_, _, state) = post_write(&measured, 1_000).await;
+        let write = spent(&state, 1_000);
+
+        let witness = Witness::reading();
+        #[allow(clippy::cast_possible_truncation)] // Reason: a test budget of a few units
+        let budget = (write + cost(READ) - 1) as usize;
+        let (status, _, _, body) =
+            post_write_on(budgeted_state(&executor(rest_schema(), &witness), budget)).await;
+
+        assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("per-request cost budget"), "{body}");
+        assert!(!body.contains("witnessed"), "refused before the hook decided: {body}");
     }
 }
 

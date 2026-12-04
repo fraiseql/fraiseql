@@ -99,7 +99,9 @@ retried. See [Functions](../architecture/functions.md#durable-after-mutation-dis
 A `before:mutation` hook's reads are charged to the request whose write the hook gates,
 on every transport: the tenant's per-request budget bounds the document the request was
 admitted for and its hooks' reads together. A hook that lets a refused read fail it refuses
-the write with that refusal (429 with `Retry-After` for a spent window, 400 for a ceiling).
+the write with that refusal: 429 with `Retry-After` for a spent window; for a ceiling, the
+operation's cost refusal, which is not retried (`OPERATION_COST_EXCEEDED` in `errors` on
+`/graphql`, 400 over REST).
 
 It is a ceiling on **one request**, not on one read. A GraphQL document states
 its whole shape and is scored whole. A REST `?select=` embed is scored whole too:

@@ -114,7 +114,8 @@ runs, against the tenant's per-request budget together with the document the req
 admitted for, and against the tenant's minute window. A read that a budget or
 `[security.cost_budget] per_request_max` refuses fails inside the hook; a hook that lets it
 fail refuses the write with that refusal, which the caller sees as a 429 with `Retry-After`
-for a spent window and a 400 for a ceiling.
+for a spent window and, for a ceiling, as the operation's cost refusal, which is not
+retried: `OPERATION_COST_EXCEEDED` in `errors` on `/graphql`, 400 over REST.
 
 The read runs **outside the mutation's transaction**. That is deliberate: holding a
 Postgres transaction, its row locks and a pooled connection open across a V8 isolate
