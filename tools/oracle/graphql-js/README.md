@@ -117,6 +117,21 @@ against the integration legs' PostgreSQL 18 service.
 Exit codes: 0 means the run matches the baseline; 1 means the gate failed; 2 means the
 harness itself failed.
 
+A failed run names each disagreement that changed, one line per entry, and prints its
+document and both responses after it (the first 25 of each kind; `--report` has the
+rest):
+
+- `MOVED <hash>: <old labels> -> <new labels>`: a document the baseline lists now
+  disagrees differently;
+- `NEW <hash> <labels>`: a document the baseline does not list now disagrees;
+- `GONE <hash> <labels>`: a document the baseline lists no longer disagrees, progress
+  the baseline has not recorded yet.
+
+The run ends with a hint: if every entry it lists is intended, rerun `run.sh --bless`
+with the binaries the baseline was blessed with, and commit `baseline.json` with the
+change; otherwise fix the engine. A moved or new entry is a change in how FraiseQL
+answers, so blessing it is a claim that the new answer is right.
+
 ## Self-test
 
 `run.sh --selftest` checks that the gate can fail, against a server that matches the
@@ -125,6 +140,9 @@ baseline:
 - Every gate site fails when the baseline is changed by one entry, and names that entry.
   The gate sites are disagreements, introspection, audit and restriction findings, each
   in both directions, plus a changed corpus.
+- One baseline entry's labels are changed. The run must report exactly one moved entry,
+  from the changed labels to the measured ones, and nothing new or gone.
+- That failed run must print the bless hint, and the passing run must not.
 - A proxy in front of FraiseQL starts executing documents that carry an unknown directive.
   They must be reported, and nothing else.
 - The proxy returns one wrong value. Exactly the affected documents must be reported.
