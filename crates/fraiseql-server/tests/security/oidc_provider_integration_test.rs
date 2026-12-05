@@ -214,13 +214,12 @@ async fn test_oidc_discovery_missing_required_field() {
     allow_insecure_for_test();
     let server = MockServer::start().await;
 
-    // Discovery doc missing required field
-    let incomplete_discovery = json!({
-        "issuer": "https://example.com",
-        "authorization_endpoint": "https://example.com/authorize",
-        "token_endpoint": "https://example.com/token",
-        // Missing: userinfo_endpoint, jwks_uri
-    });
+    // Served from the mock's own address, so the issuer check passes and only the
+    // missing field is left to refuse.
+    let mut incomplete_discovery = issued_by(standard_discovery_doc(), &server.uri());
+    let fields = incomplete_discovery.as_object_mut().unwrap();
+    fields.remove("userinfo_endpoint");
+    fields.remove("jwks_uri");
 
     Mock::given(method("GET"))
         .and(path("/.well-known/openid-configuration"))
@@ -228,7 +227,6 @@ async fn test_oidc_discovery_missing_required_field() {
         .mount(&server)
         .await;
 
-    // Provider creation should handle missing fields gracefully
     let provider = new_provider_insecure(
         "test",
         &server.uri(),
@@ -238,8 +236,18 @@ async fn test_oidc_discovery_missing_required_field() {
     )
     .await;
 
-    // May fail or succeed depending on implementation
-    let _ = provider; // intentional
+    // `userinfo_endpoint` is required (the server sends the user's token there);
+    // `jwks_uri` is optional.
+    match provider {
+        Err(fraiseql_server::auth::AuthError::OidcMetadataError { message }) => assert!(
+            message.contains("missing field `userinfo_endpoint`"),
+            "refused for another reason: {message}"
+        ),
+        other => panic!(
+            "a discovery document with no userinfo_endpoint must be refused, got {:?}",
+            other.map(|_| ())
+        ),
+    }
 }
 
 #[tokio::test]

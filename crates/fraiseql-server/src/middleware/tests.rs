@@ -421,31 +421,76 @@ mod cors_tests {
 
     use super::super::cors::{cors_layer, cors_layer_restricted, security_headers_middleware};
 
-    #[test]
-    fn test_cors_layer_creation() {
-        let _layer = cors_layer();
+    /// The `Access-Control-Allow-Origin` a request from `origin` gets back through `layer`.
+    async fn allowed_origin(layer: tower_http::cors::CorsLayer, origin: &str) -> Option<String> {
+        let app = Router::new().route("/", get(ok_handler)).layer(layer);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("origin", origin)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        resp.headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap().to_owned())
     }
 
-    #[test]
-    fn test_cors_layer_restricted() {
+    #[tokio::test]
+    async fn test_cors_layer_creation() {
+        assert_eq!(
+            allowed_origin(cors_layer(), "https://anyone.example").await.as_deref(),
+            Some("*"),
+            "the development layer allows every origin"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cors_layer_restricted() {
         let origins = vec!["https://example.com".to_string()];
-        let _layer = cors_layer_restricted(&origins);
+        assert_eq!(
+            allowed_origin(cors_layer_restricted(&origins), "https://example.com")
+                .await
+                .as_deref(),
+            Some("https://example.com"),
+        );
+        assert_eq!(
+            allowed_origin(cors_layer_restricted(&origins), "https://other.example").await,
+            None,
+            "an origin not on the list is not allowed"
+        );
     }
 
-    #[test]
-    fn test_cors_layer_restricted_empty_origins() {
+    #[tokio::test]
+    async fn test_cors_layer_restricted_empty_origins() {
         let origins = vec![];
-        let _layer = cors_layer_restricted(&origins);
+        assert_eq!(
+            allowed_origin(cors_layer_restricted(&origins), "https://example.com").await,
+            None,
+            "an empty list allows no origin"
+        );
     }
 
-    #[test]
-    fn test_cors_layer_restricted_invalid_origin() {
+    #[tokio::test]
+    async fn test_cors_layer_restricted_invalid_origin() {
+        // A value that is not a valid header is dropped; the rest of the list still holds.
         let origins = vec![
-            "not-a-valid-url".to_string(),
+            "https://bad\n.example".to_string(),
             "https://valid.com".to_string(),
         ];
-        let layer = cors_layer_restricted(&origins);
-        let _ = layer;
+        assert_eq!(
+            allowed_origin(cors_layer_restricted(&origins), "https://valid.com")
+                .await
+                .as_deref(),
+            Some("https://valid.com"),
+        );
+        assert_eq!(
+            allowed_origin(cors_layer_restricted(&origins), "https://other.example").await,
+            None,
+        );
     }
 
     use axum::{Router, body::Body, http::Request, middleware, routing::get};
@@ -492,13 +537,44 @@ mod cors_tests {
         );
     }
 
-    #[test]
-    fn test_cors_layer_config_comprehensive() {
+    #[tokio::test]
+    async fn test_cors_layer_config_comprehensive() {
         let origins = vec![
             "https://example.com".to_string(),
             "https://app.example.com".to_string(),
         ];
-        let _ = cors_layer_restricted(&origins);
+        for origin in &origins {
+            assert_eq!(
+                allowed_origin(cors_layer_restricted(&origins), origin).await.as_deref(),
+                Some(origin.as_str()),
+            );
+        }
+        assert_eq!(
+            allowed_origin(cors_layer_restricted(&origins), "https://evil.example.com").await,
+            None,
+        );
+
+        let app = Router::new().route("/", get(ok_handler)).layer(cors_layer_restricted(&origins));
+        let preflight = app
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/")
+                    .header("origin", "https://app.example.com")
+                    .header("access-control-request-method", "POST")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let header = |name: &str| {
+            preflight
+                .headers()
+                .get(name)
+                .map_or_else(String::new, |v| v.to_str().unwrap().to_lowercase())
+        };
+        assert_eq!(header("access-control-allow-methods"), "get,post,options");
+        assert_eq!(header("access-control-allow-headers"), "content-type,authorization");
     }
 }
 

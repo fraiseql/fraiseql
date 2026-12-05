@@ -24,7 +24,7 @@
 use fraiseql_server::{
     error::{ErrorCode, ErrorResponse, GraphQLError},
     routes::graphql::GraphQLRequest,
-    validation::RequestValidator,
+    validation::{ComplexityValidationError, RequestValidator},
 };
 
 // =============================================================================
@@ -127,17 +127,18 @@ fn test_validator_rejects_malformed_query() {
         .with_depth_validation(true)
         .with_complexity_validation(true);
 
-    let malformed = vec![
+    let malformed = [
         "{ user { id",           // unclosed brace
         "not a query",           // invalid syntax
-        "{ user { id } } extra", // trailing content may fail parsing
+        "{ user { id } } extra", // trailing content
     ];
 
     for query in malformed {
         let result = validator.validate_query(query);
-        // Should either reject as malformed or succeed if parser is lenient
-        // (we just verify no panic)
-        let _ = result; // intentional
+        assert!(
+            matches!(result, Err(ComplexityValidationError::MalformedQuery(_))),
+            "{query:?} must be refused as malformed, got {result:?}"
+        );
     }
 }
 
