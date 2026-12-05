@@ -335,6 +335,16 @@ impl FailingAdapter {
         self.query_count.load(Ordering::SeqCst)
     }
 
+    /// Replace the canned response for `view` after construction: the row as a later write
+    /// leaves it, for every clone of this adapter.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal responses mutex is poisoned.
+    pub fn set_response(&self, view: &str, data: Vec<JsonbValue>) {
+        self.responses.lock().unwrap().insert(view.to_string(), data);
+    }
+
     /// Re-configure failure on the Nth query after construction.
     ///
     /// # Panics

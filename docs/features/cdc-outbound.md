@@ -86,6 +86,7 @@ There are two ways FraiseQL produces to Kafka and they answer different question
 | Depends on subscribers | no | **yes** — no subscription, no message |
 | Delivery | at-least-once, durable outbox, retries, dead-letter | at-most-once, logged and dropped on failure |
 | A row's content | as the change was written | the subscription's own read of the row |
+| Rapid changes to one row | every change | coalesced: the latest state, never the same state twice in a row among its last 256 rows (1 MiB) |
 | Deletes | every delete | only of a row the mirror was served among its last 256 (and 1 MiB), since the server started |
 | Build feature | `cdc-kafka` | `subscription-kafka` |
 

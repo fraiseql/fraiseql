@@ -1490,3 +1490,56 @@ async fn ws_e2e_a_read_of_the_changed_row_that_does_not_finish_ends_the_operatio
     assert!(!frame.to_string().contains("open"), "no document is served: {frame}");
     assert_eq!(manager.subscription_count(), 0, "the operation ended");
 }
+
+/// `order_42` as `v_order` holds it, its `status` as given.
+fn order_with_status(status: &str) -> fraiseql_core::db::types::JsonbValue {
+    fraiseql_core::db::types::JsonbValue::new(json!({"id": "order_42", "status": status}))
+}
+
+/// Two writes to a row land before either change is served, so both reads return the
+/// second write's state: the subscriber is sent it once, then the next state the row takes.
+#[tokio::test]
+async fn ws_e2e_a_rows_state_is_not_sent_twice_in_a_row() {
+    let reads = fraiseql_test_utils::failing_adapter::FailingAdapter::new()
+        .with_response("v_order", vec![order_with_status("paid")]);
+    let schema = with_order_type(schema_with_subscription("orderCreated", "Order"));
+    let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
+    let url = spawn_ws_server(planned_state_over(manager.clone(), schema, reads.clone())).await;
+    let (mut sink, mut stream) = connect_ws(&url).await;
+    send_json(&mut sink, json!({"type": "connection_init"})).await;
+    assert_eq!(recv_json(&mut stream).await["type"], "connection_ack");
+    send_json(
+        &mut sink,
+        json!({"type": "subscribe", "id": "op_1",
+               "payload": {"query": "subscription { orderCreated { id status } }"}}),
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while manager.subscription_count() != 1 {
+        assert!(tokio::time::Instant::now() < deadline, "subscription should be registered");
+        tokio::task::yield_now().await;
+    }
+
+    let update = || {
+        SubscriptionEvent::new(
+            "Order",
+            "order_42",
+            SubscriptionOperation::Update,
+            json!({"id": "order_42"}),
+        )
+    };
+    let before = reads.query_count();
+    assert_eq!(manager.publish_event(update()), 1);
+    assert_eq!(manager.publish_event(update()), 1);
+    // Both changes are read before the row changes again.
+    while reads.query_count() < before + 2 {
+        assert!(tokio::time::Instant::now() < deadline + std::time::Duration::from_secs(5));
+        tokio::task::yield_now().await;
+    }
+    reads.set_response("v_order", vec![order_with_status("shipped")]);
+    assert_eq!(manager.publish_event(update()), 1);
+
+    let statuses = [recv_json(&mut stream).await, recv_json(&mut stream).await]
+        .map(|frame| frame["payload"]["data"]["orderCreated"]["status"].clone());
+    assert_eq!(statuses, [json!("paid"), json!("shipped")]);
+}

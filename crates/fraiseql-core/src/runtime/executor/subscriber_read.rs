@@ -20,9 +20,10 @@ use crate::{
 /// How many rows one subscription remembers having been delivered.
 ///
 /// A delete reaches only a subscriber that was delivered the row, carrying the row as that
-/// subscriber read it. Past the bound the oldest is forgotten, and a later delete of it is
-/// not delivered: a delete is never sent to a subscriber not known to have been delivered
-/// the row.
+/// subscriber read it, and a row is not sent again in the state it was last sent in. Past
+/// the bound the oldest is forgotten: a later delete of it is not delivered, since a delete
+/// is never sent to a subscriber not known to have been delivered the row, and a later
+/// change to it is sent whatever its state, so a state may be sent twice but none is lost.
 pub const DELIVERED_ROWS_BOUND: usize = 256;
 
 /// How many bytes of rows one subscription remembers.
@@ -144,8 +145,11 @@ impl SubscriptionPlan {
     /// delivered.
     ///
     /// A row its read does not return, or that `admits` refuses, is not delivered, and is
-    /// forgotten as delivered. A delete is delivered only when this subscription was
-    /// delivered the row, as the subscriber last read it.
+    /// forgotten as delivered. A row read as it was last delivered is not delivered again:
+    /// changes that arrive faster than they are served are each read as the row then is, so
+    /// two can read the same state, and the subscriber is sent it once. A delete is
+    /// delivered only when this subscription was delivered the row, as the subscriber last
+    /// read it.
     ///
     /// # Errors
     ///
@@ -168,6 +172,12 @@ impl SubscriptionPlan {
             delivered.forget(change.entity_id);
             return Ok(None);
         };
+        if delivered
+            .last(change.entity_id)
+            .is_some_and(|last| last.document() == row.document())
+        {
+            return Ok(None);
+        }
         let served = self.deliver(&row, change.captured);
         if served.is_some() {
             delivered.remember(change.entity_id, row);
@@ -221,8 +231,8 @@ impl SubscriberReads {
     }
 }
 
-/// The rows one subscription was delivered, newest last, at most [`DELIVERED_ROWS_BOUND`]
-/// of them and [`DELIVERED_ROWS_BYTES`] of their documents.
+/// The rows one subscription was delivered, each as it was last delivered, newest last, at
+/// most [`DELIVERED_ROWS_BOUND`] of them and [`DELIVERED_ROWS_BYTES`] of their documents.
 #[derive(Debug, Default)]
 pub struct DeliveredRows {
     rows:  VecDeque<(String, SubscriberRow, usize)>,
@@ -241,6 +251,11 @@ impl DeliveredRows {
             };
             self.bytes -= size;
         }
+    }
+
+    /// Row `id` as it was last delivered, while it is remembered.
+    fn last(&self, id: &str) -> Option<&SubscriberRow> {
+        self.rows.iter().find(|(held, ..)| held == id).map(|(_, row, _)| row)
     }
 
     fn forget(&mut self, id: &str) -> Option<SubscriberRow> {

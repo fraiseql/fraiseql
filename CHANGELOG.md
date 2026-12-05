@@ -2850,6 +2850,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A subscription no longer sends the same row state twice when changes to it arrive
+  faster than they are served.** Each change is served the row's current state, so two
+  changes read after the second write landed sent that state twice over WebSocket, a
+  resumable REST stream and the `[subscription_kafka]` mirror. A state the row was last
+  sent in is now held back; a state in between may be skipped, and the latest is always
+  sent. Each subscription remembers its last 256 rows (1 MiB); past that, a row may be sent
+  a state it was already sent, and no state is lost.
+
 - **A long delivery is charged per batch.** A GraphQL `@stream` delivery, a REST NDJSON,
   CSV or XLSX export and a gRPC server stream were charged once, at admission, whatever
   they went on to deliver. Each batch after the first is now charged as a page of the
