@@ -53,7 +53,7 @@ EXEMPT_PATHS=(
 # refused is the whole point of a guard test. Files under tests/, `*_tests.rs` and
 # `tests.rs` are skipped wholesale; for inline `#[cfg(test)]` modules the scan stops at
 # the attribute, which works because this repo places them at the end of the file
-# (`make lint-tests-layout` forbids new inline `mod tests {` blocks outright).
+# (`make lint-tests-layout` forbids inline test modules of any name outright).
 scan_source_lines() {
   find crates -name '*.rs' -not -path '*/target/*' \
     -not -path '*/tests/*' -not -path '*/benches/*' \

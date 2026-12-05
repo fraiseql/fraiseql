@@ -652,21 +652,17 @@ lint-gate-errors-doc-server:
 	  (echo "ERROR: fraiseql-server # Errors regressed ($$count < $(FRAISEQL_SERVER_ERRORS_DOC_MIN))"; exit 1); \
 	echo "OK fraiseql-server: $$count (≥$(FRAISEQL_SERVER_ERRORS_DOC_MIN))"
 
-# Gate: ensure no inline #[cfg(test)] blocks in any source file (workspace-wide).
-# The correct pattern is a sibling tests.rs file declared via `#[cfg(test)] mod tests;`.
-# Inline blocks (those with an opening `{`) are prohibited; declarations (`;`) are fine.
+# Gate: no test module is written inline in a source file (workspace-wide), whatever its
+# name or depth. Each is declared `#[cfg(test)] mod <name>;` and written in its own file.
 .PHONY: lint-tests-layout
 lint-tests-layout:
-	@echo "=== Checking for inline test blocks in src/ (workspace-wide) ==="
-	@violations=$$(grep -rn "^mod tests {" \
-		crates/*/src/ --include="*.rs" \
-		| grep -v "/tests\.rs:" || true); \
-	if [ -n "$$violations" ]; then \
-		echo "ERROR: inline test blocks found — extract to tests.rs:"; \
-		echo "$$violations"; \
-		exit 1; \
-	fi; \
-	echo "OK: no inline test blocks in workspace src/"
+	@python3 tools/check-tests-layout.py
+
+# Red-capability pin for the tests-layout gate: every shape of an inline test module
+# fails, and a declared module, a non-test module and a test file's own modules pass.
+.PHONY: test-tests-layout-gate
+test-tests-layout-gate:
+	@bash tools/tests/tests_layout_test.sh
 
 # Unit tests for the release tooling (tools/release.sh shell libs). Pure bash, no
 # toolchain — wired into the Dagger ShellGates so the release-cut helpers (tag-note
@@ -1958,6 +1954,7 @@ lint-audit-lockstep:
 # non-zero if any failed. One gate by hand: `make <target>`.
 .PHONY: shell-gates
 shell-gates: lint-tests-layout
+shell-gates: test-tests-layout-gate
 shell-gates: lint-unwrap
 shell-gates: lint-expect
 shell-gates: lint-async-trait
