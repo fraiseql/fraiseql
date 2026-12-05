@@ -513,7 +513,7 @@ impl AppState {
             .map_err(|e| format!("Failed to read schema file {}: {e}", path.display()))?;
         let schema = CompiledSchema::from_json(&json, false)
             .map_err(|e| format!("Invalid schema JSON: {e}"))?;
-        self.swap_in_schema(schema, &guard).await
+        Box::pin(self.swap_in_schema(schema, &guard)).await
     }
 
     /// Reload the compiled schema from already-validated JSON bytes.
@@ -532,7 +532,7 @@ impl AppState {
         let guard = self.begin_reload()?;
         let schema = CompiledSchema::from_json(json, false)
             .map_err(|e| format!("Invalid schema JSON: {e}"))?;
-        self.swap_in_schema(schema, &guard).await
+        Box::pin(self.swap_in_schema(schema, &guard)).await
     }
 
     /// Acquire the reload lock and check that reload is configured at all.

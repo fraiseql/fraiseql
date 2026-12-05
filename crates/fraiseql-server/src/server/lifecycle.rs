@@ -1,6 +1,6 @@
 //! Server lifecycle: serve, `serve_with_shutdown`, and `shutdown_signal`.
 
-use std::net::SocketAddr;
+use std::{future::Future, net::SocketAddr};
 
 use axum::serve::ListenerExt;
 use tokio::net::TcpListener;
@@ -27,8 +27,8 @@ impl Server {
     /// # Errors
     ///
     /// Returns error if server fails to bind or encounters runtime errors.
-    pub async fn serve(self) -> Result<()> {
-        self.serve_with_shutdown(Self::shutdown_signal()).await
+    pub fn serve(self) -> impl Future<Output = Result<()>> + Send {
+        self.serve_with_shutdown(Self::shutdown_signal())
     }
 
     /// Provision the persistent schemas the router is about to depend on.
@@ -268,10 +268,20 @@ impl Server {
     /// # Errors
     ///
     /// Returns error if server fails to bind or encounters runtime errors.
-    #[allow(clippy::cognitive_complexity)] // Reason: server lifecycle with TLS/non-TLS binding, signal handling, and graceful shutdown
-    pub async fn serve_with_shutdown<F>(mut self, shutdown: F) -> Result<()>
+    pub fn serve_with_shutdown<F>(self, shutdown: F) -> impl Future<Output = Result<()>> + Send
     where
-        F: std::future::Future<Output = ()> + Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+    {
+        // Boxed here, once, rather than by every caller: the future holds the whole
+        // `Server` by value, past clippy::large_futures' 16 KiB threshold in a release
+        // build, so an unboxed one makes every future that awaits it large too.
+        Box::pin(self.serve_with_shutdown_unboxed(shutdown))
+    }
+
+    #[allow(clippy::cognitive_complexity)] // Reason: server lifecycle with TLS/non-TLS binding, signal handling, and graceful shutdown
+    async fn serve_with_shutdown_unboxed<F>(mut self, shutdown: F) -> Result<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
     {
         // Server-side TLS is unsupported; database TLS is applied where the pool is built.
         let tls_setup = TlsSetup::new(self.config.tls.clone());
@@ -363,9 +373,25 @@ impl Server {
     ///
     /// Returns error if the server encounters a runtime error, or if
     /// `provision_persistent_schemas` cannot provision a configured subsystem.
-    pub async fn serve_on_listener<F>(mut self, listener: TcpListener, shutdown: F) -> Result<()>
+    pub fn serve_on_listener<F>(
+        self,
+        listener: TcpListener,
+        shutdown: F,
+    ) -> impl Future<Output = Result<()>> + Send
     where
-        F: std::future::Future<Output = ()> + Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+    {
+        // Boxed for the reason `serve_with_shutdown` gives.
+        Box::pin(self.serve_on_listener_unboxed(listener, shutdown))
+    }
+
+    async fn serve_on_listener_unboxed<F>(
+        mut self,
+        listener: TcpListener,
+        shutdown: F,
+    ) -> Result<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
     {
         let app_state = self.provisioned_app_state().await?;
         let app = self.build_router(&app_state);

@@ -343,9 +343,11 @@ func (m *FraiseqlCi) Fmt(
 		Stdout(ctx)
 }
 
-// Clippy: `make clippy`, warnings denied, every feature and target.
-// --all-features is intentional (lints every feature path; the test-* gate features
-// only need infra at runtime).
+// Clippy: `make clippy`, warnings denied: every feature and target, then the default
+// feature set, then the release profile (tools/clippy-release.sh). --all-features is
+// intentional (lints every feature path; the test-* gate features only need infra at
+// runtime); the other two lint the `cfg(not(feature = …))` and
+// `cfg(not(debug_assertions))` code it cannot compile.
 func (m *FraiseqlCi) Clippy(
 	ctx context.Context,
 	// +ignore=["target", "**/target", ".git"]

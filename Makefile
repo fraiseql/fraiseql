@@ -386,10 +386,23 @@ changelog-full:
 # standalone crate (its own [workspace]) that `--workspace` never reaches. Each run goes
 # through tools/clippy-config-paths-gate.sh: a path in .clippy.toml that clippy cannot
 # resolve is only a warning `-D warnings` lets through, and the ban it names is dropped.
+#
+# Two more passes see what `--all-features` in a debug build cannot: the DEFAULT feature
+# set, whose `cfg(not(feature = …))` arms `--all-features` never compiles, and the
+# release profile (tools/clippy-release.sh), whose `cfg(not(debug_assertions))` code no
+# debug build compiles.
 .PHONY: clippy
 clippy:
 	bash tools/clippy-config-paths-gate.sh cargo clippy --workspace --all-features --all-targets -- -D warnings
+	bash tools/clippy-config-paths-gate.sh cargo clippy --workspace --all-targets -- -D warnings
+	bash tools/clippy-release.sh
 	cd examples/async-jobs-subgraph/subgraph && bash ../../../tools/clippy-config-paths-gate.sh cargo clippy --all-targets -- -D warnings
+
+# Red-capability pin for tools/clippy-release.sh: which crates get all their targets
+# linted in release.
+.PHONY: test-clippy-release-gate
+test-clippy-release-gate:
+	@bash tools/tests/clippy_release_test.sh
 
 # Rustdoc with every feature, warnings denied.
 .PHONY: rustdoc
@@ -2310,6 +2323,7 @@ shell-gates: test-conformance-selftest
 shell-gates: lint-empty-tests
 shell-gates: lint-assertless-tests
 shell-gates: test-assertless-tests-gate
+shell-gates: test-clippy-release-gate
 
 # The rung above: not a comment-only body but a whole test BINARY that
 # references no fraiseql crate, so it can only assert against mocks it

@@ -2518,6 +2518,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **`Server::serve`, `serve_with_shutdown` and `serve_on_listener` return a boxed future.**
+  Each held the whole `Server` by value, so in a release build every future that awaited
+  one passed clippy's `large_futures` threshold; they are now plain `fn`s returning
+  `impl Future<Output = Result<()>> + Send`, boxed once inside, and are awaited as before.
+
 - **SCIM accepts only the `Bearer` scheme, written exactly.** `/scim/v2/*` reads its
   provisioning token as every other surface reads a bearer credential. It used to accept
   the scheme in any case (`bearer`, `BEARER`); those, a missing scheme and an empty token

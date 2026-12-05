@@ -68,11 +68,7 @@ fn test_danger_mode_returns_error_in_release_build() {
     let result = TlsConfig::builder()
         .danger_accept_invalid_certs(true)
         .build();
-    assert!(
-        result.is_err(),
-        "danger mode must be rejected in release builds"
-    );
-    let err = result.unwrap_err();
+    let err = result.expect_err("danger mode must be rejected in release builds");
     assert!(
         err.to_string().contains("not permitted in release builds"),
         "error message must explain the restriction",

@@ -2275,8 +2275,7 @@ impl Server {
 
         info!("MCP stdio transport starting — reading from stdin, writing to stdout");
 
-        let running = service
-            .serve((tokio::io::stdin(), tokio::io::stdout()))
+        let running = Box::pin(service.serve((tokio::io::stdin(), tokio::io::stdout())))
             .await
             .map_err(|e| ServerError::ConfigError(format!("MCP stdio init failed: {e}")))?;
 

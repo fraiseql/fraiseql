@@ -28,6 +28,7 @@ pub struct Connection {
 
 impl Connection {
     /// Create connection from transport
+    #[must_use]
     pub fn new(transport: Transport) -> Self {
         Self {
             transport,
@@ -39,6 +40,7 @@ impl Connection {
     }
 
     /// Get current connection state
+    #[must_use]
     pub const fn state(&self) -> ConnectionState {
         self.state
     }
