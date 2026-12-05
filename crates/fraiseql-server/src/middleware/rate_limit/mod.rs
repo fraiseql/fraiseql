@@ -41,6 +41,7 @@ pub use middleware_fn::{ClientAddress, RateLimitExceeded, rate_limit_middleware}
 // Re-export redis metrics for use by the metrics endpoint
 #[cfg(feature = "redis-rate-limiting")]
 pub use redis::{REDIS_RATE_LIMIT_ERRORS, redis_error_count_total};
+pub(crate) use rejected::record as record_rejected;
 pub use rejected::{RejectedScope, rate_limit_rejected_total};
 
 #[cfg(test)]

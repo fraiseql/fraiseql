@@ -27,6 +27,16 @@ struct FailureRecord {
     window_start: u64,
 }
 
+/// Count `refused` as one `admin` refusal when it is `true`.
+fn counted(refused: bool) -> bool {
+    if refused {
+        crate::middleware::rate_limit::record_rejected(
+            crate::middleware::rate_limit::RejectedScope::Admin,
+        );
+    }
+    refused
+}
+
 /// Per-IP sliding-window counter for failed bearer token attempts.
 ///
 /// Shared inside `BearerAuthState` via an `Arc`-wrapped `DashMap` so that
@@ -81,7 +91,14 @@ impl FailureLimiter {
     }
 
     /// Record a failed attempt and return `true` if the IP is now rate-limited.
+    ///
+    /// A `true` answer refuses the request, and is counted as an `admin` refusal in
+    /// `fraiseql_rate_limit_rejected_total`.
     pub(crate) fn record_failure(&self, ip: &str) -> bool {
+        counted(self.spend(ip))
+    }
+
+    fn spend(&self, ip: &str) -> bool {
         let now = Self::now_secs();
         // Before inserting a potentially new key, drop the dead ones.
         self.evict_expired(now);
@@ -102,7 +119,14 @@ impl FailureLimiter {
     }
 
     /// Return `true` if the IP is already rate-limited (without recording a new failure).
+    ///
+    /// A `true` answer is counted as an `admin` refusal, so call it only to refuse a
+    /// request.
     pub(crate) fn is_blocked(&self, ip: &str) -> bool {
+        counted(self.blocked(ip))
+    }
+
+    fn blocked(&self, ip: &str) -> bool {
         let now = Self::now_secs();
         if let Some(entry) = self.records.get(ip) {
             if now < entry.window_start + ADMIN_AUTH_WINDOW_SECS {

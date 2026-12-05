@@ -643,7 +643,7 @@ traffic. The trade-off is explicitly chosen.
 **Monitoring**: Watch the `fraiseql_rate_limit_redis_errors_total` Prometheus metric.
 Alert when this counter increases, indicating Redis connectivity issues.
 The requests a limit refused, on every transport, are counted in
-`fraiseql_rate_limit_rejected_total{scope="ip|user|path"}`, by the budget that refused
+`fraiseql_rate_limit_rejected_total{scope="ip|user|path|admin"}`, by the budget that refused
 them; a fail-open window shows as that counter going flat while traffic continues.
 
 **Mitigation**: Deploy Redis with high availability (Sentinel or Cluster) to minimize

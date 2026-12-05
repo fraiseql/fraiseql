@@ -106,9 +106,10 @@ curl -s -H "Authorization: Bearer $FRAISEQL_METRICS_TOKEN" http://localhost:8000
 
 The requests a limit refused are counted by the budget that refused them, on every
 transport (HTTP, gRPC, Arrow Flight), in `fraiseql_rate_limit_rejected_total`:
-`scope="ip"` (a client address), `scope="user"` (a verified user) and `scope="path"`
-(an auth endpoint rule). It counts request-rate refusals only: the MFA verification
-budget and the GraphQL validation-error budget are not counted there.
+`scope="ip"` (a client address), `scope="user"` (a verified user), `scope="path"`
+(an auth endpoint rule) and `scope="admin"` (the admin plane's budget of failed
+credentials, per peer address). The MFA verification budget and the GraphQL
+validation-error budget are not counted there.
 
 ```bash
 curl -s -H "Authorization: Bearer $FRAISEQL_METRICS_TOKEN" http://localhost:8000/metrics \

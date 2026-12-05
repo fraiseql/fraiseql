@@ -2038,8 +2038,9 @@ disagreed, and the promise was the part that was wrong.
 - **The requests a rate limit refuses are counted.**
   `fraiseql_rate_limit_rejected_total{scope}` on `/metrics` counts every request a
   request-rate limit refused, on HTTP, gRPC and Arrow Flight alike, by the budget that
-  refused it: `scope="ip"` (a client address), `scope="user"` (a verified user) or
-  `scope="path"` (an auth endpoint rule). The MFA verification and GraphQL
+  refused it: `scope="ip"` (a client address), `scope="user"` (a verified user),
+  `scope="path"` (an auth endpoint rule) or `scope="admin"` (the admin plane's budget
+  of failed credentials, per peer address). The MFA verification and GraphQL
   validation-error budgets are separate limits and are not counted there.
 
 - **An NDJSON export's terminal line carries the error's code, and its wait.** The line

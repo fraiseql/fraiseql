@@ -42,15 +42,18 @@ static SERIAL: Mutex<()> = Mutex::const_new(());
 /// refused however slow the machine.
 const CALLS: usize = 6;
 const METRICS_TOKEN: &str = "rate-limit-rejected-metrics-token-0123456789";
+const ADMIN_TOKEN: &str = "rate-limit-rejected-admin-token-0123456789";
+/// Failed admin credentials a peer may spend before the admin plane refuses it.
+const ADMIN_FAILURES: u32 = 3;
 const SESSION_SECRET: &str = "rate-limit-rejected-flight-session-key";
 
-/// The three scopes' counts, in [`RejectedScope::ALL`] order.
-fn counts() -> [u64; 3] {
+/// Every scope's count, in [`RejectedScope::ALL`] order.
+fn counts() -> [u64; 4] {
     RejectedScope::ALL.map(rate_limit_rejected_total)
 }
 
 /// Assert that `scope` moved by `refused` since `before` and the other scopes did not.
-fn assert_moved(before: [u64; 3], scope: RejectedScope, refused: u64) {
+fn assert_moved(before: [u64; 4], scope: RejectedScope, refused: u64) {
     let after = counts();
     for ((each, now), then) in RejectedScope::ALL.into_iter().zip(after).zip(before) {
         let want = if each == scope { refused } else { 0 };
@@ -134,7 +137,8 @@ struct Served {
 }
 
 /// The server serving HTTP and Flight as the binary does: one token a second per client
-/// address, proxy headers believed from loopback so each test names its own client.
+/// address, proxy headers believed from loopback so each test names its own client, and
+/// the admin plane refusing a peer after [`ADMIN_FAILURES`] failed credentials.
 async fn served() -> Served {
     let idp = TestIssuer::start().await;
     // Both ports are chosen here, ones the system just handed out and released: the
@@ -151,6 +155,9 @@ async fn served() -> Served {
         auth: Some(common::test_issuer::oidc_config(&idp, false)),
         metrics_enabled: true,
         metrics_token: Some(METRICS_TOKEN.to_string()),
+        admin_api_enabled: true,
+        admin_token: Some(ADMIN_TOKEN.to_string()),
+        admin_auth_max_failures: ADMIN_FAILURES,
         rate_limiting: Some(ServerRateLimitingConfig {
             policy:                RateLimitingSecurityConfig {
                 enabled: true,
@@ -276,6 +283,34 @@ async fn a_flight_refusal_is_counted() {
     }
     assert!(refused > 0, "{CALLS} Flight handshakes on one token, none refused");
     assert_moved(before, RejectedScope::Ip, refused);
+}
+
+/// The admin plane's failure budget: the request that spends its last failure and every
+/// request after it are refused, and each is counted on the admin scope. Each request
+/// names its own forwarded client, so the per-address request budget refuses none; the
+/// admin budget is the transport peer's.
+#[tokio::test]
+async fn an_admin_failure_refusal_is_counted() {
+    let _serial = SERIAL.lock().await;
+    let served = Box::pin(served()).await;
+
+    let before = counts();
+    let mut refused = 0;
+    for client in 0..CALLS {
+        let answer = served
+            .client
+            .get(format!("{}/api/v1/admin/cache/stats", served.http))
+            .header("x-forwarded-for", format!("198.51.100.{}", 10 + client))
+            .bearer_auth("rate-limit-rejected-wrong-admin-token-0123")
+            .send()
+            .await
+            .unwrap();
+        refused += u64::from(answer.status() == reqwest::StatusCode::TOO_MANY_REQUESTS);
+    }
+    // The first failures are answered 403; the one that spends the budget and every
+    // later one, 429.
+    assert_eq!(refused, (CALLS as u64) - u64::from(ADMIN_FAILURES) + 1);
+    assert_moved(before, RejectedScope::Admin, refused);
 }
 
 #[tokio::test]
