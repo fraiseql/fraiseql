@@ -125,7 +125,9 @@ and `[rest] default_embed_page_size` (50) otherwise.
 A REST request that is not a plain read is scored before the database is asked, in the
 same units, and charged to the same budgets: `per_request_max` first, then the tenant's
 per-request budget and minute window when the request names a tenant with one. A
-refused write writes nothing; a refused export sends no byte.
+refused write writes nothing; an export refused before its first row sends no byte. A
+long export is charged again per batch as it is delivered (see
+[Long deliveries](#long-deliveries)).
 
 | Request | Score |
 |---------|-------|
@@ -147,10 +149,11 @@ pass `?limit=` or raise the ceiling.
 
 ### gRPC
 
-A gRPC call is charged once, before the database is asked: a unary read and a
-server stream as the read they make (a stream before its first message, never per
-message), and a mutation as a REST write of one row. `per_request_max` applies to every
-call. A refused mutation writes nothing; a refused stream sends no row.
+A gRPC call is charged before the database is asked: a unary read and a server stream
+as the read they make, and a mutation as a REST write of one row. A server stream longer
+than one `stream_batch_size` batch is charged again per batch as it is delivered (see
+[Long deliveries](#long-deliveries)). `per_request_max` applies to every call. A refused
+mutation writes nothing; a stream refused before its first message sends no row.
 
 The tenant budgets apply when the embedder lends the server's tenant registry with
 `GrpcServiceBuilder::cost_budgets(..)`. The tenant charged is the `tenant_id` claim of
@@ -160,6 +163,28 @@ charged. A schema that sets `per_tenant_per_minute_default` refuses to build a s
 without the registry. A tenant's own budgets, set through the tenant-quota API, live only
 in the registry, so a deployment that sets them and not the default must lend it too, or
 its gRPC calls are held to `per_request_max` alone.
+
+### Long deliveries
+
+A read delivered in batches is charged before each batch after the first is delivered,
+to the same budgets as its admission: the tenant's minute window, and one per-request
+total, so `per_request_max` and the tenant's per-request budget bound the delivery
+whole, admission and every batch. The first batch is covered by admission. Each later
+batch is charged as the read of a page of the batch size, `1 + fields × batch`, counted
+in delivered rows; a final partial batch is charged in full.
+
+| Delivery | Batch size | A refused batch |
+|----------|------------|-----------------|
+| GraphQL `@stream` (SSE or `multipart/mixed`) | `graphql_incremental_batch_size` | An `errors` payload with the refusal's `code` and, for a window, `retry_after_secs` in `extensions`; resumable from the first row not delivered |
+| REST NDJSON export | `[rest] ndjson_batch_size` | The terminal line `{"error", "code", "retry_after"}`, `retry_after` only for a window |
+| REST CSV export | `[rest] ndjson_batch_size` | The `# error:` line, its text naming the wait |
+| REST XLSX export | `[rest] ndjson_batch_size` | The refusal's own status: 429 with `Retry-After`, or 400; no workbook |
+| gRPC server stream | `stream_batch_size` | `RESOURCE_EXHAUSTED`, with `retry-after-ms` for a window |
+
+XLSX refuses before any byte is sent; the streaming formats end with a terminal record.
+Rows already sent stay delivered. A `@defer` delivery and a nested `@stream` are
+answered by one execution and charged once, at admission; an Arrow Flight GraphQL
+ticket is executed whole before it streams, and charged once too.
 
 Declared `[validation]` depth/complexity limits likewise bind **inside the
 executor** (derived at construction), so a bound declared in the compiled

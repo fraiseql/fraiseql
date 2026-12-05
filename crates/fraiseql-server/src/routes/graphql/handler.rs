@@ -994,3 +994,6 @@ pub(crate) mod stages;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stream_cost_tests;

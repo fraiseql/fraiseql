@@ -45,6 +45,10 @@ disagreed, and the promise was the part that was wrong.
   the same read a second time, at a page of one row. A caller that relied on that check
   charges `executor.request_budget()` itself.
 
+- **`routes::grpc::build_streaming_body` takes the call's `Arc<RequestBudget>`.** Each
+  batch after the first is charged to it before it is sent. A caller passes
+  `Arc::new(executor.request_budget())`, with the call's meter when it has one.
+
 - **`RestError` gains `retry_after_secs: Option<NonZeroU32>`**, sent as `Retry-After`. A
   wait of 0 names no wait and is sent as none; a wait past `u32::MAX` seconds is clamped
   to it. A `RestError` written as a struct literal names it, or takes it from a
@@ -2846,6 +2850,16 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **A long delivery is charged per batch.** A GraphQL `@stream` delivery, a REST NDJSON,
+  CSV or XLSX export and a gRPC server stream were charged once, at admission, whatever
+  they went on to deliver. Each batch after the first is now charged as a page of the
+  batch size, before it is delivered, to the tenant's minute window and to one
+  per-request total, so `per_request_max` and the tenant's per-request budget bound the
+  delivery whole. A final partial batch is charged in full. A refused batch ends a
+  streaming delivery after the rows before it, with a terminal record naming the
+  refusal's code and, for a window, its wait; an XLSX export answers 429 with
+  `Retry-After`, or 400, and no workbook.
 
 - **A gRPC server stream cut part-way delivers the rows encoded before the cut.** A stream
   is written in groups of `stream_batch_size` rows. When a row of a group failed (the

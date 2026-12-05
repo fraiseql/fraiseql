@@ -179,8 +179,10 @@ pub(in super::super) async fn handle_sse(
 
     state.metrics.queries_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-    // Cost is charged once for the logical operation; every batch additionally
-    // passes the executor's own GATE-1 / max_operation_cost checks. The request's scope
+    // Admission charges the logical operation, which covers the first batch; each
+    // continuation batch is charged as the page it reads, before it runs, to one budget for
+    // the whole delivery (`BatchScope::delivery`), and still passes the executor's own
+    // GATE-1 / max_operation_cost checks. The request's scope
     // (its locale, #1512, and session headers, #1520) is resolved here, once, and carried to
     // every batch: continuation batches run after this handler returns, where neither the
     // headers nor a scope reach them. So is the meter the reads made on the request's
@@ -198,6 +200,14 @@ pub(in super::super) async fn handle_sse(
         tenant
             .charge(&state, security_context.as_ref(), estimated_cost)
             .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
+        let reads = tenant_dispatch::admitted_request_read_meter(
+            &state,
+            tenant.key(),
+            security_context.as_ref(),
+            estimated_cost,
+        );
+        let delivery = admitted_delivery_budget(&dispatch.executor, &reads, estimated_cost)
+            .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?;
         BatchScope {
             request: crate::request_scope::RequestScope::resolve(
                 dispatch.executor.schema(),
@@ -206,12 +216,8 @@ pub(in super::super) async fn handle_sse(
                 security_context.as_ref(),
             )
             .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?,
-            reads:   tenant_dispatch::admitted_request_read_meter(
-                &state,
-                tenant.key(),
-                security_context.as_ref(),
-                estimated_cost,
-            ),
+            reads,
+            delivery: std::sync::Arc::new(delivery),
         }
     };
 
@@ -247,7 +253,7 @@ pub(in super::super) async fn handle_sse(
         &initial_vars,
         security_context.as_ref(),
         op,
-        &scope,
+        Batch::First(&scope),
     )
     .await
     .map_err(ErrorResponse::from_error)?;
@@ -584,6 +590,8 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
             }
 
             let vars = batch_variables(&st.base_variables, requested, st.offset);
+            // Charged before it runs; a refusal ends the delivery as a failed batch does,
+            // resumable from the offset it did not deliver.
             let result = run_batch(
                 &st.state,
                 &st.tenant,
@@ -591,7 +599,7 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
                 &vars,
                 st.principal.current(),
                 st.operation_name.as_deref(),
-                &st.scope,
+                Batch::Continuation(&st.scope),
             )
             .await;
             st.batches += 1;
@@ -651,12 +659,67 @@ async fn batch_step(mut st: BatchState) -> Option<(Chunk, BatchState)> {
     }
 }
 
-/// What every batch of a delivery runs in: the request's scope, and the meter the reads
-/// made on its behalf are charged to.
+/// What every batch of a delivery runs in: the request's scope, the meter the reads made on
+/// its behalf are charged to, and the budget its continuation batches are charged to.
 #[derive(Clone)]
 struct BatchScope {
-    request: crate::request_scope::RequestScope,
-    reads:   fraiseql_core::security::RequestReadMeter,
+    request:  crate::request_scope::RequestScope,
+    reads:    fraiseql_core::security::RequestReadMeter,
+    /// One budget for the whole delivery: `per_request_max` over admission and every
+    /// batch after it, and the request's meter, so a long delivery is charged as paging
+    /// through its rows would be and the per-request ceiling bounds it whole.
+    delivery: std::sync::Arc<fraiseql_core::security::RequestBudget>,
+}
+
+impl BatchScope {
+    /// Charge a continuation batch, `query` over `variables`, the cost the executor scores
+    /// it at, before it runs. A document that does not parse is charged nothing here: the
+    /// executor refuses it.
+    fn charge_batch(
+        &self,
+        executor: &fraiseql_core::runtime::Executor,
+        query: &str,
+        variables: &Value,
+    ) -> fraiseql_core::error::Result<()> {
+        tenant_dispatch::estimate_request_cost(query, Some(variables), executor)
+            .map_or(Ok(()), |cost| self.delivery.charge_cost(cost))
+    }
+}
+
+/// The budget a delivery's continuation batches are charged to: `executor`'s per-request
+/// ceiling, already holding what admission charged, and the meter `reads` charges.
+///
+/// # Errors
+///
+/// `CostExceeded` when the admitted cost alone is over the per-request ceiling, which a
+/// buffered read of the same document is refused for too.
+fn admitted_delivery_budget(
+    executor: &fraiseql_core::runtime::Executor,
+    reads: &fraiseql_core::security::RequestReadMeter,
+    admitted: Option<u64>,
+) -> fraiseql_core::error::Result<fraiseql_core::security::RequestBudget> {
+    let meter = match reads {
+        fraiseql_core::security::RequestReadMeter::Metered(meter) => {
+            Some(std::sync::Arc::clone(meter))
+        },
+        fraiseql_core::security::RequestReadMeter::Unmetered => None,
+    };
+    let budget = executor.request_budget().with_meter(meter);
+    // The meter already holds the admitted cost (`admitted_request_read_meter`); the
+    // ceiling is seeded with it here, so it bounds one total.
+    if let (Some(ceiling), Some(cost)) = (budget.cost(), admitted) {
+        ceiling.charge(cost)?;
+    }
+    Ok(budget)
+}
+
+/// Which batch of a delivery [`run_batch`] runs, in the delivery's scope.
+#[derive(Clone, Copy)]
+enum Batch<'a> {
+    /// The first batch, charged at admission as the whole document.
+    First(&'a BatchScope),
+    /// A batch after it, charged as the page it reads before it runs.
+    Continuation(&'a BatchScope),
 }
 
 /// Execute one batch through the SAME executor entry points the buffered
@@ -673,10 +736,19 @@ async fn run_batch(
     variables: &Value,
     security_context: Option<&SecurityContext>,
     operation_name: Option<&str>,
-    scope: &BatchScope,
+    batch: Batch<'_>,
 ) -> Result<Value, GraphQLError> {
     let dispatch = tenant.dispatch(state).map_err(|refusal| super::admission_error(&refusal))?;
     let executor = &dispatch.executor;
+    let scope = match batch {
+        Batch::First(scope) => scope,
+        Batch::Continuation(scope) => {
+            scope.charge_batch(executor, query, variables).map_err(|e| {
+                state.error_sanitizer.sanitize(GraphQLError::from_fraiseql_error(&e))
+            })?;
+            scope
+        },
+    };
 
     // A batch is a query (`@stream` is queries-only), so no `before:mutation` hook runs in
     // it; a function-backed field's reads are charged to the request's meter, whatever

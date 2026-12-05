@@ -467,9 +467,12 @@ enum Check {
     /// The reads a function-backed query makes are charged to the request's cost meter,
     /// in the same scope.
     FunctionQueryReadCost,
+    /// A read delivered in batches is charged each batch after the first, as the page it
+    /// is, to the request's one budget, before the batch is delivered.
+    StreamDeliveryCost,
 }
 
-const CHECKS: [Check; 8] = [
+const CHECKS: [Check; 9] = [
     Check::TrustedDocuments,
     Check::StructuralLimits,
     Check::SingleRootField,
@@ -478,6 +481,7 @@ const CHECKS: [Check; 8] = [
     Check::TenantCostBudget,
     Check::HookReadCost,
     Check::FunctionQueryReadCost,
+    Check::StreamDeliveryCost,
 ];
 
 /// Where a call is made: `function` in `file` (under `crates/`), calling `callee`. A callee
@@ -512,13 +516,14 @@ const fn at(file: &'static str, function: &'static str, callee: &'static str) ->
 const NO_DOCUMENT: &str = "the client sends no GraphQL document";
 const AT_REQUEST_TIME: &str = "the document runs within the request that admitted it";
 const NO_STORED_RESULT: &str = "no result is stored to be read later";
+const ANSWERED_WHOLE: &str = "the result is answered whole, never delivered in batches";
 
 #[allow(clippy::too_many_lines)] // Reason: the matrix is one table; splitting it hides a row
 fn cell(surface: Surface, check: Check) -> Cell {
     use Cell::{Applied, Different, NotApplicable};
     use Check::{
         ExecutionRecheck, FunctionQueryReadCost, HookReadCost, ResultRead, SingleRootField,
-        StructuralLimits, TenantCostBudget, TrustedDocuments,
+        StreamDeliveryCost, StructuralLimits, TenantCostBudget, TrustedDocuments,
     };
 
     const STAGES: &str = "fraiseql-server/src/routes/graphql/handler/stages.rs";
@@ -554,6 +559,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "execute_admitted",
                 "tenant_dispatch::admitted_request_read_meter",
             )),
+            // A root `@stream`'s continuation batches; a `@defer` or nested `@stream`
+            // delivery is answered whole and charged at admission.
+            StreamDeliveryCost => Applied(at(
+                "fraiseql-server/src/routes/graphql/handler/sse.rs",
+                "run_batch",
+                ".charge_batch",
+            )),
         },
         Surface::Subscriptions => match check {
             TrustedDocuments => {
@@ -572,6 +584,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             FunctionQueryReadCost => {
                 NotApplicable("a function backs a query root only, and a subscription selects none")
             },
+            StreamDeliveryCost => NotApplicable(
+                "a subscription delivers one event per change, not the batches of one read",
+            ),
         },
         Surface::AsyncOperations => match check {
             TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
@@ -591,6 +606,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "execute_claimed",
                 "tenant_dispatch::admitted_request_read_meter",
             )),
+            StreamDeliveryCost => NotApplicable(
+                "the operation's result is produced whole and stored, never delivered in batches",
+            ),
         },
         Surface::Rest => match check {
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
@@ -625,6 +643,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "rest_post_handler",
                 ".request_reads",
             )),
+            // NDJSON, CSV and XLSX all read through `export_rows`; an XLSX workbook is built
+            // before it is sent, so its refused batch answers a status instead.
+            StreamDeliveryCost => Applied(at(
+                "fraiseql-server/src/routes/rest/streaming/helpers.rs",
+                "export_rows",
+                "stream_cost::charged_per_batch",
+            )),
         },
         Surface::Mcp => match check {
             TrustedDocuments | SingleRootField => NotApplicable(
@@ -648,6 +673,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "call_tool_authenticated",
                 "tenant_dispatch::tenant_cost_meter",
             )),
+            StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
         Surface::Storage => match check {
             TrustedDocuments | StructuralLimits | SingleRootField | ExecutionRecheck => {
@@ -657,7 +683,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => {
                 NotApplicable("an object request has no query cost; the storage quota bounds it")
             },
-            HookReadCost | FunctionQueryReadCost => NotApplicable(NO_DOCUMENT),
+            HookReadCost | FunctionQueryReadCost | StreamDeliveryCost => NotApplicable(NO_DOCUMENT),
         },
         Surface::Flight => match check {
             TrustedDocuments => {
@@ -682,6 +708,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "execute_with_security",
                 "tenant_dispatch::admitted_request_read_meter",
             )),
+            // `flights_graphql_ticket_is_executed_whole_before_it_streams` pins it.
+            StreamDeliveryCost => NotApplicable(
+                "a GraphQL ticket is executed whole, and charged at admission as its \
+                 document, before its first batch is sent",
+            ),
         },
         Surface::Grpc => match check {
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
@@ -713,6 +744,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "handle_request",
                 "RequestReadMeter::from_meter",
             )),
+            StreamDeliveryCost => Applied(at(
+                "fraiseql-server/src/routes/grpc/streaming.rs",
+                "build_streaming_body",
+                "stream_cost::charged_per_batch",
+            )),
         },
         Surface::FunctionsBridge => match check {
             TrustedDocuments => {
@@ -743,6 +779,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 "execute_query",
                 "tenant_dispatch::registry_admitted_request_read_meter",
             )),
+            StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
         Surface::Explain => match check {
             TrustedDocuments => Different(
@@ -757,9 +794,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             SingleRootField => {
                 NotApplicable("a request names what it plans; no route names an operation")
             },
-            ExecutionRecheck | TenantCostBudget | HookReadCost | FunctionQueryReadCost => {
-                NotApplicable("the document is planned, never executed")
-            },
+            ExecutionRecheck
+            | TenantCostBudget
+            | HookReadCost
+            | FunctionQueryReadCost
+            | StreamDeliveryCost => NotApplicable("the document is planned, never executed"),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
     }
@@ -965,4 +1004,108 @@ fn every_surface_charging_function_query_reads_is_driven() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(applied, driven);
+}
+
+/// The tests that drive a batched delivery's charge, by surface: each names its file under
+/// `crates/` and its function.
+const STREAM_DELIVERY_DRIVERS: [(&str, &str, &str); 5] = [
+    (
+        "GraphQl",
+        "fraiseql-server/src/routes/graphql/handler/stream_cost_tests.rs",
+        "each_continuation_batch_is_charged_to_the_window_once",
+    ),
+    (
+        "Rest",
+        "fraiseql-server/src/routes/rest/streaming/export_cost_tests.rs",
+        "an_ndjson_export_is_charged_each_batch_after_the_first",
+    ),
+    (
+        "Rest",
+        "fraiseql-server/src/routes/rest/streaming/export_cost_tests.rs",
+        "a_csv_export_is_charged_each_batch_after_the_first",
+    ),
+    (
+        "Rest",
+        "fraiseql-server/src/routes/rest/streaming/export_cost_tests.rs",
+        "an_xlsx_export_is_charged_each_batch_after_the_first",
+    ),
+    (
+        "Grpc",
+        "fraiseql-server/tests/grpc_transport_e2e_test.rs",
+        "a_server_stream_is_charged_each_batch_after_the_first",
+    ),
+];
+
+/// Every surface whose batched deliveries are charged is driven by a test that a
+/// delivery's later batches move the tenant's window, which exists where it is named: a
+/// surface added to the column without one, or driven without a cell, fails here.
+#[test]
+fn every_surface_charging_a_batched_delivery_is_driven() {
+    let applied: BTreeSet<String> = SURFACES
+        .iter()
+        .filter(|surface| matches!(cell(**surface, Check::StreamDeliveryCost), Cell::Applied(_)))
+        .map(|surface| format!("{surface:?}"))
+        .collect();
+    let driven: BTreeSet<String> = STREAM_DELIVERY_DRIVERS
+        .iter()
+        .map(|(surface, ..)| (*surface).to_string())
+        .collect();
+    assert_eq!(applied, driven);
+    for (surface, file, test) in STREAM_DELIVERY_DRIVERS {
+        assert!(defines_test(file, test), "{surface}: no test `{test}` in {file}");
+    }
+}
+
+/// Whether `file`, under `crates/`, defines a function `test` marked as a test
+/// (`#[test]` or `#[tokio::test]`), at any depth of its modules.
+fn defines_test(file: &str, test: &str) -> bool {
+    use syn::visit::Visit;
+
+    struct Finder<'a> {
+        test:  &'a str,
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for Finder<'_> {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            let is_test = f.attrs.iter().any(|attr| {
+                let path = attr.path();
+                path.is_ident("test")
+                    || path.segments.last().is_some_and(|last| last.ident == "test")
+            });
+            self.found |= is_test && f.sig.ident == self.test;
+            syn::visit::visit_item_fn(self, f);
+        }
+    }
+
+    let path = mount_scan::crates_dir().join(file);
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("a driver names {}, which cannot be read: {e}", path.display()));
+    let parsed = syn::parse_file(&src).unwrap_or_else(|e| panic!("parse {file}: {e}"));
+    let mut finder = Finder { test, found: false };
+    finder.visit_file(&parsed);
+    finder.found
+}
+
+/// The driver check is not satisfied by a name alone: a test that does not exist, a name
+/// written only in prose, and a helper that is not a test each fail it.
+#[test]
+fn a_driver_must_name_a_test_the_file_defines() {
+    const FILE: &str = "fraiseql-server/src/routes/rest/streaming/export_cost_tests.rs";
+    assert!(defines_test(FILE, "an_ndjson_export_is_charged_each_batch_after_the_first"));
+    assert!(!defines_test(FILE, "an_ndjson_export_is_charged_per_row"), "no such fn");
+    assert!(!defines_test(FILE, "export_cost"), "named in the module's prose only");
+    assert!(!defines_test(FILE, "tenant_window_meter"), "a helper, not a test");
+}
+
+/// Flight's cell: a GraphQL ticket's document is executed whole before the ticket streams
+/// its batches, so there is no later batch to charge.
+#[test]
+fn flights_graphql_ticket_is_executed_whole_before_it_streams() {
+    let calls = calls_in("fraiseql-arrow/src/flight_server/service.rs", "execute_graphql_query");
+    let executed = calls.iter().position(|call| call == ".execute_with_security");
+    let streamed = calls.iter().position(|call| call == "spawn_flight_data_stream");
+    assert!(
+        matches!((executed, streamed), (Some(executed), Some(streamed)) if executed < streamed),
+        "{calls:?}"
+    );
 }

@@ -1796,7 +1796,7 @@ async fn a_streaming_read_refuses_when_its_rls_policy_fails() {
         std::sync::Arc::clone(&adapter),
         Some(Arc::new(failing_policy())),
     ));
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -1805,7 +1805,7 @@ async fn a_streaming_read_refuses_when_its_rls_policy_fails() {
         type_def,
         &req_msg,
         Some(&ctx),
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -1854,7 +1854,7 @@ async fn a_streaming_read_applies_a_working_rls_policy() {
         std::sync::Arc::clone(&adapter),
         Some(Arc::new(marker_policy())),
     ));
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -1863,7 +1863,7 @@ async fn a_streaming_read_applies_a_working_rls_policy() {
         type_def,
         &req_msg,
         Some(&ctx),
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2077,7 +2077,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_streaming_arm() {
     ));
     let ctx = p1348_principal();
 
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2086,7 +2086,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_streaming_arm() {
         type_def,
         &list_users_request(None),
         Some(&ctx),
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2119,7 +2119,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_streaming
     ));
     let ctx = p1348_principal();
 
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2128,7 +2128,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_streaming
         type_def,
         &list_users_request(None),
         Some(&ctx),
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2233,7 +2233,7 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_streaming_arm() {
         fraiseql_core::runtime::RuntimeConfig::default(),
     ));
 
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2242,7 +2242,7 @@ async fn a_page_over_the_compiled_ceiling_is_refused_on_the_streaming_arm() {
         type_def,
         &list_users_request(Some(5000)),
         None,
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2279,7 +2279,7 @@ async fn a_streaming_read_over_the_cost_ceiling_is_resource_exhausted() {
         },
     ));
 
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2288,7 +2288,7 @@ async fn a_streaming_read_over_the_cost_ceiling_is_resource_exhausted() {
         type_def,
         &list_users_request(Some(5)),
         None,
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -2315,7 +2315,7 @@ async fn a_page_under_the_compiled_ceiling_is_read_on_the_streaming_arm() {
         fraiseql_core::runtime::RuntimeConfig::default(),
     ));
 
-    let budget = executor.request_budget();
+    let budget = Arc::new(executor.request_budget());
     let body = streaming::build_streaming_body(
         executor,
         "users".to_string(),
@@ -2324,7 +2324,7 @@ async fn a_page_under_the_compiled_ceiling_is_read_on_the_streaming_arm() {
         type_def,
         &list_users_request(Some(10)),
         None,
-        &budget,
+        budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
     )
@@ -3099,6 +3099,16 @@ mod cost_budgets {
 
         /// As [`start`](Self::start), reading `rows`.
         async fn serving(per_request_max: Option<u64>, rows: Vec<Vec<ColumnValue>>) -> Self {
+            Self::streaming(per_request_max, rows, None).await
+        }
+
+        /// As [`serving`](Self::serving), a server stream delivered in batches of
+        /// `stream_batch_size` rows when one is given.
+        async fn streaming(
+            per_request_max: Option<u64>,
+            rows: Vec<Vec<ColumnValue>>,
+            stream_batch_size: Option<u32>,
+        ) -> Self {
             let issuer = TestIssuer::start().await;
             let validator = OidcValidator::new(OidcConfig {
                 issuer: Some(issuer.issuer().to_string()),
@@ -3110,7 +3120,11 @@ mod cost_budgets {
             .await
             .expect("the test issuer is discoverable");
             let tmp = tempfile::tempdir().unwrap();
-            let schema = Arc::new(schema(tmp.path(), per_request_max));
+            let mut schema = schema(tmp.path(), per_request_max);
+            if let Some(batch) = stream_batch_size {
+                schema.grpc_config.as_mut().unwrap().stream_batch_size = batch;
+            }
+            let schema = Arc::new(schema);
             let adapter = Arc::new(
                 FailingAdapter::new()
                     .with_row_response("vr_tb_users", rows)
@@ -3311,8 +3325,9 @@ mod cost_budgets {
         assert!(rig.charged("ta") > 0);
     }
 
-    /// R4: a stream is charged once, before its first message: what it is charged does not
-    /// grow with the rows it delivers, and a second stream is charged as much again.
+    /// R4: a stream of one batch is charged once, before its first message: what it is
+    /// charged does not grow with the rows of that batch, and a second stream is charged as
+    /// much again.
     #[tokio::test]
     async fn a_stream_is_charged_once_whatever_it_delivers() {
         let rig = Budgeted::start(None).await;
@@ -3328,6 +3343,73 @@ mod cost_budgets {
         let (status, ..) = rig.list_users(&[rig.bearer("u1", "tb")]).await;
         assert_eq!(status, "0");
         assert_eq!(rig.charged("tb"), 2 * three_rows, "each stream charged once, the same");
+    }
+
+    /// Five rows of a stream with a page of ten, in batches of two: the first batch is the
+    /// read admission charged, and each later one is charged as a page of two rows,
+    /// `1 + 4 columns x 2`, the last partial one in full.
+    const ONE_BATCH: usize = 1 + 4 * 2;
+
+    async fn list_ten(rig: &Budgeted, tenant: &str) -> (String, Option<String>, String) {
+        rig.call(
+            "ListUsers",
+            &list_users_request(Some(10)).encode_to_vec(),
+            &[rig.bearer("u1", tenant)],
+        )
+        .await
+    }
+
+    /// What a stream of `rows` in one batch is charged: admission alone.
+    async fn admitted(rows: usize) -> usize {
+        let rig = Budgeted::streaming(None, vec![alice_row(); rows], None).await;
+        let (status, ..) = list_ten(&rig, "ta").await;
+        assert_eq!(status, "0");
+        rig.charged("ta")
+    }
+
+    /// R5: each batch after the first is charged to the tenant's window before it is sent.
+    #[tokio::test]
+    async fn a_server_stream_is_charged_each_batch_after_the_first() {
+        let admitted = admitted(5).await;
+        let rig = Budgeted::streaming(None, vec![alice_row(); 5], Some(2)).await;
+
+        let (status, _, body) = list_ten(&rig, "ta").await;
+
+        assert_eq!(status, "0");
+        assert_eq!(body.matches("Alice").count(), 5, "every row delivered");
+        assert_eq!(rig.charged("ta"), admitted + 2 * ONE_BATCH);
+    }
+
+    /// R6: a batch the spent window refuses ends the stream after the rows before it,
+    /// `RESOURCE_EXHAUSTED` with the window's wait.
+    #[tokio::test]
+    async fn a_batch_the_window_refuses_ends_a_server_stream_with_its_wait() {
+        let admitted = admitted(7).await;
+        let rig = Budgeted::streaming(None, vec![alice_row(); 7], Some(2)).await;
+        rig.registry
+            .charge_cost_window("ta", None, WINDOW - admitted - ONE_BATCH)
+            .unwrap();
+
+        let (status, wait, body) = list_ten(&rig, "ta").await;
+
+        assert_eq!(status, "8");
+        let wait: u64 = wait.expect("the window's wait").parse().unwrap();
+        assert!((1..=60_000).contains(&wait), "a wait within the minute window: {wait}");
+        assert_eq!(body.matches("Alice").count(), 4, "two batches delivered, then the cut");
+    }
+
+    /// R7: `per_request_max` bounds the stream whole: the batch that takes the call over it
+    /// ends the stream, `RESOURCE_EXHAUSTED` naming no wait.
+    #[tokio::test]
+    async fn the_request_ceiling_bounds_a_server_stream_whole() {
+        let admitted = admitted(7).await;
+        let ceiling = u64::try_from(admitted + ONE_BATCH).unwrap();
+        let rig = Budgeted::streaming(Some(ceiling), vec![alice_row(); 7], Some(2)).await;
+
+        let (status, wait, body) = list_ten(&rig, "ta").await;
+
+        assert_eq!((status.as_str(), wait), ("8", None));
+        assert_eq!(body.matches("Alice").count(), 4);
     }
 
     /// R5: a stream against a spent window is refused before its first message, as

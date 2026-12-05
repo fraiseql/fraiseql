@@ -219,9 +219,13 @@ async fn build_workbook(ctx: BuildContext) -> Result<Bytes, RestError> {
     let mut rows = ctx.rows;
     while let Some(row) = rows.next().await {
         // A row the read refuses answers as the same read buffered does: the response
-        // has not begun, so it is that read's `500`, sanitized where the body is.
+        // has not begun, so it is that read's `500`, sanitized where the body is. A batch
+        // the cost budgets refuse answers as their refusal before the first row does: 429
+        // with its wait for a spent window, 400 for a ceiling.
         let row = row.map_err(|e| {
-            if fraiseql_core::runtime::CompletionRefused::refused(&e) {
+            if fraiseql_core::runtime::CompletionRefused::refused(&e)
+                || matches!(e, fraiseql_core::error::FraiseQLError::CostExceeded { .. })
+            {
                 RestError::from(e)
             } else {
                 RestError::internal(format!("XLSX export failed: {e}"))
