@@ -696,6 +696,7 @@ async fn validate_token_with_real_rsa_keypair_and_wiremock_jwks() {
 
 #[tokio::test]
 async fn validate_token_rejects_wrong_signing_key() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
     use serde_json::json;
     use wiremock::{
@@ -742,12 +743,13 @@ async fn validate_token_rejects_wrong_signing_key() {
     let encoding_key = EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes()).unwrap();
     let token = jsonwebtoken::encode(&header, &claims, &encoding_key).unwrap();
 
-    // Corrupt the signature portion (everything after the last '.')
-    let last_dot = token.rfind('.').unwrap();
-    let mut chars: Vec<char> = token.chars().collect();
-    // Flip the last character of the signature
-    chars[last_dot + 1] = if chars[last_dot + 1] == 'A' { 'B' } else { 'A' };
-    let token: String = chars.into_iter().collect();
+    // Corrupt the signature itself: decode it, flip one bit, encode it again, so the
+    // token still decodes and only the signature check can refuse it.
+    let good_token = token;
+    let last_dot = good_token.rfind('.').unwrap();
+    let mut signature = URL_SAFE_NO_PAD.decode(&good_token[last_dot + 1..]).unwrap();
+    signature[0] ^= 0x01;
+    let token = format!("{}.{}", &good_token[..last_dot], URL_SAFE_NO_PAD.encode(signature));
 
     let config = OidcConfig {
         issuer: Some(issuer.clone()),
@@ -758,8 +760,15 @@ async fn validate_token_rejects_wrong_signing_key() {
     let validator = OidcValidator::with_jwks_uri(config, &format!("{issuer}{jwks_path}"))
         .expect("a loopback http jwks_uri is accepted");
 
+    validator
+        .validate_token(&good_token)
+        .await
+        .expect("the same token with its signature intact is accepted");
     let result = validator.validate_token(&token).await;
-    assert!(result.is_err(), "corrupted signature must be rejected");
+    assert!(
+        matches!(result, Err(SecurityError::InvalidToken)),
+        "corrupted signature must be refused as an invalid token, got: {result:?}"
+    );
 }
 
 #[tokio::test]
@@ -859,21 +868,21 @@ async fn validate_token_rejects_wrong_audience() {
         .mount(&mock)
         .await;
 
-    // Sign a JWT with a WRONG audience
+    // The same token twice: once for the configured audience, once for another.
     let now = fraiseql_time::Timestamp::now().as_second();
-    let claims = json!({
-        "sub": "user-42",
-        "iss": issuer,
-        "aud": "wrong-audience",
-        "exp": now + 3600,
-        "iat": now,
-    });
-
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some("test-key-c14".to_string());
-
-    let encoding_key = EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes()).unwrap();
-    let token = jsonwebtoken::encode(&header, &claims, &encoding_key).unwrap();
+    let token_for = |audience: &str| {
+        let claims = json!({
+            "sub": "user-42",
+            "iss": issuer,
+            "aud": audience,
+            "exp": now + 3600,
+            "iat": now,
+        });
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("test-key-c14".to_string());
+        let encoding_key = EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes()).unwrap();
+        jsonwebtoken::encode(&header, &claims, &encoding_key).unwrap()
+    };
 
     let config = OidcConfig {
         issuer: Some(issuer.clone()),
@@ -884,8 +893,15 @@ async fn validate_token_rejects_wrong_audience() {
     let validator = OidcValidator::with_jwks_uri(config, &format!("{issuer}{jwks_path}"))
         .expect("a loopback http jwks_uri is accepted");
 
-    let result = validator.validate_token(&token).await;
-    assert!(result.is_err(), "wrong audience must be rejected");
+    validator
+        .validate_token(&token_for("fraiseql-test-api"))
+        .await
+        .expect("the same token for the configured audience is accepted");
+    let result = validator.validate_token(&token_for("wrong-audience")).await;
+    assert!(
+        matches!(result, Err(SecurityError::InvalidToken)),
+        "wrong audience must be refused as an invalid token, got: {result:?}"
+    );
 }
 
 /// The revocation check reads `iat` as an integer. The validator refuses any other
@@ -1077,8 +1093,9 @@ async fn validate_token_missing_iss_rejected_when_issuer_set() {
 
     let result = validator.validate_token(&token).await;
     assert!(
-        result.is_err(),
-        "a token missing `iss` must be rejected when an issuer is configured"
+        matches!(result, Err(SecurityError::InvalidToken)),
+        "a token missing `iss` must be refused as an invalid token when an issuer is \
+         configured, got: {result:?}"
     );
 }
 
