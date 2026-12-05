@@ -781,6 +781,12 @@ func (m *FraiseqlCi) Test(
 			" --all-features " + testWorkspaceSkip,
 		"echo '### cargo test -p fraiseql-wire --lib (tests/* skipped: testcontainers)'",
 		"cargo test -p fraiseql-wire --lib --all-features",
+		// The refusal of `danger_accept_invalid_certs` exists only in a release build
+		// (`#[cfg(not(debug_assertions))]`), and so does its test: the line above, a
+		// debug build, never compiles it. The whole lib runs again in release, with no
+		// name filter, so a renamed test cannot leave this line running nothing.
+		"echo '### cargo test --release -p fraiseql-wire --lib (the release-only TLS refusal)'",
+		"cargo test --release -p fraiseql-wire --lib --all-features",
 		// fraiseql-arrow was --exclude'd from the workspace run above and named by
 		// no other Dagger leg, so nothing in CI had run any of its ~380 tests since
 		// the Dagger migration. (The legacy hosted workflow named three of its binaries, but that

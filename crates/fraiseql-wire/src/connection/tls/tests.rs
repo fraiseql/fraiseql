@@ -80,6 +80,7 @@ fn test_danger_mode_returns_error_in_release_build() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn test_danger_mode_allowed_in_debug_build() {
     install_crypto_provider();
 
