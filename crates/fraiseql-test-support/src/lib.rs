@@ -54,4 +54,6 @@ pub use db::{
     below_floor_database_url, database_url, failover_standby_database_url, standby_database_url,
     try_database_url,
 };
-pub use services::{Service, Vault, azure_blob, gcs, minio, nats, postgres, redis, vault};
+pub use services::{
+    Service, TlsRig, Vault, azure_blob, gcs, minio, nats, postgres, redis, tls_postgres, vault,
+};

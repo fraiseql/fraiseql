@@ -12,23 +12,19 @@
 //!
 //! ## Integration Tests (require TLS-enabled PostgreSQL)
 //!
-//! The following tests require a PostgreSQL instance with TLS enabled.
-//! To run these tests locally, you can either:
+//! These read the TLS rig: `TLS_DATABASE_URL` and `TLS_TEST_CA_CERT`, both or neither.
+//! One without the other fails rather than skips. With neither, they fall back to
+//! `DATABASE_URL` without a CA, else skip; where `FRAISEQL_TEST_REQUIRE_TLS_POSTGRES` is
+//! set, as on the CI `tls` leg, finding no rig fails instead.
 //!
-//! 1. With self-signed certificates (development):
+//! Locally, `make db-up` generates the chain (`docker/tls/gen-certs.sh`) and starts
+//! `postgres-tls-test` on port 5435:
+//!
 //! ```bash
-//! # Generate self-signed certificate
-//! openssl req -x509 -newkey rsa:2048 -keyout /tmp/server.key -out /tmp/server.crt \
-//!   -days 1 -nodes -subj "/CN=localhost"
-//!
-//! # Set environment for TLS testing
-//! export TLS_DATABASE_URL="postgres://localhost:5432/fraiseql_test"
-//! export TLS_TEST_INSECURE="true"  # Allow self-signed for dev/test
-//!
-//! cargo test --test tls_integration --nocapture
+//! export TLS_DATABASE_URL="postgresql://fraiseql_test:fraiseql_test_password@localhost:5435/test_fraiseql"
+//! export TLS_TEST_CA_CERT="$PWD/docker/tls/certs/ca.crt"
+//! cargo test -p fraiseql-wire --test tls_integration -- --test-threads=1
 //! ```
-//!
-//! 2. In CI (with `GitHub` Actions setup - see ci.yml)
 
 #![allow(clippy::panic, clippy::print_stdout, clippy::print_stderr)] // Reason: test code, panics acceptable
 use fraiseql_wire::connection::TlsConfig;
@@ -96,16 +92,15 @@ mod tls_integration {
     use fraiseql_wire::FraiseClient;
     use futures::StreamExt;
     use serde_json::Value;
-    use std::env;
 
-    /// Returns TLS test configuration if `TLS_DATABASE_URL` (or `DATABASE_URL`) is set.
-    /// Returns `None` if neither env var is available, allowing tests to skip gracefully.
+    /// The TLS rig (`TLS_DATABASE_URL` + `TLS_TEST_CA_CERT`), else `DATABASE_URL` without
+    /// a CA, else `None` so the test skips. Fails instead where
+    /// `FRAISEQL_TEST_REQUIRE_TLS_POSTGRES` is set and no rig is found.
     fn require_tls_test_config() -> Option<(String, Option<String>)> {
-        let db_url = env::var("TLS_DATABASE_URL")
-            .ok()
-            .or_else(fraiseql_test_support::try_database_url)?;
-        let ca_cert_path = env::var("TLS_TEST_CA_CERT").ok();
-        Some((db_url, ca_cert_path))
+        match fraiseql_test_support::tls_postgres() {
+            Some(rig) => Some((rig.url, Some(rig.ca_cert.to_string_lossy().into_owned()))),
+            None => fraiseql_test_support::try_database_url().map(|url| (url, None)),
+        }
     }
 
     /// Build TLS config with proper CA certificate validation.

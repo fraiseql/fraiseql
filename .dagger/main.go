@@ -1077,6 +1077,9 @@ const (
 	// requireS3Env is set on every leg that binds MINIO_ENDPOINT: there, minio() fails
 	// instead of returning None when it finds no S3 endpoint.
 	requireS3Env = "FRAISEQL_TEST_REQUIRE_S3"
+	// requireTLSPostgresEnv is set on the leg that binds TLS_DATABASE_URL: there,
+	// tls_postgres() fails instead of returning None when it finds no TLS rig.
+	requireTLSPostgresEnv = "FRAISEQL_TEST_REQUIRE_TLS_POSTGRES"
 	// requireAllFeaturesEnv is set on the leg that compares the committed server
 	// configuration schema, integrationServer, and on no other. There, fraiseql-server's drift test fails rather than being
 	// ignored when the build leaves a feature off: the committed schema is the one every
@@ -3083,7 +3086,8 @@ func (m *FraiseqlCi) integrationVaultContainer(source *dagger.Directory, lane in
 // cert goes into the pg service and the CA cert is injected DIRECTLY into the test
 // container as a File (deterministic — Dagger cache volumes don't reliably share a
 // running service's writes with a client container). Tests are skip-on-None
-// (TLS_DATABASE_URL + TLS_TEST_CA_CERT), not #[ignore]d, so they run without --ignored.
+// (TLS_DATABASE_URL + TLS_TEST_CA_CERT), not #[ignore]d, so they run without --ignored;
+// requireTLSPostgresEnv makes a skip here a failure.
 func (m *FraiseqlCi) integrationTLS(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
 	script := strings.Join([]string{
 		"set -e",
@@ -3118,7 +3122,8 @@ func (m *FraiseqlCi) integrationTLSContainer(source *dagger.Directory, lane int,
 		WithServiceBinding(tlsBindHost, m.tlsPgService(certs)).
 		WithFile("/ca.crt", certs.File("ca.crt")).
 		WithEnvVariable("TLS_DATABASE_URL", tlsURL).
-		WithEnvVariable("TLS_TEST_CA_CERT", "/ca.crt")
+		WithEnvVariable("TLS_TEST_CA_CERT", "/ca.crt").
+		WithEnvVariable(requireTLSPostgresEnv, "1")
 }
 
 // tlsCerts pre-generates a CA + server cert chain whose SAN covers the bind alias

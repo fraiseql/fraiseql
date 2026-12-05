@@ -348,6 +348,7 @@ a specific ignored suite manually, export the vars below first:
 | `REDIS_URL` | `redis://localhost:6379` | Redis for APQ and rate-limiting |
 | `FRAISEQL_TEST_REQUIRE_REDIS` | unset | Set on every CI leg that binds Redis: a test that finds no Redis through `services::redis()` fails instead of skipping |
 | `FRAISEQL_TEST_REQUIRE_S3` | unset | Set on every CI leg that binds MinIO: a test that finds no S3 endpoint through `services::minio()` fails instead of skipping |
+| `FRAISEQL_TEST_REQUIRE_TLS_POSTGRES` | unset | Set on the CI leg that binds the TLS Postgres: a test that finds no rig through `tls_postgres()` fails instead of skipping |
 | `TEST_DATABASE_URL` | same as `DATABASE_URL` | Observer PostgreSQL transport |
 | `VAULT_ADDR` | `http://localhost:8200` | HashiCorp Vault secrets tests |
 | `VAULT_TOKEN` | `fraiseql-test-token` | Vault auth token |

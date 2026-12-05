@@ -26,22 +26,14 @@ use fraiseql_core::schema::{CompiledSchema, FieldDefinition, FieldType, TypeDefi
 use fraiseql_db::postgres::{PostgresSslMode, PostgresTlsConfig};
 use tempfile::TempDir;
 
-/// The TLS rig's URL, or `None` when it was not provisioned for this run.
+/// The TLS rig's URL, or `None` when it was not provisioned for this run. Fails instead
+/// where `FRAISEQL_TEST_REQUIRE_TLS_POSTGRES` is set, and on a half-configured rig.
 fn tls_url(test: &str) -> Option<String> {
-    let url = std::env::var("TLS_DATABASE_URL").ok();
-    let ca = std::env::var("TLS_TEST_CA_CERT").ok();
-    match (url, ca) {
-        (Some(url), Some(_)) => Some(url),
-        (None, None) => {
-            eprintln!("SKIP {test}: TLS rig not provisioned");
-            None
-        },
-        (url, ca) => panic!(
-            "the TLS rig is half-configured: TLS_DATABASE_URL is {}, TLS_TEST_CA_CERT is {}",
-            if url.is_some() { "set" } else { "unset" },
-            if ca.is_some() { "set" } else { "unset" },
-        ),
+    let rig = fraiseql_test_support::tls_postgres();
+    if rig.is_none() {
+        eprintln!("SKIP {test}: TLS rig not provisioned");
     }
+    rig.map(|rig| rig.url)
 }
 
 /// The handshake failed under `verify-full`: the rig's CA is not in the platform store,

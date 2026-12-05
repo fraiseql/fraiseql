@@ -23,22 +23,10 @@ use fraiseql_db::postgres::{
     PoolPrewarmConfig, PostgresAdapter, PostgresSslMode, PostgresTlsConfig,
 };
 
-/// The TLS rig, or `None` when it was not provisioned for this run.
+/// The TLS rig, or `None` when it was not provisioned for this run. Fails instead where
+/// `FRAISEQL_TEST_REQUIRE_TLS_POSTGRES` is set, and on a half-configured rig.
 fn tls_rig() -> Option<(String, std::path::PathBuf)> {
-    let url = std::env::var("TLS_DATABASE_URL").ok();
-    let ca = std::env::var("TLS_TEST_CA_CERT").ok();
-
-    match (url, ca) {
-        (Some(url), Some(ca)) => Some((url, std::path::PathBuf::from(ca))),
-        (None, None) => None,
-        (url, ca) => panic!(
-            "the TLS rig is half-configured: TLS_DATABASE_URL is {}, TLS_TEST_CA_CERT is {}. \
-             Set both (see `make db-up`) or neither — a partially provisioned rig silently \
-             skips the only tests that prove certificate verification happens.",
-            if url.is_some() { "set" } else { "unset" },
-            if ca.is_some() { "set" } else { "unset" },
-        ),
-    }
+    fraiseql_test_support::tls_postgres().map(|rig| (rig.url, rig.ca_cert))
 }
 
 fn probe_config(tls: PostgresTlsConfig) -> PoolPrewarmConfig {

@@ -123,3 +123,75 @@ fn minio_still_skips_where_s3_is_not_required() {
         assert!(ok, "MINIO_ENDPOINT={url:?} failed without the switch:\n{out}");
     }
 }
+
+#[test]
+#[ignore = "a probe: run by the tests below, in a child with the environment they set"]
+fn probe_tls_postgres() {
+    let _ = super::tls_postgres();
+}
+
+/// Nothing listens on port 1.
+const UNREACHABLE_PG: &str = "postgresql://fraiseql@127.0.0.1:1/none";
+const TLS_PG: &str = "services::require_tests::probe_tls_postgres";
+
+#[test]
+fn tls_postgres_fails_where_the_rig_is_required_and_unset() {
+    let (ok, out) = probe(
+        TLS_PG,
+        &[
+            ("TLS_DATABASE_URL", None),
+            ("TLS_TEST_CA_CERT", None),
+            (super::REQUIRE_TLS_POSTGRES_ENV, Some("1")),
+        ],
+    );
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(
+        out.contains(
+            "TLS_DATABASE_URL is not set or unreachable, but FRAISEQL_TEST_REQUIRE_TLS_POSTGRES"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn tls_postgres_fails_where_the_rig_is_required_and_unreachable() {
+    let (ok, out) = probe(
+        TLS_PG,
+        &[
+            ("TLS_DATABASE_URL", Some(UNREACHABLE_PG)),
+            ("TLS_TEST_CA_CERT", Some("/nonexistent/ca.crt")),
+            (super::REQUIRE_TLS_POSTGRES_ENV, Some("1")),
+        ],
+    );
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(out.contains("but FRAISEQL_TEST_REQUIRE_TLS_POSTGRES is set"), "{out}");
+}
+
+/// Without the switch a run with no rig still skips; a half-configured rig fails either way.
+#[test]
+fn tls_postgres_skips_unless_required_and_refuses_half_a_rig() {
+    for (url, ca) in [
+        (None, None),
+        (Some(UNREACHABLE_PG), Some("/nonexistent/ca.crt")),
+    ] {
+        let (ok, out) = probe(
+            TLS_PG,
+            &[
+                ("TLS_DATABASE_URL", url),
+                ("TLS_TEST_CA_CERT", ca),
+                (super::REQUIRE_TLS_POSTGRES_ENV, None),
+            ],
+        );
+        assert!(ok, "TLS_DATABASE_URL={url:?} failed without the switch:\n{out}");
+    }
+    let (ok, out) = probe(
+        TLS_PG,
+        &[
+            ("TLS_DATABASE_URL", Some(UNREACHABLE_PG)),
+            ("TLS_TEST_CA_CERT", None),
+            (super::REQUIRE_TLS_POSTGRES_ENV, None),
+        ],
+    );
+    assert!(!ok, "a half-configured rig returned:\n{out}");
+    assert!(out.contains("the TLS rig is half-configured"), "{out}");
+}

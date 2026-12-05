@@ -144,6 +144,48 @@ pub async fn nats() -> Option<Service> {
     resolve_env(NATS_URL_ENV).await
 }
 
+/// Where it is set, [`tls_postgres`] fails instead of returning `None`, as
+/// [`REQUIRE_REDIS_ENV`] does for Redis.
+pub const REQUIRE_TLS_POSTGRES_ENV: &str = "FRAISEQL_TEST_REQUIRE_TLS_POSTGRES";
+
+/// The TLS-enabled PostgreSQL rig: its URL and the CA certificate that signed its chain.
+#[derive(Debug, Clone)]
+pub struct TlsRig {
+    /// `TLS_DATABASE_URL`.
+    pub url:     String,
+    /// `TLS_TEST_CA_CERT`: the path of the CA certificate.
+    pub ca_cert: std::path::PathBuf,
+}
+
+/// The TLS rig. Env: `TLS_DATABASE_URL` and `TLS_TEST_CA_CERT`, both or neither.
+///
+/// `None` when neither is set or the URL is unreachable, so the test skips.
+///
+/// # Panics
+///
+/// Panics when only one of the two is set: a half-provisioned rig would skip the only
+/// tests that prove certificate verification happens. Panics too if no rig is found,
+/// unset or unreachable, where [`REQUIRE_TLS_POSTGRES_ENV`] is set.
+#[must_use]
+pub fn tls_postgres() -> Option<TlsRig> {
+    let (url, ca) = (env_url("TLS_DATABASE_URL"), env_url("TLS_TEST_CA_CERT"));
+    assert!(
+        url.is_some() == ca.is_some(),
+        "the TLS rig is half-configured: TLS_DATABASE_URL is {}, TLS_TEST_CA_CERT is {}. Set \
+         both (see `make db-up`) or neither: a partially provisioned rig silently skips the \
+         only tests that prove certificate verification happens.",
+        if url.is_some() { "set" } else { "unset" },
+        if ca.is_some() { "set" } else { "unset" },
+    );
+    let rig = url.zip(ca).and_then(|(url, ca)| {
+        reachable_service("TLS_DATABASE_URL", url).map(|service| TlsRig {
+            url:     service.url,
+            ca_cert: ca.into(),
+        })
+    });
+    demand(REQUIRE_TLS_POSTGRES_ENV, "TLS_DATABASE_URL is not set or unreachable", rig)
+}
+
 /// Where it is set, [`minio`] fails instead of returning `None`, as [`REQUIRE_REDIS_ENV`]
 /// does for Redis.
 pub const REQUIRE_S3_ENV: &str = "FRAISEQL_TEST_REQUIRE_S3";
