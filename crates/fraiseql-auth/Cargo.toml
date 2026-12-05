@@ -88,6 +88,9 @@ tracing-subscriber = { workspace = true }
 # Lets the live-PG MFA suite (#984) drive the real TOTP path; same version as the
 # runtime dependency above, so it adds nothing to the tree.
 totp-rs = { version = "5", features = ["gen_secret", "otpauth"] }
+# Test-only: the constant-time pin reads `constant_time.rs` as a syntax tree. Already in
+# the tree through the derive macros.
+syn = { version = "2", features = ["full", "visit"] }
 wiremock = "0.6"
 
 [features]

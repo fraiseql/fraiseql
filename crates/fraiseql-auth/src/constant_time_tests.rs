@@ -440,3 +440,219 @@ mod oidc_insecure_hatch {
         );
     }
 }
+
+/// Constant-time comparison holds by construction: each public function of
+/// `constant_time.rs` compares through subtle's `ct_eq`, directly or through another of
+/// them, and never with `==` or `!=` on its inputs or slices of them. No answer-checking
+/// test can tell `ct_eq` from `==`, so this reads the source as a syntax tree.
+#[cfg(test)]
+mod constant_time_construction {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use syn::{BinOp, Expr, ImplItem, Item, Pat, visit::Visit};
+
+    /// What one function's body does: the `ct_eq` calls it makes, the `Self::` functions
+    /// it calls, and each `==`/`!=` that has one of its inputs on a side.
+    #[derive(Default)]
+    struct Body {
+        inputs:    BTreeSet<String>,
+        ct_eq:     bool,
+        delegates: BTreeSet<String>,
+        eq_on:     Vec<String>,
+    }
+
+    impl Body {
+        /// Whether `expr` is an input, or a reference, slice, deref or byte view of one.
+        /// Its length is not: lengths are not secret.
+        fn is_input(&self, expr: &Expr) -> bool {
+            match expr {
+                Expr::Path(p) => {
+                    p.path.get_ident().is_some_and(|i| self.inputs.contains(&i.to_string()))
+                },
+                Expr::Reference(r) => self.is_input(&r.expr),
+                Expr::Paren(p) => self.is_input(&p.expr),
+                Expr::Unary(u) => self.is_input(&u.expr),
+                Expr::Index(i) => self.is_input(&i.expr),
+                Expr::Cast(c) => self.is_input(&c.expr),
+                Expr::MethodCall(m) => {
+                    matches!(
+                        m.method.to_string().as_str(),
+                        "as_bytes" | "as_ref" | "as_slice" | "to_vec" | "to_owned" | "get"
+                    ) && self.is_input(&m.receiver)
+                },
+                _ => false,
+            }
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Body {
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            if m.method == "ct_eq" {
+                self.ct_eq = true;
+            }
+            syn::visit::visit_expr_method_call(self, m);
+        }
+
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            if let Expr::Path(p) = &*c.func {
+                let segments: Vec<String> =
+                    p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                if let [first, name] = segments.as_slice() {
+                    if first == "Self" {
+                        self.delegates.insert(name.clone());
+                    }
+                }
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+
+        fn visit_expr_binary(&mut self, b: &'ast syn::ExprBinary) {
+            if matches!(b.op, BinOp::Eq(_) | BinOp::Ne(_))
+                && (self.is_input(&b.left) || self.is_input(&b.right))
+            {
+                let op = if matches!(b.op, BinOp::Eq(_)) {
+                    "=="
+                } else {
+                    "!="
+                };
+                self.eq_on.push(format!("`{op}`"));
+            }
+            syn::visit::visit_expr_binary(self, b);
+        }
+    }
+
+    /// Each public function in `src`, top level or in an impl, and what its body does.
+    fn bodies(src: &str) -> BTreeMap<String, Body> {
+        let file = syn::parse_file(src).expect("the source parses");
+        let mut fns: Vec<(String, &syn::Signature, &syn::Block)> = Vec::new();
+        for item in &file.items {
+            match item {
+                Item::Fn(f) if matches!(f.vis, syn::Visibility::Public(_)) => {
+                    fns.push((f.sig.ident.to_string(), &f.sig, &f.block));
+                },
+                Item::Impl(i) => {
+                    for item in &i.items {
+                        if let ImplItem::Fn(f) = item {
+                            if matches!(f.vis, syn::Visibility::Public(_)) {
+                                fns.push((f.sig.ident.to_string(), &f.sig, &f.block));
+                            }
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
+        fns.into_iter()
+            .map(|(name, sig, block)| {
+                let mut body = Body::default();
+                for input in &sig.inputs {
+                    if let syn::FnArg::Typed(t) = input {
+                        if let Pat::Ident(id) = &*t.pat {
+                            body.inputs.insert(id.ident.to_string());
+                        }
+                    }
+                }
+                body.visit_block(block);
+                (name, body)
+            })
+            .collect()
+    }
+
+    /// Every way `src`'s public functions fail the construction, by function.
+    fn failures(src: &str) -> Vec<String> {
+        let bodies = bodies(src);
+        // A function reaches `ct_eq` if it calls it, or calls one that does.
+        let mut reaches: BTreeSet<&str> =
+            bodies.iter().filter(|(_, b)| b.ct_eq).map(|(n, _)| n.as_str()).collect();
+        loop {
+            let more: Vec<&str> = bodies
+                .iter()
+                .filter(|(n, b)| {
+                    !reaches.contains(n.as_str())
+                        && b.delegates.iter().any(|d| reaches.contains(d.as_str()))
+                })
+                .map(|(n, _)| n.as_str())
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            reaches.extend(more);
+        }
+        let mut failures = Vec::new();
+        for (name, body) in &bodies {
+            if !reaches.contains(name.as_str()) {
+                failures.push(format!("{name}: does not compare through ct_eq"));
+            }
+            for site in &body.eq_on {
+                failures.push(format!("{name}: {site} on an input"));
+            }
+        }
+        failures
+    }
+
+    #[test]
+    fn each_public_comparison_goes_through_ct_eq_and_never_eq() {
+        let src = include_str!("constant_time.rs");
+        let names: BTreeSet<String> = bodies(src).into_keys().collect();
+        for expected in ["compare", "compare_str", "compare_len_safe"] {
+            assert!(names.contains(expected), "{expected} not found among {names:?}");
+        }
+        let failures = failures(src);
+        assert!(failures.is_empty(), "constant_time.rs: {failures:#?}");
+    }
+
+    #[test]
+    fn the_construction_check_refuses_eq_on_inputs() {
+        // Each with what the check must say about it.
+        let refused = [
+            (
+                "pub fn compare(expected: &[u8], actual: &[u8]) -> bool { expected == actual }",
+                vec![
+                    "compare: does not compare through ct_eq",
+                    "compare: `==` on an input",
+                ],
+            ),
+            (
+                "pub fn compare(a: &[u8], b: &[u8]) -> bool {
+                    let n = a.len().min(b.len());
+                    bool::from(a[..n].ct_eq(&b[..n])) && a[..n] == b[..n]
+                }",
+                vec!["compare: `==` on an input"],
+            ),
+            (
+                "pub fn compare(a: &str, b: &str) -> bool { a.as_bytes() != b.as_bytes() }",
+                vec![
+                    "compare: does not compare through ct_eq",
+                    "compare: `!=` on an input",
+                ],
+            ),
+            (
+                "pub struct S; impl S { pub fn compare(a: &[u8], b: &[u8]) -> bool { \
+                 a.ct_eq(b).into() } pub fn compare_str(a: &str, b: &str) -> bool { a == b } }",
+                vec![
+                    "compare_str: does not compare through ct_eq",
+                    "compare_str: `==` on an input",
+                ],
+            ),
+        ];
+        for (src, expected) in refused {
+            assert_eq!(failures(src), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn the_construction_check_accepts_lengths_and_delegation() {
+        let accepted = "pub struct S;
+            impl S {
+                pub fn compare(a: &[u8], b: &[u8]) -> bool {
+                    let n = a.len().min(b.len());
+                    let prefix = a[..n].ct_eq(&b[..n]);
+                    (prefix.unwrap_u8() & u8::from(a.len() == b.len())) != 0
+                }
+                pub fn compare_str(a: &str, b: &str) -> bool {
+                    Self::compare(a.as_bytes(), b.as_bytes())
+                }
+            }";
+        assert_eq!(failures(accepted), Vec::<String>::new());
+    }
+}
