@@ -216,29 +216,6 @@ async fn test_e2e_before_mutation_validates_input() {
     assert!(!errors.is_empty(), "should have at least one error");
 }
 
-/// E2E: Cron function fires and persists state to `_fraiseql_cron_state`.
-///
-/// Flow:
-/// 1. Register a `cron:* * * * *` (every minute) function
-/// 2. Wait for the scheduler to tick
-/// 3. Assert `_fraiseql_cron_state` has an updated `last_fire` for the function
-///
-/// Run with: `FRAISEQL_PLATFORM_E2E=1 DATABASE_URL=... cargo test ...`
-#[tokio::test]
-#[ignore = "requires PostgreSQL and cron scheduler running"]
-async fn test_e2e_cron_fires_and_persists_state() {
-    if !platform_e2e_available() {
-        eprintln!("skipped: FRAISEQL_PLATFORM_E2E not set");
-        return;
-    }
-
-    // Implementation: start scheduler with every-minute trigger, wait for tick,
-    // query _fraiseql_cron_state, assert last_fire was updated.
-    // Tracked for implementation when the migrations and full cron state persistence
-    // (Phase 8 Cycle 6 testcontainers pattern) are available.
-    todo!("requires running PostgreSQL with _fraiseql_cron_state table")
-}
-
 /// E2E: `after:mutation` function receives entity event after DB insert.
 ///
 /// Flow:
@@ -248,7 +225,7 @@ async fn test_e2e_cron_fires_and_persists_state() {
 ///
 /// Run with: `FRAISEQL_PLATFORM_E2E=1 DATABASE_URL=... cargo test ...`
 #[tokio::test]
-#[ignore = "requires PostgreSQL + Deno runtime (FRAISEQL_PLATFORM_E2E=1)"]
+#[ignore = "no leg runs the full platform stack; nothing else asserts the payload a function receives"]
 async fn test_e2e_after_mutation_function_receives_event() {
     if !platform_e2e_available() {
         eprintln!("skipped: FRAISEQL_PLATFORM_E2E not set");

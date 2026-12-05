@@ -11,7 +11,6 @@
 #![allow(clippy::missing_panics_doc)] // Reason: test helpers
 #![allow(clippy::missing_errors_doc)] // Reason: test helpers
 #![allow(missing_docs)] // Reason: test code
-#![allow(clippy::todo)] // Reason: documented #[ignore]d stubs awaiting live-PostgreSQL test infra
 
 use std::sync::Arc;
 
@@ -776,44 +775,6 @@ fn test_appstate_audit_log_accessor() {
     let audit_log = Arc::new(InMemoryAuditLog::new());
     let state = state.with_tenant_audit_log(audit_log);
     assert!(state.tenant_audit_log().is_some(), "audit log configured");
-}
-
-// --- Database-dependent isolation tests (gated on FRAISEQL_PLATFORM_E2E) ---
-
-#[tokio::test]
-#[ignore = "requires PostgreSQL — set FRAISEQL_PLATFORM_E2E=1"]
-async fn test_row_isolation_tenant_a_invisible_to_tenant_b() {
-    // Row isolation: tenant A inserts a row with tenant_id = A.
-    // Tenant B queries the same table — result: zero rows
-    // (WHERE clause injected by inject_params).
-    //
-    // Implementation requires a live PostgreSQL instance with the
-    // fraiseql schema deployed. See docker/docker-compose.test.yml.
-    todo!("requires live PostgreSQL with inject_params + tenant_id column");
-}
-
-#[tokio::test]
-#[ignore = "requires PostgreSQL — set FRAISEQL_PLATFORM_E2E=1"]
-async fn test_row_isolation_variable_override_rejected() {
-    // Tenant A attempts to query with tenant_id = B in GraphQL variables.
-    // inject_params overrides with JWT claim — variable ignored.
-    todo!("requires live PostgreSQL with inject_params");
-}
-
-#[tokio::test]
-#[ignore = "requires PostgreSQL — set FRAISEQL_PLATFORM_E2E=1"]
-async fn test_schema_isolation_search_path_separation() {
-    // Tenant A's tables exist in tenant_a schema. Tenant B's search_path
-    // is tenant_b. SELECT * FROM users returns only tenant B's data.
-    todo!("requires live PostgreSQL with schema isolation");
-}
-
-#[tokio::test]
-#[ignore = "requires PostgreSQL — set FRAISEQL_PLATFORM_E2E=1"]
-async fn test_schema_isolation_delete_drops_schema() {
-    // After DELETE /api/v1/admin/tenants/a, pg_namespace no longer
-    // contains tenant_a.
-    todo!("requires live PostgreSQL with schema DDL");
 }
 
 // ── Over HTTP: a header cannot move an authenticated caller to another tenant ──

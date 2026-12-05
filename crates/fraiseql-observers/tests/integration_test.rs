@@ -166,25 +166,6 @@ async fn test_concurrent_execution_performance() -> Result<()> {
 }
 
 // ============================================================================
-// Checkpoint Recovery After Crash
-// ============================================================================
-
-#[cfg(feature = "checkpoint")]
-#[tokio::test]
-async fn test_checkpoint_recovery() -> Result<()> {
-    // This test validates checkpoint-based recovery
-    // It simulates a crash and recovery by manually manipulating checkpoint state
-
-    // Note: This test would require a real PostgreSQL database to test properly
-    // For now, we validate the checkpoint interface works
-
-    println!("✅ Checkpoint recovery test requires PostgreSQL database");
-    println!("   See deployment documentation for manual testing with Docker Compose");
-
-    Ok(())
-}
-
-// ============================================================================
 // Error Handling and Resilience
 // ============================================================================
 

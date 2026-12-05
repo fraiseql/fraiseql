@@ -12,23 +12,19 @@ change-log listener, checkpoints, transports and actions.
 2. **Concurrent Execution Performance** (`test_concurrent_execution_performance`)
    - Compares sequential and concurrent event processing
 
-3. **Checkpoint Recovery** (`test_checkpoint_recovery`)
-   - Validates checkpoint-based crash recovery
-   - Requires PostgreSQL
-
-4. **Error Handling and Resilience** (`test_error_handling_resilience`)
+3. **Error Handling and Resilience** (`test_error_handling_resilience`)
    - Tests behavior with no observers configured
 
-5. **Multi-Event Processing** (`test_multi_event_processing`)
+4. **Multi-Event Processing** (`test_multi_event_processing`)
    - Processes events for several entity types
 
-6. **DLQ Failure Tracking** (`test_dlq_failure_tracking`)
+5. **DLQ Failure Tracking** (`test_dlq_failure_tracking`)
    - Checks the dead letter queue after processing
 
-7. **Concurrent Observer Processing** (`test_concurrent_observer_processing`)
+6. **Concurrent Observer Processing** (`test_concurrent_observer_processing`)
    - Processes several events from concurrent tasks
 
-8. **Event Processing with Caching** (`test_event_processing_with_caching`)
+7. **Event Processing with Caching** (`test_event_processing_with_caching`)
    - Processes an event with the action result cache available
    - Requires Redis
 

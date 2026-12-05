@@ -2988,6 +2988,9 @@ func (m *FraiseqlCi) integrationRedis(ctx context.Context, source *dagger.Direct
 		// enable — so the set run is unchanged, and dropping the filter is what
 		// lets the coverage gate see that `tests[redis-pkce]` is covered at all.
 		"cargo test -p fraiseql-auth --features redis-pkce --lib -- --ignored --test-threads=1",
+		// The whole PKCE login flow through the server's routes with the Redis store,
+		// the module's one #[ignore]d test; no leg ran it before.
+		"cargo test -p fraiseql-server --features 'auth,redis-pkce,redis-rate-limiting' --test security auth_pkce_flow_test -- --ignored --test-threads=1",
 		// #1295: the RedisStateStore single-use/replay/multi-state cases. They
 		// hardcoded `redis://localhost:6379` and treated a failed connection as a
 		// skip, so they had asserted nothing in ANY leg — this one binds Redis

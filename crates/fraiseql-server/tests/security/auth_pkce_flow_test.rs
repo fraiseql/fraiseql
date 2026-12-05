@@ -10,7 +10,7 @@
 //! # What is NOT tested here
 //! - Real OIDC token exchange (requires a live `IdP`; a `wiremock` token endpoint stands in)
 //! - Encrypted PKCE state (requires `state_encryption` feature config)
-//! - Redis-backed PKCE store (see the `#[ignore]` variant in the redis integration variant)
+//! - Redis-backed PKCE store (the `#[ignore]`d variant, run by the Redis integration leg)
 //!
 //! # Why this test exists
 //! Each stage of Pipeline 6 has unit tests, but no single test wires
@@ -549,18 +549,17 @@ async fn auth_callback_session_cookie_mode() {
 }
 
 // ---------------------------------------------------------------------------
-// Redis PkceStateStore variant (requires REDIS_TEST_URL)
+// Redis PkceStateStore variant (requires Redis at REDIS_URL)
 // ---------------------------------------------------------------------------
 
 /// Same flow as the in-memory tests but using the Redis-backed PKCE state store.
 ///
-/// Skipped unless `REDIS_TEST_URL` is set in the environment.
+/// `#[ignore]`d: it needs a Redis at `REDIS_URL`, which the Redis integration leg binds.
 #[cfg(feature = "redis-pkce")]
 #[tokio::test]
-#[ignore = "requires REDIS_TEST_URL"]
+#[ignore = "requires Redis at REDIS_URL"]
 async fn auth_pkce_flow_with_redis_store() {
-    let redis_url =
-        std::env::var("REDIS_TEST_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
+    let redis_url = std::env::var("REDIS_URL").expect("REDIS_URL names the Redis to test against");
 
     let pkce_store = PkceStateStore::new_redis(&redis_url, 300, None)
         .await
