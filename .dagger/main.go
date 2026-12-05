@@ -1214,6 +1214,11 @@ const (
 	// subgraph refuses to an anonymous caller.
 	fedGatewaySecretEnv = "FRAISEQL_FEDERATION_GATEWAY_SECRET"
 	fedGatewaySecret    = "federation-suite-gateway"
+	// The federation stack the fraiseql-core docker_* suites query: users, orders and
+	// products subgraphs (crates/fraiseql-core/tests/federation/fixtures/stack), each on
+	// its own seeded Postgres, behind a second Apollo Router serving their supergraph.
+	fedStackRouterBindHost = "fed-stack-router"
+	fedStackDir            = "crates/fraiseql-core/tests/federation/fixtures/stack"
 	// Dedicated target cache for the federation-feature build (the subgraph binary +
 	// the test compile both link `--features federation`, a distinct artifact set).
 	fedTargetVol = "fraiseql-rust-target-fed-1-92"
@@ -2769,8 +2774,11 @@ func (m *FraiseqlCi) integrationServerStorageContainer(source *dagger.Directory,
 // against a seeded Postgres bound as DATABASE_URL with FEDERATION_TESTS=1. The
 // service-backed tests drive two FraiseQL subgraph servers (users + reviews) and an
 // Apollo Router routing to subgraph A — all built from the same federation-feature
-// binary and bound as Dagger services. A dedicated target cache volume keeps the
-// federation-feature artifacts apart from the default integration build.
+// binary and bound as Dagger services. fraiseql-core's federation suite then drives the
+// federation stack: users, orders and products subgraphs behind a second router (see
+// fedStack), required by FRAISEQL_TEST_REQUIRE_FEDERATION so a missing stack fails the
+// leg. A dedicated target cache volume keeps the federation-feature artifacts apart from
+// the default integration build.
 func (m *FraiseqlCi) integrationFederation(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
 	script := strings.Join([]string{
 		"set -e",
@@ -2778,6 +2786,9 @@ func (m *FraiseqlCi) integrationFederation(ctx context.Context, source *dagger.D
 		"echo '### integration: federation (in-process _entities + Apollo Router + cross-subgraph)'",
 		"bash tools/ci-target-canary.sh -- test -p fraiseql-server --features federation --test federation_integration_test", // #880 canary
 		"cargo test -p fraiseql-server --features federation --test federation_integration_test -- --test-threads=1",
+		"echo '### integration: federation stack (users, orders, products subgraphs behind Apollo Router)'",
+		"bash tools/ci-target-canary.sh -- test -p fraiseql-core --features federation --test federation", // #880 canary
+		"cargo test -p fraiseql-core --features federation --test federation -- --test-threads=1",
 		"echo 'test-integration OK: federation suite passed'",
 	}, "\n")
 
@@ -2791,7 +2802,8 @@ func (m *FraiseqlCi) integrationFederation(ctx context.Context, source *dagger.D
 }
 
 // integrationFederationContainer is integrationFederation's container: its base, its
-// services (two seeded Postgres, two subgraph servers and an Apollo Router) and its
+// services (two seeded Postgres, two subgraph servers and an Apollo Router, then the
+// federation stack's three Postgres, three subgraphs and router) and its
 // environment, everything the leg runs its script in. targetVol "" is the leg's own
 // target volume; the subgraphs' binary is built on the same one.
 func (m *FraiseqlCi) integrationFederationContainer(
@@ -2808,8 +2820,9 @@ func (m *FraiseqlCi) integrationFederationContainer(
 	binary := m.fedServerBinary(source, lane, targetVol)
 	pgUsers := m.fedPgService(source, "init_users.sql")
 	pgReviews := m.fedPgService(source, "init_reviews.sql")
-	subgraphA := m.fedSubgraphService(source, binary, "schema_users.json", pgUsers, fedUsersBindHost, "0.0.0.0:8815", 8815)
-	subgraphB := m.fedSubgraphService(source, binary, "schema_reviews.json", pgReviews, fedReviewsBindHost, "0.0.0.0:8816", 8816)
+	fixtures := "crates/fraiseql-server/tests/fixtures/federation/"
+	subgraphA := m.fedSubgraphService(binary, source.File(fixtures+"schema_users.json"), pgUsers, fedUsersBindHost, "0.0.0.0:8815", 8815)
+	subgraphB := m.fedSubgraphService(binary, source.File(fixtures+"schema_reviews.json"), pgReviews, fedReviewsBindHost, "0.0.0.0:8816", 8816)
 
 	supergraph, err := source.
 		File("crates/fraiseql-core/tests/federation/fixtures/supergraph_single.graphql").
@@ -2818,20 +2831,125 @@ func (m *FraiseqlCi) integrationFederationContainer(
 		return nil, fmt.Errorf("read supergraph fixture: %w", err)
 	}
 	supergraph = strings.ReplaceAll(supergraph, "__SUBGRAPH_URL__", subgraphAURL+"/graphql")
-	router := m.apolloRouterService(supergraph, subgraphA)
+	router := m.apolloRouterService(supergraph, fedRouterConfig, []fedBinding{{fedSubgraphABindHost, subgraphA}})
 
-	return m.fedBase(source, lane, targetVol).
+	stack, err := m.fedStack(ctx, source, binary, lane, targetVol)
+	if err != nil {
+		return nil, err
+	}
+
+	container := m.fedBase(source, lane, targetVol).
 		WithServiceBinding(fedUsersBindHost, pgUsers).
 		WithServiceBinding(fedSubgraphABindHost, subgraphA).
 		WithServiceBinding(fedSubgraphBBindHost, subgraphB).
-		WithServiceBinding(apolloRouterBindHost, router).
+		WithServiceBinding(apolloRouterBindHost, router)
+	for _, bound := range stack.bindings {
+		container = container.WithServiceBinding(bound.host, bound.service)
+	}
+	for _, env := range stack.env {
+		container = container.WithEnvVariable(env[0], env[1])
+	}
+	return container.
 		WithEnvVariable("DATABASE_URL", usersURL).
 		WithEnvVariable(requirePostgresEnv, "1").
 		WithEnvVariable("FEDERATION_TESTS", "1").
 		WithEnvVariable("ROUTER_URL", routerURL).
 		WithEnvVariable("SUBGRAPH_A_URL", subgraphAURL).
 		WithEnvVariable("SUBGRAPH_B_URL", subgraphBURL).
-		WithEnvVariable("FEDERATION_GATEWAY_SECRET", fedGatewaySecret), nil
+		WithEnvVariable("FEDERATION_GATEWAY_SECRET", fedGatewaySecret).
+		WithEnvVariable("FRAISEQL_TEST_REQUIRE_FEDERATION", "1"), nil
+}
+
+// fedBinding is a service and the host it is bound as.
+type fedBinding struct {
+	host    string
+	service *dagger.Service
+}
+
+// fedStackServices is the federation stack as the docker_* suites' container takes it:
+// the router and the three subgraphs to bind, and the FEDERATION_*_URL each is read at,
+// as (name, value) pairs in a fixed order so the container's cache key is stable.
+type fedStackServices struct {
+	bindings []fedBinding
+	env      [][2]string
+}
+
+// fedStack serves the federation stack: each subgraph's Postgres prepared with the
+// helper SQL `fraiseql setup` installs and then its init.sql, the federation-feature
+// server on the schema compiled from its fraiseql.toml, and an Apollo Router on the
+// committed supergraph with each subgraph's URL filled in.
+func (m *FraiseqlCi) fedStack(
+	ctx context.Context,
+	source *dagger.Directory,
+	binary *dagger.File,
+	lane int,
+	targetVol string,
+) (fedStackServices, error) {
+	schemas := m.fedStackSchemas(source, lane, targetVol)
+	supergraph, err := source.File(fedStackDir + "/supergraph.graphql").Contents(ctx)
+	if err != nil {
+		return fedStackServices{}, fmt.Errorf("read the stack supergraph: %w", err)
+	}
+
+	var stack fedStackServices
+	var subgraphs []fedBinding
+	for i, name := range []string{"users", "orders", "products"} {
+		port := 4001 + i
+		pgHost := "fed-stack-pg-" + name
+		host := "fed-stack-" + name
+		url := fmt.Sprintf("http://%s:%d/graphql", host, port)
+		pg := m.fedStackPgService(source, name)
+		subgraph := m.fedSubgraphService(
+			binary, schemas.File(name+".compiled.json"), pg, pgHost, fmt.Sprintf("0.0.0.0:%d", port), port,
+		)
+		subgraphs = append(subgraphs, fedBinding{host, subgraph})
+		supergraph = strings.ReplaceAll(supergraph, "__"+strings.ToUpper(name)+"_URL__", url)
+		stack.env = append(stack.env, [2]string{"FEDERATION_" + strings.ToUpper(name) + "_URL", url})
+	}
+	router := m.apolloRouterService(supergraph, fedStackRouterConfig, subgraphs)
+	stack.bindings = append(subgraphs, fedBinding{fedStackRouterBindHost, router})
+	stack.env = append(stack.env, [2]string{"FEDERATION_ROUTER_URL", fmt.Sprintf("http://%s:4000/graphql", fedStackRouterBindHost)})
+	return stack, nil
+}
+
+// fedStackSchemas compiles each stack subgraph's fraiseql.toml with the fraiseql-cli of
+// this source. No compiled schema is committed: one carries the version of the build
+// that made it, which the server checks.
+func (m *FraiseqlCi) fedStackSchemas(source *dagger.Directory, lane int, targetVol string) *dagger.Directory {
+	script := strings.Join([]string{
+		"set -e",
+		"cargo build -p fraiseql-cli --bin fraiseql-cli",
+		"cli=$PWD/target/debug/fraiseql-cli",
+		"mkdir -p /stack-schemas",
+		"for n in users orders products; do",
+		"  (cd " + fedStackDir + "/$n && \"$cli\" compile fraiseql.toml -o /stack-schemas/$n.compiled.json)",
+		"done",
+	}, "\n")
+	return rustSource(m.rustBaseFor(rustMsrv), source, fedVolume(lane, targetVol)).
+		WithExec([]string{"bash", "-c", script}).
+		Directory("/stack-schemas")
+}
+
+// fedStackPgService returns a pgImage Postgres for one stack subgraph: the helper SQL
+// its mutations need (core.tb_entity_change_log among them), then its init.sql.
+func (m *FraiseqlCi) fedStackPgService(source *dagger.Directory, name string) *dagger.Service {
+	initDir := dag.Directory()
+	for i, helper := range []string{"mutation_response", "cascade", "entity_change_log_contract"} {
+		initDir = initDir.WithFile(
+			fmt.Sprintf("%02d-%s.sql", i, helper),
+			source.File("crates/fraiseql-cli/sql/helpers/"+helper+".sql"),
+		)
+	}
+	initDir = initDir.WithFile("03-init.sql", source.File(fedStackDir+"/"+name+"/init.sql"))
+
+	return dag.Container().
+		From(pgImage).
+		WithEnvVariable("POSTGRES_USER", pgUser).
+		WithEnvVariable("POSTGRES_PASSWORD", pgPassword).
+		WithEnvVariable("POSTGRES_DB", pgDatabase).
+		WithDirectory("/docker-entrypoint-initdb.d", initDir).
+		WithExposedPort(5432).
+		AsService()
 }
 
 // fedBase mounts the source on a dedicated federation-feature target cache volume, or on
@@ -2867,9 +2985,8 @@ func fedVolume(lane int, targetVol string) string {
 
 // fedSubgraphService runs the federation-feature server binary as a bound subgraph
 // service: it loads the given compiled schema and binds its own seeded Postgres.
-func (m *FraiseqlCi) fedSubgraphService(source *dagger.Directory, binary *dagger.File, schemaFile string, pgSvc *dagger.Service, pgAlias string, bindAddr string, port int) *dagger.Service {
+func (m *FraiseqlCi) fedSubgraphService(binary *dagger.File, schema *dagger.File, pgSvc *dagger.Service, pgAlias string, bindAddr string, port int) *dagger.Service {
 	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, pgAlias, pgDatabase)
-	schema := source.File("crates/fraiseql-server/tests/fixtures/federation/" + schemaFile)
 
 	return m.rustBase().
 		WithFile("/usr/local/bin/fraiseql-server", binary).
@@ -2887,17 +3004,25 @@ func (m *FraiseqlCi) fedSubgraphService(source *dagger.Directory, binary *dagger
 		AsService(dagger.ContainerAsServiceOpts{Args: []string{"/usr/local/bin/fraiseql-server"}})
 }
 
-// apolloRouterService runs Apollo Router with the given (placeholder-substituted)
-// supergraph, serving GraphQL at /graphql on 0.0.0.0:4000. Subgraph A is bound so the
-// router can resolve its alias when fetching from the subgraph.
-func (m *FraiseqlCi) apolloRouterService(supergraph string, subgraphA *dagger.Service) *dagger.Service {
-	const routerConfig = "include_subgraph_errors:\n  all: true\nsupergraph:\n  listen: 0.0.0.0:4000\n  path: /graphql\n"
+// The routers' configuration: GraphQL at /graphql on 0.0.0.0:4000, subgraph errors
+// passed through. The stack's router also answers introspection, which the docker_*
+// suites read the composed schema through.
+const (
+	fedRouterConfig      = "include_subgraph_errors:\n  all: true\nsupergraph:\n  listen: 0.0.0.0:4000\n  path: /graphql\n"
+	fedStackRouterConfig = fedRouterConfig + "  introspection: true\n"
+)
 
-	return dag.Container().
-		From(apolloRouterImage).
-		WithServiceBinding(fedSubgraphABindHost, subgraphA).
+// apolloRouterService runs Apollo Router with the given (placeholder-substituted)
+// supergraph and configuration. The subgraphs are bound so the router can resolve
+// their aliases when fetching from them.
+func (m *FraiseqlCi) apolloRouterService(supergraph string, config string, subgraphs []fedBinding) *dagger.Service {
+	router := dag.Container().From(apolloRouterImage)
+	for _, subgraph := range subgraphs {
+		router = router.WithServiceBinding(subgraph.host, subgraph.service)
+	}
+	return router.
 		WithNewFile("/supergraph.graphql", supergraph).
-		WithNewFile("/router.yaml", routerConfig).
+		WithNewFile("/router.yaml", config).
 		WithEnvVariable("APOLLO_TELEMETRY_DISABLED", "true").
 		WithExposedPort(4000).
 		AsService(dagger.ContainerAsServiceOpts{
