@@ -1454,6 +1454,9 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// A session for a user enrolled in MFA is minted only through the second factor:
 		// the gate sits where every sign-in path mints, so a path cannot skip it.
 		"cargo test -p fraiseql-auth --test postgres_session_mfa -- --test-threads=1",
+		// The second factor's guessing limits on the store a deployment runs: a challenge's
+		// wrong codes, a user's wrong codes per window, expiry (each test on its own database).
+		"cargo test -p fraiseql-auth --test postgres_mfa_limits",
 		// The first-party issuer's ES256 key ring: one active key, retired keys published
 		// for their window, private halves sealed to their own kid.
 		"cargo test -p fraiseql-auth --test postgres_signing_key -- --test-threads=1",
