@@ -989,90 +989,9 @@ fn rps_gate_check<C: Clock>(
 }
 
 #[cfg(test)]
-mod cost_window_tests {
-    #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code.
-
-    use super::{COST_WINDOW_SECS, CostWindow};
-
-    /// The fixed window admits charges up to the budget, rejects the
-    /// overspending charge without applying it, and reports the time to reset.
-    #[test]
-    fn admits_to_budget_then_rejects_without_charging() {
-        let w = CostWindow::new(1_000);
-        assert!(w.try_charge(1_000, 600).is_ok());
-        assert!(w.try_charge(1_010, 400).is_ok());
-        // Overspend rejected with the remaining window time…
-        assert_eq!(w.try_charge(1_030, 1), Err(30));
-        // …and NOT charged: a charge that still fits is admitted after.
-        assert!(w.try_charge(1_030, 0).is_ok());
-    }
-
-    /// The window resets `COST_WINDOW_SECS` after its first charge, not on a
-    /// sliding basis.
-    #[test]
-    fn window_resets_after_sixty_seconds() {
-        let w = CostWindow::new(100);
-        assert!(w.try_charge(1_000, 100).is_ok());
-        assert_eq!(w.try_charge(1_059, 1), Err(1), "still inside the window");
-        assert!(
-            w.try_charge(1_000 + COST_WINDOW_SECS, 100).is_ok(),
-            "a fresh window admits a full budget"
-        );
-    }
-}
+#[path = "tenant_registry_cost_window_tests.rs"]
+mod cost_window_tests;
 
 #[cfg(all(test, feature = "auth"))]
-mod rps_tests {
-    #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code.
-
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    };
-
-    use fraiseql_error::FraiseQLError;
-
-    use super::rps_gate_check;
-    use crate::auth::rate_limiting::{AuthRateLimitConfig, KeyedRateLimiter};
-
-    const fn one_second_window(max: u32) -> AuthRateLimitConfig {
-        AuthRateLimitConfig {
-            enabled:      true,
-            max_requests: max,
-            window_secs:  1,
-        }
-    }
-
-    #[test]
-    fn admits_up_to_limit_then_rejects_within_window() {
-        // Frozen clock → every call lands in the same one-second window.
-        let now = Arc::new(AtomicU64::new(1_000));
-        let clock = move || now.load(Ordering::Relaxed);
-        let limiter = KeyedRateLimiter::with_clock(one_second_window(2), clock);
-
-        // 2 req/s configured → the first two are admitted...
-        assert!(rps_gate_check(&limiter, "acme", 2).is_ok());
-        assert!(rps_gate_check(&limiter, "acme", 2).is_ok());
-        // ...the third in the same second is rejected as RateLimited.
-        assert!(matches!(
-            rps_gate_check(&limiter, "acme", 2),
-            Err(FraiseQLError::RateLimited { .. })
-        ));
-    }
-
-    #[test]
-    fn window_resets_on_next_second() {
-        let now = Arc::new(AtomicU64::new(1_000));
-        let clock = {
-            let n = now.clone();
-            move || n.load(Ordering::Relaxed)
-        };
-        let limiter = KeyedRateLimiter::with_clock(one_second_window(1), clock);
-
-        assert!(rps_gate_check(&limiter, "acme", 1).is_ok());
-        assert!(rps_gate_check(&limiter, "acme", 1).is_err()); // window exhausted
-
-        now.store(1_001, Ordering::Relaxed); // advance one second
-        assert!(rps_gate_check(&limiter, "acme", 1).is_ok(), "window must reset");
-    }
-}
+#[path = "tenant_registry_rps_tests.rs"]
+mod rps_tests;
