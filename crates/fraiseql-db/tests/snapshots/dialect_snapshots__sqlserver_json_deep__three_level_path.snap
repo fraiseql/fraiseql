@@ -1,5 +1,0 @@
----
-source: crates/fraiseql-db/tests/dialect_snapshots.rs
-expression: sql
----
-JSON_VALUE(data, '$.profile.social.twitter') = @p1

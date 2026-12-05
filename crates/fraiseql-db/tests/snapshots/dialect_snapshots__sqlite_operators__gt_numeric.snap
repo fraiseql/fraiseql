@@ -1,5 +1,0 @@
----
-source: crates/fraiseql-db/tests/dialect_snapshots.rs
-expression: sql
----
-CAST(json_extract(data, '$.score') AS REAL) > ?
