@@ -232,6 +232,7 @@ async fn a_form_shaped_post_carrying_the_cookie_is_refused() {
     let app = app(&idp).await;
     for (what, uri) in [
         ("GraphQL", "/graphql"),
+        ("an async operation's submission", "/operations/v1/noSuchOperation"),
         ("/auth/revoke", "/auth/revoke"),
         ("/auth/revoke-all", "/auth/revoke-all"),
     ] {
