@@ -926,6 +926,13 @@ test-pub-mod-callers-gate:
 lint-prose-ratchet:
 	@python3 tools/check-prose-ratchet.py
 
+# Gate: each Dagger leg and the Makefile target that mirrors it (a `SYNC:` pair) run the
+# same `cargo build` commands: profile, packages, binaries, features. Every `SYNC:` line
+# in .dagger/*.go and the Makefile must belong to a pair the gate checks.
+.PHONY: lint-sync-pairs
+lint-sync-pairs:
+	@python3 tools/check-sync-pairs.py
+
 # Gate: every doc with a ```rust block is a doctest of the `fraiseql` crate (its
 # `#[cfg(doctest)] mod docs_examples` includes it, and `cargo test --doc` compiles it),
 # and no doc fence is bare (rustdoc compiles a bare fence as Rust).
@@ -963,6 +970,12 @@ test-perf-instructions-gate:
 .PHONY: test-prose-ratchet-gate
 test-prose-ratchet-gate:
 	@bash tools/tests/prose_ratchet_test.sh
+
+# Red-capability pin for the SYNC-pair gate: one mutation per pair, an uncovered SYNC:
+# line, and a target that builds nothing, each on a copy of the Makefile and .dagger.
+.PHONY: test-sync-pairs-gate
+test-sync-pairs-gate:
+	@bash tools/tests/sync_pairs_test.sh
 
 # Gate: every test binary that finds a database before it loads its document carries a
 # database-free test that loads it. Those binaries self-skip without DATABASE_URL, so a
@@ -2127,6 +2140,11 @@ shell-gates: test-pub-mod-callers-gate
 # #1640: issue numbers in non-test code comments only go down, per crate.
 shell-gates: lint-prose-ratchet
 shell-gates: test-prose-ratchet-gate
+
+# A Dagger leg and its Makefile mirror build the same binaries. The oracle legs built
+# debug and their mirrors release, while the SYNC comments compared only feature lists.
+shell-gates: lint-sync-pairs
+shell-gates: test-sync-pairs-gate
 
 # #1636: the perf comparator's self-test (the gate runs in PerfInstructions).
 shell-gates: test-perf-instructions-gate
