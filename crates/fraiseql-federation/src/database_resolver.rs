@@ -188,6 +188,7 @@ impl<A: DatabaseAdapter + ?Sized> DatabaseEntityResolver<A> {
         let quoted_table = quote_relation(&relation)?;
         let jsonb_column = source.and_then(|s| s.jsonb_column.as_deref());
         let decimals = source.and_then(|s| s.decimals.as_deref());
+        let list_fields = source.map_or(&[][..], |s| s.list_fields.as_slice());
 
         // Build the parameterized WHERE IN clause. Key-field values are bound (not
         // interpolated), so the dialect must match the executing adapter. In jsonb mode
@@ -245,7 +246,7 @@ impl<A: DatabaseAdapter + ?Sized> DatabaseEntityResolver<A> {
         read_decimal_fields(&mut rows, &decimal_fields)?;
 
         // Project results maintaining order
-        project_results(&rows, representations, fed_type, typename)
+        project_results(&rows, representations, fed_type, typename, list_fields)
     }
 }
 
@@ -417,11 +418,16 @@ fn read_decimal_fields(
 }
 
 /// Project database results to federation format, maintaining order of representations.
+///
+/// A representation with no row is `None` for a type this subgraph owns: the owner saying
+/// there is no such entity. For an extended type it is [`stub`]: the owning subgraph sent
+/// the key, so the entity exists, and this subgraph has nothing to add to it.
 fn project_results(
     rows: &[std::collections::HashMap<String, Value>],
     representations: &[EntityRepresentation],
     fed_type: &FederatedType,
     typename: &str,
+    list_fields: &[String],
 ) -> Result<Vec<Option<Value>>> {
     use std::collections::HashMap as StdHashMap;
 
@@ -489,13 +495,31 @@ fn project_results(
             }
 
             results.push(Some(Value::Object(serde_json::Map::from_iter(entity))));
+        } else if fed_type.is_extends {
+            results.push(Some(stub(rep, typename, list_fields)));
         } else {
-            // Entity not found in database
             results.push(None);
         }
     }
 
     Ok(results)
+}
+
+/// An extended entity for a key this subgraph holds no row for: the representation's key
+/// fields, `__typename`, and each list field empty. Every other field is left out, and is
+/// null in the response. The compiler refuses an extended type with a field that is
+/// neither nullable nor a list outside its key, so the stub satisfies every field.
+fn stub(rep: &EntityRepresentation, typename: &str, list_fields: &[String]) -> Value {
+    let mut entity: serde_json::Map<String, Value> = rep
+        .key_fields
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    for field in list_fields {
+        entity.insert(field.clone(), Value::Array(Vec::new()));
+    }
+    entity.insert("__typename".to_string(), Value::String(typename.to_string()));
+    Value::Object(entity)
 }
 
 #[cfg(test)]

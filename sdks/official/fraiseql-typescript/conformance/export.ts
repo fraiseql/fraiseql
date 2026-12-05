@@ -93,13 +93,13 @@ function authorFederation(): FederatedClass[] {
   @Type({ sqlSource: "v_warehouse" })
   class Warehouse {
     @External() id = "";
-    stock = 0;
+    stock: number | null = null;
   }
   registerTypeFields(
     "Warehouse",
     [
       { name: "id", type: "ID", nullable: false },
-      { name: "stock", type: "Int", nullable: false },
+      { name: "stock", type: "Int", nullable: true },
     ],
     undefined,
     { sqlSource: "v_warehouse" }

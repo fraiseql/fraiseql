@@ -325,6 +325,88 @@ async fn entities_resolves_user_by_id() {
     assert_eq!(resp["data"]["_entities"][0]["name"], "Alice", "full response: {resp}");
 }
 
+// ─── _entities: an extending subgraph answers every key ──────────────────────
+
+/// An orders subgraph extending `User { id @external, orders: [ID!]! }`, flat-column over
+/// `fed_stub_user`, which holds rows only for users with orders.
+fn orders_subgraph_extending_user() -> CompiledSchema {
+    let schema = json!({
+        "fraiseql_version": fraiseql_core::schema::CURRENT_FRAISEQL_VERSION,
+        "types": [{
+            "name": "User",
+            "sql_source": "fed_stub_user",
+            "jsonb_column": "",
+            "fields": [
+                {"name": "id", "field_type": "ID", "nullable": false},
+                {"name": "orders", "field_type": {"List": {"item": "ID"}}, "nullable": false}
+            ]
+        }],
+        "queries": [], "mutations": [], "subscriptions": [],
+        "federation": {
+            "enabled": true, "version": "v2", "service_name": "orders",
+            "entities": [
+                {"name": "User", "key_fields": ["id"], "extends": true, "external_fields": ["id"]}
+            ]
+        }
+    });
+    CompiledSchema::from_json(&schema.to_string(), false).expect("orders schema must be valid")
+}
+
+/// The owning subgraph sends every user's key; this one holds orders for `user-with-orders`
+/// alone. A user it has no row for is answered with the key and no orders: a `null` here
+/// is carried by the router up through the non-null `orders` to the whole `users` list.
+#[tokio::test]
+async fn an_extending_subgraph_answers_a_key_it_holds_no_row_for_with_the_key_and_empty_lists() {
+    if std::env::var("FEDERATION_TESTS").is_err() {
+        eprintln!("Skipping: FEDERATION_TESTS not set");
+        return;
+    }
+    let Some(pg) = fraiseql_test_support::postgres().await else {
+        eprintln!("Skipping: no DATABASE_URL (or local-testcontainers)");
+        return;
+    };
+    let db_url = pg.url();
+
+    let (pg_client, conn) = tokio_postgres::connect(db_url, tokio_postgres::NoTls)
+        .await
+        .expect("connect to harness postgres");
+    tokio::spawn(async move { conn.await.ok() });
+    pg_client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS fed_stub_user (id TEXT PRIMARY KEY, orders JSONB NOT NULL);
+             INSERT INTO fed_stub_user (id, orders) VALUES ('user-with-orders', '[\"order-1\"]')
+             ON CONFLICT DO NOTHING;",
+        )
+        .await
+        .expect("create fed_stub_user");
+
+    let adapter = Arc::new(PostgresAdapter::new(db_url).await.expect("postgres adapter"));
+    let server = TestServer::start(orders_subgraph_extending_user(), adapter).await;
+
+    let resp = post_gql(
+        &Client::new(),
+        &server.url,
+        json!({
+            "query": "query($representations: [_Any!]!) { _entities(representations: $representations) { ... on User { id orders } } }",
+            "variables": {"representations": [
+                {"__typename": "User", "id": "user-without-orders"},
+                {"__typename": "User", "id": "user-with-orders"}
+            ]}
+        }),
+    )
+    .await;
+
+    assert!(resp["errors"].is_null(), "unexpected errors: {resp}");
+    assert_eq!(
+        resp["data"]["_entities"],
+        json!([
+            {"id": "user-without-orders", "orders": [], "__typename": "User"},
+            {"id": "user-with-orders", "orders": ["order-1"], "__typename": "User"}
+        ]),
+        "full response: {resp}"
+    );
+}
+
 // ─── Test 3: Apollo Router routes through FraiseQL ───────────────────────────
 
 /// Apollo Router, configured with a supergraph pointing at a FraiseQL subgraph,

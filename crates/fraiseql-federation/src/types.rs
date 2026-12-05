@@ -337,6 +337,10 @@ pub struct EntitySource {
     /// A field leading to one is read as the text the database serialized, so its digits
     /// are kept.
     pub decimals: Option<std::sync::Arc<fraiseql_db::traits::DecimalShape>>,
+
+    /// The entity type's list fields, as published. An extended entity answers a key it
+    /// holds no row for with a stub, in which each of these is `[]`.
+    pub list_fields: Vec<String>,
 }
 
 /// Federation resolver - orchestrates entity resolution

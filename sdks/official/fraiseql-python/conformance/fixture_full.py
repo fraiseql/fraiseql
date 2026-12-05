@@ -230,7 +230,7 @@ class Product:
 @fraiseql.type(sql_source="v_warehouse", key_fields=["id"], extends=True)
 class Warehouse:
     id: Annotated[ID, fraiseql.field(external=True)]
-    stock: int
+    stock: int | None
 
 
 @fraiseql.type(sql_source="v_shipment", key_fields=["tenant_id", "id"])

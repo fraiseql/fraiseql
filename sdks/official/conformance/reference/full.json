@@ -361,7 +361,7 @@
         {
           "name": "stock",
           "type": "Int",
-          "nullable": false
+          "nullable": true
         }
       ]
     },

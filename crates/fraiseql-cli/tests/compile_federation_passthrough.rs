@@ -335,7 +335,7 @@ fn toml_federation_declares_an_extended_entity_and_renders_it() {
         [types.User]
         sql_source = "v_users"
         fields.id = { type = "ID" }
-        fields.email = { type = "String" }
+        fields.email = { type = "String", nullable = true }
 
         [federation]
         enabled = true

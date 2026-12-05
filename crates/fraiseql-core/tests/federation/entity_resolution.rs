@@ -329,6 +329,7 @@ async fn test_resolve_view_backed_uuid_entity_uses_sql_source() {
             relation:     "v_organization".to_string(),
             jsonb_column: None,
             decimals:     None,
+            list_fields:  Vec::new(),
         },
     );
     let resolver = DatabaseEntityResolver::new(adapter, metadata).with_entity_sources(sources);
@@ -384,6 +385,7 @@ async fn test_resolve_jsonb_data_backed_entity_projects_and_recases() {
             relation:     "v_customer".to_string(),
             jsonb_column: None,
             decimals:     None,
+            list_fields:  Vec::new(),
         },
     );
     let flat_resolver =
@@ -408,6 +410,7 @@ async fn test_resolve_jsonb_data_backed_entity_projects_and_recases() {
             relation:     "v_customer".to_string(),
             jsonb_column: Some("data".to_string()),
             decimals:     None,
+            list_fields:  Vec::new(),
         },
     );
     let resolver = DatabaseEntityResolver::new(adapter, metadata).with_entity_sources(sources);

@@ -6,12 +6,12 @@ use fraiseql_db::{DatabaseType, WhereClause, WhereOperator};
 use serde_json::{Value, json};
 
 use super::{
-    build_select_list, quote_relation, read_decimal_fields, render_row_filter, select_expr,
-    select_text_expr,
+    build_select_list, project_results, quote_relation, read_decimal_fields, render_row_filter,
+    select_expr, select_text_expr,
 };
 use crate::{
     selection_parser::FieldSelection,
-    types::{FederatedType, KeyDirective},
+    types::{EntityRepresentation, FederatedType, KeyDirective},
 };
 
 #[test]
@@ -237,4 +237,57 @@ fn read_decimal_fields_keeps_each_decimals_digits() {
     assert_eq!(rows[0]["name"], json!("1.50"), "a field not read as text is left alone");
     assert_eq!(rows[1]["price"], Value::Null);
     assert_eq!(rows[1]["unitCost"], Value::Null);
+}
+
+fn user_rep(id: &str) -> EntityRepresentation {
+    let key_fields = HashMap::from([("id".to_string(), json!(id))]);
+    EntityRepresentation {
+        typename: "User".to_string(),
+        all_fields: key_fields.clone(),
+        key_fields,
+    }
+}
+
+/// `_entities([unknown user, user-2])` in a subgraph holding orders for user-2 alone.
+fn resolve_unknown_then_known(is_extends: bool) -> Vec<Option<Value>> {
+    let mut fed_type = user_type_with_inaccessible();
+    fed_type.is_extends = is_extends;
+    let row = HashMap::from([
+        ("id".to_string(), json!("user-2")),
+        ("orders".to_string(), json!([{"id": "order-1"}])),
+    ]);
+    project_results(
+        &[row],
+        &[user_rep("user-unknown"), user_rep("user-2")],
+        &fed_type,
+        "User",
+        &["orders".to_string()],
+    )
+    .unwrap()
+}
+
+/// The owning subgraph sends every key it holds; an extending subgraph with no row for one
+/// answers with the key and empty lists, not null, which the router would carry up to the
+/// nearest nullable parent.
+#[test]
+fn an_extended_type_answers_a_key_it_holds_no_row_for_with_a_stub() {
+    assert_eq!(
+        resolve_unknown_then_known(true),
+        vec![
+            Some(json!({"id": "user-unknown", "orders": [], "__typename": "User"})),
+            Some(json!({"id": "user-2", "orders": [{"id": "order-1"}], "__typename": "User"})),
+        ]
+    );
+}
+
+/// The owner having no row means there is no such entity.
+#[test]
+fn an_owned_type_answers_a_key_it_holds_no_row_for_with_null() {
+    assert_eq!(
+        resolve_unknown_then_known(false),
+        vec![
+            None,
+            Some(json!({"id": "user-2", "orders": [{"id": "order-1"}], "__typename": "User"})),
+        ]
+    );
 }

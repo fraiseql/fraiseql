@@ -248,6 +248,16 @@ impl CompiledSchema {
         use crate::federation::EntitySource;
 
         let mut sources: HashMap<String, EntitySource> = HashMap::new();
+        // The list fields an extended entity's stub answers with `[]`.
+        let list_fields = |type_name: &str| -> Vec<String> {
+            self.find_type(type_name).map_or_else(Vec::new, |t| {
+                t.fields
+                    .iter()
+                    .filter(|f| f.field_type.is_list())
+                    .map(|f| f.name.to_string())
+                    .collect()
+            })
+        };
 
         // (1) Query-sourced — owned entities. First-wins per return_type.
         for q in &self.queries {
@@ -256,6 +266,7 @@ impl CompiledSchema {
                     relation:     relation.to_string(),
                     jsonb_column: (!q.jsonb_column.is_empty()).then(|| q.jsonb_column.clone()),
                     decimals:     None,
+                    list_fields:  list_fields(&q.return_type),
                 });
             }
         }
@@ -272,6 +283,7 @@ impl CompiledSchema {
                 relation:     t.sql_source.to_string(),
                 jsonb_column: (!t.jsonb_column.is_empty()).then(|| t.jsonb_column.clone()),
                 decimals:     None,
+                list_fields:  list_fields(t.name.as_str()),
             });
         }
 

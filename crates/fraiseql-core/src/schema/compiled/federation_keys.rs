@@ -32,6 +32,12 @@
 //! `sql_source`, so `_entities` could never resolve it: it is refused as an entity
 //! whatever its key says.
 //!
+//! An extended entity (`extends = true`) is resolved for every key the owning subgraph
+//! sends, including keys this subgraph holds no row for. Those are answered with a stub:
+//! the key, every list field empty, every other field null. A field outside the key and
+//! the `@external` set that is neither nullable nor a list is refused, since a stub cannot
+//! satisfy it.
+//!
 //! [`FieldDefinition::name`]: crate::schema::FieldDefinition::name
 
 use std::{collections::HashSet, fmt};
@@ -39,7 +45,7 @@ use std::{collections::HashSet, fmt};
 use super::CompiledSchema;
 use crate::{
     runtime::suggest_similar,
-    schema::{FieldDefinition, FieldType},
+    schema::{FederationEntity, FieldDefinition, FieldType},
     utils::casing::to_camel_case,
 };
 
@@ -123,6 +129,15 @@ pub enum FederationKeyProblem {
         path:      String,
         /// The undeclared type name.
         type_name: String,
+    },
+    /// An extended entity declares a field that is neither nullable nor a list, outside its
+    /// key and its `@external` fields. For a key this subgraph holds no row for, `_entities`
+    /// answers with the key alone, and nothing can stand in for that field.
+    UnsatisfiableExtensionField {
+        /// The entity as declared.
+        entity: String,
+        /// The field, as published.
+        field:  String,
     },
 }
 
@@ -208,6 +223,13 @@ impl fmt::Display for FederationKeyProblem {
                 "federation entity '{entity}' selects into '{path}', whose type '{type_name}' \
                  this schema does not declare"
             ),
+            Self::UnsatisfiableExtensionField { entity, field } => write!(
+                f,
+                "federation entity '{entity}' extends a type another subgraph owns, and its \
+                 field '{field}' is non-null; for a key this subgraph holds no row for, \
+                 `_entities` answers with the key alone, which cannot satisfy it. Declare \
+                 '{field}' nullable or a list"
+            ),
         }
     }
 }
@@ -292,6 +314,38 @@ fn lookup<'a>(
         .map(|f| f.name.to_string()))
 }
 
+/// Refuse each field of an extended `entity` that a stub cannot satisfy.
+///
+/// The owning subgraph sends every key it holds, and the extending one answers each with
+/// its row or, when it has none, with a stub: the key, every list empty, everything else
+/// null. So a field outside the key and the `@external` set must be nullable or a list.
+fn unsatisfiable_extension_fields(
+    entity: &FederationEntity,
+    fields: &[FieldDefinition],
+    problems: &mut Vec<FederationKeyProblem>,
+) {
+    let key_names: HashSet<&str> = entity
+        .key_fields
+        .iter()
+        .flat_map(|k| k.split(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ',')))
+        .filter(|name| !name.is_empty())
+        .collect();
+    for field in fields {
+        let name = field.name.as_str();
+        if field.nullable
+            || field.field_type.is_list()
+            || key_names.contains(name)
+            || entity.external_fields.iter().any(|external| external == name)
+        {
+            continue;
+        }
+        problems.push(FederationKeyProblem::UnsatisfiableExtensionField {
+            entity: entity.name.clone(),
+            field:  name.to_string(),
+        });
+    }
+}
+
 impl CompiledSchema {
     /// Every reason a federation entity's `@key` cannot be served as declared (#1395).
     ///
@@ -342,6 +396,10 @@ impl CompiledSchema {
                 });
                 continue;
             };
+
+            if entity.extends {
+                unsatisfiable_extension_fields(entity, fields, &mut problems);
+            }
 
             let field_set = entity.key_fields.join(" ");
             match parse_field_set(&field_set) {

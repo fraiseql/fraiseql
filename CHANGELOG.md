@@ -18,6 +18,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **An extended federation type refuses a non-null field outside its key.** A type
+  declared with `extends = true` may only add fields that are nullable, lists, its key or
+  `@external`. `fraiseql compile` and schema load now refuse any other field, naming the
+  type and the field: `federation entity 'Warehouse' extends a type another subgraph
+  owns, and its field 'stock' is non-null; … Declare 'stock' nullable or a list`. The
+  extending subgraph answers keys it holds no row for with the key alone (see Fixed), and
+  nothing can stand in for such a field.
+
 - **`request_scope::scoped` takes the meter the reads made on a request's behalf are
   charged to** (its `before:mutation` hooks' and its function-backed queries') as its
   second argument: a `fraiseql_core::security::RequestReadMeter`,
@@ -2855,6 +2863,14 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **An extending subgraph now resolves every key the owning subgraph sends.** `_entities`
+  for a type declared with `extends = true` answered `null` for a key the subgraph held no
+  row for: an orders subgraph extending `User` with `orders: [Order!]!` returned `null`
+  for a user without orders, and the router then answered `data: null` for any
+  `users { orders }` query once one such user existed. It now answers with the key, each
+  list field `[]` and every other field `null`. A type the subgraph owns still answers
+  `null` for a key it has no row for.
 
 - **A subscription no longer sends the same row state twice when changes to it arrive
   faster than they are served.** Each change is served the row's current state, so two

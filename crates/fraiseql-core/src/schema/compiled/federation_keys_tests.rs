@@ -244,12 +244,102 @@ fn an_interface_entity_is_checked_against_the_interface_fields() {
     );
 }
 
+/// The key `id` is external and non-null; the type's other field is nullable, as an
+/// extended entity's fields outside its key must be.
 #[test]
 fn an_extended_entity_declaring_its_external_key_field_is_accepted() {
-    let found = problems(
-        r#"{"name":"Org","key_fields":["organizationId"],"extends":true,"external_fields":["organizationId"]}"#,
+    let found =
+        user_entity_problems(r#"{"name":"nickname","field_type":"String","nullable":true}"#, true);
+    assert!(found.is_empty(), "got {found:?}");
+}
+
+/// `User` with `id` and the given `fields`, declared as an entity keyed on `id`, with
+/// `extends` as given and `id` and `email` external.
+fn user_entity_problems(fields: &str, extends: bool) -> Vec<FederationKeyProblem> {
+    let json = format!(
+        r#"{{
+        "types": [{{"name":"User","sql_source":"v_user","fields":[
+            {{"name":"id","field_type":"ID"}}, {fields}
+        ]}}],
+        "queries": [], "mutations": [], "subscriptions": [],
+        "federation": {{"enabled": true, "version": "v2", "entities": [
+            {{"name":"User","key_fields":["id"],"extends":{extends},
+              "external_fields":["id","email"]}}
+        ]}}
+    }}"#
+    );
+    serde_json::from_str::<CompiledSchema>(&json).unwrap().federation_key_problems()
+}
+
+#[test]
+fn an_extended_entity_with_a_non_null_scalar_field_is_refused() {
+    assert_eq!(
+        user_entity_problems(r#"{"name":"rank","field_type":"Int"}"#, true),
+        vec![FederationKeyProblem::UnsatisfiableExtensionField {
+            entity: "User".into(),
+            field:  "rank".into(),
+        }]
+    );
+}
+
+#[test]
+fn an_extended_entity_with_a_non_null_object_field_is_refused() {
+    assert_eq!(
+        user_entity_problems(r#"{"name":"account","field_type":{"Object":"User"}}"#, true),
+        vec![FederationKeyProblem::UnsatisfiableExtensionField {
+            entity: "User".into(),
+            field:  "account".into(),
+        }]
+    );
+}
+
+#[test]
+fn an_extended_entity_with_nullable_list_key_and_external_fields_is_accepted() {
+    let found = user_entity_problems(
+        r#"{"name":"rank","field_type":"Int","nullable":true},
+           {"name":"orders","field_type":{"List":{"item":"String"}}},
+           {"name":"email","field_type":"String"}"#,
+        true,
     );
     assert!(found.is_empty(), "got {found:?}");
+}
+
+/// A stub carries the key, so a key field need not be `@external` to be non-null.
+#[test]
+fn an_extended_entity_keyed_on_a_field_it_does_not_mark_external_is_accepted() {
+    let schema: CompiledSchema = serde_json::from_str(
+        r#"{
+        "types": [{"name":"User","sql_source":"v_user","fields":[
+            {"name":"id","field_type":"ID"},
+            {"name":"orders","field_type":{"List":{"item":"String"}}}
+        ]}],
+        "queries": [], "mutations": [], "subscriptions": [],
+        "federation": {"enabled": true, "version": "v2", "entities": [
+            {"name":"User","key_fields":["id"],"extends":true}
+        ]}
+    }"#,
+    )
+    .unwrap();
+    let found = schema.federation_key_problems();
+    assert!(found.is_empty(), "got {found:?}");
+}
+
+#[test]
+fn an_owned_entity_may_declare_non_null_fields() {
+    let found = user_entity_problems(r#"{"name":"rank","field_type":"Int"}"#, false);
+    assert!(found.is_empty(), "got {found:?}");
+}
+
+#[test]
+fn the_refusal_names_the_type_the_field_and_the_fix() {
+    let message = FederationKeyProblem::UnsatisfiableExtensionField {
+        entity: "Warehouse".into(),
+        field:  "stock".into(),
+    }
+    .to_string();
+    for part in ["'Warehouse'", "'stock'", "nullable or a list"] {
+        assert!(message.contains(part), "{part} missing from: {message}");
+    }
 }
 
 #[test]
