@@ -127,7 +127,7 @@ pub async fn build_streaming_body(
     type_def: &TypeDefinition,
     request_msg: &prost_reflect::DynamicMessage,
     security_context: Option<&SecurityContext>,
-    budget: &fraiseql_core::security::RequestBudget,
+    budget: Arc<fraiseql_core::security::RequestBudget>,
     batch_size: u32,
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
 ) -> impl futures::Stream<Item = Result<Frame<Bytes>, std::convert::Infallible>> + Send {
@@ -150,13 +150,24 @@ pub async fn build_streaming_body(
     // The engine narrows the projection when field-level RBAC withholds a field,
     // and the values it streams are positional — so the columns the frames are
     // encoded with must be the ones the read used, never the ones asked for.
-    // Charged once, before the statement opens: the stream's whole read, not each frame.
+    // Charged before the statement opens as the read of its page, which covers the first
+    // batch of `batch_size` rows; each later batch is charged to the same budget as a page
+    // of that many rows, before its first row is framed (`routes::stream_cost`).
     let opened = executor
-        .stream_row_read(&query_match, None, security_context, &columns, budget)
+        .stream_row_read(&query_match, None, security_context, &columns, &budget)
         .await;
 
     let (columns, rows) = match opened {
-        Ok(read) => (read.columns, read.stream),
+        Ok(read) => {
+            let batch_cost = batch_cost(&executor, &query_name, read.columns.len(), batch_size);
+            let rows = crate::routes::stream_cost::charged_per_batch(
+                read.stream,
+                u64::from(batch_size),
+                batch_cost,
+                budget,
+            );
+            (read.columns, rows)
+        },
         Err(e) => {
             // The read never started, so the whole response is one trailers frame.
             return futures::future::Either::Left(error_body(e, &error_sanitizer));
@@ -218,24 +229,35 @@ pub async fn build_streaming_body(
     futures::future::Either::Right(framed)
 }
 
+/// One batch of a stream after its first: the read of `fields` columns of `query_name` over
+/// a page of `batch_size` rows, as paging through the stream's rows would be charged.
+fn batch_cost(
+    executor: &fraiseql_core::runtime::Executor,
+    query_name: &str,
+    fields: usize,
+    batch_size: u32,
+) -> u64 {
+    let cost = fraiseql_core::graphql::estimate_direct_read_cost(
+        query_name,
+        &executor.schema().operation_cost_weights,
+        &fraiseql_core::graphql::DirectReadProjection::flat(fields, Some(batch_size)),
+    );
+    u64::try_from(cost).unwrap_or(u64::MAX)
+}
+
 /// One row of a stream as its gRPC frame, or the trailers that end the stream at it: a
-/// failed read (coded as the unary arm codes the same error; a read over
-/// `max_response_bytes` is cut here, as it is charged, #1543), or a row the schema
-/// forbids or the encoder cannot write.
+/// failed read (a read over `max_response_bytes` is cut here, as it is charged, #1543, and
+/// a batch the cost budgets refuse here too), or a row the schema forbids or the encoder
+/// cannot write.
 fn encoded_row(
     state: &StreamState,
     row: fraiseql_core::error::Result<Vec<fraiseql_core::db::types::ColumnValue>>,
 ) -> Result<Bytes, Frame<Bytes>> {
     let internal =
         |e: FraiseQLError| error_trailers(&state.error_sanitizer.sanitize_error(e).to_string());
-    let mut row = match row {
-        Ok(row) => row,
-        Err(e) => {
-            let code = super::grpc_code_for(&e);
-            let e = state.error_sanitizer.sanitize_error(e);
-            return Err(error_trailers_coded(code, &e.to_string()));
-        },
-    };
+    // A failed read is coded as the unary arm codes the same error, with the wait it names:
+    // a spent cost window that refuses a batch says when to retry.
+    let mut row = row.map_err(|e| refusal_trailers(e, &state.error_sanitizer))?;
     handler::serve_temporal_values(&row, &state.temporals, &state.columns, &state.type_name)
         .map_err(internal)?;
     handler::serve_ids(&mut row, &state.ids, &state.columns, &state.type_name).map_err(internal)?;

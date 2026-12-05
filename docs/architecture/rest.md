@@ -126,6 +126,12 @@ export ends it so: `code` is the one the same error's JSON body carries, and
 wait. An XLSX workbook is sent only once built,
 so it answers the buffered read's `500` itself.
 
+An export is charged before it opens, and again before each `ndjson_batch_size` batch
+after the first, as a page of that many rows; a batch the cost budgets refuse ends the
+export as above, and an XLSX export answers the refusal's own status, 429 with
+`Retry-After` for a spent window or 400 for a ceiling. See
+[Long deliveries](../security/graphql-complexity-limits.md#long-deliveries).
+
 ### Streams and exports
 
 - `Accept: application/x-ndjson` streams a collection as one JSON object per line, with

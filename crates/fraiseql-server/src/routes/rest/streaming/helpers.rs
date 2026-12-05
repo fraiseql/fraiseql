@@ -42,9 +42,13 @@ use crate::{
 ///
 /// # The charge
 ///
-/// The export is charged once, to the request's budget, before the statement opens: as
-/// the read of its projection over a page of `total_limit` rows, or of the page ceiling
-/// when it has none (see `routes::rest::cost`). A refused export sends no byte.
+/// The export is charged to the request's budget before the statement opens: as the read
+/// of its projection over a page of `total_limit` rows, or of the page ceiling when it has
+/// none (see `routes::rest::cost`). A refused export sends no byte. That charge covers the
+/// first batch of `ndjson_batch_size` rows; each later batch is charged to the same budget
+/// as a page of that many rows, before its first row is delivered, and a final partial
+/// batch is charged in full. A refused batch ends the stream with the refusal, after the
+/// rows before it.
 ///
 /// # Errors
 ///
@@ -60,11 +64,17 @@ pub(super) async fn export_rows(
     total_limit: Option<u64>,
 ) -> Result<JsonRowStream, RestError> {
     let executor = handler.executor();
-    handler.request_budget().charge_cost(crate::routes::rest::cost::export_cost(
+    // One budget for the whole delivery, so the per-request ceiling bounds the export and
+    // not each batch on its own.
+    let budget = std::sync::Arc::new(handler.request_budget());
+    budget.charge_cost(crate::routes::rest::cost::export_cost(
         executor,
         &query_match,
         total_limit,
     ))?;
+    let batch_size = handler.config().ndjson_batch_size.max(1);
+    let batch_cost =
+        crate::routes::rest::cost::export_batch_cost(executor, &query_match, batch_size);
 
     query_match.arguments.remove("limit");
 
@@ -79,10 +89,13 @@ pub(super) async fn export_rows(
         .await
         .map_err(RestError::from)?;
 
-    Ok(match total_limit {
+    let rows = match total_limit {
         Some(total) => Box::pin(rows.take(usize::try_from(total).unwrap_or(usize::MAX))),
         None => rows,
-    })
+    };
+    Ok(crate::routes::stream_cost::charged_per_batch(
+        rows, batch_size, batch_cost, budget,
+    ))
 }
 
 /// The column list an export writes, taken from the **projection**.

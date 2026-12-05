@@ -41,6 +41,8 @@ pub mod well_known;
 pub mod grpc;
 #[cfg(feature = "rest")]
 pub mod rest;
+#[cfg(any(feature = "rest", feature = "grpc"))]
+pub(crate) mod stream_cost;
 
 #[cfg(feature = "auth")]
 pub use auth::{

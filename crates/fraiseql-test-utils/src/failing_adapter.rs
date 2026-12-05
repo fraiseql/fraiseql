@@ -129,6 +129,8 @@ pub struct FailingAdapter {
     stalls_reads:       bool,
     /// A projected read whose filter names one `id` answers only the canned rows holding it.
     answers_by_id:      bool,
+    /// A projected read answers the page its `offset` and `limit` select.
+    pages:              bool,
 }
 
 impl FailingAdapter {
@@ -148,7 +150,16 @@ impl FailingAdapter {
             text_scalar_keys:   Arc::new(Mutex::new(None)),
             stalls_reads:       false,
             answers_by_id:      false,
+            pages:              false,
         }
+    }
+
+    /// Answer a projected read with the page of the canned rows its `offset` and `limit`
+    /// select, as a database would: a delivery read page by page sees each page once.
+    #[must_use]
+    pub const fn paging(mut self) -> Self {
+        self.pages = true;
+        self
     }
 
     /// Answer a projected read whose filter names one `id` with the canned rows holding that
@@ -452,15 +463,22 @@ impl DatabaseAdapter for FailingAdapter {
         view: &str,
         _projection: Option<&SqlProjectionHint>,
         where_clause: Option<&WhereClause>,
-        _limit: Option<u32>,
-        _offset: Option<u32>,
+        limit: Option<u32>,
+        offset: Option<u32>,
         _order_by: Option<&[OrderByClause]>,
     ) -> Result<Vec<JsonbValue>> {
         if self.stalls_reads {
             std::future::pending::<()>().await;
         }
         self.check_failure(view)?;
-        let rows = self.get_response(view);
+        let mut rows = self.get_response(view);
+        if self.pages {
+            rows = rows
+                .into_iter()
+                .skip(offset.map_or(0, |offset| offset as usize))
+                .take(limit.map_or(usize::MAX, |limit| limit as usize))
+                .collect();
+        }
         match where_clause.and_then(named_id).filter(|_| self.answers_by_id) {
             Some(id) => Ok(rows.into_iter().filter(|row| row.as_value()["id"] == *id).collect()),
             None => Ok(rows),

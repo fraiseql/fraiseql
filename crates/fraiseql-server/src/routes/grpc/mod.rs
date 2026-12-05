@@ -287,7 +287,8 @@ impl DynamicGrpcService {
         };
 
         // Every arm charges this budget before the database is asked.
-        let budget = self.executor.request_budget().with_meter(meter);
+        // Shared, so a server stream keeps charging it after this call returns its body.
+        let budget = Arc::new(self.executor.request_budget().with_meter(meter));
 
         // Dispatch based on RPC kind.
         //
@@ -317,7 +318,7 @@ impl DynamicGrpcService {
                 type_def,
                 &request_msg,
                 security_context.as_ref(),
-                &budget,
+                Arc::clone(&budget),
                 batch_size,
                 Arc::clone(&self.error_sanitizer),
             )

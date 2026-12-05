@@ -15,6 +15,11 @@
 //!   ×1, as a GraphQL list with no page argument does, but a read is held to `max_page_size` and an
 //!   export is not.
 //! - **An exact count** is a second statement beside the read, and scores 1.
+//!
+//! An export's score is charged before its statement opens, and covers its first batch of
+//! `ndjson_batch_size` rows. Each later batch is charged as a page of that many rows before
+//! its first row is delivered (`routes::stream_cost`), so a long export is charged as
+//! paging through it would be.
 
 use fraiseql_core::{
     graphql::{DirectReadProjection, estimate_direct_read_cost},
@@ -38,6 +43,21 @@ pub(in crate::routes::rest) fn export_cost(
     total: Option<u64>,
 ) -> u64 {
     let page = total.map_or(u32::MAX, |total| u32::try_from(total).unwrap_or(u32::MAX));
+    score(
+        executor,
+        &query_match.query_def.name,
+        &DirectReadProjection::flat(query_match.fields.len(), Some(page)),
+    )
+}
+
+/// One batch of an export after its first: the read of `query_match`'s projection over a
+/// page of `batch_size` rows, as paging through the export's rows would be charged.
+pub(in crate::routes::rest) fn export_batch_cost(
+    executor: &Executor,
+    query_match: &QueryMatch,
+    batch_size: u64,
+) -> u64 {
+    let page = u32::try_from(batch_size).unwrap_or(u32::MAX);
     score(
         executor,
         &query_match.query_def.name,
