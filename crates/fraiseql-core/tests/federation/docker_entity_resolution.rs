@@ -11,12 +11,11 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_user_entity_resolution() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     // Query users to get IDs
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, "query { users(limit: 1) { id } }")
+    let users_response = graphql_query(&stack.users, "query { users(limit: 1) { id } }")
         .await
         .expect("Initial query should succeed");
 
@@ -31,7 +30,7 @@ async fn test_user_entity_resolution() {
     // Query user by ID through federation
     let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, &query)
+    let response = graphql_query(&stack.orders, &query)
         .await
         .expect("Entity resolution query should succeed");
 
@@ -56,11 +55,10 @@ async fn test_user_entity_resolution() {
 
 #[tokio::test]
 async fn test_gateway_invalid_query_error_handling() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    let response = graphql_query(APOLLO_GATEWAY_URL, "query { invalidField { subfield } }")
+    };
+    let response = graphql_query(&stack.router, "query { invalidField { subfield } }")
         .await
         .expect("Request should complete even with invalid query");
 

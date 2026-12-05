@@ -195,3 +195,63 @@ fn tls_postgres_skips_unless_required_and_refuses_half_a_rig() {
     assert!(!ok, "a half-configured rig returned:\n{out}");
     assert!(out.contains("the TLS rig is half-configured"), "{out}");
 }
+
+#[test]
+#[ignore = "a probe: run by the tests below, in a child with the environment they set"]
+fn probe_federation() {
+    let _ = super::federation();
+}
+
+const FEDERATION: &str = "services::require_tests::probe_federation";
+const UNREACHABLE_GQL: &str = "http://127.0.0.1:1/graphql";
+const FEDERATION_VARS: [&str; 4] = [
+    "FEDERATION_ROUTER_URL",
+    "FEDERATION_USERS_URL",
+    "FEDERATION_ORDERS_URL",
+    "FEDERATION_PRODUCTS_URL",
+];
+
+/// `probe` with the four stack variables set to `url` (or removed) and the switch as
+/// `require` says; `half` leaves the last one unset.
+fn probe_stack(url: Option<&str>, require: bool, half: bool) -> (bool, String) {
+    let mut env: Vec<(&str, Option<&str>)> =
+        FEDERATION_VARS.iter().map(|name| (*name, url)).collect();
+    if half {
+        env[3].1 = None;
+    }
+    env.push((super::REQUIRE_FEDERATION_ENV, require.then_some("1")));
+    probe(FEDERATION, &env)
+}
+
+#[test]
+fn federation_fails_where_the_stack_is_required_and_unset() {
+    let (ok, out) = probe_stack(None, true, false);
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(
+        out.contains(
+            "the federation stack (FEDERATION_*_URL) is not set or unreachable, but \
+             FRAISEQL_TEST_REQUIRE_FEDERATION"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn federation_fails_where_the_stack_is_required_and_unreachable() {
+    let (ok, out) = probe_stack(Some(UNREACHABLE_GQL), true, false);
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(out.contains("but FRAISEQL_TEST_REQUIRE_FEDERATION is set"), "{out}");
+}
+
+/// Without the switch a run with no stack still skips; a half-described one fails either way.
+#[test]
+fn federation_skips_unless_required_and_refuses_half_a_stack() {
+    for url in [None, Some(UNREACHABLE_GQL)] {
+        let (ok, out) = probe_stack(url, false, false);
+        assert!(ok, "FEDERATION_*_URL={url:?} failed without the switch:\n{out}");
+    }
+    let (ok, out) = probe_stack(Some(UNREACHABLE_GQL), false, true);
+    assert!(!ok, "a half-described stack returned:\n{out}");
+    assert!(out.contains("the federation stack is half-configured"), "{out}");
+    assert!(out.contains("FEDERATION_PRODUCTS_URL is unset"), "{out}");
+}

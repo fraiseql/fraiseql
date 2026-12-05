@@ -12,11 +12,10 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_apollo_router_discovers_subgraphs() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router discovers all 3 subgraphs ---");
 
@@ -32,7 +31,7 @@ async fn test_apollo_router_discovers_subgraphs() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, introspection_query)
+    let response = graphql_query(&stack.router, introspection_query)
         .await
         .expect("Introspection should succeed");
 
@@ -69,11 +68,10 @@ async fn test_apollo_router_discovers_subgraphs() {
 
 #[tokio::test]
 async fn test_apollo_router_schema_composition() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router schema composition ---");
 
@@ -91,7 +89,7 @@ async fn test_apollo_router_schema_composition() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, basic_schema_query)
+    let response = graphql_query(&stack.router, basic_schema_query)
         .await
         .expect("Schema query should succeed");
 
@@ -130,11 +128,10 @@ async fn test_apollo_router_schema_composition() {
 
 #[tokio::test]
 async fn test_apollo_router_sdl_completeness() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router SDL completeness ---");
 
@@ -157,9 +154,7 @@ async fn test_apollo_router_sdl_completeness() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, sdl_query)
-        .await
-        .expect("SDL query should succeed");
+    let response = graphql_query(&stack.router, sdl_query).await.expect("SDL query should succeed");
 
     assert!(
         !has_errors(&response),
@@ -189,11 +184,10 @@ async fn test_apollo_router_sdl_completeness() {
 
 #[tokio::test]
 async fn test_apollo_router_federation_directives() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router federation directives ---");
 
@@ -209,7 +203,7 @@ async fn test_apollo_router_federation_directives() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, directive_query)
+    let response = graphql_query(&stack.router, directive_query)
         .await
         .expect("Directive query should succeed");
 
@@ -242,11 +236,10 @@ async fn test_apollo_router_federation_directives() {
 
 #[tokio::test]
 async fn test_apollo_router_query_routing() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router query routing ---");
 
@@ -260,7 +253,7 @@ async fn test_apollo_router_query_routing() {
         }
     ";
 
-    let users_response = graphql_query(APOLLO_GATEWAY_URL, users_query)
+    let users_response = graphql_query(&stack.router, users_query)
         .await
         .expect("Users query should succeed");
 
@@ -280,7 +273,7 @@ async fn test_apollo_router_query_routing() {
         }
     ";
 
-    let orders_response = graphql_query(APOLLO_GATEWAY_URL, orders_query)
+    let orders_response = graphql_query(&stack.router, orders_query)
         .await
         .expect("Orders query should succeed");
 
@@ -301,7 +294,7 @@ async fn test_apollo_router_query_routing() {
         }
     ";
 
-    let products_response = graphql_query(APOLLO_GATEWAY_URL, products_query)
+    let products_response = graphql_query(&stack.router, products_query)
         .await
         .expect("Products query should succeed");
 
@@ -319,11 +312,10 @@ async fn test_apollo_router_query_routing() {
 
 #[tokio::test]
 async fn test_apollo_router_error_handling() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router error handling ---");
 
@@ -337,9 +329,8 @@ async fn test_apollo_router_error_handling() {
         }
     ";
 
-    let invalid_response = graphql_query(APOLLO_GATEWAY_URL, invalid_query)
-        .await
-        .expect("Query should be sent");
+    let invalid_response =
+        graphql_query(&stack.router, invalid_query).await.expect("Query should be sent");
 
     let has_error = has_errors(&invalid_response);
     println!(
@@ -360,7 +351,7 @@ async fn test_apollo_router_error_handling() {
         }
     ";
 
-    let nonexistent_response = graphql_query(APOLLO_GATEWAY_URL, nonexistent_query)
+    let nonexistent_response = graphql_query(&stack.router, nonexistent_query)
         .await
         .expect("Query should be sent");
 
@@ -377,7 +368,7 @@ async fn test_apollo_router_error_handling() {
     // Test malformed query
     let malformed_query = "{ users { id";
 
-    let malformed_response = graphql_query(APOLLO_GATEWAY_URL, malformed_query)
+    let malformed_response = graphql_query(&stack.router, malformed_query)
         .await
         .expect("Malformed query should be handled");
 

@@ -12,11 +12,10 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_extended_mutation_user_from_authoritative_subgraph() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Direct user mutation in authoritative subgraph ---");
 
@@ -36,7 +35,7 @@ async fn test_extended_mutation_user_from_authoritative_subgraph() {
         }
     "#;
 
-    let response = graphql_query(USERS_SUBGRAPH_URL, mutation)
+    let response = graphql_query(&stack.users, mutation)
         .await
         .expect("Create user mutation should succeed");
 
@@ -55,16 +54,15 @@ async fn test_extended_mutation_user_from_authoritative_subgraph() {
 
 #[tokio::test]
 async fn test_extended_mutation_update_user_from_extended_subgraph() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Update user mutation from extended subgraph (HTTP propagation) ---");
 
     // Get an existing user
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id } }")
+    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id } }")
         .await
         .expect("Get users query should succeed");
 
@@ -96,7 +94,7 @@ async fn test_extended_mutation_update_user_from_extended_subgraph() {
         user_id
     );
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, &mutation)
+    let response = graphql_query(&stack.orders, &mutation)
         .await
         .expect("Update user mutation should complete");
 
@@ -119,16 +117,15 @@ async fn test_extended_mutation_update_user_from_extended_subgraph() {
 
 #[tokio::test]
 async fn test_extended_mutation_create_order_with_user_reference() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Create order with user reference (entity linking) ---");
 
     // Get a user ID
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id } }")
+    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id } }")
         .await
         .expect("Get users query should succeed");
 
@@ -164,7 +161,7 @@ async fn test_extended_mutation_create_order_with_user_reference() {
         user_id
     );
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, &mutation)
+    let response = graphql_query(&stack.orders, &mutation)
         .await
         .expect("Create order mutation should succeed");
 
@@ -190,11 +187,10 @@ async fn test_extended_mutation_create_order_with_user_reference() {
 
 #[tokio::test]
 async fn test_extended_mutation_error_handling() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Error handling in extended mutations ---");
 
@@ -211,9 +207,7 @@ async fn test_extended_mutation_error_handling() {
         }
     "#;
 
-    let response = graphql_query(USERS_SUBGRAPH_URL, mutation)
-        .await
-        .expect("Query should complete");
+    let response = graphql_query(&stack.users, mutation).await.expect("Query should complete");
 
     if has_errors(&response) {
         let errors = get_error_messages(&response);
@@ -233,19 +227,17 @@ async fn test_extended_mutation_error_handling() {
 
 #[tokio::test]
 async fn test_extended_mutation_data_consistency_after_mutation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Data consistency after extended mutations ---");
 
     // Get a user
-    let users_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id name } }")
-            .await
-            .expect("Get users query should succeed");
+    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id name } }")
+        .await
+        .expect("Get users query should succeed");
 
     let original_user = extract_data(&users_response)
         .and_then(|d| d.get("users"))
@@ -280,7 +272,7 @@ async fn test_extended_mutation_data_consistency_after_mutation() {
         user_id, new_name
     );
 
-    let update_response = graphql_query(USERS_SUBGRAPH_URL, &mutation)
+    let update_response = graphql_query(&stack.users, &mutation)
         .await
         .expect("Update mutation should succeed");
 
@@ -288,7 +280,7 @@ async fn test_extended_mutation_data_consistency_after_mutation() {
         // Query the user again and verify consistency
         let query = format!(r#"query {{ user(id: "{}") {{ id name }} }}"#, user_id);
 
-        let verify_response = graphql_query(USERS_SUBGRAPH_URL, &query)
+        let verify_response = graphql_query(&stack.users, &query)
             .await
             .expect("Verification query should succeed");
 
@@ -309,16 +301,15 @@ async fn test_extended_mutation_data_consistency_after_mutation() {
 
 #[tokio::test]
 async fn test_extended_mutation_through_gateway() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Mutation through gateway (federated mutation) ---");
 
     // Get a user
-    let users_response = graphql_query(APOLLO_GATEWAY_URL, r"query { users(limit: 1) { id } }")
+    let users_response = graphql_query(&stack.router, r"query { users(limit: 1) { id } }")
         .await
         .expect("Get users query should succeed");
 
@@ -346,7 +337,7 @@ async fn test_extended_mutation_through_gateway() {
         user_id
     );
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, &mutation)
+    let response = graphql_query(&stack.router, &mutation)
         .await
         .expect("Gateway mutation should complete");
 
@@ -364,11 +355,10 @@ async fn test_extended_mutation_through_gateway() {
 
 #[tokio::test]
 async fn test_composite_key_mutation_with_isolation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Mutation with composite key tenant isolation ---");
 
@@ -386,9 +376,7 @@ async fn test_composite_key_mutation_with_isolation() {
         }
     "#;
 
-    let response = graphql_query(USERS_SUBGRAPH_URL, mutation)
-        .await
-        .expect("Mutation should succeed");
+    let response = graphql_query(&stack.users, mutation).await.expect("Mutation should succeed");
 
     if !has_errors(&response) {
         let user = extract_data(&response)
@@ -409,7 +397,7 @@ async fn test_composite_key_mutation_with_isolation() {
         let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
 
         let verify_response =
-            graphql_query(USERS_SUBGRAPH_URL, &query).await.expect("Query should succeed");
+            graphql_query(&stack.users, &query).await.expect("Query should succeed");
 
         if !has_errors(&verify_response) {
             let verified = extract_data(&verify_response)

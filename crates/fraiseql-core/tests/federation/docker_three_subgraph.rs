@@ -12,26 +12,25 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_three_subgraph_setup_validation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     println!("\n--- Test: 3-subgraph setup validation ---");
 
-    let result = setup_three_subgraph_tests().await;
+    let result = setup_three_subgraph_tests(&stack).await;
     assert!(result.is_ok(), "Setup should succeed: {:?}", result.err());
 
     // Verify each service independently
-    let users_result = wait_for_service(USERS_SUBGRAPH_URL, 5).await;
+    let users_result = wait_for_service(&stack.users, 5).await;
     assert!(users_result.is_ok(), "Users subgraph should be ready");
 
-    let orders_result = wait_for_service(ORDERS_SUBGRAPH_URL, 5).await;
+    let orders_result = wait_for_service(&stack.orders, 5).await;
     assert!(orders_result.is_ok(), "Orders subgraph should be ready");
 
-    let products_result = wait_for_service(PRODUCTS_SUBGRAPH_URL, 5).await;
+    let products_result = wait_for_service(&stack.products, 5).await;
     assert!(products_result.is_ok(), "Products subgraph should be ready");
 
-    let gateway_result = wait_for_service(APOLLO_GATEWAY_URL, 5).await;
+    let gateway_result = wait_for_service(&stack.router, 5).await;
     assert!(gateway_result.is_ok(), "Apollo Router gateway should be ready");
 
     println!("✓ All 3 subgraphs + gateway validation passed");
@@ -39,11 +38,10 @@ async fn test_three_subgraph_setup_validation() {
 
 #[tokio::test]
 async fn test_three_subgraph_direct_queries() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Direct queries to products subgraph ---");
 
@@ -57,7 +55,7 @@ async fn test_three_subgraph_direct_queries() {
         }
     ";
 
-    let response = graphql_query(PRODUCTS_SUBGRAPH_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.products, query).await.expect("Query should succeed");
 
     assert!(
         !has_errors(&response),
@@ -76,11 +74,10 @@ async fn test_three_subgraph_direct_queries() {
 
 #[tokio::test]
 async fn test_three_subgraph_order_with_products() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Orders with products field (2-hop) ---");
 
@@ -98,7 +95,7 @@ async fn test_three_subgraph_order_with_products() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     assert!(
         !has_errors(&response),
@@ -116,11 +113,10 @@ async fn test_three_subgraph_order_with_products() {
 
 #[tokio::test]
 async fn test_three_subgraph_federation_users_orders_products() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: 3-hop federation query (users -> orders -> products) ---");
 
@@ -143,7 +139,7 @@ async fn test_three_subgraph_federation_users_orders_products() {
     ";
 
     let start = std::time::Instant::now();
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let elapsed = start.elapsed();
 
     assert!(
@@ -179,16 +175,15 @@ async fn test_three_subgraph_federation_users_orders_products() {
 
 #[tokio::test]
 async fn test_three_subgraph_entity_resolution_chain() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Entity resolution chain across 3 subgraphs ---");
 
     // Step 1: Get a user from users subgraph
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, "query { users(limit: 1) { id } }")
+    let users_response = graphql_query(&stack.users, "query { users(limit: 1) { id } }")
         .await
         .expect("Should get user");
 
@@ -206,9 +201,8 @@ async fn test_three_subgraph_entity_resolution_chain() {
         // Step 2: Get orders for that user
         let orders_query = r"query { users(limit: 1) { orders { id status } } }".to_string();
 
-        let orders_response = graphql_query(APOLLO_GATEWAY_URL, &orders_query)
-            .await
-            .expect("Should get orders");
+        let orders_response =
+            graphql_query(&stack.router, &orders_query).await.expect("Should get orders");
 
         let has_orders = extract_data(&orders_response)
             .and_then(|d| d.get("users"))
@@ -235,9 +229,8 @@ async fn test_three_subgraph_entity_resolution_chain() {
             }
         ";
 
-        let products_response = graphql_query(APOLLO_GATEWAY_URL, full_query)
-            .await
-            .expect("Should get products");
+        let products_response =
+            graphql_query(&stack.router, full_query).await.expect("Should get products");
 
         let has_products = extract_data(&products_response)
             .and_then(|d| d.get("users"))
@@ -255,11 +248,10 @@ async fn test_three_subgraph_entity_resolution_chain() {
 
 #[tokio::test]
 async fn test_three_subgraph_cross_boundary_federation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Cross-boundary federation (multi-level extends) ---");
 
@@ -273,7 +265,7 @@ async fn test_three_subgraph_cross_boundary_federation() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     assert!(
         !has_errors(&response),
@@ -292,11 +284,10 @@ async fn test_three_subgraph_cross_boundary_federation() {
 
 #[tokio::test]
 async fn test_three_subgraph_mutation_propagation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Mutation propagation across 3 subgraphs ---");
 
@@ -311,7 +302,7 @@ async fn test_three_subgraph_mutation_propagation() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     assert!(
         !has_errors(&response),

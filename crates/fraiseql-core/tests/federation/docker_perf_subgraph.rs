@@ -12,11 +12,10 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_two_subgraph_federation_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Federation query performance ---");
 
@@ -34,11 +33,11 @@ async fn test_two_subgraph_federation_performance() {
     ";
 
     // Warm-up query
-    let _ = graphql_query(APOLLO_GATEWAY_URL, query).await;
+    let _ = graphql_query(&stack.router, query).await;
 
     // Timed query
     let start = std::time::Instant::now();
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     let elapsed = start.elapsed();
 
@@ -69,14 +68,13 @@ async fn test_two_subgraph_federation_performance() {
 
 #[tokio::test]
 async fn test_federation_query_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     let start = std::time::Instant::now();
 
     let _response = graphql_query(
-        APOLLO_GATEWAY_URL,
+        &stack.router,
         r"query {
             users(limit: 5) {
                 id
@@ -102,11 +100,10 @@ async fn test_federation_query_performance() {
 
 #[tokio::test]
 async fn test_extended_mutation_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Mutation performance ---");
 
@@ -129,9 +126,8 @@ async fn test_extended_mutation_performance() {
             i * 10
         );
 
-        let response = graphql_query(ORDERS_SUBGRAPH_URL, &mutation)
-            .await
-            .expect("Mutation should succeed");
+        let response =
+            graphql_query(&stack.orders, &mutation).await.expect("Mutation should succeed");
 
         if has_errors(&response) {
             eprintln!("! Mutation {} failed: {}", i, get_error_messages(&response));
@@ -149,11 +145,10 @@ async fn test_extended_mutation_performance() {
 
 #[tokio::test]
 async fn test_composite_key_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Composite key resolution performance ---");
 
@@ -177,7 +172,7 @@ async fn test_composite_key_performance() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     let elapsed = start.elapsed();
 
@@ -198,11 +193,10 @@ async fn test_composite_key_performance() {
 
 #[tokio::test]
 async fn test_three_subgraph_batch_entity_resolution() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Batch entity resolution at scale ---");
 
@@ -225,7 +219,7 @@ async fn test_three_subgraph_batch_entity_resolution() {
     ";
 
     let start = std::time::Instant::now();
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let elapsed = start.elapsed();
 
     assert!(
@@ -248,11 +242,10 @@ async fn test_three_subgraph_batch_entity_resolution() {
 
 #[tokio::test]
 async fn test_three_subgraph_gateway_composition() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Apollo Router gateway composition ---");
 
@@ -267,7 +260,7 @@ async fn test_three_subgraph_gateway_composition() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, introspection_query)
+    let response = graphql_query(&stack.router, introspection_query)
         .await
         .expect("Introspection should succeed");
 
@@ -305,11 +298,10 @@ async fn test_three_subgraph_gateway_composition() {
 
 #[tokio::test]
 async fn test_three_subgraph_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: 3-hop federation performance ---");
 
@@ -332,11 +324,11 @@ async fn test_three_subgraph_performance() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, query).await;
+    let _ = graphql_query(&stack.router, query).await;
 
     // Timed measurement
     let start = std::time::Instant::now();
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let elapsed = start.elapsed();
 
     assert!(

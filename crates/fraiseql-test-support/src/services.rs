@@ -186,6 +186,77 @@ pub fn tls_postgres() -> Option<TlsRig> {
     demand(REQUIRE_TLS_POSTGRES_ENV, "TLS_DATABASE_URL is not set or unreachable", rig)
 }
 
+/// Where it is set, [`federation`] fails instead of returning `None`, as
+/// [`REQUIRE_REDIS_ENV`] does for Redis.
+pub const REQUIRE_FEDERATION_ENV: &str = "FRAISEQL_TEST_REQUIRE_FEDERATION";
+
+/// The variables naming a federation stack's four GraphQL endpoints, in the order of
+/// [`FederationStack`]'s fields.
+const FEDERATION_URL_ENVS: [&str; 4] = [
+    "FEDERATION_ROUTER_URL",
+    "FEDERATION_USERS_URL",
+    "FEDERATION_ORDERS_URL",
+    "FEDERATION_PRODUCTS_URL",
+];
+
+/// A federation stack: an Apollo Router over the users, orders and products subgraphs.
+/// Each is the full GraphQL endpoint URL, `/graphql` included.
+#[derive(Debug, Clone)]
+pub struct FederationStack {
+    /// `FEDERATION_ROUTER_URL`.
+    pub router:   String,
+    /// `FEDERATION_USERS_URL`.
+    pub users:    String,
+    /// `FEDERATION_ORDERS_URL`.
+    pub orders:   String,
+    /// `FEDERATION_PRODUCTS_URL`.
+    pub products: String,
+}
+
+/// The federation stack. Env: the four `FEDERATION_*_URL`, all or none.
+///
+/// `None` when none is set or one is unreachable, so the test skips.
+///
+/// # Panics
+///
+/// Panics when only some are set: a half-described stack would skip every test that
+/// needed the missing part. Panics too if no stack is found, unset or unreachable, where
+/// [`REQUIRE_FEDERATION_ENV`] is set.
+#[must_use]
+pub fn federation() -> Option<FederationStack> {
+    let urls = FEDERATION_URL_ENVS.map(env_url);
+    let set = urls.iter().filter(|u| u.is_some()).count();
+    assert!(
+        set == 0 || set == urls.len(),
+        "the federation stack is half-configured: {}. Set all four or none.",
+        FEDERATION_URL_ENVS
+            .iter()
+            .zip(&urls)
+            .map(|(name, url)| format!("{name} is {}", if url.is_some() { "set" } else { "unset" }))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    let reach = |i: usize| {
+        urls[i]
+            .clone()
+            .and_then(|url| reachable_service(FEDERATION_URL_ENVS[i], url))
+            .map(|s| s.url)
+    };
+    let stack = (|| {
+        Some(FederationStack {
+            router:   reach(0)?,
+            users:    reach(1)?,
+            orders:   reach(2)?,
+            products: reach(3)?,
+        })
+    })();
+    demand(
+        REQUIRE_FEDERATION_ENV,
+        "the federation stack (FEDERATION_*_URL) is not set or unreachable",
+        stack,
+    )
+}
+
 /// Where it is set, [`minio`] fails instead of returning `None`, as [`REQUIRE_REDIS_ENV`]
 /// does for Redis.
 pub const REQUIRE_S3_ENV: &str = "FRAISEQL_TEST_REQUIRE_S3";

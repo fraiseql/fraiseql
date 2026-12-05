@@ -14,11 +14,10 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_federation_query_performance_baseline() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Federation query performance baseline ---");
 
@@ -41,11 +40,11 @@ async fn test_federation_query_performance_baseline() {
     ";
 
     // Warm-up query (JIT, connection pooling setup)
-    let _ = graphql_query(APOLLO_GATEWAY_URL, query).await;
+    let _ = graphql_query(&stack.router, query).await;
 
     // Baseline measurement (first execution)
     let start = std::time::Instant::now();
-    let response1 = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response1 = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let baseline_latency = start.elapsed();
 
     assert!(
@@ -61,7 +60,7 @@ async fn test_federation_query_performance_baseline() {
 
     // Second execution should have similar latency (no cache benefit expected at gateway level)
     let start = std::time::Instant::now();
-    let response2 = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response2 = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let second_latency = start.elapsed();
 
     assert!(!has_errors(&response2), "Repeated query should not have errors");
@@ -82,11 +81,10 @@ async fn test_federation_query_performance_baseline() {
 
 #[tokio::test]
 async fn test_federation_repeated_query_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Repeated federation query performance ---");
 
@@ -104,27 +102,21 @@ async fn test_federation_repeated_query_performance() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, query).await;
+    let _ = graphql_query(&stack.router, query).await;
 
     // Measure first execution
     let start = std::time::Instant::now();
-    let response1 = graphql_query(APOLLO_GATEWAY_URL, query)
-        .await
-        .expect("First query should succeed");
+    let response1 = graphql_query(&stack.router, query).await.expect("First query should succeed");
     let first_latency = start.elapsed();
 
     // Measure second execution (same query)
     let start = std::time::Instant::now();
-    let response2 = graphql_query(APOLLO_GATEWAY_URL, query)
-        .await
-        .expect("Second query should succeed");
+    let response2 = graphql_query(&stack.router, query).await.expect("Second query should succeed");
     let second_latency = start.elapsed();
 
     // Measure third execution
     let start = std::time::Instant::now();
-    let response3 = graphql_query(APOLLO_GATEWAY_URL, query)
-        .await
-        .expect("Third query should succeed");
+    let response3 = graphql_query(&stack.router, query).await.expect("Third query should succeed");
     let third_latency = start.elapsed();
 
     assert!(!has_errors(&response1) && !has_errors(&response2) && !has_errors(&response3));
@@ -139,11 +131,10 @@ async fn test_federation_repeated_query_performance() {
 
 #[tokio::test]
 async fn test_federation_batch_vs_sequential_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Batch vs sequential entity resolution performance ---");
 
@@ -176,11 +167,11 @@ async fn test_federation_batch_vs_sequential_performance() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, batch_query).await;
+    let _ = graphql_query(&stack.router, batch_query).await;
 
     // Measure batch query
     let start = std::time::Instant::now();
-    let batch_response = graphql_query(APOLLO_GATEWAY_URL, batch_query)
+    let batch_response = graphql_query(&stack.router, batch_query)
         .await
         .expect("Batch query should succeed");
     let batch_latency = start.elapsed();
@@ -190,7 +181,7 @@ async fn test_federation_batch_vs_sequential_performance() {
     // Measure sequential queries (simulated)
     let start = std::time::Instant::now();
     for _ in 0..3 {
-        let _ = graphql_query(APOLLO_GATEWAY_URL, individual_query).await;
+        let _ = graphql_query(&stack.router, individual_query).await;
     }
     let sequential_latency = start.elapsed();
 
@@ -217,11 +208,10 @@ async fn test_federation_batch_vs_sequential_performance() {
 
 #[tokio::test]
 async fn test_federation_large_result_set_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Large result set federation performance ---");
 
@@ -244,11 +234,11 @@ async fn test_federation_large_result_set_performance() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, large_query).await;
+    let _ = graphql_query(&stack.router, large_query).await;
 
     // Measure large query
     let start = std::time::Instant::now();
-    let response = graphql_query(APOLLO_GATEWAY_URL, large_query)
+    let response = graphql_query(&stack.router, large_query)
         .await
         .expect("Large query should succeed");
     let latency = start.elapsed();
@@ -286,11 +276,10 @@ async fn test_federation_large_result_set_performance() {
 
 #[tokio::test]
 async fn test_federation_query_complexity_scaling() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Federation query complexity scaling ---");
 
@@ -324,19 +313,19 @@ async fn test_federation_query_complexity_scaling() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, simple_query).await;
-    let _ = graphql_query(APOLLO_GATEWAY_URL, complex_query).await;
+    let _ = graphql_query(&stack.router, simple_query).await;
+    let _ = graphql_query(&stack.router, complex_query).await;
 
     // Measure simple query
     let start = std::time::Instant::now();
-    let simple_response = graphql_query(APOLLO_GATEWAY_URL, simple_query)
+    let simple_response = graphql_query(&stack.router, simple_query)
         .await
         .expect("Simple query should succeed");
     let simple_latency = start.elapsed();
 
     // Measure complex query
     let start = std::time::Instant::now();
-    let complex_response = graphql_query(APOLLO_GATEWAY_URL, complex_query)
+    let complex_response = graphql_query(&stack.router, complex_query)
         .await
         .expect("Complex query should succeed");
     let complex_latency = start.elapsed();
@@ -356,11 +345,10 @@ async fn test_federation_query_complexity_scaling() {
 
 #[tokio::test]
 async fn test_federation_concurrent_query_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Concurrent federation query performance ---");
 
@@ -378,18 +366,18 @@ async fn test_federation_concurrent_query_performance() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, query).await;
+    let _ = graphql_query(&stack.router, query).await;
 
     // Measure sequential execution
     let start = std::time::Instant::now();
     for _ in 0..5 {
-        let _ = graphql_query(APOLLO_GATEWAY_URL, query).await;
+        let _ = graphql_query(&stack.router, query).await;
     }
     let sequential_time = start.elapsed();
 
     // Measure concurrent execution
     let start = std::time::Instant::now();
-    let futures: Vec<_> = (0..5).map(|_| graphql_query(APOLLO_GATEWAY_URL, query)).collect();
+    let futures: Vec<_> = (0..5).map(|_| graphql_query(&stack.router, query)).collect();
 
     // Note: futures collected but not awaited concurrently (would need tokio::join_all)
     for future in futures {
@@ -405,11 +393,10 @@ async fn test_federation_concurrent_query_performance() {
 
 #[tokio::test]
 async fn test_federation_mutation_impact_on_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Mutation impact on federation query performance ---");
 
@@ -427,16 +414,14 @@ async fn test_federation_mutation_impact_on_performance() {
     ";
 
     let start = std::time::Instant::now();
-    let response_before =
-        graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response_before = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let latency_before = start.elapsed();
 
     assert!(!has_errors(&response_before), "Query should succeed");
 
     // Execute same query again
     let start = std::time::Instant::now();
-    let response_after =
-        graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response_after = graphql_query(&stack.router, query).await.expect("Query should succeed");
     let latency_after = start.elapsed();
 
     println!("✓ Query performance stability:");
@@ -454,11 +439,10 @@ async fn test_federation_mutation_impact_on_performance() {
 
 #[tokio::test]
 async fn test_federation_different_query_patterns_performance() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_three_subgraph_tests().await.expect("Setup should succeed");
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Different query patterns performance comparison ---");
 
@@ -505,23 +489,23 @@ async fn test_federation_different_query_patterns_performance() {
     ";
 
     // Warm-up
-    let _ = graphql_query(APOLLO_GATEWAY_URL, filtered_query).await;
+    let _ = graphql_query(&stack.router, filtered_query).await;
 
     // Measure patterns
     let start = std::time::Instant::now();
-    let filtered_response = graphql_query(APOLLO_GATEWAY_URL, filtered_query)
+    let filtered_response = graphql_query(&stack.router, filtered_query)
         .await
         .expect("Filtered query should succeed");
     let filtered_latency = start.elapsed();
 
     let start = std::time::Instant::now();
-    let expanded_response = graphql_query(APOLLO_GATEWAY_URL, expanded_query)
+    let expanded_response = graphql_query(&stack.router, expanded_query)
         .await
         .expect("Expanded query should succeed");
     let expanded_latency = start.elapsed();
 
     let start = std::time::Instant::now();
-    let deep_response = graphql_query(APOLLO_GATEWAY_URL, deep_query)
+    let deep_response = graphql_query(&stack.router, deep_query)
         .await
         .expect("Deep query should succeed");
     let deep_latency = start.elapsed();

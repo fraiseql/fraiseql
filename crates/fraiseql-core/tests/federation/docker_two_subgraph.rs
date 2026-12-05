@@ -12,10 +12,9 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_gateway_two_subgraph_federation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     // Query users with their orders (2-hop federation: gateway -> users -> orders)
     let query = r"
         query {
@@ -31,7 +30,7 @@ async fn test_gateway_two_subgraph_federation() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     if has_errors(&response) {
         eprintln!("GraphQL errors: {:?}", response.get("errors"));
@@ -57,10 +56,9 @@ async fn test_gateway_two_subgraph_federation() {
 
 #[tokio::test]
 async fn test_gateway_three_subgraph_federation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     // Query users with their orders and order products (3-hop federation)
     let query = r"
         query {
@@ -80,7 +78,7 @@ async fn test_gateway_three_subgraph_federation() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     if has_errors(&response) {
         eprintln!("GraphQL errors: {:?}", response.get("errors"));
@@ -99,11 +97,10 @@ async fn test_gateway_three_subgraph_federation() {
 
 #[tokio::test]
 async fn test_two_subgraph_http_federation_from_orders() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Query orders with extended User fields (HTTP federation) ---");
 
@@ -124,7 +121,7 @@ async fn test_two_subgraph_http_federation_from_orders() {
         }
     ";
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, query)
+    let response = graphql_query(&stack.orders, query)
         .await
         .expect("Orders with user query should succeed");
 
@@ -156,11 +153,10 @@ async fn test_two_subgraph_http_federation_from_orders() {
 
 #[tokio::test]
 async fn test_two_subgraph_federation_through_gateway() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Federated query through Apollo Router gateway ---");
 
@@ -180,7 +176,7 @@ async fn test_two_subgraph_federation_through_gateway() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query)
+    let response = graphql_query(&stack.router, query)
         .await
         .expect("Gateway query should complete");
 
@@ -211,17 +207,16 @@ async fn test_two_subgraph_federation_through_gateway() {
 
 #[tokio::test]
 async fn test_two_subgraph_entity_resolution_consistency() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Entity resolution consistency across subgraphs ---");
 
     // Get a user ID from users subgraph
     let users_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id identifier } }")
+        graphql_query(&stack.users, r"query { users(limit: 1) { id identifier } }")
             .await
             .expect("Initial users query should succeed");
 
@@ -246,7 +241,7 @@ async fn test_two_subgraph_entity_resolution_consistency() {
     // Query the same user through orders subgraph (which has it as extended)
     let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
 
-    let orders_response = graphql_query(ORDERS_SUBGRAPH_URL, &query)
+    let orders_response = graphql_query(&stack.orders, &query)
         .await
         .expect("Orders user query should succeed");
 
@@ -270,17 +265,16 @@ async fn test_two_subgraph_entity_resolution_consistency() {
 
 #[tokio::test]
 async fn test_two_subgraph_data_consistency() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Data consistency between direct and federated queries ---");
 
     // Get users directly from users subgraph
     let direct_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 3) { id identifier } }")
+        graphql_query(&stack.users, r"query { users(limit: 3) { id identifier } }")
             .await
             .expect("Direct users query should succeed");
 
@@ -291,7 +285,7 @@ async fn test_two_subgraph_data_consistency() {
 
     // Get same users through gateway (federated)
     let gateway_response =
-        graphql_query(APOLLO_GATEWAY_URL, r"query { users(limit: 3) { id identifier } }")
+        graphql_query(&stack.router, r"query { users(limit: 3) { id identifier } }")
             .await
             .expect("Gateway users query should succeed");
 

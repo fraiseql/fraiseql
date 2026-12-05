@@ -55,5 +55,6 @@ pub use db::{
     try_database_url,
 };
 pub use services::{
-    Service, TlsRig, Vault, azure_blob, gcs, minio, nats, postgres, redis, tls_postgres, vault,
+    FederationStack, Service, TlsRig, Vault, azure_blob, federation, gcs, minio, nats, postgres,
+    redis, tls_postgres, vault,
 };

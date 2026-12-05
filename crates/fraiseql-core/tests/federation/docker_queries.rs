@@ -11,11 +11,10 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_users_subgraph_query() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    let response = graphql_query(USERS_SUBGRAPH_URL, "query { users { id identifier } }")
+    };
+    let response = graphql_query(&stack.users, "query { users { id identifier } }")
         .await
         .expect("Query should succeed");
 
@@ -42,11 +41,10 @@ async fn test_users_subgraph_query() {
 
 #[tokio::test]
 async fn test_orders_subgraph_query() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, "query { orders { id status total } }")
+    };
+    let response = graphql_query(&stack.orders, "query { orders { id status total } }")
         .await
         .expect("Query should succeed");
 
@@ -67,11 +65,10 @@ async fn test_orders_subgraph_query() {
 
 #[tokio::test]
 async fn test_products_subgraph_query() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    let response = graphql_query(PRODUCTS_SUBGRAPH_URL, "query { products { id name price } }")
+    };
+    let response = graphql_query(&stack.products, "query { products { id name price } }")
         .await
         .expect("Query should succeed");
 
@@ -96,11 +93,10 @@ async fn test_products_subgraph_query() {
 
 #[tokio::test]
 async fn test_gateway_simple_query() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    let response = graphql_query(APOLLO_GATEWAY_URL, "query { users { id identifier } }")
+    };
+    let response = graphql_query(&stack.router, "query { users { id identifier } }")
         .await
         .expect("Query should succeed");
 
@@ -121,18 +117,16 @@ async fn test_gateway_simple_query() {
 
 #[tokio::test]
 async fn test_two_subgraph_direct_subgraph_queries() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     // Test 1: Query users directly from users subgraph
     println!("\n--- Test 1: Query users directly ---");
-    let users_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users { id identifier email } }")
-            .await
-            .expect("Users query should succeed");
+    let users_response = graphql_query(&stack.users, r"query { users { id identifier email } }")
+        .await
+        .expect("Users query should succeed");
 
     assert!(
         !has_errors(&users_response),
@@ -150,10 +144,9 @@ async fn test_two_subgraph_direct_subgraph_queries() {
 
     // Test 2: Query orders directly from orders subgraph
     println!("\n--- Test 2: Query orders directly ---");
-    let orders_response =
-        graphql_query(ORDERS_SUBGRAPH_URL, r"query { orders { id status total } }")
-            .await
-            .expect("Orders query should succeed");
+    let orders_response = graphql_query(&stack.orders, r"query { orders { id status total } }")
+        .await
+        .expect("Orders query should succeed");
 
     assert!(
         !has_errors(&orders_response),

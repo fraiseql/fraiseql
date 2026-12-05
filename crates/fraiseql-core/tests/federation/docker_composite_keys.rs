@@ -12,16 +12,15 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_composite_key_setup_validation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Composite key environment setup validation ---");
 
     // Verify database schema supports composite keys
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, r"query { users { id identifier } }")
+    let users_response = graphql_query(&stack.users, r"query { users { id identifier } }")
         .await
         .expect("Query should succeed");
 
@@ -37,17 +36,16 @@ async fn test_composite_key_setup_validation() {
 
 #[tokio::test]
 async fn test_composite_key_single_field_federation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Single field composite key (baseline) ---");
 
     // Get a user (single field key: id UUID)
     let users_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id identifier } }")
+        graphql_query(&stack.users, r"query { users(limit: 1) { id identifier } }")
             .await
             .expect("Query should succeed");
 
@@ -64,7 +62,7 @@ async fn test_composite_key_single_field_federation() {
     // Query from orders subgraph (extended type with single field key)
     let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, &query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.orders, &query).await.expect("Query should succeed");
 
     if !has_errors(&response) {
         let user = extract_data(&response).and_then(|d| d.get("user")).expect("Should return user");
@@ -80,11 +78,10 @@ async fn test_composite_key_single_field_federation() {
 
 #[tokio::test]
 async fn test_composite_key_multi_field_resolution() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Multi-field composite key resolution ---");
 
@@ -92,7 +89,7 @@ async fn test_composite_key_multi_field_resolution() {
     // For this test, we verify the infrastructure handles multiple key fields
 
     let users_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id identifier email } }")
+        graphql_query(&stack.users, r"query { users(limit: 1) { id identifier email } }")
             .await
             .expect("Query should succeed");
 
@@ -117,7 +114,7 @@ async fn test_composite_key_multi_field_resolution() {
 
     let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, &query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.orders, &query).await.expect("Query should succeed");
 
     if !has_errors(&response) {
         println!("✓ Multi-field composite key infrastructure validated");
@@ -128,16 +125,15 @@ async fn test_composite_key_multi_field_resolution() {
 
 #[tokio::test]
 async fn test_tenant_isolation_with_composite_keys() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Tenant isolation with composite keys ---");
 
     // Get users from database
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, r"query { users { id identifier } }")
+    let users_response = graphql_query(&stack.users, r"query { users { id identifier } }")
         .await
         .expect("Query should succeed");
 
@@ -161,17 +157,16 @@ async fn test_tenant_isolation_with_composite_keys() {
 
 #[tokio::test]
 async fn test_composite_key_entity_batch_resolution() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Batch entity resolution with composite keys ---");
 
     // Get multiple users (simulating composite key batch)
     let users_response =
-        graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 5) { id identifier } }")
+        graphql_query(&stack.users, r"query { users(limit: 5) { id identifier } }")
             .await
             .expect("Query should succeed");
 
@@ -192,8 +187,7 @@ async fn test_composite_key_entity_batch_resolution() {
     if let Some(first_id) = user_ids.first() {
         let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, first_id);
 
-        let response =
-            graphql_query(ORDERS_SUBGRAPH_URL, &query).await.expect("Query should succeed");
+        let response = graphql_query(&stack.orders, &query).await.expect("Query should succeed");
 
         if !has_errors(&response) {
             println!("✓ Individual batch entity resolution works");
@@ -203,16 +197,15 @@ async fn test_composite_key_entity_batch_resolution() {
 
 #[tokio::test]
 async fn test_composite_key_federation_across_boundaries() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Composite key federation across subgraph boundaries ---");
 
     // Create an order that references a user via composite key
-    let users_response = graphql_query(USERS_SUBGRAPH_URL, r"query { users(limit: 1) { id } }")
+    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id } }")
         .await
         .expect("Query should succeed");
 
@@ -245,9 +238,7 @@ async fn test_composite_key_federation_across_boundaries() {
         user_id
     );
 
-    let response = graphql_query(ORDERS_SUBGRAPH_URL, &mutation)
-        .await
-        .expect("Mutation should succeed");
+    let response = graphql_query(&stack.orders, &mutation).await.expect("Mutation should succeed");
 
     if !has_errors(&response) {
         let order = extract_data(&response)
@@ -272,11 +263,10 @@ async fn test_composite_key_federation_across_boundaries() {
 
 #[tokio::test]
 async fn test_composite_key_gateway_resolution() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    setup_federation_tests().await.expect("Setup should succeed");
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
     println!("\n--- Test: Composite key resolution through gateway ---");
 
@@ -298,7 +288,7 @@ async fn test_composite_key_gateway_resolution() {
         }
     ";
 
-    let response = graphql_query(APOLLO_GATEWAY_URL, query).await.expect("Query should succeed");
+    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
 
     if !has_errors(&response) {
         let users = extract_data(&response)

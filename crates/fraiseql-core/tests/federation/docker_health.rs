@@ -11,59 +11,54 @@ use super::common::*;
 
 #[tokio::test]
 async fn test_users_subgraph_health() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    if let Err(e) = wait_for_service(USERS_SUBGRAPH_URL, 30).await {
+    };
+    if let Err(e) = wait_for_service(&stack.users, 30).await {
         panic!("Users subgraph health check failed: {}", e);
     }
 }
 
 #[tokio::test]
 async fn test_orders_subgraph_health() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    if let Err(e) = wait_for_service(ORDERS_SUBGRAPH_URL, 30).await {
+    };
+    if let Err(e) = wait_for_service(&stack.orders, 30).await {
         panic!("Orders subgraph health check failed: {}", e);
     }
 }
 
 #[tokio::test]
 async fn test_products_subgraph_health() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    if let Err(e) = wait_for_service(PRODUCTS_SUBGRAPH_URL, 30).await {
+    };
+    if let Err(e) = wait_for_service(&stack.products, 30).await {
         panic!("Products subgraph health check failed: {}", e);
     }
 }
 
 #[tokio::test]
 async fn test_apollo_router_health() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
-    if let Err(e) = wait_for_service(APOLLO_GATEWAY_URL, 30).await {
+    };
+    if let Err(e) = wait_for_service(&stack.router, 30).await {
         panic!("Apollo Router health check failed: {}", e);
     }
 }
 
 #[tokio::test]
 async fn test_apollo_router_schema_composition_sdl() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     // Wait for gateway to be ready
-    wait_for_service(APOLLO_GATEWAY_URL, 30).await.expect("Gateway should be ready");
+    wait_for_service(&stack.router, 30).await.expect("Gateway should be ready");
 
     // Query SDL from gateway
-    let response = graphql_query(APOLLO_GATEWAY_URL, "query { _service { sdl } }")
+    let response = graphql_query(&stack.router, "query { _service { sdl } }")
         .await
         .expect("SDL query should succeed");
 
@@ -86,48 +81,12 @@ async fn test_apollo_router_schema_composition_sdl() {
 
 #[tokio::test]
 async fn test_two_subgraph_setup_validation() {
-    if std::env::var("FEDERATION_TESTS").is_err() {
-        eprintln!("Skipping: FEDERATION_TESTS not set");
+    let Some(stack) = stack() else {
         return;
-    }
+    };
     // Validate that 2-subgraph setup is working
-    if let Err(e) = setup_federation_tests().await {
+    if let Err(e) = setup_federation_tests(&stack).await {
         panic!("2-subgraph federation setup failed: {}", e);
-    }
-}
-
-// ============================================================================
-// Test Helper Module
-// ============================================================================
-
-#[cfg(test)]
-mod setup {
-    use std::process::Command;
-
-    /// Check if docker-compose is available
-    #[allow(dead_code)] // Reason: diagnostic helper; not called by every test binary
-    pub fn check_docker_compose() -> bool {
-        Command::new("docker-compose")
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    }
-
-    /// Get current docker-compose status
-    #[allow(dead_code)] // Reason: diagnostic helper; not called by every test binary
-    pub fn get_status() {
-        let output = Command::new("docker-compose")
-            .arg("ps")
-            .current_dir("tests/integration")
-            .output();
-
-        match output {
-            Ok(output) => {
-                println!("Docker Compose Status:");
-                println!("{}", String::from_utf8_lossy(&output.stdout));
-            },
-            Err(e) => eprintln!("Failed to get docker-compose status: {}", e),
-        }
     }
 }
 
