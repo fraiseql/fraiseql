@@ -3,7 +3,7 @@
 //! Tests validate Apollo Router subgraph discovery, schema composition,
 //! SDL completeness, federation directives, query routing, and error handling.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
+#![allow(clippy::panic, clippy::print_stdout, clippy::print_stderr)] // Reason: test code: a panic names the missing field; CLI / test code prints by design
 use super::common::*;
 
 // ============================================================================
@@ -223,15 +223,20 @@ async fn test_apollo_router_federation_directives() {
                 .collect()
         });
 
-    println!("✓ Apollo Router federation directives verified");
-    println!("  Available directives: {}", directive_names.join(", "));
-
-    // Verify standard federation and GraphQL directives
-    let has_skip = directive_names.contains(&"skip".to_string());
-    let has_include = directive_names.contains(&"include".to_string());
-
-    println!("  - @skip directive: {}", if has_skip { "✓" } else { "✗" });
-    println!("  - @include directive: {}", if has_include { "✓" } else { "✗" });
+    // The router's API schema keeps the executable directives and drops the federation
+    // ones (`@key`, `@external`) the subgraphs compose with.
+    for directive in ["skip", "include"] {
+        assert!(
+            directive_names.iter().any(|name| name == directive),
+            "the router serves no @{directive}: {directive_names:?}"
+        );
+    }
+    for directive in ["key", "external", "requires", "provides"] {
+        assert!(
+            !directive_names.iter().any(|name| name == directive),
+            "the router's API schema carries @{directive}: {directive_names:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -319,68 +324,29 @@ async fn test_apollo_router_error_handling() {
 
     println!("\n--- Test: Apollo Router error handling ---");
 
-    // Test invalid query structure
-    let invalid_query = r"
-        query {
-            users {
-                id
-                nonexistentField
-            }
-        }
-    ";
-
-    let invalid_response =
-        graphql_query(&stack.router, invalid_query).await.expect("Query should be sent");
-
-    let has_error = has_errors(&invalid_response);
-    println!(
-        "✓ Apollo Router error handling for invalid field: {}",
-        if has_error {
-            "✓ (errors present)"
-        } else {
-            "✗ (no errors)"
-        }
-    );
-
-    // Test query to non-existent root field
-    let nonexistent_query = r"
-        query {
-            nonexistentRootField {
-                id
-            }
-        }
-    ";
-
-    let nonexistent_response = graphql_query(&stack.router, nonexistent_query)
-        .await
-        .expect("Query should be sent");
-
-    let has_nonexistent_error = has_errors(&nonexistent_response);
-    println!(
-        "✓ Apollo Router error handling for non-existent field: {}",
-        if has_nonexistent_error {
-            "✓ (errors present)"
-        } else {
-            "✗ (no errors)"
-        }
-    );
-
-    // Test malformed query
-    let malformed_query = "{ users { id";
-
-    let malformed_response = graphql_query(&stack.router, malformed_query)
-        .await
-        .expect("Malformed query should be handled");
-
-    let has_malformed_error = has_errors(&malformed_response);
-    println!(
-        "✓ Apollo Router error handling for malformed query: {}",
-        if has_malformed_error {
-            "✓ (errors present)"
-        } else {
-            "✗ (no errors)"
-        }
-    );
-
-    println!("\n✓ Apollo Router error handling comprehensive validation complete");
+    let refusals = [
+        (
+            "query { users { id nonexistentField } }",
+            r#"Cannot query field "nonexistentField" on type "User"."#,
+        ),
+        (
+            "query { nonexistentRootField { id } }",
+            r#"Cannot query field "nonexistentRootField" on type "Query"."#,
+        ),
+        ("{ users { id", "parsing error: syntax error: expected R_CURLY, got EOF"),
+    ];
+    for (query, message) in refusals {
+        let response = graphql_query(&stack.router, query).await.expect("Query should be sent");
+        let errors: Vec<&str> = response["errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{query} answered no errors: {response}"))
+            .iter()
+            .filter_map(|e| e["message"].as_str())
+            .collect();
+        assert!(
+            !errors.is_empty() && errors.iter().all(|e| *e == message),
+            "{query}: {response}"
+        );
+        assert!(extract_data(&response).is_none_or(serde_json::Value::is_null), "{response}");
+    }
 }

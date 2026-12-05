@@ -156,13 +156,10 @@ fn entities_scattered_back_to_input_order_for_interleaved_typenames() {
     assert_eq!(out[2], Some(json!({"id": "U2"})));
 }
 
-/// #764 — a database failure while resolving an `_entities` batch must surface
-/// as an **error**, never as `data: [null, …]`. The adapter is configured to
-/// fail every query, so the batch query genuinely fails; the public wrappers
-/// must propagate that instead of dropping it into all-`None` entities (a
-/// router then merges nulls and nothing signals the outage).
-#[tokio::test]
-async fn database_errors_are_errors_not_null_entities() {
+/// A resolver for a `Product` keyed by `id`, over an adapter that fails every query
+/// with a database error.
+fn product_resolver_over_a_failing_adapter()
+-> (FederationResolver, Arc<fraiseql_test_utils::failing_adapter::FailingAdapter>) {
     use fraiseql_test_utils::failing_adapter::{FailError, FailingAdapter};
 
     use crate::types::{FederatedType, FederationMetadata};
@@ -189,21 +186,28 @@ async fn database_errors_are_errors_not_null_entities() {
             type_shareable:      false,
         }],
     };
-    let fed_resolver = FederationResolver::new(metadata);
+    (FederationResolver::new(metadata), adapter)
+}
 
-    let rep = EntityRepresentation {
+/// A `Product` representation keyed by `id`.
+fn product_rep(id: &str) -> EntityRepresentation {
+    let key = HashMap::from([("id".to_string(), json!(id))]);
+    EntityRepresentation {
         typename:   "Product".to_string(),
-        key_fields: {
-            let mut m = HashMap::new();
-            m.insert("id".to_string(), json!("p1"));
-            m
-        },
-        all_fields: {
-            let mut m = HashMap::new();
-            m.insert("id".to_string(), json!("p1"));
-            m
-        },
-    };
+        key_fields: key.clone(),
+        all_fields: key,
+    }
+}
+
+/// #764 — a database failure while resolving an `_entities` batch must surface
+/// as an **error**, never as `data: [null, …]`. The adapter is configured to
+/// fail every query, so the batch query genuinely fails; the public wrappers
+/// must propagate that instead of dropping it into all-`None` entities (a
+/// router then merges nulls and nothing signals the outage).
+#[tokio::test]
+async fn database_errors_are_errors_not_null_entities() {
+    let (fed_resolver, adapter) = product_resolver_over_a_failing_adapter();
+    let rep = product_rep("p1");
     let selection = crate::selection_parser::FieldSelection::new(vec!["id".to_string()]);
 
     let enforced = batch_load_entities_enforced(
@@ -230,4 +234,29 @@ async fn database_errors_are_errors_not_null_entities() {
     )
     .await;
     assert!(plain.is_err(), "the non-enforced wrapper must propagate too: {plain:?}");
+}
+
+/// The resolver refuses a batch over `MAX_ENTITIES_BATCH_SIZE` before it queries the
+/// database, whatever parsed the representations. A batch at the cap reaches the
+/// database, so it gets the adapter's injected failure instead.
+#[tokio::test]
+async fn the_resolver_refuses_a_batch_over_the_cap_before_querying() {
+    let (fed_resolver, adapter) = product_resolver_over_a_failing_adapter();
+    let selection = crate::selection_parser::FieldSelection::new(vec!["id".to_string()]);
+    let batch = |size: usize| (0..size).map(|n| product_rep(&format!("p{n}"))).collect::<Vec<_>>();
+
+    let at_cap =
+        batch_load_entities(&batch(1_000), &fed_resolver, Arc::clone(&adapter), &selection).await;
+    assert!(
+        matches!(&at_cap, Err(FraiseQLError::Database { message, .. }) if message.contains("injected batch failure")),
+        "a batch at the cap reaches the database: {at_cap:?}"
+    );
+
+    let over_cap =
+        batch_load_entities(&batch(1_001), &fed_resolver, Arc::clone(&adapter), &selection).await;
+    assert!(
+        matches!(&over_cap, Err(FraiseQLError::Validation { message, .. })
+            if message == "Federation batch size 1001 exceeds maximum 1000"),
+        "a batch over the cap is refused: {over_cap:?}"
+    );
 }

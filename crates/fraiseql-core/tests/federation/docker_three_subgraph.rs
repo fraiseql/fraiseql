@@ -3,7 +3,7 @@
 //! Tests validate 3+ subgraph setup, direct product queries, multi-hop
 //! federation, entity resolution chains, and cross-boundary queries.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
+#![allow(clippy::panic, clippy::print_stdout, clippy::print_stderr)] // Reason: test code: a panic names the missing field; CLI / test code prints by design
 use super::common::*;
 
 // ============================================================================
@@ -72,6 +72,17 @@ async fn test_three_subgraph_direct_queries() {
     assert!(!products.is_empty(), "Should have products available");
 }
 
+/// The products of `order` in `orders`, by id.
+fn products_of(orders: &[serde_json::Value], order: &str) -> Vec<String> {
+    let order = orders
+        .iter()
+        .find(|o| o["id"] == order)
+        .unwrap_or_else(|| panic!("order {order} missing from {orders:?}"));
+    ids(order, "products")
+}
+
+/// Each order the orders subgraph owns carries the products the products subgraph lists
+/// for it.
 #[tokio::test]
 async fn test_three_subgraph_order_with_products() {
     let Some(stack) = stack() else {
@@ -79,38 +90,15 @@ async fn test_three_subgraph_order_with_products() {
     };
     setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Orders with products field (2-hop) ---");
+    let data =
+        query_data(&stack.router, "query { orders { id status products { id name } } }").await;
+    let orders = data["orders"].as_array().expect("Should return orders array");
 
-    let query = r"
-        query {
-            orders {
-                id
-                status
-                products {
-                    id
-                    name
-                    price
-                }
-            }
-        }
-    ";
-
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-
-    assert!(
-        !has_errors(&response),
-        "Query should not have errors: {}",
-        get_error_messages(&response)
-    );
-
-    let orders = extract_data(&response)
-        .and_then(|d| d.get("orders"))
-        .and_then(|o| o.as_array())
-        .expect("Should return orders array");
-
-    println!("✓ Orders query returned {} orders with products", orders.len());
+    assert_eq!(products_of(orders, seed::ORDER_KEYBOARD_MOUSE), [seed::KEYBOARD, seed::MOUSE]);
+    assert_eq!(products_of(orders, seed::ORDER_MONITOR), [seed::MONITOR]);
 }
 
+/// users -> orders -> products in one router query, each hop from its own subgraph.
 #[tokio::test]
 async fn test_three_subgraph_federation_users_orders_products() {
     let Some(stack) = stack() else {
@@ -118,61 +106,21 @@ async fn test_three_subgraph_federation_users_orders_products() {
     };
     setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: 3-hop federation query (users -> orders -> products) ---");
-
-    let query = r"
-        query {
-            users(limit: 2) {
-                id
-                identifier
-                orders {
-                    id
-                    status
-                    products {
-                        id
-                        name
-                        price
-                    }
-                }
-            }
-        }
-    ";
-
-    let start = std::time::Instant::now();
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-    let elapsed = start.elapsed();
-
-    assert!(
-        !has_errors(&response),
-        "Query should not have errors: {}",
-        get_error_messages(&response)
+    let query = format!(
+        r#"query {{ user(id: "{}") {{ id identifier orders {{ id status products {{ id name price }} }} }} }}"#,
+        seed::ALICE
     );
+    let data = query_data(&stack.router, &query).await;
+    let user = &data["user"];
 
-    let users = extract_data(&response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .expect("Should return users array");
-
-    println!(
-        "✓ 3-hop federation query returned {} users with orders and products in {:.0}ms",
-        users.len(),
-        elapsed.as_millis()
-    );
-
-    // Verify 3-level nesting
-    if let Some(first_user) = users.first() {
-        let has_orders = first_user.get("orders").is_some();
-        let has_products = first_user
-            .get("orders")
-            .and_then(|o| o.as_array())
-            .and_then(|arr| arr.first())
-            .is_some_and(|o| o.get("products").is_some());
-
-        assert!(has_orders, "User should have orders");
-        assert!(has_products, "Order should have products");
-    }
+    assert_eq!(user["identifier"], seed::ALICE_IDENTIFIER, "{user}");
+    let orders = user["orders"].as_array().expect("Should return orders array");
+    assert_eq!(products_of(orders, seed::ORDER_KEYBOARD_MOUSE), [seed::KEYBOARD, seed::MOUSE]);
+    assert_eq!(products_of(orders, seed::ORDER_MONITOR), [seed::MONITOR]);
 }
 
+/// The chain one hop at a time: the user from the users subgraph, its orders through the
+/// router, then each order's products through the router.
 #[tokio::test]
 async fn test_three_subgraph_entity_resolution_chain() {
     let Some(stack) = stack() else {
@@ -180,70 +128,50 @@ async fn test_three_subgraph_entity_resolution_chain() {
     };
     setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Entity resolution chain across 3 subgraphs ---");
+    let user = query_data(
+        &stack.users,
+        &format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, seed::ALICE),
+    )
+    .await;
+    assert_eq!(user["user"]["identifier"], seed::ALICE_IDENTIFIER, "{user}");
 
-    // Step 1: Get a user from users subgraph
-    let users_response = graphql_query(&stack.users, "query { users(limit: 1) { id } }")
-        .await
-        .expect("Should get user");
+    let orders = query_data(
+        &stack.router,
+        &format!(r#"query {{ user(id: "{}") {{ orders {{ id }} }} }}"#, seed::ALICE),
+    )
+    .await;
+    let order_ids = ids(&orders["user"], "orders");
+    assert!(order_ids.iter().any(|id| id == seed::ORDER_KEYBOARD_MOUSE), "{orders}");
 
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .map(|s| s.to_string());
+    let products = query_data(
+        &stack.router,
+        &format!(
+            r#"query {{ order(id: "{}") {{ id products {{ id name }} }} }}"#,
+            seed::ORDER_KEYBOARD_MOUSE
+        ),
+    )
+    .await;
+    assert_eq!(ids(&products["order"], "products"), [seed::KEYBOARD, seed::MOUSE]);
+}
 
-    assert!(user_id.is_some(), "Should have a user ID");
+/// The router's composed graph declares no `limit` argument on a nested list, so it
+/// refuses one rather than pass it to the subgraph that owns the list.
+#[tokio::test]
+async fn test_the_router_refuses_a_limit_on_a_nested_list() {
+    let Some(stack) = stack() else {
+        return;
+    };
+    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    if let Some(uid) = user_id {
-        // Step 2: Get orders for that user
-        let orders_query = r"query { users(limit: 1) { orders { id status } } }".to_string();
-
-        let orders_response =
-            graphql_query(&stack.router, &orders_query).await.expect("Should get orders");
-
-        let has_orders = extract_data(&orders_response)
-            .and_then(|d| d.get("users"))
-            .and_then(|u| u.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|u| u.get("orders"))
-            .is_some();
-
-        assert!(has_orders, "User should have orders");
-
-        // Step 3: Get products for those orders
-        let full_query = r"
-            query {
-                users(limit: 1) {
-                    id
-                    orders(limit: 1) {
-                        id
-                        products {
-                            id
-                            name
-                        }
-                    }
-                }
-            }
-        ";
-
-        let products_response =
-            graphql_query(&stack.router, full_query).await.expect("Should get products");
-
-        let has_products = extract_data(&products_response)
-            .and_then(|d| d.get("users"))
-            .and_then(|u| u.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|u| u.get("orders"))
-            .and_then(|o| o.as_array())
-            .and_then(|arr| arr.first())
-            .is_some_and(|o| o.get("products").is_some());
-
-        println!("✓ Entity resolution chain: users -> orders -> products (user_id: {})", uid);
-        assert!(has_products, "Should resolve products through the chain");
-    }
+    let response =
+        graphql_query(&stack.router, "query { users(limit: 1) { orders(limit: 1) { id } } }")
+            .await
+            .expect("Query should succeed");
+    assert_eq!(
+        get_error_messages(&response),
+        r#"Unknown argument "limit" on field "User.orders"."#,
+        "{response}"
+    );
 }
 
 #[tokio::test]
@@ -280,35 +208,4 @@ async fn test_three_subgraph_cross_boundary_federation() {
 
     println!("✓ Cross-boundary federation returned {} products", products.len());
     assert!(!products.is_empty(), "Should have products");
-}
-
-#[tokio::test]
-async fn test_three_subgraph_mutation_propagation() {
-    let Some(stack) = stack() else {
-        return;
-    };
-    setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
-
-    println!("\n--- Test: Mutation propagation across 3 subgraphs ---");
-
-    // Note: Mutation support depends on implementation
-    // This test validates the structure can handle mutation requests
-    let query = r"
-        query {
-            users(limit: 1) {
-                id
-                identifier
-            }
-        }
-    ";
-
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-
-    assert!(
-        !has_errors(&response),
-        "Query should not have errors: {}",
-        get_error_messages(&response)
-    );
-
-    println!("✓ Mutation propagation test completed");
 }

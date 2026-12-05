@@ -28,6 +28,7 @@ mod federation {
     // Docker Compose integration — federation
     mod docker_apollo_router;
     mod docker_composite_keys;
+    mod docker_entity_batching;
     mod docker_entity_resolution;
     mod docker_three_subgraph;
     mod docker_two_subgraph;
@@ -36,6 +37,5 @@ mod federation {
     mod docker_mutations;
 
     // Docker Compose integration — performance
-    mod docker_perf_gateway;
     mod docker_perf_subgraph;
 }

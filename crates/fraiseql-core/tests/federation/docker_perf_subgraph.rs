@@ -1,193 +1,75 @@
-//! Docker Compose Federation Tests - Subgraph Performance
+//! Docker Compose Federation Tests - queries at the scale the router batches
 //!
-//! Tests validate per-subgraph federation query performance, mutation
-//! performance, composite key performance, and batch resolution.
+//! Router queries over many users, each resolving every user's orders (and each order's
+//! products and user) from the subgraph that holds them; mutations in a row; the composed
+//! schema. No test times a query: a wall-clock bound on a shared runner measures the
+//! runner.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
 use super::common::*;
 
-// ============================================================================
-// Subgraph Performance Tests
-// ============================================================================
+/// `users(limit:)` through the router lists exactly `limit` users, each with its `orders`
+/// list resolved.
+fn assert_users_with_orders(data: &serde_json::Value, limit: usize) {
+    let users = data["users"].as_array().expect("Should return users");
+    assert_eq!(users.len(), limit, "{data}");
+    for user in users {
+        assert!(user["orders"].is_array(), "orders not resolved for {user}");
+    }
+}
 
 #[tokio::test]
-async fn test_two_subgraph_federation_performance() {
+async fn test_the_router_lists_users_with_their_orders() {
     let Some(stack) = stack() else {
         return;
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Federation query performance ---");
-
-    let query = r"
-        query {
-            users(limit: 10) {
-                id
-                identifier
-                orders {
-                    id
-                    status
-                }
-            }
-        }
-    ";
-
-    // Warm-up query
-    let _ = graphql_query(&stack.router, query).await;
-
-    // Timed query
-    let start = std::time::Instant::now();
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-
-    let elapsed = start.elapsed();
-
-    assert!(
-        !has_errors(&response),
-        "Query should not have errors: {}",
-        get_error_messages(&response)
-    );
-
-    let users = extract_data(&response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .expect("Should return users");
-
-    println!(
-        "✓ 2-hop federation query ({} users + orders): {:.0}ms",
-        users.len(),
-        elapsed.as_millis()
-    );
-
-    // Assert reasonable latency
-    assert!(
-        elapsed.as_millis() < 5000,
-        "Federation query should complete in reasonable time (got {:.0}ms)",
-        elapsed.as_millis()
-    );
-}
-
-#[tokio::test]
-async fn test_federation_query_performance() {
-    let Some(stack) = stack() else {
-        return;
-    };
-    let start = std::time::Instant::now();
-
-    let _response = graphql_query(
+    let data = query_data(
         &stack.router,
-        r"query {
-            users(limit: 5) {
-                id
-                orders {
-                    id
-                    products {
-                        id
-                    }
-                }
-            }
-        }",
+        "query { users(limit: 10) { id identifier orders { id status } } }",
     )
-    .await
-    .expect("Query should succeed");
-
-    let elapsed = start.elapsed();
-
-    println!("✓ 3-hop federated query completed in: {:.0}ms", elapsed.as_millis());
-
-    // Assert reasonable latency (adjust based on actual performance)
-    assert!(elapsed.as_millis() < 1000, "Federated query should complete in under 1 second");
+    .await;
+    assert_users_with_orders(&data, 10);
 }
 
 #[tokio::test]
-async fn test_extended_mutation_performance() {
+async fn test_orders_created_in_a_row_each_return_an_id() {
     let Some(stack) = stack() else {
         return;
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
-
-    println!("\n--- Test: Mutation performance ---");
-
-    // Create multiple orders to measure performance
-    let start = std::time::Instant::now();
 
     for i in 0..5 {
         let mutation = format!(
-            r#"
-            mutation {{
-                createOrder(
-                    userId: "550e8400-e29b-41d4-a716-446655440001"
-                    status: "pending"
-                    total: {}.99
-                ) {{
-                    id
-                }}
-            }}
-        "#,
+            r#"mutation {{ createOrder(userId: "{}", status: "pending", total: {}.99) {{ id }} }}"#,
+            seed::ALICE,
             i * 10
         );
-
-        let response =
-            graphql_query(&stack.orders, &mutation).await.expect("Mutation should succeed");
-
-        if has_errors(&response) {
-            eprintln!("! Mutation {} failed: {}", i, get_error_messages(&response));
-            break;
-        }
+        let data = query_data(&stack.orders, &mutation).await;
+        assert!(data["createOrder"]["id"].as_str().is_some_and(|id| !id.is_empty()), "{data}");
     }
-
-    let elapsed = start.elapsed();
-
-    println!("✓ 5 order creation mutations completed in: {:.0}ms", elapsed.as_millis());
-
-    // Assert reasonable latency
-    assert!(elapsed.as_millis() < 10000, "Mutations should complete in reasonable time");
 }
 
+/// Each order the router lists under a user resolves its `user` back to that user.
 #[tokio::test]
-async fn test_composite_key_performance() {
+async fn test_each_order_under_a_user_resolves_that_user_back() {
     let Some(stack) = stack() else {
         return;
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Composite key resolution performance ---");
-
-    // Measure performance of composite key resolution at scale
-    let start = std::time::Instant::now();
-
-    let query = r"
-        query {
-            users(limit: 20) {
-                id
-                identifier
-                orders {
-                    id
-                    status
-                    user {
-                        id
-                        identifier
-                    }
-                }
-            }
+    let data = query_data(
+        &stack.router,
+        "query { users(limit: 20) { id identifier orders { id status user { id identifier } } } }",
+    )
+    .await;
+    assert_users_with_orders(&data, 20);
+    for user in data["users"].as_array().into_iter().flatten() {
+        for order in user["orders"].as_array().into_iter().flatten() {
+            assert_eq!(order["user"]["id"], user["id"], "{order} under {user}");
+            assert_eq!(order["user"]["identifier"], user["identifier"], "{order} under {user}");
         }
-    ";
-
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-
-    let elapsed = start.elapsed();
-
-    if !has_errors(&response) {
-        let users = extract_data(&response)
-            .and_then(|d| d.get("users"))
-            .and_then(|u| u.as_array())
-            .map_or(0, |arr| arr.len());
-
-        println!("✓ Composite key resolution for {} users: {:.0}ms", users, elapsed.as_millis());
-
-        // Performance should scale well with composite keys
-        assert!(elapsed.as_millis() < 5000, "Composite key resolution should be performant");
-    } else {
-        eprintln!("! Query error: {}", get_error_messages(&response));
     }
 }
 
@@ -198,46 +80,20 @@ async fn test_three_subgraph_batch_entity_resolution() {
     };
     setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Batch entity resolution at scale ---");
-
-    let query = r"
-        query {
-            users(limit: 5) {
-                id
-                identifier
-                orders(limit: 3) {
-                    id
-                    status
-                    products(limit: 2) {
-                        id
-                        name
-                        price
-                    }
-                }
-            }
-        }
-    ";
-
-    let start = std::time::Instant::now();
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-    let elapsed = start.elapsed();
-
-    assert!(
-        !has_errors(&response),
-        "Query should not have errors: {}",
-        get_error_messages(&response)
-    );
-
-    let users = extract_data(&response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .map_or(0, |arr| arr.len());
-
-    println!(
-        "✓ Batch entity resolution for {} users with nested orders/products: {:.0}ms",
-        users,
-        elapsed.as_millis()
-    );
+    let data = query_data(
+        &stack.router,
+        "query { users(limit: 5) { id identifier orders { id status products { id name price } } } }",
+    )
+    .await;
+    assert_users_with_orders(&data, 5);
+    for order in data["users"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|u| u["orders"].as_array().into_iter().flatten())
+    {
+        assert!(order["products"].is_array(), "products not resolved for {order}");
+    }
 }
 
 #[tokio::test]
@@ -247,111 +103,29 @@ async fn test_three_subgraph_gateway_composition() {
     };
     setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Apollo Router gateway composition ---");
-
-    // Query the introspection to verify schema composition
-    let introspection_query = r"
-        query {
-            __schema {
-                types {
-                    name
-                }
-            }
-        }
-    ";
-
-    let response = graphql_query(&stack.router, introspection_query)
-        .await
-        .expect("Introspection should succeed");
-
-    assert!(
-        !has_errors(&response),
-        "Introspection should not have errors: {}",
-        get_error_messages(&response)
-    );
-
-    let types = extract_data(&response)
-        .and_then(|d| d.get("__schema"))
-        .and_then(|s| s.get("types"))
-        .and_then(|t| t.as_array())
-        .map_or(0, |arr| arr.len());
-
-    println!("✓ Apollo Router successfully composed schema with {} types", types);
-    assert!(types > 0, "Schema should have types");
-
-    // Verify key federation types are present
-    let type_names: Vec<String> = extract_data(&response)
-        .and_then(|d| d.get("__schema"))
-        .and_then(|s| s.get("types"))
-        .and_then(|t| t.as_array())
-        .map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                .collect()
-        });
-
-    println!(
-        "✓ Gateway composition verified (User, Order, Product types present: {})",
-        type_names.contains(&"User".to_string())
-    );
+    let data = query_data(&stack.router, "query { __schema { types { name } } }").await;
+    let names: Vec<&str> = data["__schema"]["types"]
+        .as_array()
+        .expect("Should return types")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for entity in ["User", "Order", "Product"] {
+        assert!(names.contains(&entity), "the composed schema has no {entity}: {names:?}");
+    }
 }
 
 #[tokio::test]
-async fn test_three_subgraph_performance() {
+async fn test_the_router_lists_users_with_orders_and_products() {
     let Some(stack) = stack() else {
         return;
     };
     setup_three_subgraph_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: 3-hop federation performance ---");
-
-    let query = r"
-        query {
-            users(limit: 10) {
-                id
-                identifier
-                orders {
-                    id
-                    status
-                    products {
-                        id
-                        name
-                        price
-                    }
-                }
-            }
-        }
-    ";
-
-    // Warm-up
-    let _ = graphql_query(&stack.router, query).await;
-
-    // Timed measurement
-    let start = std::time::Instant::now();
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-    let elapsed = start.elapsed();
-
-    assert!(
-        !has_errors(&response),
-        "Query should not have errors: {}",
-        get_error_messages(&response)
-    );
-
-    let users = extract_data(&response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .map_or(0, |arr| arr.len());
-
-    println!(
-        "✓ 3-hop federation query ({} users with orders and products): {:.0}ms",
-        users,
-        elapsed.as_millis()
-    );
-
-    // Performance target: < 5 seconds for 3-hop queries
-    assert!(
-        elapsed.as_millis() < 5000,
-        "3-hop federation should be performant (got {:.0}ms)",
-        elapsed.as_millis()
-    );
+    let data = query_data(
+        &stack.router,
+        "query { users(limit: 10) { id identifier orders { id status products { id name price } } } }",
+    )
+    .await;
+    assert_users_with_orders(&data, 10);
 }

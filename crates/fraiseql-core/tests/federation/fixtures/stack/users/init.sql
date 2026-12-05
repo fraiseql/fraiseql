@@ -49,3 +49,13 @@ INSERT INTO tb_user (id, identifier, name, email) VALUES
     ('550e8400-e29b-41d4-a716-446655440001', 'alice@example.com', 'Alice', 'alice@example.com'),
     ('550e8400-e29b-41d4-a716-446655440002', 'bob@example.com',   'Bob',   'bob@example.com'),
     ('550e8400-e29b-41d4-a716-446655440003', 'carol@example.com', 'Carol', 'carol@example.com');
+
+-- Volume, so a read through the router batches entity keys: 897 users (900 with the hand
+-- rows, under the 1000 keys a subgraph resolves in one batch) whose ids the orders
+-- subgraph's seed computes the same way.
+INSERT INTO tb_user (id, identifier, name, email)
+SELECT ('c0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+       'bulk-user-' || n || '@example.com',
+       'Bulk User ' || n,
+       'bulk-user-' || n || '@example.com'
+FROM generate_series(1, 897) AS n;

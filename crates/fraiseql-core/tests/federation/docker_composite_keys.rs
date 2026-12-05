@@ -1,14 +1,49 @@
-//! Docker Compose Federation Tests - Composite Key & Multi-Tenant
-//!
-//! Tests validate composite key entity resolution, tenant isolation,
-//! batch resolution, and cross-boundary federation.
+//! Federation stack entity keys: a `User` keyed by `id` is resolved by that key across
+//! subgraph boundaries, one at a time and in batches, directly and through the router.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
+#![allow(clippy::panic, clippy::print_stdout, clippy::print_stderr)] // Reason: test code: a panic names the missing field; CLI / test code prints by design
 use super::common::*;
 
-// ============================================================================
-// Composite Key & Multi-Tenant Tests
-// ============================================================================
+/// The users the users subgraph lists, as `(id, identifier)`: at most `limit` of them, or
+/// every one with `None`.
+async fn users(endpoint: &str, limit: Option<usize>) -> Vec<(String, String)> {
+    let arguments = limit.map_or_else(String::new, |limit| format!("(limit: {limit})"));
+    let response =
+        graphql_query(endpoint, &format!("query {{ users{arguments} {{ id identifier }} }}"))
+            .await
+            .expect("Query should succeed");
+    assert!(!has_errors(&response), "users query failed: {}", get_error_messages(&response));
+    extract_data(&response)
+        .and_then(|d| d.get("users"))
+        .and_then(|u| u.as_array())
+        .expect("Should return users array")
+        .iter()
+        .map(|u| {
+            let field = |name: &str| {
+                u.get(name)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| panic!("a user has no {name}: {u}"))
+                    .to_string()
+            };
+            (field("id"), field("identifier"))
+        })
+        .collect()
+}
+
+/// `user(id:)` through the router, which resolves it from the users subgraph by key.
+async fn resolve_user(router: &str, id: &str) -> serde_json::Value {
+    let query = format!(r#"query {{ user(id: "{id}") {{ id identifier }} }}"#);
+    let response = graphql_query(router, &query).await.expect("Query should succeed");
+    assert!(
+        !has_errors(&response),
+        "resolving user {id} failed: {}",
+        get_error_messages(&response)
+    );
+    extract_data(&response)
+        .and_then(|d| d.get("user"))
+        .expect("Should return user")
+        .clone()
+}
 
 #[tokio::test]
 async fn test_composite_key_setup_validation() {
@@ -17,21 +52,8 @@ async fn test_composite_key_setup_validation() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Composite key environment setup validation ---");
-
-    // Verify database schema supports composite keys
-    let users_response = graphql_query(&stack.users, r"query { users { id identifier } }")
-        .await
-        .expect("Query should succeed");
-
-    assert!(!has_errors(&users_response), "Setup query should not have errors");
-
-    let users = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .expect("Should return users array");
-
-    println!("✓ Composite key environment ready with {} users", users.len());
+    let users = users(&stack.users, None).await;
+    assert!(!users.is_empty(), "the users subgraph lists no users");
 }
 
 #[tokio::test]
@@ -41,41 +63,14 @@ async fn test_composite_key_single_field_federation() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Single field composite key (baseline) ---");
+    let (user_id, identifier) = users(&stack.users, Some(1)).await.remove(0);
+    let user = resolve_user(&stack.router, &user_id).await;
 
-    // Get a user (single field key: id UUID)
-    let users_response =
-        graphql_query(&stack.users, r"query { users(limit: 1) { id identifier } }")
-            .await
-            .expect("Query should succeed");
-
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .expect("Should have user ID");
-
-    println!("User with single field key: {}", user_id);
-
-    // Query from orders subgraph (extended type with single field key)
-    let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
-
-    let response = graphql_query(&stack.orders, &query).await.expect("Query should succeed");
-
-    if !has_errors(&response) {
-        let user = extract_data(&response).and_then(|d| d.get("user")).expect("Should return user");
-
-        let resolved_id = user.get("id").and_then(|id| id.as_str()).expect("Should have ID");
-        assert_eq!(resolved_id, user_id, "IDs should match");
-
-        println!("✓ Single field composite key resolution works");
-    } else {
-        eprintln!("! Single field key query error: {}", get_error_messages(&response));
-    }
+    assert_eq!(user["id"], user_id.as_str(), "{user}");
+    assert_eq!(user["identifier"], identifier.as_str(), "{user}");
 }
 
+/// The key is `id` alone; resolving by it returns every other field of the same user.
 #[tokio::test]
 async fn test_composite_key_multi_field_resolution() {
     let Some(stack) = stack() else {
@@ -83,44 +78,22 @@ async fn test_composite_key_multi_field_resolution() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Multi-field composite key resolution ---");
-
-    // In a real multi-tenant system, composite key would be: (tenant_id, entity_id)
-    // For this test, we verify the infrastructure handles multiple key fields
-
-    let users_response =
+    let response =
         graphql_query(&stack.users, r"query { users(limit: 1) { id identifier email } }")
             .await
             .expect("Query should succeed");
-
-    let user = extract_data(&users_response)
+    assert!(!has_errors(&response), "users query failed: {}", get_error_messages(&response));
+    let user = extract_data(&response)
         .and_then(|d| d.get("users"))
         .and_then(|u| u.as_array())
         .and_then(|arr| arr.first())
         .cloned()
         .expect("Should have user");
+    let user_id = user["id"].as_str().expect("Should have ID");
 
-    let user_id = user.get("id").and_then(|id| id.as_str()).expect("Should have ID");
-    let user_identifier = user
-        .get("identifier")
-        .and_then(|id| id.as_str())
-        .expect("Should have identifier");
-
-    println!("User composite fields: id={}, identifier={}", user_id, user_identifier);
-
-    // In a true composite key scenario, we would query with both fields:
-    // query { user(id: "<id>", tenant: "<tenant>") { ... } }
-    // For now, test single field resolution as infrastructure baseline
-
-    let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
-
-    let response = graphql_query(&stack.orders, &query).await.expect("Query should succeed");
-
-    if !has_errors(&response) {
-        println!("✓ Multi-field composite key infrastructure validated");
-    } else {
-        eprintln!("! Multi-field key resolution error: {}", get_error_messages(&response));
-    }
+    let resolved = resolve_user(&stack.router, user_id).await;
+    assert_eq!(resolved["id"], user["id"], "{resolved}");
+    assert_eq!(resolved["identifier"], user["identifier"], "{resolved}");
 }
 
 #[tokio::test]
@@ -130,29 +103,9 @@ async fn test_tenant_isolation_with_composite_keys() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Tenant isolation with composite keys ---");
-
-    // Get users from database
-    let users_response = graphql_query(&stack.users, r"query { users { id identifier } }")
-        .await
-        .expect("Query should succeed");
-
-    let users = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .expect("Should return users array");
-
-    println!("✓ Tenant isolation model: Composite key includes tenant_id");
-    println!("✓ Infrastructure supports {} users (data isolation ready)", users.len());
-
-    // Verify all users have consistent data structure
-    let all_have_id = users.iter().all(|u| u.get("id").is_some());
-    let all_have_identifier = users.iter().all(|u| u.get("identifier").is_some());
-
-    assert!(all_have_id, "All users should have id");
-    assert!(all_have_identifier, "All users should have identifier");
-
-    println!("✓ All users have consistent composite key structure");
+    // `users()` fails on any user, of all of them, without an `id` or an `identifier`.
+    let users = users(&stack.users, None).await;
+    assert!(!users.is_empty(), "the users subgraph lists no users");
 }
 
 #[tokio::test]
@@ -162,39 +115,18 @@ async fn test_composite_key_entity_batch_resolution() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Batch entity resolution with composite keys ---");
+    let users = users(&stack.users, Some(5)).await;
+    assert!(users.len() > 1, "a batch needs more than one user: {users:?}");
 
-    // Get multiple users (simulating composite key batch)
-    let users_response =
-        graphql_query(&stack.users, r"query { users(limit: 5) { id identifier } }")
-            .await
-            .expect("Query should succeed");
-
-    let users = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .expect("Should return users array");
-
-    assert!(!users.is_empty(), "Should have users for batch test");
-
-    // In federation, batch entity resolution means resolving multiple entities
-    // with the same composite key structure in one query
-    let user_ids: Vec<&str> = users.iter().filter_map(|u| u.get("id")?.as_str()).collect();
-
-    println!("✓ Batch resolution ready for {} users with composite keys", user_ids.len());
-
-    // Test resolving first user from orders subgraph (extended type)
-    if let Some(first_id) = user_ids.first() {
-        let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, first_id);
-
-        let response = graphql_query(&stack.orders, &query).await.expect("Query should succeed");
-
-        if !has_errors(&response) {
-            println!("✓ Individual batch entity resolution works");
-        }
+    for (user_id, identifier) in &users {
+        let user = resolve_user(&stack.router, user_id).await;
+        assert_eq!(user["id"], user_id.as_str(), "{user}");
+        assert_eq!(user["identifier"], identifier.as_str(), "{user}");
     }
 }
 
+/// An order created in the orders subgraph carries its user's key; the router resolves
+/// the user's other fields from the users subgraph.
 #[tokio::test]
 async fn test_composite_key_federation_across_boundaries() {
     let Some(stack) = stack() else {
@@ -202,27 +134,12 @@ async fn test_composite_key_federation_across_boundaries() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Composite key federation across subgraph boundaries ---");
-
-    // Create an order that references a user via composite key
-    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id } }")
-        .await
-        .expect("Query should succeed");
-
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .expect("Should have user ID");
-
-    // Create order referencing user (composite key resolution across boundary)
+    let (user_id, identifier) = users(&stack.users, Some(1)).await.remove(0);
     let mutation = format!(
         r#"
         mutation {{
             createOrder(
-                userId: "{}"
+                userId: "{user_id}"
                 status: "pending"
                 total: 149.99
             ) {{
@@ -234,31 +151,18 @@ async fn test_composite_key_federation_across_boundaries() {
                 }}
             }}
         }}
-    "#,
-        user_id
+    "#
     );
 
-    let response = graphql_query(&stack.orders, &mutation).await.expect("Mutation should succeed");
+    let response = graphql_query(&stack.router, &mutation).await.expect("Mutation should succeed");
+    assert!(!has_errors(&response), "createOrder failed: {}", get_error_messages(&response));
+    let order = extract_data(&response)
+        .and_then(|d| d.get("createOrder"))
+        .expect("Should return order");
 
-    if !has_errors(&response) {
-        let order = extract_data(&response)
-            .and_then(|d| d.get("createOrder"))
-            .expect("Should return order");
-
-        let order_id = order.get("id").and_then(|id| id.as_str()).expect("Should have ID");
-
-        println!("✓ Order created with composite key federation: {}", order_id);
-
-        // Verify user was resolved via composite key
-        if let Some(user) = order.get("user") {
-            if let Some(resolved_id) = user.get("id").and_then(|id| id.as_str()) {
-                assert_eq!(resolved_id, user_id, "User ID should match");
-                println!("✓ Composite key federation across boundaries validated");
-            }
-        }
-    } else {
-        eprintln!("! Order creation failed: {}", get_error_messages(&response));
-    }
+    assert!(order["id"].as_str().is_some_and(|id| !id.is_empty()), "{order}");
+    assert_eq!(order["user"]["id"], user_id.as_str(), "{order}");
+    assert_eq!(order["user"]["identifier"], identifier.as_str(), "{order}");
 }
 
 #[tokio::test]
@@ -268,57 +172,20 @@ async fn test_composite_key_gateway_resolution() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Composite key resolution through gateway ---");
+    // Alice, a seed user with orders: which users a list returns first depends on the
+    // users earlier suites created, some without orders.
+    let query = format!(
+        r#"query {{ user(id: "{}") {{ id identifier orders {{ id status user {{ id identifier }} }} }} }}"#,
+        seed::ALICE
+    );
+    let data = query_data(&stack.router, &query).await;
+    let user = &data["user"];
 
-    // Query through gateway with composite key resolution
-    let query = r"
-        query {
-            users(limit: 3) {
-                id
-                identifier
-                orders {
-                    id
-                    status
-                    user {
-                        id
-                        identifier
-                    }
-                }
-            }
-        }
-    ";
-
-    let response = graphql_query(&stack.router, query).await.expect("Query should succeed");
-
-    if !has_errors(&response) {
-        let users = extract_data(&response)
-            .and_then(|d| d.get("users"))
-            .and_then(|u| u.as_array())
-            .expect("Should return users");
-
-        println!("✓ Gateway resolved {} users with composite key federation", users.len());
-
-        // Verify composite key consistency across resolution layers
-        for user in users {
-            if let Some(orders) = user.get("orders").and_then(|o| o.as_array()) {
-                for order in orders {
-                    if let Some(user_ref) = order.get("user") {
-                        let user_id_original = user.get("id").and_then(|id| id.as_str());
-                        let user_id_resolved = user_ref.get("id").and_then(|id| id.as_str());
-
-                        if user_id_original.is_some() && user_id_resolved.is_some() {
-                            assert_eq!(
-                                user_id_original, user_id_resolved,
-                                "Composite key should be consistent"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        println!("✓ Composite key consistency verified through gateway");
-    } else {
-        eprintln!("! Gateway query error: {}", get_error_messages(&response));
+    // Every order the router stitched onto the user names that same user back.
+    let orders = user["orders"].as_array().expect("Should return orders");
+    assert!(!orders.is_empty(), "{user}");
+    for order in orders {
+        assert_eq!(order["user"]["id"], user["id"], "{order} under {user}");
+        assert_eq!(order["user"]["identifier"], user["identifier"], "{order} under {user}");
     }
 }

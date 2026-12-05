@@ -41,9 +41,19 @@ BEGIN
         (SELECT data FROM v_order WHERE id = v_id), v_id, 'Order');
 END $$;
 
--- Every seeded user has orders, so each resolves `orders` through `_entities`.
+-- Every hand-written user has orders, so each resolves `orders` through `_entities`.
 INSERT INTO tb_order (id, user_id, status, total) VALUES
     ('a0000000-0000-4000-8000-000000000001', '550e8400-e29b-41d4-a716-446655440001', 'completed',  99.99),
     ('a0000000-0000-4000-8000-000000000002', '550e8400-e29b-41d4-a716-446655440001', 'pending',   149.99),
     ('a0000000-0000-4000-8000-000000000003', '550e8400-e29b-41d4-a716-446655440002', 'completed', 249.99),
     ('a0000000-0000-4000-8000-000000000004', '550e8400-e29b-41d4-a716-446655440003', 'pending',    59.99);
+
+-- Volume: 896 orders (900 with the hand rows, under the 1000 keys a subgraph resolves in
+-- one batch) over bulk users 1 to 800, so bulk users 801 to 897 hold none and are
+-- answered with `orders: []`. Ids and user ids match the users and products seeds.
+INSERT INTO tb_order (id, user_id, status, total)
+SELECT ('d0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+       ('c0000000-0000-4000-8000-' || lpad((((n - 1) % 800) + 1)::text, 12, '0'))::uuid,
+       CASE WHEN n % 2 = 0 THEN 'completed' ELSE 'pending' END,
+       (n % 500) + 0.99
+FROM generate_series(1, 896) AS n;

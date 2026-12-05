@@ -41,3 +41,10 @@ INSERT INTO tb_order_line (order_id, fk_product) VALUES
     ('a0000000-0000-4000-8000-000000000002', 3),
     ('a0000000-0000-4000-8000-000000000003', 1),
     ('a0000000-0000-4000-8000-000000000004', 2);
+
+-- Volume: each bulk order but every fifth holds one product, so those every-fifth orders
+-- are answered with `products: []`. Order ids match the orders seed.
+INSERT INTO tb_order_line (order_id, fk_product)
+SELECT ('d0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, ((n - 1) % 3) + 1
+FROM generate_series(1, 896) AS n
+WHERE n % 5 <> 0;

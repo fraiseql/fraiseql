@@ -1,14 +1,24 @@
-//! Docker Compose Federation Integration Tests - Extended Mutations
-//!
-//! Tests validate mutation operations via Docker federation stack including
-//! direct mutations, extended mutations, error handling, and data consistency.
+//! Federation stack mutations: each subgraph's own mutations, sent to it directly and
+//! through the router, and what they leave behind.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
+#![allow(clippy::panic, clippy::print_stdout, clippy::print_stderr)] // Reason: test code: a panic names the missing field; CLI / test code prints by design
 use super::common::*;
 
-// ============================================================================
-// Extended Mutations Tests (HTTP Federation)
-// ============================================================================
+/// The `id` of the first user the users subgraph lists.
+async fn first_user_id(endpoint: &str) -> String {
+    let response = graphql_query(endpoint, r"query { users(limit: 1) { id } }")
+        .await
+        .expect("Get users query should succeed");
+    assert!(!has_errors(&response), "users query failed: {}", get_error_messages(&response));
+    extract_data(&response)
+        .and_then(|d| d.get("users"))
+        .and_then(|u| u.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|user| user.get("id"))
+        .and_then(|id| id.as_str())
+        .expect("Should have user ID")
+        .to_string()
+}
 
 #[tokio::test]
 async fn test_extended_mutation_user_from_authoritative_subgraph() {
@@ -17,9 +27,6 @@ async fn test_extended_mutation_user_from_authoritative_subgraph() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Direct user mutation in authoritative subgraph ---");
-
-    // Create a new user directly in users subgraph (authoritative)
     let mutation = r#"
         mutation {
             createUser(
@@ -39,82 +46,21 @@ async fn test_extended_mutation_user_from_authoritative_subgraph() {
         .await
         .expect("Create user mutation should succeed");
 
-    if has_errors(&response) {
-        eprintln!("! User creation has errors: {}", get_error_messages(&response));
-    } else {
-        let user = extract_data(&response)
-            .and_then(|d| d.get("createUser"))
-            .expect("Should return created user");
-
-        let user_id = user.get("id").and_then(|id| id.as_str()).expect("Should have user ID");
-
-        println!("✓ Created user directly in authoritative subgraph: {}", user_id);
-    }
-}
-
-#[tokio::test]
-async fn test_extended_mutation_update_user_from_extended_subgraph() {
-    let Some(stack) = stack() else {
-        return;
-    };
-    setup_federation_tests(&stack).await.expect("Setup should succeed");
-
-    println!("\n--- Test: Update user mutation from extended subgraph (HTTP propagation) ---");
-
-    // Get an existing user
-    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id } }")
-        .await
-        .expect("Get users query should succeed");
-
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .expect("Should have user ID");
-
-    println!("Using user ID for mutation: {}", user_id);
-
-    // Try to update user from orders subgraph (extended type)
-    // This tests if orders subgraph can propagate mutations to users subgraph
-    let mutation = format!(
-        r#"
-        mutation {{
-            updateUser(
-                id: "{}"
-                name: "Updated from Orders"
-            ) {{
-                id
-                name
-                email
-            }}
-        }}
-    "#,
-        user_id
+    assert!(!has_errors(&response), "createUser failed: {}", get_error_messages(&response));
+    let user = extract_data(&response)
+        .and_then(|d| d.get("createUser"))
+        .expect("Should return created user");
+    assert!(
+        user.get("id").and_then(|id| id.as_str()).is_some_and(|id| !id.is_empty()),
+        "{user}"
     );
-
-    let response = graphql_query(&stack.orders, &mutation)
-        .await
-        .expect("Update user mutation should complete");
-
-    if has_errors(&response) {
-        eprintln!("! Update user mutation has errors: {}", get_error_messages(&response));
-        eprintln!("! This may indicate extended mutations are not configured");
-    } else {
-        let updated_user = extract_data(&response)
-            .and_then(|d| d.get("updateUser"))
-            .expect("Should return updated user");
-
-        let updated_name = updated_user
-            .get("name")
-            .and_then(|n| n.as_str())
-            .expect("Should have updated name");
-
-        println!("✓ Successfully updated user from extended subgraph: {}", updated_name);
-    }
+    assert_eq!(user["identifier"], "test_user_direct@example.com", "{user}");
+    assert_eq!(user["name"], "Test User Direct", "{user}");
+    assert_eq!(user["email"], "test_user_direct@example.com", "{user}");
 }
 
+/// An order created in the orders subgraph references its user by key; the router
+/// resolves the rest of that user from the users subgraph.
 #[tokio::test]
 async fn test_extended_mutation_create_order_with_user_reference() {
     let Some(stack) = stack() else {
@@ -122,29 +68,12 @@ async fn test_extended_mutation_create_order_with_user_reference() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Create order with user reference (entity linking) ---");
-
-    // Get a user ID
-    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id } }")
-        .await
-        .expect("Get users query should succeed");
-
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .expect("Should have user ID");
-
-    println!("Creating order for user: {}", user_id);
-
-    // Create order in orders subgraph
+    let user_id = first_user_id(&stack.users).await;
     let mutation = format!(
         r#"
         mutation {{
             createOrder(
-                userId: "{}"
+                userId: "{user_id}"
                 status: "pending"
                 total: 99.99
             ) {{
@@ -157,32 +86,27 @@ async fn test_extended_mutation_create_order_with_user_reference() {
                 }}
             }}
         }}
-    "#,
-        user_id
+    "#
     );
 
-    let response = graphql_query(&stack.orders, &mutation)
+    let response = graphql_query(&stack.router, &mutation)
         .await
         .expect("Create order mutation should succeed");
 
-    if has_errors(&response) {
-        eprintln!("! Create order mutation has errors: {}", get_error_messages(&response));
-    } else {
-        let order = extract_data(&response)
-            .and_then(|d| d.get("createOrder"))
-            .expect("Should return created order");
-
-        let order_id = order.get("id").and_then(|id| id.as_str()).expect("Should have order ID");
-
-        println!("✓ Successfully created order with user reference: {}", order_id);
-
-        // Verify user reference was resolved
-        if let Some(user) = order.get("user") {
-            if let Some(resolved_id) = user.get("id").and_then(|id| id.as_str()) {
-                println!("✓ User reference resolved in order: {}", resolved_id);
-            }
-        }
-    }
+    assert!(!has_errors(&response), "createOrder failed: {}", get_error_messages(&response));
+    let order = extract_data(&response)
+        .and_then(|d| d.get("createOrder"))
+        .expect("Should return created order");
+    assert!(
+        order.get("id").and_then(|id| id.as_str()).is_some_and(|id| !id.is_empty()),
+        "{order}"
+    );
+    assert_eq!(order["status"], "pending", "{order}");
+    assert_eq!(order["user"]["id"], user_id.as_str(), "{order}");
+    assert!(
+        order["user"]["identifier"].as_str().is_some_and(|i| !i.is_empty()),
+        "the router did not resolve the user's identifier from the users subgraph: {order}"
+    );
 }
 
 #[tokio::test]
@@ -192,9 +116,6 @@ async fn test_extended_mutation_error_handling() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Error handling in extended mutations ---");
-
-    // Try to update non-existent user
     let mutation = r#"
         mutation {
             updateUser(
@@ -209,20 +130,15 @@ async fn test_extended_mutation_error_handling() {
 
     let response = graphql_query(&stack.users, mutation).await.expect("Query should complete");
 
-    if has_errors(&response) {
-        let errors = get_error_messages(&response);
-        println!("✓ Expected error for non-existent user: {}", errors);
-    } else {
-        let result = extract_data(&response)
-            .and_then(|d| d.get("updateUser"))
-            .expect("Should return result");
-
-        if result.is_null() {
-            println!("✓ Non-existent user returned null (expected behavior)");
-        } else {
-            println!("⚠ Unexpected result for non-existent user: {:?}", result);
-        }
-    }
+    assert!(
+        has_errors(&response),
+        "updating a user that does not exist succeeded: {response}"
+    );
+    let result = extract_data(&response).and_then(|d| d.get("updateUser"));
+    assert!(
+        result.is_none_or(serde_json::Value::is_null),
+        "updating a user that does not exist returned one: {response}"
+    );
 }
 
 #[tokio::test]
@@ -232,71 +148,49 @@ async fn test_extended_mutation_data_consistency_after_mutation() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Data consistency after extended mutations ---");
-
-    // Get a user
-    let users_response = graphql_query(&stack.users, r"query { users(limit: 1) { id name } }")
-        .await
-        .expect("Get users query should succeed");
-
-    let original_user = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .expect("Should have at least one user")
-        .clone();
-
-    let user_id = original_user.get("id").and_then(|id| id.as_str()).expect("Should have ID");
-
-    let original_name = original_user.get("name").and_then(|n| n.as_str()).unwrap_or("unknown");
-
-    println!("Original user: id={}, name={}", user_id, original_name);
-
-    // Update user
+    let user_id = first_user_id(&stack.users).await;
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let new_name = format!("Updated_{}", timestamp);
+        .map_or(0, |d| d.as_nanos());
+    let new_name = format!("Updated_{timestamp}");
     let mutation = format!(
         r#"
         mutation {{
             updateUser(
-                id: "{}"
-                name: "{}"
+                id: "{user_id}"
+                name: "{new_name}"
             ) {{
                 id
                 name
             }}
         }}
-    "#,
-        user_id, new_name
+    "#
     );
 
     let update_response = graphql_query(&stack.users, &mutation)
         .await
         .expect("Update mutation should succeed");
+    assert!(
+        !has_errors(&update_response),
+        "updateUser failed: {}",
+        get_error_messages(&update_response)
+    );
 
-    if !has_errors(&update_response) {
-        // Query the user again and verify consistency
-        let query = format!(r#"query {{ user(id: "{}") {{ id name }} }}"#, user_id);
-
-        let verify_response = graphql_query(&stack.users, &query)
-            .await
-            .expect("Verification query should succeed");
-
-        let verified_user = extract_data(&verify_response)
-            .and_then(|d| d.get("user"))
-            .expect("Should return user");
-
-        let verified_name =
-            verified_user.get("name").and_then(|n| n.as_str()).expect("Should have name");
-
-        assert_eq!(verified_name, &new_name, "Updated name should persist after mutation");
-
-        println!("✓ Data consistency verified: mutation persisted correctly");
-    } else {
-        eprintln!("! Mutation failed: {}", get_error_messages(&update_response));
-    }
+    let query = format!(r#"query {{ user(id: "{user_id}") {{ id name }} }}"#);
+    let verify_response = graphql_query(&stack.users, &query)
+        .await
+        .expect("Verification query should succeed");
+    assert!(
+        !has_errors(&verify_response),
+        "reading the user back failed: {}",
+        get_error_messages(&verify_response)
+    );
+    let verified_name = extract_data(&verify_response)
+        .and_then(|d| d.get("user"))
+        .and_then(|u| u.get("name"))
+        .and_then(|n| n.as_str())
+        .expect("Should have name");
+    assert_eq!(verified_name, new_name, "Updated name should persist after mutation");
 }
 
 #[tokio::test]
@@ -306,51 +200,35 @@ async fn test_extended_mutation_through_gateway() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Mutation through gateway (federated mutation) ---");
-
-    // Get a user
-    let users_response = graphql_query(&stack.router, r"query { users(limit: 1) { id } }")
-        .await
-        .expect("Get users query should succeed");
-
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .expect("Should have user ID");
-
-    // Try to update user through gateway
+    let user_id = first_user_id(&stack.router).await;
     let mutation = format!(
         r#"
         mutation {{
             updateUser(
-                id: "{}"
+                id: "{user_id}"
                 name: "Updated via Gateway"
             ) {{
                 id
                 name
             }}
         }}
-    "#,
-        user_id
+    "#
     );
 
     let response = graphql_query(&stack.router, &mutation)
         .await
         .expect("Gateway mutation should complete");
 
-    if has_errors(&response) {
-        eprintln!("! Gateway mutation has errors: {}", get_error_messages(&response));
-        eprintln!("! This may be expected if mutations are not yet routed through gateway");
-    } else {
-        let result = extract_data(&response)
-            .and_then(|d| d.get("updateUser"))
-            .expect("Should return result");
-
-        println!("✓ Gateway mutation executed successfully: {:?}", result.get("name"));
-    }
+    assert!(
+        !has_errors(&response),
+        "updateUser through the router failed: {}",
+        get_error_messages(&response)
+    );
+    let result = extract_data(&response)
+        .and_then(|d| d.get("updateUser"))
+        .expect("Should return result");
+    assert_eq!(result["id"], user_id.as_str(), "{result}");
+    assert_eq!(result["name"], "Updated via Gateway", "{result}");
 }
 
 #[tokio::test]
@@ -360,9 +238,6 @@ async fn test_composite_key_mutation_with_isolation() {
     };
     setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-    println!("\n--- Test: Mutation with composite key tenant isolation ---");
-
-    // Create a new user
     let mutation = r#"
         mutation {
             createUser(
@@ -377,40 +252,66 @@ async fn test_composite_key_mutation_with_isolation() {
     "#;
 
     let response = graphql_query(&stack.users, mutation).await.expect("Mutation should succeed");
+    assert!(!has_errors(&response), "createUser failed: {}", get_error_messages(&response));
+    let user_id = extract_data(&response)
+        .and_then(|d| d.get("createUser"))
+        .and_then(|u| u.get("id"))
+        .and_then(|id| id.as_str())
+        .expect("Should have ID")
+        .to_string();
 
-    if !has_errors(&response) {
-        let user = extract_data(&response)
-            .and_then(|d| d.get("createUser"))
-            .expect("Should return created user");
+    // The created user is read back by its key.
+    let query = format!(r#"query {{ user(id: "{user_id}") {{ id identifier }} }}"#);
+    let verify_response = graphql_query(&stack.users, &query).await.expect("Query should succeed");
+    assert!(
+        !has_errors(&verify_response),
+        "reading the created user back failed: {}",
+        get_error_messages(&verify_response)
+    );
+    let verified = extract_data(&verify_response)
+        .and_then(|d| d.get("user"))
+        .expect("Should return user");
+    assert_eq!(verified["id"], user_id.as_str(), "{verified}");
+    assert_eq!(verified["identifier"], "composite_key_test@example.com", "{verified}");
+}
 
-        let user_id = user.get("id").and_then(|id| id.as_str()).expect("Should have ID");
+/// A user the orders subgraph holds no orders for is listed through the router with
+/// `orders: []`. The orders subgraph extends `User` with a non-null `orders`, so it must
+/// answer every user key the users subgraph sends, not only those it has rows for.
+#[tokio::test]
+async fn test_a_user_without_orders_is_listed_through_the_router_with_none() {
+    let Some(stack) = stack() else {
+        return;
+    };
+    setup_federation_tests(&stack).await.expect("Setup should succeed");
 
-        println!("✓ Created user with composite key structure: {}", user_id);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let identifier = format!("no_orders_{timestamp}@example.com");
+    let mutation = format!(
+        r#"mutation {{ createUser(identifier: "{identifier}", name: "No Orders", email: "{identifier}") {{ id }} }}"#
+    );
+    let response = graphql_query(&stack.users, &mutation).await.expect("Mutation should succeed");
+    assert!(!has_errors(&response), "createUser failed: {}", get_error_messages(&response));
+    let user_id = extract_data(&response)
+        .and_then(|d| d.get("createUser"))
+        .and_then(|u| u.get("id"))
+        .and_then(|id| id.as_str())
+        .expect("Should have ID")
+        .to_string();
 
-        // Verify user is isolated and only accessible with correct tenant context
-        // In real multi-tenant system:
-        // - User is tagged with tenant_id
-        // - Queries must include tenant_id in composite key
-        // - Cross-tenant access is prevented
-
-        // For MVP, just verify user can be retrieved
-        let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
-
-        let verify_response =
-            graphql_query(&stack.users, &query).await.expect("Query should succeed");
-
-        if !has_errors(&verify_response) {
-            let verified = extract_data(&verify_response)
-                .and_then(|d| d.get("user"))
-                .expect("Should return user");
-
-            let verified_id =
-                verified.get("id").and_then(|id| id.as_str()).expect("Should have ID");
-            assert_eq!(verified_id, user_id, "IDs should match");
-
-            println!("✓ Mutation with composite key isolation validated");
-        }
-    } else {
-        eprintln!("! User creation failed: {}", get_error_messages(&response));
-    }
+    let response = graphql_query(&stack.router, r"query { users { id orders { id } } }")
+        .await
+        .expect("Query should succeed");
+    assert!(!has_errors(&response), "users {{ orders }} failed: {response}");
+    let users = extract_data(&response)
+        .and_then(|d| d.get("users"))
+        .and_then(|u| u.as_array())
+        .unwrap_or_else(|| panic!("the router answered no users list: {response}"));
+    let user = users
+        .iter()
+        .find(|u| u["id"] == user_id.as_str())
+        .unwrap_or_else(|| panic!("user {user_id} is missing from the router's users: {response}"));
+    assert_eq!(user["orders"], serde_json::json!([]), "{user}");
 }

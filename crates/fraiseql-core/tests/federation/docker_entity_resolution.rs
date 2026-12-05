@@ -9,44 +9,21 @@ use super::common::*;
 // Entity Resolution Tests
 // ============================================================================
 
+/// `user(id:)` is the users subgraph's; through the router it resolves to the user the
+/// users subgraph holds under that key.
 #[tokio::test]
 async fn test_user_entity_resolution() {
     let Some(stack) = stack() else {
         return;
     };
-    // Query users to get IDs
-    let users_response = graphql_query(&stack.users, "query { users(limit: 1) { id } }")
-        .await
-        .expect("Initial query should succeed");
+    let held = query_data(&stack.users, "query { users(limit: 1) { id identifier } }").await;
+    let held = &held["users"][0];
+    let user_id = held["id"].as_str().expect("Should extract a user ID");
 
-    let user_id = extract_data(&users_response)
-        .and_then(|d| d.get("users"))
-        .and_then(|u| u.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|user| user.get("id"))
-        .and_then(|id| id.as_str())
-        .expect("Should extract first user ID");
+    let query = format!(r#"query {{ user(id: "{user_id}") {{ id identifier }} }}"#);
+    let resolved = query_data(&stack.router, &query).await;
 
-    // Query user by ID through federation
-    let query = format!(r#"query {{ user(id: "{}") {{ id identifier }} }}"#, user_id);
-
-    let response = graphql_query(&stack.orders, &query)
-        .await
-        .expect("Entity resolution query should succeed");
-
-    assert!(!has_errors(&response), "Entity resolution should not have errors");
-
-    let data = extract_data(&response)
-        .and_then(|d| d.get("user"))
-        .expect("Should return resolved user entity");
-
-    assert_eq!(
-        data.get("id").and_then(|v| v.as_str()),
-        Some(user_id),
-        "Resolved user should have correct ID"
-    );
-
-    println!("✓ User entity resolution succeeded");
+    assert_eq!(&resolved["user"], held, "the router resolves the user the users subgraph holds");
 }
 
 // ============================================================================
@@ -62,13 +39,10 @@ async fn test_gateway_invalid_query_error_handling() {
         .await
         .expect("Request should complete even with invalid query");
 
-    assert!(has_errors(&response), "Invalid query should return errors");
-
-    let errors = response
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .expect("Should have errors array");
-
-    assert!(!errors.is_empty(), "Should have at least one error");
-    println!("✓ Invalid query error handling works");
+    assert_eq!(
+        get_error_messages(&response),
+        r#"Cannot query field "invalidField" on type "Query"."#,
+        "{response}"
+    );
+    assert!(extract_data(&response).is_none_or(serde_json::Value::is_null), "{response}");
 }

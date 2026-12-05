@@ -1,6 +1,7 @@
 //! Shared fixtures and helpers for federation tests.
 
 #![allow(
+    clippy::panic,
     clippy::unwrap_used,
     clippy::print_stdout,
     clippy::print_stderr,
@@ -272,6 +273,45 @@ pub async fn wait_for_service(
 
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// Hand-written seed rows of the stack fixtures (`fixtures/stack/*/init.sql`). A suite
+/// that needs a row with a given shape names one of these: which row a list returns first
+/// depends on the rows earlier suites created.
+pub mod seed {
+    /// Alice, a user with orders (`ORDER_KEYBOARD_MOUSE`, `ORDER_MONITOR`).
+    pub const ALICE: &str = "550e8400-e29b-41d4-a716-446655440001";
+    /// Alice's identifier.
+    pub const ALICE_IDENTIFIER: &str = "alice@example.com";
+    /// An order of Alice's holding `KEYBOARD` and `MOUSE`.
+    pub const ORDER_KEYBOARD_MOUSE: &str = "a0000000-0000-4000-8000-000000000001";
+    /// An order of Alice's holding `MONITOR`.
+    pub const ORDER_MONITOR: &str = "a0000000-0000-4000-8000-000000000002";
+    /// The Keyboard product.
+    pub const KEYBOARD: &str = "b0000000-0000-4000-8000-000000000001";
+    /// The Mouse product.
+    pub const MOUSE: &str = "b0000000-0000-4000-8000-000000000002";
+    /// The Monitor product.
+    pub const MONITOR: &str = "b0000000-0000-4000-8000-000000000003";
+}
+
+/// `query` against `endpoint`, asserting it answers without errors; returns its `data`.
+pub async fn query_data(endpoint: &str, query: &str) -> Value {
+    let response = graphql_query(endpoint, query).await.expect("Query should succeed");
+    assert!(!has_errors(&response), "{query} failed: {}", get_error_messages(&response));
+    extract_data(&response)
+        .cloned()
+        .expect("a response without errors carries data")
+}
+
+/// The `id` strings of the objects in `value[field]`.
+pub fn ids(value: &Value, field: &str) -> Vec<String> {
+    value[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("no {field} list in {value}"))
+        .iter()
+        .map(|item| item["id"].as_str().unwrap_or_else(|| panic!("no id in {item}")).to_string())
+        .collect()
 }
 
 /// Execute a GraphQL query against a service.
