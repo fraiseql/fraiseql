@@ -127,11 +127,15 @@ hand-built history per rule, each with its expected verdict.
 tools/oracle/concurrency/run.sh              # judge against baseline.json
 tools/oracle/concurrency/run.sh --only probe # one group
 tools/oracle/concurrency/run.sh --bless      # rewrite baseline.json from this run
+make oracle-concurrency-bless                # the same, with the binaries built as CI builds them
 tools/oracle/concurrency/run.sh --selftest   # the checker and the gate, no server
 ```
 
 - `FRAISEQL_CLI` and `FRAISEQL_SERVER` name the binaries under test. The server needs
-  the features `cli,observers`.
+  the features `cli,observers`. They are debug builds, each package built on its own,
+  with the toolchain `rust-toolchain.toml` pins: the build the Dagger leg and the `make`
+  targets run. The baseline holds for that build only, so bless with
+  `make oracle-concurrency-bless`, not with a release build.
 - `ORACLE_ADMIN_URL` names a PostgreSQL to create the fixture database in. Without it,
   a throwaway PostgreSQL 18 container is started.
 - `ORACLE_PRIMARY_URL` and `ORACLE_REPLICA_URL` name the replica pair, as superuser URLs,
