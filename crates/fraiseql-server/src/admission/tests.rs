@@ -149,3 +149,27 @@ async fn a_principal_carries_the_requests_trace_where_its_policy_stamps_it() {
         assert_eq!(trace, expected, "{policy:?}");
     }
 }
+
+/// A static API key is read only when the auth layer resolved no principal. With one
+/// resolved, a key on the same request is not read at all, valid or not: the request is
+/// the principal's. Without one, the same invalid key refuses the request.
+#[tokio::test]
+async fn an_api_key_is_read_only_when_no_principal_was_resolved() {
+    let state = AppState::new(executor(1)).with_api_key_authenticator(Arc::new(
+        crate::api_key::static_key_authenticator("the-configured-key"),
+    ));
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", "not-the-configured-key".parse().unwrap());
+    for policy in [
+        AdmissionPolicy::GRAPHQL,
+        AdmissionPolicy::REST,
+        AdmissionPolicy::MCP,
+    ] {
+        let identified = identify(&state, &headers, Some(principal()), &policy).await.unwrap();
+        let subject = identified.security_context().map(|c| c.user_id.as_str());
+        assert_eq!(subject, Some("u-1"), "{policy:?}");
+
+        let refused = identify(&state, &headers, None, &policy).await.unwrap_err();
+        assert!(matches!(refused, super::Refusal::InvalidApiKey), "{policy:?}: {refused:?}");
+    }
+}
