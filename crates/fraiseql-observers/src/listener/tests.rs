@@ -774,10 +774,11 @@ mod lease_tests {
     #[cfg(feature = "redis-lease")]
     #[tokio::test]
     async fn test_redis_advisory_acquire_release() {
-        let Ok(url) = std::env::var("REDIS_URL") else {
-            eprintln!("Skipping: REDIS_URL not set");
+        let Some(redis) = fraiseql_test_support::services::redis().await else {
+            eprintln!("Skipping: no reachable Redis at REDIS_URL");
             return;
         };
+        let url = redis.url().to_owned();
         let client = redis::Client::open(url).unwrap();
         let conn = redis::aio::ConnectionManager::new(client).await.unwrap();
 
@@ -798,10 +799,11 @@ mod lease_tests {
     #[cfg(feature = "redis-lease")]
     #[tokio::test]
     async fn test_redis_advisory_contention() {
-        let Ok(url) = std::env::var("REDIS_URL") else {
-            eprintln!("Skipping: REDIS_URL not set");
+        let Some(redis) = fraiseql_test_support::services::redis().await else {
+            eprintln!("Skipping: no reachable Redis at REDIS_URL");
             return;
         };
+        let url = redis.url().to_owned();
         let client = redis::Client::open(url).unwrap();
         let conn_a = redis::aio::ConnectionManager::new(client.clone()).await.unwrap();
         let conn_b = redis::aio::ConnectionManager::new(client).await.unwrap();

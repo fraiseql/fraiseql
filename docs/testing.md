@@ -346,6 +346,7 @@ a specific ignored suite manually, export the vars below first:
 |---|---|---|
 | `DATABASE_URL` | `postgresql://fraiseql_test:fraiseql_test_password@localhost:5433/test_fraiseql` | PostgreSQL connection |
 | `REDIS_URL` | `redis://localhost:6379` | Redis for APQ and rate-limiting |
+| `FRAISEQL_TEST_REQUIRE_REDIS` | unset | Set on every CI leg that binds Redis: a test that finds no Redis through `services::redis()` fails instead of skipping |
 | `TEST_DATABASE_URL` | same as `DATABASE_URL` | Observer PostgreSQL transport |
 | `VAULT_ADDR` | `http://localhost:8200` | HashiCorp Vault secrets tests |
 | `VAULT_TOKEN` | `fraiseql-test-token` | Vault auth token |

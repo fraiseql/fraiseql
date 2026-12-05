@@ -6,7 +6,8 @@
 //! rejected on replica B — the property `backend = "redis"` promises and the
 //! silent in-memory downgrade (#770) silently broke.
 //!
-//! Requires Redis (`REDIS_URL`); skips gracefully when unset. Wired into the
+//! Requires Redis (`REDIS_URL`); skips when unset or unreachable, and fails instead
+//! where `FRAISEQL_TEST_REQUIRE_REDIS` is set. Wired into the
 //! Dagger `integration: redis` leg, which binds a real Redis.
 #![cfg(feature = "redis-rate-limiting")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::print_stderr)] // Reason: test code.
@@ -46,12 +47,13 @@ fn unique(prefix: &str) -> String {
 
 #[tokio::test]
 async fn a_token_revoked_on_one_replica_is_rejected_on_every_replica() {
-    let Ok(url) = std::env::var("REDIS_URL") else {
+    let Some(redis) = fraiseql_test_support::services::redis().await else {
         eprintln!(
-            "skipping a_token_revoked_on_one_replica_is_rejected_on_every_replica: REDIS_URL unset"
+            "skipping a_token_revoked_on_one_replica_is_rejected_on_every_replica: no reachable Redis at REDIS_URL"
         );
         return;
     };
+    let url = redis.url().to_owned();
 
     let schema = schema_with_redis_revocation(&url);
     // Production mode: with Redis actually reachable this must boot, proving the
@@ -102,12 +104,13 @@ async fn a_token_revoked_on_one_replica_is_rejected_on_every_replica() {
 
 #[tokio::test]
 async fn a_revoke_all_epoch_recorded_on_one_replica_holds_on_every_replica() {
-    let Ok(url) = std::env::var("REDIS_URL") else {
+    let Some(redis) = fraiseql_test_support::services::redis().await else {
         eprintln!(
-            "skipping a_revoke_all_epoch_recorded_on_one_replica_holds_on_every_replica: REDIS_URL unset"
+            "skipping a_revoke_all_epoch_recorded_on_one_replica_holds_on_every_replica: no reachable Redis at REDIS_URL"
         );
         return;
     };
+    let url = redis.url().to_owned();
 
     let schema = schema_with_redis_revocation(&url);
     let replica_a = revocation_manager_from_schema_in(
@@ -158,12 +161,13 @@ async fn a_replica_behind_never_moves_an_epoch_or_an_expiry_back() {
     use fraiseql_server::token_revocation::{RedisRevocationStore, RevocationStore};
     use redis::AsyncCommands;
 
-    let Ok(url) = std::env::var("REDIS_URL") else {
+    let Some(redis) = fraiseql_test_support::services::redis().await else {
         eprintln!(
-            "skipping a_replica_behind_never_moves_an_epoch_or_an_expiry_back: REDIS_URL unset"
+            "skipping a_replica_behind_never_moves_an_epoch_or_an_expiry_back: no reachable Redis at REDIS_URL"
         );
         return;
     };
+    let url = redis.url().to_owned();
     let ahead_clock = Arc::new(ManualClock::new());
     ahead_clock.set(SystemTime::now() + Duration::from_secs(30));
     let behind_clock = Arc::new(ManualClock::new());

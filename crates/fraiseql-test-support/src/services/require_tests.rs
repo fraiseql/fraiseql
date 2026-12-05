@@ -1,0 +1,83 @@
+//! The `FRAISEQL_TEST_REQUIRE_<SERVICE>` switches: where one is set, the run binds that
+//! service, so its getter fails instead of returning `None`, and a test that would have
+//! skipped fails rather than reading as a pass.
+
+#![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+
+/// Runs one of this module's `#[ignore]`d probes in a child process with `env` applied
+/// (`None` removes the variable). A child is how the real getter meets a real
+/// environment: this process cannot change its own without racing its other tests.
+fn probe(name: &str, env: &[(&str, Option<&str>)]) -> (bool, String) {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        name,
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture",
+    ]);
+    for (key, value) in env {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+    let out = cmd.output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+#[test]
+#[ignore = "a probe: run by the tests below, in a child with the environment they set"]
+fn probe_redis() {
+    let _ = block_on(super::redis());
+}
+
+/// Nothing listens on port 1.
+const UNREACHABLE_REDIS: &str = "redis://127.0.0.1:1";
+const REDIS: &str = "services::require_tests::probe_redis";
+
+#[test]
+fn redis_fails_where_redis_is_required_and_unset() {
+    let (ok, out) = probe(REDIS, &[("REDIS_URL", None), (super::REQUIRE_REDIS_ENV, Some("1"))]);
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(
+        out.contains("REDIS_URL is not set or unreachable, but FRAISEQL_TEST_REQUIRE_REDIS"),
+        "{out}"
+    );
+}
+
+#[test]
+fn redis_fails_where_redis_is_required_and_unreachable() {
+    let (ok, out) = probe(
+        REDIS,
+        &[
+            ("REDIS_URL", Some(UNREACHABLE_REDIS)),
+            (super::REQUIRE_REDIS_ENV, Some("1")),
+        ],
+    );
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(out.contains("but FRAISEQL_TEST_REQUIRE_REDIS is set"), "{out}");
+}
+
+/// Without the switch a run with no Redis still skips: a developer's checkout is not a
+/// leg that promised one.
+#[test]
+fn redis_still_skips_where_redis_is_not_required() {
+    for url in [None, Some(UNREACHABLE_REDIS)] {
+        let (ok, out) = probe(REDIS, &[("REDIS_URL", url), (super::REQUIRE_REDIS_ENV, None)]);
+        assert!(ok, "REDIS_URL={url:?} failed without the switch:\n{out}");
+    }
+}

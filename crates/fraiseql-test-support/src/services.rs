@@ -108,9 +108,35 @@ pub async fn postgres() -> Option<Service> {
     crate::db::demand_postgres("DATABASE_URL is not set", spawn_postgres().await)
 }
 
+/// Where it is set, [`redis`] fails instead of returning `None`: the run binds Redis, so a
+/// test that skipped there would read as a pass while asserting nothing.
+pub const REQUIRE_REDIS_ENV: &str = "FRAISEQL_TEST_REQUIRE_REDIS";
+
 /// Redis. Env: `REDIS_URL`.
+///
+/// # Panics
+///
+/// Panics if no Redis is found, unset or unreachable, where [`REQUIRE_REDIS_ENV`] is set.
 pub async fn redis() -> Option<Service> {
-    resolve_env(REDIS_URL_ENV).await
+    demand(
+        REQUIRE_REDIS_ENV,
+        "REDIS_URL is not set or unreachable",
+        resolve_env(REDIS_URL_ENV).await,
+    )
+}
+
+/// `found`, unless it is `None` in a run whose `require` switch says it binds the service.
+///
+/// # Panics
+///
+/// Panics, saying `why`, when `found` is `None` and `require` is set.
+fn demand<T>(require: &str, why: &str, found: Option<T>) -> Option<T> {
+    assert!(
+        found.is_some() || env_url(require).is_none(),
+        "{why}, but {require} is set: this run binds the service, so a test that skipped \
+         here would read as a pass"
+    );
+    found
 }
 
 /// NATS. Env: `NATS_URL`.
@@ -316,3 +342,6 @@ async fn spawn_postgres() -> Option<Service> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod require_tests;

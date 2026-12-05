@@ -1070,6 +1070,10 @@ const (
 	// returning None when they find no database, unset or unreachable: in a leg that
 	// promised one, a test that skipped would read as a pass while asserting nothing.
 	requirePostgresEnv = "FRAISEQL_TEST_REQUIRE_POSTGRES"
+	// requireRedisEnv is set on every leg that binds REDIS_URL. There,
+	// fraiseql-test-support's redis() fails instead of returning None when it finds no
+	// Redis, for the same reason.
+	requireRedisEnv = "FRAISEQL_TEST_REQUIRE_REDIS"
 	// requireAllFeaturesEnv is set on the leg that compares the committed server
 	// configuration schema, integrationServer, and on no other. There, fraiseql-server's drift test fails rather than being
 	// ignored when the build leaves a feature off: the committed schema is the one every
@@ -3027,6 +3031,7 @@ func (m *FraiseqlCi) integrationRedisContainer(source *dagger.Directory, lane in
 		WithEnvVariable(requirePostgresEnv, "1").
 		WithEnvVariable("TEST_DATABASE_URL", dbURL).
 		WithEnvVariable("REDIS_URL", redisURL).
+		WithEnvVariable(requireRedisEnv, "1").
 		// The #844 job-queue tests dispatch real webhooks to an in-process
 		// wiremock on 127.0.0.1, which the SSRF guard blocks. The bypass is
 		// honoured only outside a production environment, and an *unset*
@@ -3524,6 +3529,7 @@ func (m *FraiseqlCi) integrationObserversContainer(source *dagger.Directory, lan
 		WithEnvVariable(requirePostgresEnv, "1").
 		WithEnvVariable("TEST_DATABASE_URL", dbURL).
 		WithEnvVariable("REDIS_URL", redisURL).
+		WithEnvVariable(requireRedisEnv, "1").
 		WithEnvVariable("NATS_URL", natsURL).
 		// Scheme-less on purpose: this is librdkafka's `bootstrap.servers` shape,
 		// which the sink's own kafka:// / kafka+ssl:// scheme is prefixed onto.
