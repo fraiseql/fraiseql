@@ -2875,6 +2875,12 @@ disagreed, and the promise was the part that was wrong.
   failed read), the stream ended with its status alone, and the rows of that group encoded
   before the failure were not sent. They are now sent, then the status.
 
+- **A tenant's permission audit trail lists its roles' updates, deletions and removals
+  (#3059).** Updating or deleting a tenant's role, and removing a role a user held in a
+  tenant, wrote an audit record with no tenant, so `GET /api/audit/permissions?tenant_id=`
+  showed the role created and assigned but never changed. Each now records the role's or
+  the assignment's tenant. Permission events stay global: a permission has no tenant.
+
 - **Reads a before:mutation hook or a function-backed query makes are charged to the
   tenant's cost budgets.** Each read is charged its estimated cost, before it runs, to the
   budgets of the request that ran the hook or the function, on every transport that can run

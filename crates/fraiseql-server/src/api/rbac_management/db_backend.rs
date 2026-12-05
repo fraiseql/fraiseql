@@ -446,16 +446,17 @@ impl RbacDbBackend {
             .await
             .map_err(|e| RbacDbError::ConnectionError(e.to_string()))?;
 
-        // Update role metadata
-        let result = sqlx::query(
+        // Update role metadata. The role's tenant is the tenant its audit record is in.
+        let tenant_uuid: Option<Uuid> = sqlx::query_scalar(
             "UPDATE fraiseql_roles SET name = $1, description = $2, updated_at = $3
-             WHERE id = $4",
+             WHERE id = $4
+             RETURNING tenant_id",
         )
         .bind(name)
         .bind(description)
         .bind(now)
         .bind(role_uuid)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
             if is_unique_violation(&e) {
@@ -463,11 +464,8 @@ impl RbacDbBackend {
             } else {
                 RbacDbError::QueryError(e.to_string())
             }
-        })?;
-
-        if result.rows_affected() == 0 {
-            return Err(RbacDbError::RoleNotFound);
-        }
+        })?
+        .ok_or(RbacDbError::RoleNotFound)?;
 
         // Replace permissions: delete existing, add new
         sqlx::query("DELETE FROM fraiseql_role_permissions WHERE role_id = $1")
@@ -498,7 +496,7 @@ impl RbacDbBackend {
                 role_name:     Some(name),
                 user_id:       None,
                 permission_id: None,
-                tenant_id:     None,
+                tenant_id:     tenant_uuid,
                 details:       serde_json::json!({ "permissions": permissions }),
             },
         )
@@ -528,15 +526,15 @@ impl RbacDbBackend {
             .await
             .map_err(|e| RbacDbError::ConnectionError(e.to_string()))?;
 
-        // Read the name before the delete so the audit entry names what was removed;
-        // after the cascade there is nothing left to describe.
-        let name: Option<String> =
-            sqlx::query_scalar("SELECT name FROM fraiseql_roles WHERE id = $1")
+        // Read the name and tenant before the delete so the audit entry names what was
+        // removed, in its tenant; after the cascade there is nothing left to describe.
+        let role: Option<(String, Option<Uuid>)> =
+            sqlx::query_as("SELECT name, tenant_id FROM fraiseql_roles WHERE id = $1")
                 .bind(role_uuid)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
-        let Some(name) = name else {
+        let Some((name, tenant_uuid)) = role else {
             return Err(RbacDbError::RoleNotFound);
         };
 
@@ -558,7 +556,7 @@ impl RbacDbBackend {
                 role_name:     Some(&name),
                 user_id:       None,
                 permission_id: None,
-                tenant_id:     None,
+                tenant_id:     tenant_uuid,
                 details:       serde_json::Value::Object(serde_json::Map::new()),
             },
         )
@@ -960,13 +958,13 @@ impl RbacDbBackend {
         record_audit(
             &mut tx,
             &AuditRecord {
-                event_type:    AuditEventType::RoleRevoked,
-                role_id:       Some(role_uuid),
-                role_name:     None,
-                user_id:       Some(user_id),
+                event_type: AuditEventType::RoleRevoked,
+                role_id: Some(role_uuid),
+                role_name: None,
+                user_id: Some(user_id),
                 permission_id: None,
-                tenant_id:     None,
-                details:       serde_json::Value::Object(serde_json::Map::new()),
+                tenant_id,
+                details: serde_json::Value::Object(serde_json::Map::new()),
             },
         )
         .await?;

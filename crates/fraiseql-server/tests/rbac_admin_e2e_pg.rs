@@ -946,6 +946,101 @@ async fn every_declared_audit_event_type_has_a_producer() {
     server.shutdown().await;
 }
 
+/// Every change made in a tenant is in that tenant's audit trail. Each event type
+/// records the tenant it was made in, except the permission events: a permission is
+/// global. A new event type is held to this unless it is named as global here.
+#[tokio::test]
+async fn every_change_made_in_a_tenant_is_in_its_audit_trail() {
+    use fraiseql_server::api::rbac_management::db_backend::AuditEventType;
+
+    let Some(url) = database_url_or_skip("every_change_made_in_a_tenant_is_in_its_audit_trail")
+    else {
+        return;
+    };
+    let server = RbacServer::start(&url, "fraiseql_p05_audit_tenant_all").await;
+    let tenant = "33333333-3333-3333-3333-333333333333";
+
+    let role = create_role(
+        &server,
+        serde_json::json!({"name": "scoped", "permissions": [], "tenant_id": tenant}),
+    )
+    .await;
+    let (status, body) = RbacServer::send(
+        server
+            .client
+            .put(format!("{}/api/roles/{role}", server.base))
+            .bearer_auth(ADMIN_TOKEN)
+            .json(&serde_json::json!({"name": "scoped2", "permissions": []})),
+    )
+    .await;
+    assert_eq!(status, 200, "PUT /api/roles/{{id}}: {body}");
+    let (status, body) = RbacServer::send(server.post("/api/user-roles").json(
+        &serde_json::json!({"user_id": "scoped-user", "role_id": role, "tenant_id": tenant}),
+    ))
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let (status, _) =
+        RbacServer::send(server.delete(&format!("/api/user-roles/scoped-user/{role}"))).await;
+    assert_eq!(status, 204);
+    let (status, _) = RbacServer::send(server.delete(&format!("/api/roles/{role}"))).await;
+    assert_eq!(status, 204);
+    let (status, perm) = RbacServer::send(
+        server
+            .post("/api/permissions")
+            .json(&serde_json::json!({"resource": "scoped", "action": "read"})),
+    )
+    .await;
+    assert_eq!(status, 201, "POST /api/permissions: {perm}");
+    let perm_id = perm["id"].as_str().expect("permission id");
+    let (status, _) = RbacServer::send(server.delete(&format!("/api/permissions/{perm_id}"))).await;
+    assert_eq!(status, 204);
+
+    let events = |page: &serde_json::Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter_map(|e| e["event_type"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (status, page) = RbacServer::send(
+        server.get(&format!("/api/audit/permissions?tenant_id={tenant}&limit=1000")),
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+    let in_tenant = events(&page);
+    let (status, page) = RbacServer::send(server.get("/api/audit/permissions?limit=1000")).await;
+    assert_eq!(status, 200, "{page}");
+    let everywhere = events(&page);
+
+    let global = [
+        AuditEventType::PermissionCreated,
+        AuditEventType::PermissionDeleted,
+    ];
+    let missing: Vec<&str> = AuditEventType::ALL
+        .into_iter()
+        .filter(|e| !global.contains(e))
+        .map(AuditEventType::as_str)
+        .filter(|e| !in_tenant.iter().any(|r| r == e))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "made in tenant {tenant} but missing from its trail: {missing:?}. Recorded: {in_tenant:?}"
+    );
+    for permission_event in global.map(AuditEventType::as_str) {
+        assert!(
+            everywhere.iter().any(|r| r == permission_event),
+            "{permission_event} was not recorded at all: {everywhere:?}"
+        );
+        assert!(
+            !in_tenant.iter().any(|r| r == permission_event),
+            "{permission_event} is global but is listed in tenant {tenant}'s trail: {in_tenant:?}"
+        );
+    }
+
+    server.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------
 // #1632 — an assigned role reaches the principal
 // ---------------------------------------------------------------------------
