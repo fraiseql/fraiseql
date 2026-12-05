@@ -58,6 +58,7 @@ help:
 	@echo "  make oracle-transports-bless - Re-record that oracle's baseline, with the same build"
 	@echo "  make oracle-concurrency - What clients read while writes happen, gated by its baseline (Docker, uv)"
 	@echo "  make oracle-concurrency-selftest - Prove its checker and gate go red on each kind of change"
+	@echo "  make oracle-concurrency-bless - Re-record its baseline, with the same build"
 	@echo ""
 
 # Build all crates
@@ -3135,22 +3136,30 @@ examples-smoke:
 
 # ============================================================================
 # Concurrency oracle (tools/oracle/concurrency): the local mirror of the Dagger
-# ConcurrencyOracle leg. Its server is copied to target/oracle, so a later
-# default-feature build of target/release/fraiseql-server cannot change what the
-# oracle measured. The product mutants (mutants.sh) are a separate, local-only run.
+# ConcurrencyOracle leg, whose binaries it builds the same way: debug, each package on
+# its own, with the toolchain rust-toolchain.toml pins. The baseline holds for that build
+# only, so bless with `make oracle-concurrency-bless`. Its server is copied to
+# target/oracle, so a later default-feature build of target/debug/fraiseql-server cannot
+# change what the oracle measured. The product mutants (mutants.sh) are a separate,
+# local-only run.
 # ============================================================================
-# SYNC: concurrencyOracleFeatures in .dagger/oracle_concurrency.go.
+# SYNC: concurrencyOracleBinaries and concurrencyOracleFeatures in .dagger/oracle_concurrency.go.
 ORACLE_CONCURRENCY_FEATURES := cli,observers
-.PHONY: oracle-concurrency oracle-concurrency-selftest oracle-concurrency-server
+.PHONY: oracle-concurrency oracle-concurrency-selftest oracle-concurrency-server oracle-concurrency-bless
 oracle-concurrency-server:
-	@cargo build --release -p fraiseql-cli --bin fraiseql-cli
-	@cargo build --release -p fraiseql-server --bin fraiseql-server --features $(ORACLE_CONCURRENCY_FEATURES)
-	@mkdir -p target/oracle && cp target/release/fraiseql-server target/oracle/fraiseql-server-concurrency
+	@cargo build -p fraiseql-cli --bin fraiseql-cli
+	@cargo build -p fraiseql-server --bin fraiseql-server --features $(ORACLE_CONCURRENCY_FEATURES)
+	@mkdir -p target/oracle && cp target/debug/fraiseql-server target/oracle/fraiseql-server-concurrency
 
 oracle-concurrency: oracle-concurrency-server
-	@FRAISEQL_CLI=$(CURDIR)/target/release/fraiseql-cli \
+	@FRAISEQL_CLI=$(CURDIR)/target/debug/fraiseql-cli \
 	 FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-concurrency \
 	 bash tools/oracle/concurrency/run.sh
+
+oracle-concurrency-bless: oracle-concurrency-server
+	@FRAISEQL_CLI=$(CURDIR)/target/debug/fraiseql-cli \
+	 FRAISEQL_SERVER=$(CURDIR)/target/oracle/fraiseql-server-concurrency \
+	 bash tools/oracle/concurrency/run.sh --bless
 
 oracle-concurrency-selftest:
 	@bash tools/oracle/concurrency/run.sh --selftest

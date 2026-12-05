@@ -10,7 +10,8 @@ import (
 
 // concurrencyOracleFeatures is the server build the concurrency oracle needs: the
 // observer runtime its subscription cells read from.
-// SYNC: the Makefile's ORACLE_CONCURRENCY_FEATURES.
+// SYNC: the Makefile's ORACLE_CONCURRENCY_FEATURES and oracle-concurrency-server, which
+// builds the binaries as concurrencyOracleBinaries does.
 const concurrencyOracleFeatures = "cli,observers"
 
 // concurrencyUvVersion pins the uv that installs the oracle's locked Python environment
