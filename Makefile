@@ -870,6 +870,18 @@ test-baseline:
 lint-empty-tests:
 	@bash tools/check-empty-tests.sh
 
+# Gate: no new test asserts nothing. A ratchet over the tests that do, listed by
+# position in tools/assertless-tests-baseline.txt; a line whose test now asserts or is
+# gone must be deleted, so the list only shrinks. See tools/check-assertless-tests.py.
+.PHONY: lint-assertless-tests
+lint-assertless-tests:
+	@python3 tools/check-assertless-tests.py
+
+# Red-capability pin for the assertless-tests ratchet.
+.PHONY: test-assertless-tests-gate
+test-assertless-tests-gate:
+	@bash tools/tests/assertless_tests_test.sh
+
 # Gate: an integration test binary must reference the crate it tests. The rung above
 # lint-empty-tests: not a comment-only body but a whole file asserting against mocks it
 # defined itself — 23 of them, 9,633 lines, 273 tests, fourteen on the required leg
@@ -2296,6 +2308,8 @@ shell-gates: test-conformance-selftest
 
 # Comment-only #[test] bodies read as green coverage (#895/#748).
 shell-gates: lint-empty-tests
+shell-gates: lint-assertless-tests
+shell-gates: test-assertless-tests-gate
 
 # The rung above: not a comment-only body but a whole test BINARY that
 # references no fraiseql crate, so it can only assert against mocks it
