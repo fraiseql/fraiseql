@@ -1074,6 +1074,9 @@ const (
 	// fraiseql-test-support's redis() fails instead of returning None when it finds no
 	// Redis, for the same reason.
 	requireRedisEnv = "FRAISEQL_TEST_REQUIRE_REDIS"
+	// requireS3Env is set on every leg that binds MINIO_ENDPOINT: there, minio() fails
+	// instead of returning None when it finds no S3 endpoint.
+	requireS3Env = "FRAISEQL_TEST_REQUIRE_S3"
 	// requireAllFeaturesEnv is set on the leg that compares the committed server
 	// configuration schema, integrationServer, and on no other. There, fraiseql-server's drift test fails rather than being
 	// ignored when the build leaves a feature off: the committed schema is the one every
@@ -2710,7 +2713,7 @@ func (m *FraiseqlCi) fakeGcsService() *dagger.Service {
 //   - fraiseql-storage's own backend::s3 unit tests (audit #440), previously triple-gated
 //     (aws-s3 not in any CI feature set, #[ignore], skip-if-no-S3_ENDPOINT) and therefore
 //     never executed in CI — this is what let H40 (S3 NotFound detection) survive. Those
-//     tests read S3_ENDPOINT and create their own per-test bucket.
+//     tests read MINIO_ENDPOINT and create their own per-test bucket.
 //
 // Both authenticate with the minioadmin/minioadmin dev credentials. Postgres is bound
 // because the object-safety gate needs the metadata table: ownership, the overwrite gate
@@ -2722,10 +2725,10 @@ func (m *FraiseqlCi) integrationServerStorage(ctx context.Context, source *dagge
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
-		"echo '### integration: server-storage (Dagger-bound MinIO + Postgres; tests read MINIO_ENDPOINT / S3_ENDPOINT / DATABASE_URL)'",
+		"echo '### integration: server-storage (Dagger-bound MinIO + Postgres; tests read MINIO_ENDPOINT / DATABASE_URL)'",
 		"bash tools/ci-target-canary.sh -- test -p fraiseql-server --features aws-s3 --test storage_minio_integration_test", // #880 canary
 		"cargo test -p fraiseql-server --features aws-s3 --test storage_minio_integration_test -- --test-threads=1",
-		"echo '### integration: storage backend::s3 unit tests (audit #440; read S3_ENDPOINT)'",
+		"echo '### integration: storage backend::s3 unit tests (audit #440; read MINIO_ENDPOINT)'",
 		"cargo test -p fraiseql-storage --features aws-s3 backend::s3 -- --include-ignored --test-threads=1",
 		"echo 'test-integration OK: server-storage suite passed'",
 	}, "\n")
@@ -2745,11 +2748,9 @@ func (m *FraiseqlCi) integrationServerStorageContainer(source *dagger.Directory,
 		WithServiceBinding(minioBindHost, m.minioService()).
 		WithServiceBinding(pgBindHost, m.pgService(source)).
 		WithEnvVariable("MINIO_ENDPOINT", minioEndpoint).
+		WithEnvVariable(requireS3Env, "1").
 		WithEnvVariable("DATABASE_URL", dbURL).
 		WithEnvVariable(requirePostgresEnv, "1").
-		// fraiseql-storage's s3/tests.rs reads S3_ENDPOINT (or AWS_ENDPOINT_URL), whereas
-		// the server test reads MINIO_ENDPOINT; both point at the same bound MinIO.
-		WithEnvVariable("S3_ENDPOINT", minioEndpoint).
 		// The S3 backend resolves credentials from the AWS env chain at request time
 		// (not just when constructed), so inject them as real process env, not only via
 		// the test's temp_env scope.

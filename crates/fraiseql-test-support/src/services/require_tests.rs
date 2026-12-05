@@ -81,3 +81,45 @@ fn redis_still_skips_where_redis_is_not_required() {
         assert!(ok, "REDIS_URL={url:?} failed without the switch:\n{out}");
     }
 }
+
+#[test]
+#[ignore = "a probe: run by the tests below, in a child with the environment they set"]
+fn probe_minio() {
+    let _ = block_on(super::minio());
+}
+
+/// Nothing listens on port 1.
+const UNREACHABLE_S3: &str = "http://127.0.0.1:1";
+const MINIO: &str = "services::require_tests::probe_minio";
+
+#[test]
+fn minio_fails_where_s3_is_required_and_unset() {
+    let (ok, out) = probe(MINIO, &[("MINIO_ENDPOINT", None), (super::REQUIRE_S3_ENV, Some("1"))]);
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(
+        out.contains("MINIO_ENDPOINT is not set or unreachable, but FRAISEQL_TEST_REQUIRE_S3"),
+        "{out}"
+    );
+}
+
+#[test]
+fn minio_fails_where_s3_is_required_and_unreachable() {
+    let (ok, out) = probe(
+        MINIO,
+        &[
+            ("MINIO_ENDPOINT", Some(UNREACHABLE_S3)),
+            (super::REQUIRE_S3_ENV, Some("1")),
+        ],
+    );
+    assert!(!ok, "the child returned instead of failing:\n{out}");
+    assert!(out.contains("but FRAISEQL_TEST_REQUIRE_S3 is set"), "{out}");
+}
+
+/// Without the switch a run with no S3 still skips.
+#[test]
+fn minio_still_skips_where_s3_is_not_required() {
+    for url in [None, Some(UNREACHABLE_S3)] {
+        let (ok, out) = probe(MINIO, &[("MINIO_ENDPOINT", url), (super::REQUIRE_S3_ENV, None)]);
+        assert!(ok, "MINIO_ENDPOINT={url:?} failed without the switch:\n{out}");
+    }
+}

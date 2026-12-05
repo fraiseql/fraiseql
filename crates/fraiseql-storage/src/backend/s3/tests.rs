@@ -5,9 +5,10 @@
 //!
 //! ```bash
 //! docker run -d -p 9000:9000 -p 9001:9001 cgr.dev/chainguard/minio server /data
+//! export MINIO_ENDPOINT=http://localhost:9000
 //! export AWS_ACCESS_KEY_ID=minioadmin
 //! export AWS_SECRET_ACCESS_KEY=minioadmin
-//! cargo test -p fraiseql-storage --lib --features aws-s3 s3::tests
+//! cargo test -p fraiseql-storage --lib --features aws-s3 s3::tests -- --include-ignored
 //! ```
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
@@ -16,32 +17,29 @@
 
 use crate::backend::S3Backend;
 
-/// Helper to skip tests if S3 service is not configured.
-fn skip_if_no_s3() -> Option<()> {
-    if std::env::var("S3_ENDPOINT").is_err() && std::env::var("AWS_ENDPOINT_URL").is_err() {
-        return None;
-    }
-    Some(())
+/// The bound S3-compatible endpoint, `MINIO_ENDPOINT`, or `None` (the test skips) where
+/// none is reachable. Where `FRAISEQL_TEST_REQUIRE_S3` is set this fails instead.
+fn s3_endpoint() -> Option<String> {
+    let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    rt.block_on(fraiseql_test_support::services::minio())
+        .map(|s| s.url().to_owned())
 }
 
 /// Helper to create an `S3Backend` for testing.
 ///
-/// When an S3-compatible endpoint is configured (CI binds `MinIO` and sets
-/// `S3_ENDPOINT`), the unique per-test bucket is provisioned before the backend is
-/// returned — otherwise every `put_object`/`get_object` below fails `NoSuchBucket`,
-/// because the backend constructor never creates the bucket itself.
-fn create_test_backend() -> S3Backend {
-    let endpoint = std::env::var("S3_ENDPOINT").or_else(|_| std::env::var("AWS_ENDPOINT_URL")).ok();
-
+/// Against an endpoint (CI binds `MinIO`), the unique per-test bucket is provisioned
+/// before the backend is returned — otherwise every `put_object`/`get_object` below
+/// fails `NoSuchBucket`, because the backend constructor never creates the bucket itself.
+fn create_test_backend(endpoint: Option<&str>) -> S3Backend {
     // Use a unique bucket name for tests to avoid conflicts
     let bucket = format!("test-{}", uuid::Uuid::new_v4());
 
     let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
     rt.block_on(async {
-        if let Some(ep) = endpoint.as_deref() {
+        if let Some(ep) = endpoint {
             ensure_test_bucket(ep, &bucket).await;
         }
-        S3Backend::new(&bucket, None, endpoint.as_deref()).await
+        S3Backend::new(&bucket, None, endpoint).await
     })
 }
 
@@ -72,18 +70,18 @@ async fn ensure_test_bucket(endpoint: &str, bucket: &str) {
 fn test_s3_backend_struct_creation() {
     // This test just verifies that the S3Backend struct can be created
     // It doesn't require external services
-    let _backend = create_test_backend();
+    let _backend = create_test_backend(None);
     // If we get here, the test passed (no panic)
 }
 
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_put_and_get_roundtrip() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -106,11 +104,11 @@ fn test_s3_put_and_get_roundtrip() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_get_nonexistent_returns_not_found() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -134,11 +132,11 @@ fn test_s3_get_nonexistent_returns_not_found() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_delete_removes_object() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -165,11 +163,11 @@ fn test_s3_delete_removes_object() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_list_with_prefix() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -205,11 +203,11 @@ fn test_s3_list_with_prefix() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_list_pagination() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -249,11 +247,11 @@ fn test_s3_list_pagination() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_exists_true_and_false() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -282,11 +280,11 @@ fn test_s3_exists_true_and_false() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_large_object_streaming() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -311,7 +309,7 @@ fn test_s3_large_object_streaming() {
 
 #[test]
 fn test_s3_key_validation() {
-    let backend = create_test_backend();
+    let backend = create_test_backend(None);
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -336,11 +334,11 @@ fn test_s3_key_validation() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_presign_upload_returns_valid_url() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -366,11 +364,11 @@ fn test_s3_presign_upload_returns_valid_url() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_presign_download_returns_valid_url() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -396,11 +394,11 @@ fn test_s3_presign_download_returns_valid_url() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_presign_url_expires() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -429,7 +427,7 @@ fn test_s3_presign_url_expires() {
 
 #[test]
 fn test_s3_presign_rejects_invalid_keys() {
-    let backend = create_test_backend();
+    let backend = create_test_backend(None);
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -447,11 +445,11 @@ fn test_s3_presign_rejects_invalid_keys() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_presign_respects_expiry() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
 
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
@@ -487,10 +485,10 @@ fn test_s3_presign_respects_expiry() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_list_reports_the_stored_time() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         // S3 keeps whole milliseconds; allow for that and a little clock skew.
@@ -560,10 +558,10 @@ async fn test_s3_list_entry_without_last_modified_reports_no_time() {
 #[test]
 #[ignore = "requires MinIO to be running"]
 fn test_s3_resumable_upload_returns_the_etag_s3_reports() {
-    let Some(()) = skip_if_no_s3() else {
+    let Some(endpoint) = s3_endpoint() else {
         return;
     };
-    let backend = create_test_backend();
+    let backend = create_test_backend(Some(&endpoint));
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let mut tags = Vec::new();

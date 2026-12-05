@@ -144,10 +144,22 @@ pub async fn nats() -> Option<Service> {
     resolve_env(NATS_URL_ENV).await
 }
 
+/// Where it is set, [`minio`] fails instead of returning `None`, as [`REQUIRE_REDIS_ENV`]
+/// does for Redis.
+pub const REQUIRE_S3_ENV: &str = "FRAISEQL_TEST_REQUIRE_S3";
+
 /// `MinIO` (`S3`-compatible). Env: `MINIO_ENDPOINT` (the endpoint URL, e.g.
 /// `http://minio:9000`). Credentials are supplied separately by the caller.
+///
+/// # Panics
+///
+/// Panics if no `MinIO` is found, unset or unreachable, where [`REQUIRE_S3_ENV`] is set.
 pub async fn minio() -> Option<Service> {
-    resolve_env(MINIO_ENDPOINT_ENV).await
+    demand(
+        REQUIRE_S3_ENV,
+        "MINIO_ENDPOINT is not set or unreachable",
+        resolve_env(MINIO_ENDPOINT_ENV).await,
+    )
 }
 
 /// Azure Blob (Azurite emulator). Env: `AZURE_BLOB_ENDPOINT` (the blob service URL,
