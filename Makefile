@@ -2786,6 +2786,7 @@ federation-compose-check:
 	@cargo test -p fraiseql-core --test federation_compose --features federation
 	@cargo test -p fraiseql-cli --test cascade_federation_shareable_e2e --features federation
 	@cargo test -p fraiseql-cli --test error_union_federation_shareable_e2e --features federation
+	@cargo test -p fraiseql-cli --test federation_stack_sdl --features federation
 	@bash tools/federation/run-compose-check.sh
 
 # graphql-js differential oracle (tools/oracle/graphql-js/README.md): the local mirror of

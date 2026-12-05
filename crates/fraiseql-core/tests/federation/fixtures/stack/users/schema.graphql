@@ -1,0 +1,122 @@
+extend schema @link(url: "https://specs.apollo.dev/federation/v2.0", import: ["@key", "@external", "@requires", "@provides", "@shareable", "@inaccessible", "@override", "@extends", "@tag"])
+
+enum UserOrderByField {
+  email
+  id
+  identifier
+  name
+}
+
+enum SortDirection {
+  ASC
+  DESC
+  ASC_NULLS_FIRST
+  ASC_NULLS_LAST
+  DESC_NULLS_FIRST
+  DESC_NULLS_LAST
+}
+
+input UserWhereInput {
+  email: StringFilter
+  id: IDFilter
+  identifier: StringFilter
+  name: StringFilter
+  _and: [UserWhereInput!]
+  _or: [UserWhereInput!]
+  _not: UserWhereInput
+}
+
+input UserOrderByInput {
+  field: UserOrderByField!
+  direction: SortDirection = ASC
+}
+
+input IDFilter {
+  eq: ID
+  neq: ID
+  gt: ID
+  gte: ID
+  lt: ID
+  lte: ID
+  in: [ID!]
+  nin: [ID!]
+  isnull: Boolean
+  is_not_null: Boolean
+}
+
+input StringFilter {
+  eq: String
+  neq: String
+  gt: String
+  gte: String
+  lt: String
+  lte: String
+  in: [String!]
+  nin: [String!]
+  isnull: Boolean
+  is_not_null: Boolean
+  contains: String
+  icontains: String
+  startswith: String
+  istartswith: String
+  endswith: String
+  iendswith: String
+  like: String
+  ilike: String
+  nlike: String
+  nilike: String
+  regex: String
+  iregex: String
+  nregex: String
+  niregex: String
+}
+
+type User @key(fields: "id") {
+  email: String!
+  id: ID!
+  identifier: String!
+  name: String!
+}
+
+type Query {
+  user(id: ID!): User!
+  users(where: UserWhereInput, orderBy: [UserOrderByInput!], limit: Int, offset: Int): [User!]!
+}
+
+type Mutation {
+  createUser(identifier: String!, name: String!, email: String!): User
+  updateUser(id: ID!, name: String!): User
+}
+
+
+
+directive @key(fields: String!, resolvable: Boolean = true) repeatable on OBJECT
+directive @extends on OBJECT
+directive @external on FIELD_DEFINITION
+directive @requires(fields: String!) on FIELD_DEFINITION
+directive @provides(fields: String!) on FIELD_DEFINITION
+directive @shareable on FIELD_DEFINITION | OBJECT
+directive @inaccessible on FIELD_DEFINITION | OBJECT | INTERFACE | UNION | ARGUMENT_DEFINITION | SCALAR | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION
+directive @override(from: String!) on FIELD_DEFINITION
+directive @tag(name: String!) repeatable on FIELD_DEFINITION | OBJECT | INTERFACE | UNION | ARGUMENT_DEFINITION | SCALAR | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION
+directive @link(url: String, as: String, for: link__Purpose, import: [link__Import]) repeatable on SCHEMA
+
+enum link__Purpose {
+  SECURITY
+  EXECUTION
+}
+
+scalar link__Import
+
+type _Service {
+  sdl: String!
+}
+
+scalar _Any
+
+union _Entity = User
+
+extend type Query {
+  _service: _Service!
+  _entities(representations: [_Any!]!): [_Entity]!
+}

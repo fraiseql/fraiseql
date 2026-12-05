@@ -1,0 +1,285 @@
+schema
+  @link(url: "https://specs.apollo.dev/link/v1.0")
+  @link(url: "https://specs.apollo.dev/join/v0.3", for: EXECUTION)
+{
+  query: Query
+  mutation: Mutation
+}
+
+directive @join__enumValue(graph: join__Graph!) repeatable on ENUM_VALUE
+
+directive @join__field(graph: join__Graph, requires: join__FieldSet, provides: join__FieldSet, type: String, external: Boolean, override: String, usedOverridden: Boolean) repeatable on FIELD_DEFINITION | INPUT_FIELD_DEFINITION
+
+directive @join__graph(name: String!, url: String!) on ENUM_VALUE
+
+directive @join__implements(graph: join__Graph!, interface: String!) repeatable on OBJECT | INTERFACE
+
+directive @join__type(graph: join__Graph!, key: join__FieldSet, extension: Boolean! = false, resolvable: Boolean! = true, isInterfaceObject: Boolean! = false) repeatable on OBJECT | INTERFACE | UNION | ENUM | INPUT_OBJECT | SCALAR
+
+directive @join__unionMember(graph: join__Graph!, member: String!) repeatable on UNION
+
+directive @link(url: String, as: String, for: link__Purpose, import: [link__Import]) repeatable on SCHEMA
+
+scalar Decimal
+  @join__type(graph: ORDERS)
+  @join__type(graph: PRODUCTS)
+
+input DecimalFilter
+  @join__type(graph: ORDERS)
+  @join__type(graph: PRODUCTS)
+{
+  eq: Decimal
+  neq: Decimal
+  gt: Decimal
+  gte: Decimal
+  lt: Decimal
+  lte: Decimal
+  in: [Decimal!]
+  nin: [Decimal!]
+  isnull: Boolean
+  is_not_null: Boolean
+}
+
+input IDFilter
+  @join__type(graph: ORDERS)
+  @join__type(graph: PRODUCTS)
+  @join__type(graph: USERS)
+{
+  eq: ID
+  neq: ID
+  gt: ID
+  gte: ID
+  lt: ID
+  lte: ID
+  in: [ID!]
+  nin: [ID!]
+  isnull: Boolean
+  is_not_null: Boolean
+}
+
+scalar join__FieldSet
+
+enum join__Graph {
+  ORDERS @join__graph(name: "orders", url: "__ORDERS_URL__")
+  PRODUCTS @join__graph(name: "products", url: "__PRODUCTS_URL__")
+  USERS @join__graph(name: "users", url: "__USERS_URL__")
+}
+
+scalar JSON
+  @join__type(graph: ORDERS)
+
+scalar link__Import
+
+enum link__Purpose {
+  """
+  `SECURITY` features provide metadata necessary to securely resolve fields.
+  """
+  SECURITY
+
+  """
+  `EXECUTION` features provide metadata necessary for operation execution.
+  """
+  EXECUTION
+}
+
+type Mutation
+  @join__type(graph: ORDERS)
+  @join__type(graph: USERS)
+{
+  createOrder(userId: ID!, status: String!, total: Float!): Order @join__field(graph: ORDERS)
+  createUser(identifier: String!, name: String!, email: String!): User @join__field(graph: USERS)
+  updateUser(id: ID!, name: String!): User @join__field(graph: USERS)
+}
+
+type Order
+  @join__type(graph: ORDERS, key: "id")
+  @join__type(graph: PRODUCTS, key: "id", extension: true)
+{
+  id: ID!
+  status: String! @join__field(graph: ORDERS)
+  total: Decimal! @join__field(graph: ORDERS)
+  user: User! @join__field(graph: ORDERS)
+  userId: ID! @join__field(graph: ORDERS)
+  products: [Product!]! @join__field(graph: PRODUCTS)
+}
+
+input OrderListFilter
+  @join__type(graph: ORDERS)
+{
+  eq: JSON
+  neq: JSON
+  gt: JSON
+  gte: JSON
+  lt: JSON
+  lte: JSON
+  in: [JSON!]
+  nin: [JSON!]
+  isnull: Boolean
+  is_not_null: Boolean
+  array_contains: JSON
+  array_contained_by: JSON
+  array_overlaps: JSON
+  len_eq: Int
+  len_neq: Int
+  len_gt: Int
+  len_gte: Int
+  len_lt: Int
+  len_lte: Int
+}
+
+enum OrderOrderByField
+  @join__type(graph: ORDERS)
+{
+  id @join__enumValue(graph: ORDERS)
+  status @join__enumValue(graph: ORDERS)
+  total @join__enumValue(graph: ORDERS)
+  userId @join__enumValue(graph: ORDERS)
+}
+
+input OrderOrderByInput
+  @join__type(graph: ORDERS)
+{
+  field: OrderOrderByField!
+  direction: SortDirection = ASC
+}
+
+input OrderWhereInput
+  @join__type(graph: ORDERS)
+{
+  id: IDFilter
+  status: StringFilter
+  total: DecimalFilter
+  user: UserWhereInput
+  userId: IDFilter
+  _and: [OrderWhereInput!]
+  _or: [OrderWhereInput!]
+  _not: OrderWhereInput
+}
+
+type Product
+  @join__type(graph: PRODUCTS, key: "id")
+{
+  id: ID!
+  name: String!
+  price: Decimal!
+}
+
+enum ProductOrderByField
+  @join__type(graph: PRODUCTS)
+{
+  id @join__enumValue(graph: PRODUCTS)
+  name @join__enumValue(graph: PRODUCTS)
+  price @join__enumValue(graph: PRODUCTS)
+}
+
+input ProductOrderByInput
+  @join__type(graph: PRODUCTS)
+{
+  field: ProductOrderByField!
+  direction: SortDirection = ASC
+}
+
+input ProductWhereInput
+  @join__type(graph: PRODUCTS)
+{
+  id: IDFilter
+  name: StringFilter
+  price: DecimalFilter
+  _and: [ProductWhereInput!]
+  _or: [ProductWhereInput!]
+  _not: ProductWhereInput
+}
+
+type Query
+  @join__type(graph: ORDERS)
+  @join__type(graph: PRODUCTS)
+  @join__type(graph: USERS)
+{
+  order(id: ID!): Order! @join__field(graph: ORDERS)
+  orders(where: OrderWhereInput, orderBy: [OrderOrderByInput!], limit: Int, offset: Int): [Order!]! @join__field(graph: ORDERS)
+  product(id: ID!): Product! @join__field(graph: PRODUCTS)
+  products(where: ProductWhereInput, orderBy: [ProductOrderByInput!], limit: Int, offset: Int): [Product!]! @join__field(graph: PRODUCTS)
+  user(id: ID!): User! @join__field(graph: USERS)
+  users(where: UserWhereInput, orderBy: [UserOrderByInput!], limit: Int, offset: Int): [User!]! @join__field(graph: USERS)
+}
+
+enum SortDirection
+  @join__type(graph: ORDERS)
+  @join__type(graph: PRODUCTS)
+  @join__type(graph: USERS)
+{
+  ASC @join__enumValue(graph: ORDERS) @join__enumValue(graph: PRODUCTS) @join__enumValue(graph: USERS)
+  DESC @join__enumValue(graph: ORDERS) @join__enumValue(graph: PRODUCTS) @join__enumValue(graph: USERS)
+  ASC_NULLS_FIRST @join__enumValue(graph: ORDERS) @join__enumValue(graph: PRODUCTS) @join__enumValue(graph: USERS)
+  ASC_NULLS_LAST @join__enumValue(graph: ORDERS) @join__enumValue(graph: PRODUCTS) @join__enumValue(graph: USERS)
+  DESC_NULLS_FIRST @join__enumValue(graph: ORDERS) @join__enumValue(graph: PRODUCTS) @join__enumValue(graph: USERS)
+  DESC_NULLS_LAST @join__enumValue(graph: ORDERS) @join__enumValue(graph: PRODUCTS) @join__enumValue(graph: USERS)
+}
+
+input StringFilter
+  @join__type(graph: ORDERS)
+  @join__type(graph: PRODUCTS)
+  @join__type(graph: USERS)
+{
+  eq: String
+  neq: String
+  gt: String
+  gte: String
+  lt: String
+  lte: String
+  in: [String!]
+  nin: [String!]
+  isnull: Boolean
+  is_not_null: Boolean
+  contains: String
+  icontains: String
+  startswith: String
+  istartswith: String
+  endswith: String
+  iendswith: String
+  like: String
+  ilike: String
+  nlike: String
+  nilike: String
+  regex: String
+  iregex: String
+  nregex: String
+  niregex: String
+}
+
+type User
+  @join__type(graph: ORDERS, key: "id", extension: true)
+  @join__type(graph: USERS, key: "id")
+{
+  id: ID!
+  orders: [Order!]! @join__field(graph: ORDERS)
+  email: String! @join__field(graph: USERS)
+  identifier: String! @join__field(graph: USERS)
+  name: String! @join__field(graph: USERS)
+}
+
+enum UserOrderByField
+  @join__type(graph: USERS)
+{
+  email @join__enumValue(graph: USERS)
+  id @join__enumValue(graph: USERS)
+  identifier @join__enumValue(graph: USERS)
+  name @join__enumValue(graph: USERS)
+}
+
+input UserOrderByInput
+  @join__type(graph: USERS)
+{
+  field: UserOrderByField!
+  direction: SortDirection = ASC
+}
+
+input UserWhereInput
+  @join__type(graph: ORDERS)
+  @join__type(graph: USERS)
+{
+  id: IDFilter
+  _and: [UserWhereInput!]
+  _or: [UserWhereInput!]
+  _not: UserWhereInput
+}

@@ -18,6 +18,10 @@
 #     subgraphs synthesize the identical envelope value types, which compose only
 #     because the cli marks them @shareable. Without the fix this fails with 21
 #     INVALID_FIELD_SHARING errors (one per envelope field).
+#   - the federation stack (users + orders + products) → composes into the committed
+#     stack/supergraph.graphql the federation leg's router serves, so the supergraph the
+#     docker_* suites query is what the subgraphs' SDLs compose to. The SDLs are kept
+#     current by fraiseql-cli's `federation_stack_sdl` test.
 #   - error_union_orders + error_union_users → composes cleanly (#1944): two subgraphs
 #     with auto_error_union synthesize the identical MutationError, which composes only
 #     because the cli marks it @shareable (5 INVALID_FIELD_SHARING errors without the fix).
@@ -72,5 +76,22 @@ node default-literals-check.mjs \
   "$fixtures/default_literals.graphql" \
   "$fixtures/default_literals.introspection.json" \
   'mutation { createItem(input: {name: "x"}) { id } }'
+
+stack="$here/../../crates/fraiseql-core/tests/federation/fixtures/stack"
+echo "→ positive: the federation stack (users + orders + products) composes into its committed supergraph"
+composed="$(mktemp)"
+trap 'rm -f "$composed"' EXIT
+node compose-check.mjs "--supergraph-out=$composed" \
+  "users=$stack/users/schema.graphql" \
+  "orders=$stack/orders/schema.graphql" \
+  "products=$stack/products/schema.graphql"
+if [[ "${BLESS_FEDERATION_SUPERGRAPH:-}" == 1 ]]; then
+  cp "$composed" "$stack/supergraph.graphql"
+  echo "  blessed $stack/supergraph.graphql"
+elif ! diff -u "$stack/supergraph.graphql" "$composed"; then
+  echo "✗ stack/supergraph.graphql is not what the committed subgraph SDLs compose to;" >&2
+  echo "  re-bless with BLESS_FEDERATION_SUPERGRAPH=1 tools/federation/run-compose-check.sh" >&2
+  exit 1
+fi
 
 echo "✓ federation compose check passed"

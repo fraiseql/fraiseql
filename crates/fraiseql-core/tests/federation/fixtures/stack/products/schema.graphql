@@ -1,0 +1,133 @@
+extend schema @link(url: "https://specs.apollo.dev/federation/v2.0", import: ["@key", "@external", "@requires", "@provides", "@shareable", "@inaccessible", "@override", "@extends", "@tag"])
+scalar Decimal
+
+enum ProductOrderByField {
+  id
+  name
+  price
+}
+
+enum SortDirection {
+  ASC
+  DESC
+  ASC_NULLS_FIRST
+  ASC_NULLS_LAST
+  DESC_NULLS_FIRST
+  DESC_NULLS_LAST
+}
+
+input ProductWhereInput {
+  id: IDFilter
+  name: StringFilter
+  price: DecimalFilter
+  _and: [ProductWhereInput!]
+  _or: [ProductWhereInput!]
+  _not: ProductWhereInput
+}
+
+input ProductOrderByInput {
+  field: ProductOrderByField!
+  direction: SortDirection = ASC
+}
+
+input DecimalFilter {
+  eq: Decimal
+  neq: Decimal
+  gt: Decimal
+  gte: Decimal
+  lt: Decimal
+  lte: Decimal
+  in: [Decimal!]
+  nin: [Decimal!]
+  isnull: Boolean
+  is_not_null: Boolean
+}
+
+input IDFilter {
+  eq: ID
+  neq: ID
+  gt: ID
+  gte: ID
+  lt: ID
+  lte: ID
+  in: [ID!]
+  nin: [ID!]
+  isnull: Boolean
+  is_not_null: Boolean
+}
+
+input StringFilter {
+  eq: String
+  neq: String
+  gt: String
+  gte: String
+  lt: String
+  lte: String
+  in: [String!]
+  nin: [String!]
+  isnull: Boolean
+  is_not_null: Boolean
+  contains: String
+  icontains: String
+  startswith: String
+  istartswith: String
+  endswith: String
+  iendswith: String
+  like: String
+  ilike: String
+  nlike: String
+  nilike: String
+  regex: String
+  iregex: String
+  nregex: String
+  niregex: String
+}
+
+extend type Order @key(fields: "id") {
+  id: ID! @external
+  products: [Product!]!
+}
+
+type Product @key(fields: "id") {
+  id: ID!
+  name: String!
+  price: Decimal!
+}
+
+type Query {
+  product(id: ID!): Product!
+  products(where: ProductWhereInput, orderBy: [ProductOrderByInput!], limit: Int, offset: Int): [Product!]!
+}
+
+
+
+directive @key(fields: String!, resolvable: Boolean = true) repeatable on OBJECT
+directive @extends on OBJECT
+directive @external on FIELD_DEFINITION
+directive @requires(fields: String!) on FIELD_DEFINITION
+directive @provides(fields: String!) on FIELD_DEFINITION
+directive @shareable on FIELD_DEFINITION | OBJECT
+directive @inaccessible on FIELD_DEFINITION | OBJECT | INTERFACE | UNION | ARGUMENT_DEFINITION | SCALAR | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION
+directive @override(from: String!) on FIELD_DEFINITION
+directive @tag(name: String!) repeatable on FIELD_DEFINITION | OBJECT | INTERFACE | UNION | ARGUMENT_DEFINITION | SCALAR | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION
+directive @link(url: String, as: String, for: link__Purpose, import: [link__Import]) repeatable on SCHEMA
+
+enum link__Purpose {
+  SECURITY
+  EXECUTION
+}
+
+scalar link__Import
+
+type _Service {
+  sdl: String!
+}
+
+scalar _Any
+
+union _Entity = Product | Order
+
+extend type Query {
+  _service: _Service!
+  _entities(representations: [_Any!]!): [_Entity]!
+}

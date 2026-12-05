@@ -11,16 +11,20 @@
 //   node compose-check.mjs --expect-fail=<CODE> <name>=<file> ...   # negative case
 //   node compose-check.mjs --expect-supergraph=<regex> <name>=<file> ...
 //     # positive case whose composed supergraph SDL must also match <regex> (repeatable)
+//   node compose-check.mjs --supergraph-out=<file> <name>=<file> ...
+//     # positive case that also writes the supergraph, each subgraph's routing URL a
+//     # `__<NAME>_URL__` placeholder for whoever runs the router to substitute
 //
 // Exit codes: 0 = composed as expected, 1 = unexpected result, 2 = bad invocation.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { parse } from "graphql";
 import { composeServices } from "@apollo/composition";
 
 const raw = process.argv.slice(2);
 let expectFailCode = null;
 const expectSupergraph = [];
+let supergraphOut = null;
 const specs = [];
 for (const arg of raw) {
   if (arg.startsWith("--expect-fail=")) {
@@ -29,6 +33,10 @@ for (const arg of raw) {
   }
   if (arg.startsWith("--expect-supergraph=")) {
     expectSupergraph.push(new RegExp(arg.slice("--expect-supergraph=".length), "m"));
+    continue;
+  }
+  if (arg.startsWith("--supergraph-out=")) {
+    supergraphOut = arg.slice("--supergraph-out=".length);
     continue;
   }
   const eq = arg.indexOf("=");
@@ -46,7 +54,7 @@ if (specs.length < 2) {
 
 const services = specs.map(({ name, file }) => ({
   name,
-  url: `http://localhost/${name}`,
+  url: supergraphOut === null ? `http://localhost/${name}` : `__${name.toUpperCase()}_URL__`,
   typeDefs: parse(readFileSync(file, "utf8")),
 }));
 
@@ -82,6 +90,8 @@ if (missing.length) {
   for (const re of missing) console.error(`    - ${re.source}`);
   process.exit(1);
 }
+
+if (supergraphOut !== null) writeFileSync(supergraphOut, `${result.supergraphSdl.trimEnd()}\n`);
 
 const hints = result.hints ?? [];
 console.log(`✓ ${names}: composed cleanly (${hints.length} hint(s))`);

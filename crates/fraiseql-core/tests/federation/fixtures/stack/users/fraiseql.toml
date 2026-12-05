@@ -1,0 +1,48 @@
+# The users subgraph of the federation stack the docker_* suites query: it owns `User`.
+[project]
+name = "federation-stack-users"
+
+[types.User]
+sql_source = "v_user"
+fields.id = { type = "ID" }
+fields.identifier = { type = "String" }
+fields.name = { type = "String" }
+fields.email = { type = "String" }
+
+[queries.users]
+return_type = "User"
+return_array = true
+sql_source = "v_user"
+
+[queries.user]
+return_type = "User"
+sql_source = "v_user"
+args = [{ name = "id", type = "ID", required = true }]
+
+[mutations.createUser]
+return_type = "User"
+operation = "INSERT"
+sql_source = "fn_create_user"
+args = [
+  { name = "identifier", type = "String", required = true },
+  { name = "name", type = "String", required = true },
+  { name = "email", type = "String", required = true },
+]
+
+[mutations.updateUser]
+return_type = "User"
+operation = "UPDATE"
+sql_source = "fn_update_user"
+args = [
+  { name = "id", type = "ID", required = true },
+  { name = "name", type = "String", required = true },
+]
+
+[federation]
+enabled = true
+service_name = "users"
+version = "v2"
+
+[[federation.entities]]
+name = "User"
+key_fields = ["id"]

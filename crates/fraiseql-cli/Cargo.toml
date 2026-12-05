@@ -144,6 +144,10 @@ name = "cascade_federation_shareable_e2e"
 required-features = ["federation"]
 
 [[test]]
+name = "federation_stack_sdl"
+required-features = ["federation"]
+
+[[test]]
 name = "error_union_federation_shareable_e2e"
 required-features = ["federation"]
 

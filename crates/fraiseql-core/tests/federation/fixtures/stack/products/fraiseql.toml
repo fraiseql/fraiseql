@@ -1,0 +1,40 @@
+# The products subgraph of the federation stack the docker_* suites query: it owns
+# `Product` and extends the `Order` the orders subgraph owns with the order's `products`.
+[project]
+name = "federation-stack-products"
+
+[types.Product]
+sql_source = "v_product"
+fields.id = { type = "ID" }
+fields.name = { type = "String" }
+fields.price = { type = "Decimal" }
+
+[types.Order]
+sql_source = "v_order"
+fields.id = { type = "ID" }
+fields.products = { type = "[Product!]" }
+
+[queries.products]
+return_type = "Product"
+return_array = true
+sql_source = "v_product"
+
+[queries.product]
+return_type = "Product"
+sql_source = "v_product"
+args = [{ name = "id", type = "ID", required = true }]
+
+[federation]
+enabled = true
+service_name = "products"
+version = "v2"
+
+[[federation.entities]]
+name = "Product"
+key_fields = ["id"]
+
+[[federation.entities]]
+name = "Order"
+key_fields = ["id"]
+extends = true
+external_fields = ["id"]
