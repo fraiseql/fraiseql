@@ -4186,6 +4186,13 @@ disagreed, and the promise was the part that was wrong.
   default is passed to PostgreSQL as a bind parameter. A number or `null` default answers
   as before.
 
+- **wasmtime and wasmtime-wasi 51.0.1 (RUSTSEC-2026-0633, -0634, -0636 through -0643,
+  -0645, -0646 and -0648).** The lock moves wasmtime, wasmtime-wasi and their internal crates
+  (pulley, wiggle) from 51.0.0 to 51.0.1, and cranelift from 0.138.0 to 0.138.1. Nothing else
+  in the lock moves and the minimum Rust version stays 1.100.0. wasmtime is built only with
+  the `runtime-wasm` feature of `fraiseql-functions`, which `fraiseql-server` enables through
+  `functions-runtime`.
+
 - **ed25519-dalek 3 in `fraiseql-webhooks`; RUSTSEC-2026-0620 accepted for the nats path.**
   Discord webhook verification moves from ed25519-dalek 2 to 3 with no change to its API or
   test vectors, so the default build carries curve25519-dalek 5.1.0 only, the fixed release.
