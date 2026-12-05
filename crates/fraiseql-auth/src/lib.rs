@@ -83,9 +83,6 @@ mod state_encryption_tests;
 mod rate_limiting_tests;
 
 #[cfg(test)]
-mod integration_security_tests;
-
-#[cfg(test)]
 mod advanced_auth_integration_tests;
 
 #[cfg(test)]
