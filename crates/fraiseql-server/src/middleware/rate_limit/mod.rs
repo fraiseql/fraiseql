@@ -17,6 +17,7 @@ mod in_memory;
 mod key;
 mod middleware_fn;
 mod redis;
+mod rejected;
 mod token_bucket;
 
 pub use config::{
@@ -40,6 +41,7 @@ pub use middleware_fn::{ClientAddress, RateLimitExceeded, rate_limit_middleware}
 // Re-export redis metrics for use by the metrics endpoint
 #[cfg(feature = "redis-rate-limiting")]
 pub use redis::{REDIS_RATE_LIMIT_ERRORS, redis_error_count_total};
+pub use rejected::{RejectedScope, rate_limit_rejected_total};
 
 #[cfg(test)]
 #[path = "default_agreement_tests.rs"]

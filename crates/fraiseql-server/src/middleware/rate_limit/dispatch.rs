@@ -9,6 +9,7 @@ use super::redis::RedisRateLimiter;
 use super::{
     config::{CheckResult, RateLimitConfig, RateLimitingSecurityConfig},
     in_memory::InMemoryRateLimiter,
+    rejected::{RejectedScope, record},
 };
 
 /// Rate limiter that dispatches to either an in-memory or Redis backend.
@@ -89,44 +90,56 @@ impl RateLimiter {
 
     /// Check whether a request from `ip` is within the global IP rate limit.
     ///
+    /// A call answered `allowed == false` is counted as a refusal, so call it only to
+    /// admit or refuse a request.
+    ///
     /// The `tenant_id` parameter was removed in #1143. It was taken raw from an
     /// `X-Tenant-ID` header and folded into the in-memory key, so a caller varying it
     /// got a fresh full bucket per request — the limit did not limit. The Redis
     /// backend never accepted it, so the two disagreed about what a bucket was.
     #[doc(hidden)] // Internal-pub: invoked by rate_limit_middleware; downstream configures rate limiting via TOML, not by calling this directly.
     pub async fn check_ip_limit(&self, ip: &str) -> CheckResult {
-        match self {
+        let checked = match self {
             Self::InMemory(rl) => rl.check_ip_limit(ip).await,
             #[cfg(feature = "redis-rate-limiting")]
             Self::Redis(rl) => rl.check_ip_limit(ip).await,
-        }
+        };
+        counted(checked, RejectedScope::Ip)
     }
 
     /// Check whether a request from `user_id` is within the per-user limit.
+    ///
+    /// A call answered `allowed == false` is counted as a refusal, so call it only to
+    /// admit or refuse a request.
     ///
     /// `user_id` must be a **verified** identity — see
     /// [`InMemoryRateLimiter::check_user_limit`]. The HTTP middleware no longer calls
     /// this; gRPC does, after authenticating.
     #[doc(hidden)] // Internal-pub: invoked by rate_limit_middleware; downstream configures rate limiting via TOML, not by calling this directly.
     pub async fn check_user_limit(&self, user_id: &str) -> CheckResult {
-        match self {
+        let checked = match self {
             Self::InMemory(rl) => rl.check_user_limit(user_id).await,
             #[cfg(feature = "redis-rate-limiting")]
             Self::Redis(rl) => rl.check_user_limit(user_id).await,
-        }
+        };
+        counted(checked, RejectedScope::User)
     }
 
     /// Check the per-path rate limit for a request from `ip` to `path`.
+    ///
+    /// A call answered `allowed == false` is counted as a refusal, so call it only to
+    /// admit or refuse a request.
     ///
     /// Returns an allowed [`CheckResult`] when no rule governs the path.
     /// `CheckResult::retry_after_secs` reflects the actual per-path window, not
     /// the global IP rate.
     pub async fn check_path_limit(&self, path: &str, ip: &str) -> CheckResult {
-        match self {
+        let checked = match self {
             Self::InMemory(rl) => rl.check_path_limit(path, ip).await,
             #[cfg(feature = "redis-rate-limiting")]
             Self::Redis(rl) => rl.check_path_limit(path, ip).await,
-        }
+        };
+        counted(checked, RejectedScope::Path)
     }
 
     /// Evict stale in-memory buckets.
@@ -178,4 +191,12 @@ impl RateLimiter {
             ((1.0_f64 / f64::from(rps)).ceil() as u32).max(1)
         }
     }
+}
+
+/// `checked`, counted as a refusal by `scope`'s budget when it refuses.
+fn counted(checked: CheckResult, scope: RejectedScope) -> CheckResult {
+    if !checked.allowed {
+        record(scope);
+    }
+    checked
 }

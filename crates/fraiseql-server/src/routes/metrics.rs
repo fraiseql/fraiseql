@@ -106,6 +106,21 @@ pub async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse
         output.push_str(&counters);
     }
 
+    // The requests the rate limiter refused, by the budget that refused them.
+    output.push_str(concat!(
+        "\n# HELP fraiseql_rate_limit_rejected_total ",
+        "Requests refused by a request-rate limit, by the budget that refused them\n",
+        "# TYPE fraiseql_rate_limit_rejected_total counter\n",
+    ));
+    for scope in crate::middleware::rate_limit::RejectedScope::ALL {
+        let _ = writeln!(
+            output,
+            "fraiseql_rate_limit_rejected_total{{scope=\"{}\"}} {}",
+            scope.label(),
+            crate::middleware::rate_limit::rate_limit_rejected_total(scope)
+        );
+    }
+
     // Append Redis rate-limiter error counter when the feature is compiled in.
     #[cfg(feature = "redis-rate-limiting")]
     {

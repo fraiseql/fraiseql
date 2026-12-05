@@ -499,6 +499,12 @@ required-features = ["rest", "export-csv"]
 name = "rest_stream_completion_e2e_pg"
 required-features = ["rest", "export-csv", "export-xlsx"]
 
+# Every rate-limit refusal is counted, on HTTP and on Flight. `required-features` rather
+# than a file-level `#![cfg]`, which would compile to an empty binary reading green.
+[[test]]
+name = "rate_limit_rejected_total_test"
+required-features = ["arrow", "auth"]
+
 # A gRPC read serves a temporal value in its scalar's format, or refuses it as GraphQL
 # does. `required-features` rather than a file-level `#![cfg]`, which would compile to an
 # empty binary reading green without `grpc`.

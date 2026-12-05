@@ -4,7 +4,7 @@
 
 - GraphQL requests returning `429 Too Many Requests` status
 - Clients receiving rate limit errors: `rate limit exceeded`
-- Rapid increase in metrics: `rate_limit_exceeded_total` counter jumping
+- Rapid increase in metrics: `fraiseql_rate_limit_rejected_total` counter jumping
 - Legitimate traffic being blocked
 - API response includes `Retry-After` header
 - Specific IP addresses or API keys hitting limits
@@ -102,6 +102,17 @@ check its health via the exported error counter:
 ```bash
 curl -s -H "Authorization: Bearer $FRAISEQL_METRICS_TOKEN" http://localhost:8000/metrics \
   | grep "fraiseql_rate_limit_redis_errors_total"
+```
+
+The requests a limit refused are counted by the budget that refused them, on every
+transport (HTTP, gRPC, Arrow Flight), in `fraiseql_rate_limit_rejected_total`:
+`scope="ip"` (a client address), `scope="user"` (a verified user) and `scope="path"`
+(an auth endpoint rule). It counts request-rate refusals only: the MFA verification
+budget and the GraphQL validation-error budget are not counted there.
+
+```bash
+curl -s -H "Authorization: Bearer $FRAISEQL_METRICS_TOKEN" http://localhost:8000/metrics \
+  | grep "fraiseql_rate_limit_rejected_total"
 ```
 
 ### 5. Check for DDoS/Attack

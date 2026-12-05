@@ -1337,6 +1337,50 @@ async fn rate_limited_request_returns_resource_exhausted() {
     );
 }
 
+/// A call refused over the rate limit is counted in
+/// `fraiseql_rate_limit_rejected_total{scope="ip"}`: gRPC charges the shared limiter, which
+/// counts every refusal.
+///
+/// The counter is the whole process's, and other tests in this binary are refused too, so
+/// the count moves by at least this test's refusals. Every refusal in this binary is a
+/// gRPC call's: had gRPC stopped charging the counting limiter, nothing here would move it.
+#[tokio::test]
+async fn a_rate_limited_call_is_counted_as_a_refusal() {
+    use fraiseql_server::middleware::rate_limit::{
+        RateLimitConfig, RejectedScope, rate_limit_rejected_total,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let desc_path = write_descriptor(tmp.path());
+    let schema = build_grpc_schema(&desc_path);
+    let adapter = FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]);
+    let config = RateLimitConfig {
+        enabled: true,
+        rps_per_ip: 1,
+        rps_per_user: 1,
+        burst_size: 1,
+        ..RateLimitConfig::default()
+    };
+    let limiter = Arc::new(fraiseql_server::middleware::RateLimiter::new(config));
+    let svc = build_service_with_rate_limiter(adapter, schema, limiter);
+
+    let fds = build_descriptor_set();
+    let pool = prost_reflect::DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
+    let req_desc = pool.get_message_by_name("fraiseql.v1.GetUserRequest").unwrap();
+    let req_bytes = prost_reflect::DynamicMessage::new(req_desc).encode_to_vec();
+
+    let before = rate_limit_rejected_total(RejectedScope::Ip);
+    let mut refused = 0;
+    for _ in 0..6 {
+        let (_status, grpc_status, _body) = send_grpc(&svc, "GetUser", &req_bytes).await;
+        // gRPC status 8 = RESOURCE_EXHAUSTED
+        refused += u64::from(grpc_status.as_deref() == Some("8"));
+    }
+    assert!(refused > 0, "six calls on one token, none refused");
+    let moved = rate_limit_rejected_total(RejectedScope::Ip) - before;
+    assert!(moved >= refused, "{refused} calls refused, the count moved by {moved}");
+}
+
 /// A call refused over the rate limit names the limiter's wait in `retry-after-ms`, as
 /// HTTP names it in `Retry-After`: one token a second is a wait of 1000 ms.
 #[tokio::test]
