@@ -63,6 +63,21 @@ fn an_incomplete_section_refuses_the_boot() {
 
 /// A planned subscription to `Order { id note }`, its manager, and the row `v_order` holds.
 fn planned_order() -> (Arc<SubscriptionManager>, SubscriptionId) {
+    planned_order_over(
+        fraiseql_test_utils::failing_adapter::FailingAdapter::new()
+            .with_response("v_order", vec![order_reading("as the subscriber reads it")]),
+    )
+}
+
+/// Row `o1` of `v_order`, its `note` as given.
+fn order_reading(note: &str) -> fraiseql_core::db::types::JsonbValue {
+    fraiseql_core::db::types::JsonbValue::new(serde_json::json!({"id": "o1", "note": note}))
+}
+
+/// [`planned_order`], its subscriber reading through `reads`.
+fn planned_order_over(
+    reads: fraiseql_test_utils::failing_adapter::FailingAdapter,
+) -> (Arc<SubscriptionManager>, SubscriptionId) {
     use fraiseql_core::schema::{
         CompiledSchema, FieldDefinition, FieldType, SubscriptionDefinition, TypeDefinition,
     };
@@ -75,16 +90,7 @@ fn planned_order() -> (Arc<SubscriptionManager>, SubscriptionId) {
     schema.types.push(order);
     schema.subscriptions.push(SubscriptionDefinition::new("orderChanged", "Order"));
     schema.build_indexes();
-    let stored = fraiseql_core::db::types::JsonbValue::new(
-        serde_json::json!({"id": "o1", "note": "as the subscriber reads it"}),
-    );
-    let executor = fraiseql_core::runtime::Executor::new(
-        schema.clone(),
-        Arc::new(
-            fraiseql_test_utils::failing_adapter::FailingAdapter::new()
-                .with_response("v_order", vec![stored]),
-        ),
-    );
+    let executor = fraiseql_core::runtime::Executor::new(schema.clone(), Arc::new(reads));
     let document = fraiseql_core::graphql::parse_query("subscription { orderChanged { id note } }")
         .expect("the subscription parses");
     let plan = executor.plan_subscription(&document, None, None).expect("planned");
@@ -138,6 +144,34 @@ async fn the_mirror_is_served_the_subscriptions_read_and_leaves_the_subscribers_
     assert_eq!(delete.data, expected, "a delete carries the row as the mirror last read it");
     let subscriber = manager.serve(pending, &mut SubscriberReads::default()).await.unwrap();
     assert!(subscriber.is_some(), "the subscriber's delete is not consumed by the mirror");
+}
+
+#[tokio::test]
+async fn the_mirror_is_not_served_a_rows_state_twice_in_a_row() {
+    use fraiseql_core::runtime::subscription::SubscriptionOperation::Update;
+    let reads = fraiseql_test_utils::failing_adapter::FailingAdapter::new()
+        .with_response("v_order", vec![order_reading("second")]);
+    let (manager, _) = planned_order_over(reads.clone());
+    let mut rx = manager.receiver();
+    let mut mirrored = Mirrored::default();
+    // Two writes land before either change is served, so both reads return the second.
+    manager.publish_event(changed(Update));
+    manager.publish_event(changed(Update));
+    let first = mirrored.serve(&manager, rx.try_recv().unwrap()).await;
+    let second = mirrored.serve(&manager, rx.try_recv().unwrap()).await;
+    // A third write changes the row again.
+    reads.set_response("v_order", vec![order_reading("third")]);
+    manager.publish_event(changed(Update));
+    let third = mirrored.serve(&manager, rx.try_recv().unwrap()).await;
+    let notes = [first, second, third].map(|served| served.map(|p| p.data["note"].clone()));
+    assert_eq!(
+        notes,
+        [
+            Some(serde_json::json!("second")),
+            None,
+            Some(serde_json::json!("third"))
+        ]
+    );
 }
 
 #[tokio::test]

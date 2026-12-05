@@ -1,12 +1,14 @@
-"""Subscriptions: every committed change reaches each subscriber once, in commit order.
+"""Subscriptions: each subscriber follows every row to its latest state, in commit order.
 
 Three tenant-A subscribers and one tenant-B subscriber open `accountChanged` over
 graphql-transport-ws, then 4 writers bump tenant-A accounts `WRITES` times in all. Per
 account, versions are the commit order, since the row lock serialises the bumps.
 
-- `tenant_a:exactly_once_in_commit_order`: each tenant-A subscriber receives every
-  committed (account, version) once, none that was not committed, and per account in
-  increasing version order.
+- `tenant_a:latest_state_in_commit_order`: each tenant-A subscriber receives, per
+  account, the last committed version; only committed versions; in increasing version
+  order; and never the same version twice in a row. A version committed between two it
+  receives may be skipped: a subscription serves each change the row's current state, so
+  changes that arrive faster than they are served are coalesced.
 - `tenant_b:receives_no_other_tenant`: the tenant-B subscriber receives none of them,
   and its subscription is neither refused nor ended.
 """
@@ -14,7 +16,6 @@ account, versions are the commit order, since the row lock serialises the bumps.
 from __future__ import annotations
 
 import asyncio
-import collections
 import json
 import os
 import random
@@ -124,19 +125,28 @@ async def _round(base: str, issuer: Issuer) -> dict[str, Any]:
 
 
 def _judge(events: list[tuple[str, int]], committed: set[tuple[str, int]]) -> dict[str, int]:
-    count = collections.Counter(events)
+    final: dict[str, int] = {}
+    for i, v in committed:
+        final[i] = max(v, final.get(i, -1))
     last: dict[str, int] = {}
     disorder = 0
+    repeated = 0
     for i, v in events:
-        if i in last and v < last[i]:
+        if i in last and v == last[i]:
+            repeated += 1
+        elif i in last and v < last[i]:
             disorder += 1
         last[i] = max(v, last.get(i, -1))
+    received = set(events)
     return {
         "received": len(events),
-        "missing": sum(1 for x in committed if x not in count),
-        "duplicate": sum(1 for n in count.values() if n > 1),
-        "phantom": sum(1 for x in count if x not in committed),
+        # A row whose last committed version is not the last one this subscriber holds.
+        "final_missing": sum(1 for i, v in final.items() if last.get(i) != v),
+        "repeated": repeated,
+        "phantom": sum(1 for x in received if x not in committed),
         "out_of_order": disorder,
+        # Versions coalesced into a later one: allowed, reported for the record.
+        "coalesced": sum(1 for x in committed if x not in received),
     }
 
 
@@ -154,9 +164,9 @@ def run(r: Run) -> list[Outcome]:
     b = _judge(res["got"]["b"], committed)
     return [
         Outcome(
-            "CONC:sub:tenant_a:exactly_once_in_commit_order",
+            "CONC:sub:tenant_a:latest_state_in_commit_order",
             all(
-                j["missing"] == j["duplicate"] == j["phantom"] == j["out_of_order"] == 0
+                j["final_missing"] == j["repeated"] == j["phantom"] == j["out_of_order"] == 0
                 and not res["other"][n]
                 for n, j in a.items()
             ),

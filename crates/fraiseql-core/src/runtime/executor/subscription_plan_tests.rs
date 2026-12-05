@@ -1468,3 +1468,152 @@ async fn a_delete_of_a_row_past_the_byte_bound_is_not_delivered() {
     let newest = planned.serve_change(change("o3", true), &mut delivered, &mut reads, |_| true);
     assert!(newest.await.unwrap().is_some(), "within the byte bound: delivered");
 }
+
+/// One change to row `entity_id`, named `event_id` across its subscribers.
+fn change_of<'a>(event_id: &'a str, entity_id: &'a str) -> super::Change<'a> {
+    super::Change {
+        event_id,
+        entity_id,
+        deleted: false,
+        captured: false,
+    }
+}
+
+/// An analyst's subscription to `Order { id note }`, its read of `o1` returning `note`.
+fn reading_o1(note: &str) -> (Executor, super::SubscriptionPlan) {
+    let (exec, _) = reading_store(&[json!({"id": "o1", "note": note})]);
+    // `note` is the analyst's to read in this schema.
+    let analyst = principal(&["analyst"]);
+    let planned =
+        plan(&exec, "subscription { orderCreated { id note } }", &json!({}), Some(&analyst))
+            .unwrap();
+    (exec, planned)
+}
+
+/// What each change in `changes` serves, in turn, through one subscription's record of the
+/// rows it was delivered: `(event, the plan reading the row's state then)`.
+async fn served_in_turn(
+    changes: &[(&str, &super::SubscriptionPlan)],
+) -> Vec<Option<serde_json::Value>> {
+    let mut delivered = super::DeliveredRows::default();
+    let mut out = Vec::new();
+    for (event_id, planned) in changes {
+        let served = planned
+            .serve_change(
+                change_of(event_id, "o1"),
+                &mut delivered,
+                &mut super::SubscriberReads::default(),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        out.push(served.map(|s| s.data));
+    }
+    out
+}
+
+#[tokio::test]
+async fn a_change_read_as_the_state_last_delivered_for_its_row_is_not_delivered_again() {
+    // Two writes to o1 land before either change is served, so both reads return the
+    // second write's state: it is sent once.
+    let (_exec, current) = reading_o1("second");
+    let served = served_in_turn(&[("e1", &current), ("e2", &current)]).await;
+    assert_eq!(served, vec![Some(json!({"id": "o1", "note": "second"})), None]);
+}
+
+#[tokio::test]
+async fn a_change_read_as_a_new_state_is_delivered_and_an_earlier_state_again_is_too() {
+    // Only a repeat of the state last delivered for the row is held back: a state the row
+    // returns to after another is a change the subscriber has not been sent.
+    let (_a, first) = reading_o1("first");
+    let (_b, second) = reading_o1("second");
+    let served = served_in_turn(&[
+        ("e1", &first),
+        ("e2", &second),
+        ("e3", &second),
+        ("e4", &first),
+    ])
+    .await;
+    assert_eq!(
+        served,
+        vec![
+            Some(json!({"id": "o1", "note": "first"})),
+            Some(json!({"id": "o1", "note": "second"})),
+            None,
+            Some(json!({"id": "o1", "note": "first"})),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_row_deleted_and_written_again_as_it_was_is_delivered() {
+    let (_exec, planned) = reading_o1("same");
+    let mut delivered = super::DeliveredRows::default();
+    let steps = [
+        change_of("e1", "o1"),
+        change("o1", true),
+        change_of("e3", "o1"),
+    ];
+    let mut served = Vec::new();
+    for step in steps {
+        let out = planned
+            .serve_change(step, &mut delivered, &mut super::SubscriberReads::default(), |_| true)
+            .await
+            .unwrap();
+        served.push(out.is_some());
+    }
+    assert_eq!(served, vec![true, true, true], "created, deleted, created again");
+}
+
+#[tokio::test]
+async fn past_the_bound_a_state_already_delivered_may_be_sent_again() {
+    // The record of delivered rows is bounded: a row it has forgotten is sent its state
+    // again. A repeat, never a loss.
+    let rows: Vec<serde_json::Value> = (0..=super::DELIVERED_ROWS_BOUND)
+        .map(|i| json!({"id": format!("o{i}")}))
+        .collect();
+    let (exec, _) = reading_store(&rows);
+    let planned =
+        plan(&exec, "subscription { orderCreated { id } }", &json!({}), Some(&principal(&[])))
+            .unwrap();
+    let mut delivered = super::DeliveredRows::default();
+    for i in 0..=super::DELIVERED_ROWS_BOUND {
+        let id = format!("o{i}");
+        let event = format!("e{i}");
+        let served = planned
+            .serve_change(
+                change_of(&event, &id),
+                &mut delivered,
+                &mut super::SubscriberReads::default(),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        assert!(served.is_some(), "{id}");
+    }
+    let newest = format!("o{}", super::DELIVERED_ROWS_BOUND);
+    let held = planned
+        .serve_change(
+            change_of("again-newest", &newest),
+            &mut delivered,
+            &mut super::SubscriberReads::default(),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held, None, "within the bound: not sent twice");
+    let forgotten = planned
+        .serve_change(
+            change_of("again-o0", "o0"),
+            &mut delivered,
+            &mut super::SubscriberReads::default(),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        forgotten.map(|s| s.data),
+        Some(json!({"id": "o0"})),
+        "past the bound: sent again"
+    );
+}

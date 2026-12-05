@@ -48,7 +48,7 @@ Keys are `CONC:<group>:<cell>`.
 | `fence` | `inflight_read_not_stored` | a read running while a write completes is not stored for the reads after it |
 | `matrix` | `<config>:k<rows>:<shape>:linearizable` | under 4 writers and 12 readers for 10 s, the checker finds no stale, fabricated or failed read of that shape |
 | `pag` | `<config>:relay_<order>:each_stable_row_once` | while 3 writers insert and delete rows, each Relay walk returns every row that existed throughout it exactly once |
-| `sub` | `tenant_a:exactly_once_in_commit_order` | each tenant-A subscriber receives every committed change once, none that was not committed, in commit order per account |
+| `sub` | `tenant_a:latest_state_in_commit_order` | each tenant-A subscriber receives every account's last committed version, nothing that was not committed, and per account increasing versions with none sent twice in a row; versions in between may be coalesced |
 | `sub` | `tenant_b:receives_no_other_tenant` | a tenant-B subscriber receives none of tenant A's changes |
 | `sec` | `scope:viewer_refused_secret`, `tenant:other_tenant_reads_null`, `session:rls_per_tenant` | a document one principal filled the cache with is not served to a principal with fewer rights, another tenant, or another session |
 

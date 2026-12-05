@@ -54,6 +54,30 @@
       ],
       "groups": "idem",
       "expect": ["CONC:idem:sequential:executes_once"]
+    },
+    {
+      "name": "sub_repeat_sent",
+      "edits": [
+        {
+          "file": "crates/fraiseql-core/src/runtime/executor/subscriber_read.rs",
+          "old": ".is_some_and(|last| last.document() == row.document())",
+          "new": ".is_some_and(|_| false)"
+        }
+      ],
+      "groups": "sub",
+      "expect": ["CONC:sub:tenant_a:latest_state_in_commit_order"]
+    },
+    {
+      "name": "sub_later_state_dropped",
+      "edits": [
+        {
+          "file": "crates/fraiseql-core/src/runtime/executor/subscriber_read.rs",
+          "old": ".is_some_and(|last| last.document() == row.document())",
+          "new": ".is_some_and(|_| true)"
+        }
+      ],
+      "groups": "sub",
+      "expect": ["CONC:sub:tenant_a:latest_state_in_commit_order"]
     }
   ]
 }

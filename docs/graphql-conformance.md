@@ -140,8 +140,12 @@ The supported subset:
 - **One operation.** Each subscribe message carries exactly one subscription operation.
 - **Selection.** At the top level, only the fields in the subscription's compiled field
   list. Below it, any field the subscribed type declares.
-- **Delivery.** Each event serves the write's after-image, and nothing is fetched. An
-  event the subscriber may not read is never sent. No error frame is sent for it.
+- **Delivery.** After each change to a row, the subscriber is sent the row's current
+  state as its own read returns it, in commit order. A change that lands before the ones
+  ahead of it are served is coalesced with them: a state in between may be skipped, the
+  latest is always sent, and the same state is never sent twice in a row. A row the subscriber may not read is
+  never sent, and no error frame is sent for it. Each subscription remembers the last 256
+  rows (1 MiB) it was sent; a row past that may be sent a state it was already sent.
 
 A shape outside this subset is refused with `SUBSCRIPTION_REFUSED`.
 
