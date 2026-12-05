@@ -4,7 +4,8 @@
 #   tools/oracle/graphql-js/run.sh [oracle.js options, e.g. --bless or --report out.json]
 #
 # Environment:
-#   FRAISEQL_CLI, FRAISEQL_SERVER  binaries under test (default: target/release/*)
+#   FRAISEQL_CLI, FRAISEQL_SERVER  binaries under test (default: target/debug/*, the
+#                                  build `make oracle-graphql-js` and the CI leg run)
 #   ORACLE_ADMIN_URL               a PostgreSQL URL with CREATE DATABASE rights. When
 #                                  unset, a throwaway PostgreSQL 18 container is started
 #                                  (ORACLE_PG_IMAGE, labelled fraiseql.oracle=graphql-js
@@ -14,8 +15,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-cli="${FRAISEQL_CLI:-$repo/target/release/fraiseql-cli}"
-server="${FRAISEQL_SERVER:-$repo/target/release/fraiseql-server}"
+cli="${FRAISEQL_CLI:-$repo/target/debug/fraiseql-cli}"
+server="${FRAISEQL_SERVER:-$repo/target/debug/fraiseql-server}"
 db_name="${ORACLE_DB_NAME:-oracle_graphql_js}"
 pg_image="${ORACLE_PG_IMAGE:-ghcr.io/fraiseql/pgvector:pg18}"
 

@@ -160,8 +160,8 @@ function caseLines(r) {
 // Printed under every failed gate. It is not an instruction to bless: a moved or new
 // entry is a change in how FraiseQL answers, and most such changes are defects.
 const BLESS_HINT =
-  "If every MOVED, NEW and GONE entry above is intended, rerun tools/oracle/graphql-js/run.sh --bless " +
-  "with the binaries the baseline was blessed with, and commit baseline.json with the change; otherwise fix the engine.";
+  "If every MOVED, NEW and GONE entry above is intended, run `make oracle-graphql-js-bless` " +
+  "and commit baseline.json with the change; otherwise fix the engine.";
 
 /** The key a result is gated under, or null when it agrees with graphql-js outright. */
 function keyOf(r) {

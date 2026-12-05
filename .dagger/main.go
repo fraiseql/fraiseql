@@ -1388,6 +1388,8 @@ func (m *FraiseqlCi) smokePythonBase(source *dagger.Directory) *dagger.Container
 // smokeBinaries builds fraiseql-cli and fraiseql-server in the leg's Rust container and
 // returns them, for a smoke that runs them in smokePythonBase. They are copied out of the
 // target volume, which is a cache mount and so not part of the container's files.
+// SYNC: the Makefile's oracle-graphql-js-bins, which builds the graphql-js oracle's
+// binaries the same way.
 func (m *FraiseqlCi) smokeBinaries(source *dagger.Directory, lane int) *dagger.Directory {
 	script := strings.Join([]string{
 		"set -e",
