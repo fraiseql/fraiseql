@@ -52,6 +52,7 @@ help:
 	@echo "Oracles:"
 	@echo "  make oracle-graphql-js  - FraiseQL vs graphql-js on the same documents, gated by its baseline (Docker)"
 	@echo "  make oracle-graphql-js-selftest - Prove that oracle's gate goes red on each kind of change"
+	@echo "  make oracle-graphql-js-bless - Re-record that oracle's baseline, with the same build"
 	@echo "  make oracle-transports  - Every transport vs POST /graphql on the same requests, gated by its baseline (Docker, uv)"
 	@echo "  make oracle-transports-selftest - Prove that oracle's gate goes red on each kind of change"
 	@echo "  make oracle-concurrency - What clients read while writes happen, gated by its baseline (Docker, uv)"
@@ -2742,18 +2743,27 @@ federation-compose-check:
 	@cargo test -p fraiseql-cli --test error_union_federation_shareable_e2e --features federation
 	@bash tools/federation/run-compose-check.sh
 
-# graphql-js differential oracle (tools/oracle/graphql-js/README.md). Builds the release
-# binaries, then runs FraiseQL and graphql-js over the same documents and rows; any
-# change from tools/oracle/graphql-js/baseline.json, better or worse, fails. After a
-# deliberate change: `tools/oracle/graphql-js/run.sh --bless` and commit the baseline.
-.PHONY: oracle-graphql-js oracle-graphql-js-selftest oracle-transports oracle-transports-selftest oracle-transports-server
-oracle-graphql-js:
-	@cargo build --release -p fraiseql-cli --bin fraiseql-cli -p fraiseql-server --bin fraiseql-server
+# graphql-js differential oracle (tools/oracle/graphql-js/README.md): the local mirror of
+# the Dagger GraphqlJsOracle leg (dagger-oracle.yml). Builds the binaries as that leg
+# does, debug, each package on its own, with the toolchain rust-toolchain.toml pins (the
+# MSRV), then runs FraiseQL and graphql-js over the same documents and rows; any change
+# from tools/oracle/graphql-js/baseline.json, better or worse, fails. After a deliberate
+# change: `make oracle-graphql-js-bless` and commit the baseline. The baseline is only
+# valid for this build shape, so bless with it.
+# SYNC: smokeBinaries in .dagger/main.go.
+.PHONY: oracle-graphql-js oracle-graphql-js-selftest oracle-graphql-js-bless oracle-graphql-js-bins oracle-transports oracle-transports-selftest oracle-transports-server
+oracle-graphql-js-bins:
+	@cargo build -p fraiseql-cli --bin fraiseql-cli
+	@cargo build -p fraiseql-server --bin fraiseql-server
+
+oracle-graphql-js: oracle-graphql-js-bins
 	@bash tools/oracle/graphql-js/run.sh
 
-oracle-graphql-js-selftest:
-	@cargo build --release -p fraiseql-cli --bin fraiseql-cli -p fraiseql-server --bin fraiseql-server
+oracle-graphql-js-selftest: oracle-graphql-js-bins
 	@bash tools/oracle/graphql-js/run.sh --selftest
+
+oracle-graphql-js-bless: oracle-graphql-js-bins
+	@bash tools/oracle/graphql-js/run.sh --bless
 
 # The transports oracle needs every transport compiled in. Its server is copied to
 # target/oracle, so a later default-feature build of target/release/fraiseql-server

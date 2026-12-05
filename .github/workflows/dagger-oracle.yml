@@ -1,0 +1,63 @@
+name: Dagger — graphql-js oracle
+
+# FraiseQL and graphql-js, the GraphQL reference implementation, answer the same
+# documents over the same schema and rows (`dagger call graphql-js-oracle`, which runs
+# tools/oracle/graphql-js/run.sh). Every disagreement must match
+# tools/oracle/graphql-js/baseline.json exactly, so a change in how FraiseQL answers
+# fails here until the same commit re-blesses the baseline. The second step runs the
+# oracle's self-test, which proves the gate can fail: a gate that cannot go red is
+# not a gate.
+#
+# Not a required check yet: it becomes one once it is green on dev, by a line in
+# tools/required-checks.toml first and the ruleset after.
+#
+# push-only for the same reason as dagger-preflight.yml: a push is always same-repo,
+# so the self-hosted runner never sees fork code.
+on:
+  push:
+    branches-ignore: ['dependabot/**', 'gh-readonly-queue/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  actions: read
+
+concurrency:
+  group: dagger-oracle-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  already-passed:
+    name: already passed
+    uses: ./.github/workflows/already-passed.yml
+    with:
+      workflow: dagger-oracle.yml
+
+  graphql-js-oracle:
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
+    name: graphql-js oracle
+    # The 4-core runner, as doctests: no integration suite takes it, so this leg starts
+    # when the push does instead of waiting for an 8-core runner to come free.
+    runs-on: [self-hosted, fraiseql-4core]
+    # Locally, with the binaries built, the gate takes about 12 seconds; the cost here is
+    # the debug build of fraiseql-cli and fraiseql-server, shared with the smoke legs'
+    # cache. Re-derive this from the leg's own completions.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      - name: Log in to ghcr.io (private base-image mirror)
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: dagger call graphql-js-oracle
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          dagger version
+          dagger call graphql-js-oracle --source=.
+
+      - name: dagger call graphql-js-oracle --selftest
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          dagger call graphql-js-oracle --source=. --selftest

@@ -19,8 +19,10 @@ import (
 // baseline is changed by one entry, and a proxy that makes the server execute one class
 // of invalid document, or return one wrong value, must be reported as exactly that.
 //
-// The binaries come from smokeBinaries. The oracle runs on shellBase plus the distro's
-// node, so it adds no base image. Postgres is the same seeded PostgreSQL 18 service the
+// The binaries come from smokeBinaries: debug, at rustMsrv. The baseline is blessed
+// with that build shape, and the Makefile's oracle-graphql-js targets build it the same
+// way (SYNC). dagger-oracle.yml runs this leg, then its self-test, on every push. The
+// oracle runs on shellBase plus the distro's node, so it adds no base image. Postgres is the same seeded PostgreSQL 18 service the
 // integration legs bind; the oracle creates and loads a database of its own in it.
 func (m *FraiseqlCi) GraphqlJsOracle(
 	ctx context.Context,

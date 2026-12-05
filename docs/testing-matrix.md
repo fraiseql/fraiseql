@@ -149,6 +149,7 @@ The comprehensive test target runs 8 steps in sequence, reporting a single pass/
 | `dagger-test.yml` | Workspace test suite, stable + MSRV toolchains — on every push to every in-repo branch (both arms are required checks, #1257); mirrored locally by `make test-leg` |
 | `dagger-integration.yml` | The integration shard matrix: postgres, server, redis, nats, observers, vault, tls, wire, storage, server-storage, federation, federation-compose, saml, quickstart, http-e2e |
 | `dagger-feature-matrix.yml` | Feature-combination compilation and tests |
+| `dagger-oracle.yml` | The graphql-js differential oracle against its baseline, then its self-test (`make oracle-graphql-js`, `make oracle-graphql-js-selftest`); not yet a required check |
 
 The legacy hosted `ci.yml` was retired in #951 — the Dagger legs had superseded
 every job (its Clippy job had been unable to pass since the SAML feature landed,

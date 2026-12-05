@@ -89,8 +89,9 @@ the expected SDL with `node oracle.js --server <url> --bless-sdl`, review the
 ## Running it
 
 ```bash
-make oracle-graphql-js            # release build, then the oracle (needs Docker)
+make oracle-graphql-js            # build, then the oracle (needs Docker)
 make oracle-graphql-js-selftest   # proves the gate goes red (below)
+make oracle-graphql-js-bless      # re-records baseline.json, with the same build
 tools/oracle/graphql-js/run.sh --report /tmp/oracle.json   # every disagreement, both responses
 ```
 
@@ -107,12 +108,18 @@ It reads the following:
 
 | Variable | Meaning |
 |---|---|
-| `FRAISEQL_CLI`, `FRAISEQL_SERVER` | The binaries under test. Default: `target/release/*`. |
+| `FRAISEQL_CLI`, `FRAISEQL_SERVER` | The binaries under test. Default: `target/debug/*`. |
 | `ORACLE_ADMIN_URL` | A PostgreSQL URL allowed to create databases. When unset, a throwaway PostgreSQL 18 container is started and removed on exit. |
 | `ORACLE_PRIVATE_MODULE` | A module exporting `{ cases, mutations }`: extra targeted cases, and replacements for fuzz mutation slots by name. Kept outside the repository, and run against its own `--baseline`. |
 
-In CI, the Dagger function `graphql-js-oracle` (`.dagger/oracle.go`) runs the same script
-against the integration legs' PostgreSQL 18 service.
+In CI, `.github/workflows/dagger-oracle.yml` runs the Dagger function `graphql-js-oracle`
+(`.dagger/oracle.go`) on every push: the same script against the integration legs'
+PostgreSQL 18 service, then `--selftest`.
+
+The binaries are debug builds, each package built on its own, with the toolchain
+`rust-toolchain.toml` pins (the MSRV). The CI leg builds them so, and the `make` targets
+build them the same way. The baseline holds for that build shape only: bless with it
+(`make oracle-graphql-js-bless`), not with a release build.
 
 Exit codes: 0 means the run matches the baseline; 1 means the gate failed; 2 means the
 harness itself failed.
@@ -127,9 +134,9 @@ rest):
 - `GONE <hash> <labels>`: a document the baseline lists no longer disagrees, progress
   the baseline has not recorded yet.
 
-The run ends with a hint: if every entry it lists is intended, rerun `run.sh --bless`
-with the binaries the baseline was blessed with, and commit `baseline.json` with the
-change; otherwise fix the engine. A moved or new entry is a change in how FraiseQL
+The run ends with a hint: if every entry it lists is intended, run
+`make oracle-graphql-js-bless` and commit `baseline.json` with the change; otherwise fix
+the engine. A moved or new entry is a change in how FraiseQL
 answers, so blessing it is a claim that the new answer is right.
 
 ## Self-test
@@ -163,9 +170,8 @@ Build the change, then run the oracle against it. The metric lines show the delt
 the baseline:
 
 ```bash
-cargo build --release -p fraiseql-cli --bin fraiseql-cli -p fraiseql-server --bin fraiseql-server
-tools/oracle/graphql-js/run.sh
+make oracle-graphql-js
 ```
 
 A fix that removes divergences fails the run as unrecorded progress until
-`run.sh --bless` records it. The `baseline.json` diff is then part of the change.
+`make oracle-graphql-js-bless` records it. The `baseline.json` diff is then part of the change.

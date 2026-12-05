@@ -29,6 +29,10 @@ reason = "a routing decision, not a verdict: it lists the SDK suites a push need
 target = "already passed"
 reason = "a routing decision, not a verdict: it only decides whether the leg after it runs, and it fails toward running that leg, whose own required context is what gates the merge (.github/workflows/already-passed.yml)"
 
+[[unrequired]]
+target = "graphql-js oracle"
+reason = "not required yet: the oracle gates a merge once it has been green on dev, by a line in tools/required-checks.toml and the ruleset; this gate reports this row as stale from then, so it goes in that change (.github/workflows/dagger-oracle.yml)"
+
 # ── Codegen real-consumer gates: no longer exempt (#1120) ────────────────────
 # The four `client_*_consumer` suites shell out to language toolchains and the
 # network, so they cannot run in the offline Dagger legs and execute in
