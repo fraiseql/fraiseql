@@ -305,15 +305,19 @@ fn parse_u32(raw: &str, path: &str) -> Result<u32> {
 /// of surprise this refuses.
 pub fn parse_colour(raw: &str) -> Result<Rgba<u8>> {
     let hex = raw.trim().trim_start_matches('#');
-    let byte = |i: usize| -> Result<u8> {
-        u8::from_str_radix(&hex[i..i + 2], 16)
-            .map_err(|_| reject("background must be hex, as #rrggbb or #rrggbbaa", "background"))
-    };
-    match hex.len() {
-        6 => Ok(Rgba([byte(0)?, byte(2)?, byte(4)?, 0xFF])),
-        8 => Ok(Rgba([byte(0)?, byte(2)?, byte(4)?, byte(6)?])),
-        _ => Err(reject("background must be hex, as #rrggbb or #rrggbbaa", "background")),
+    // Every byte is an ASCII hex digit before any pair is read: a multi-byte
+    // character would put a pair's bounds inside it, and the integer parser
+    // alone would accept a sign (`+f`) as a digit pair.
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(reject("background must be hex, as #rrggbb or #rrggbbaa", "background"));
     }
+    let byte = |i: usize| -> Result<u8> {
+        hex.get(i..i + 2)
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .ok_or_else(|| reject("background must be hex, as #rrggbb or #rrggbbaa", "background"))
+    };
+    let alpha = if hex.len() == 8 { byte(6)? } else { 0xFF };
+    Ok(Rgba([byte(0)?, byte(2)?, byte(4)?, alpha]))
 }
 
 /// Apply an explicit crop to the source.

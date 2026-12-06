@@ -1881,6 +1881,34 @@ mod render_tests {
         assert_eq!(json["error"]["code"], "watermark_font_unset");
     }
 
+    /// A colour of the right length that is not hex is refused like any other
+    /// malformed colour, through each parameter that takes one. `1é123` is six
+    /// bytes whose `é` straddles the first two-digit pair, and `12345é1` is eight
+    /// bytes whose `é` straddles the third: the colour parser must refuse both
+    /// without reading a pair that splits a character.
+    #[tokio::test]
+    async fn render_refuses_a_non_hex_colour_of_hex_length() {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let a = router_for(state.clone(), "user-a", &["user"]);
+        a.clone().oneshot(png_put_req("docs", "pic.png", &small_png())).await.unwrap();
+        a.clone().oneshot(png_put_req("docs", "mark.png", &small_png())).await.unwrap();
+
+        // `é` is `%C3%A9` in a query string.
+        for colour in ["1%C3%A9123", "12345%C3%A91"] {
+            for query in [
+                format!("?w=16&h=16&mode=fit&background={colour}"),
+                format!("?w=16&watermark=mark.png&watermark_color={colour}"),
+                format!("?w=16&watermark_text=draft&watermark_color={colour}"),
+            ] {
+                let resp = a.clone().oneshot(render_req("docs", "pic.png", &query)).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query} must be refused");
+                let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(json["error"]["code"], "transform_rejected", "{query}");
+            }
+        }
+    }
+
     /// #973: the render cache is wired to the route. The `TransformCache` type
     /// existed before this and only its key builder was ever called, so every
     /// render recomputed the image.

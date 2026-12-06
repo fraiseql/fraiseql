@@ -1246,6 +1246,21 @@ fn background_colours_parse_or_refuse() {
     }
 }
 
+/// A colour of hex length is refused unless every character is a hex digit:
+/// a multi-byte character inside one of the two-digit pairs (`1é123`,
+/// `12345é1`), and a sign the integer parser would otherwise accept in front of
+/// a single digit (`+f+f+f`).
+#[test]
+fn colours_of_hex_length_with_non_hex_characters_are_refused() {
+    use crate::transforms::parse_colour;
+
+    for bad in [
+        "1é123", "#1é123", "12345é1", "ééé", "éééé", "+f+f+f", "+f+f+f+f",
+    ] {
+        assert!(parse_colour(bad).is_err(), "{bad:?} must be refused");
+    }
+}
+
 /// A `TrueType` font to rasterise with.
 ///
 /// `FRAISEQL_TEST_FONT` names one explicitly (the CI storage leg sets it after

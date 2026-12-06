@@ -2906,6 +2906,12 @@ disagreed, and the promise was the part that was wrong.
   now returns the fourth and fifth. They are held to the root's bounds: a negative value,
   or a `limit` over `max_page_size`, is refused with the message the root gives.
 
+- **The image render endpoint refuses a non-hex colour of hex length.** `background` and
+  `watermark_color` given six or eight bytes that were not all hex digits, such as
+  `1é123`, ended the request without a response when a multi-byte character fell inside
+  one of the two-digit pairs; `+f+f+f` rendered as a colour. Each is now refused as a
+  malformed colour (`400`, `transform_rejected`).
+
 - **An extending subgraph now resolves every key the owning subgraph sends.** `_entities`
   for a type declared with `extends = true` answered `null` for a key the subgraph held no
   row for: an orders subgraph extending `User` with `orders: [Order!]!` returned `null`
