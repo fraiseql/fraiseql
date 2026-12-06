@@ -214,7 +214,7 @@ fn parse_algorithm(provider: &str, name: &str) -> Result<Algorithm, SchemeError>
              authenticates nothing at all",
         ));
     }
-    if name.len() >= 2 && name[..2].eq_ignore_ascii_case("HS") {
+    if name.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("HS")) {
         return Err(unusable(
             "the `HS*` family verifies with a shared secret, and a shared secret taken from a \
              *public* key set is the algorithm-confusion attack: anyone who can read the key \

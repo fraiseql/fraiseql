@@ -692,6 +692,29 @@ fn none_and_the_hmac_family_are_refused_at_boot_by_name() {
     }
 }
 
+/// A configured algorithm whose second byte falls inside a multi-byte character
+/// (`a€`, `H€`) is refused at boot as an unknown name, without splitting that
+/// character to compare the `HS` prefix.
+#[test]
+fn an_algorithm_name_with_a_multibyte_character_is_refused_at_boot() {
+    for configured in ["a€", "H€"] {
+        let config = SchemeConfig {
+            jwks_uri: Some("https://idp.example.com/jwks".to_string()),
+            algorithms: Some(vec![configured.to_string()]),
+            ..SchemeConfig::none()
+        };
+        let error = build_scheme(
+            "jwt-jwks",
+            &config,
+            &SchemeContext::with_tolerance(300).with_jwks(LocalKeys::new()),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("algorithms = [{configured:?}] must be refused at boot"));
+        let message = error.to_string();
+        assert!(message.contains("not a JWT algorithm name"), "{message}");
+    }
+}
+
 /// A token whose `alg` is outside the allow-list is refused **before** the key
 /// lookup, so it costs no outbound request to the publisher.
 ///
