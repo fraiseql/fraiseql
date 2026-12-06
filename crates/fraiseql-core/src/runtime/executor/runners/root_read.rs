@@ -725,9 +725,11 @@ impl QueryRunner {
 
         // 7. The nested levels whose type scopes its rows, each read with that type's predicate as
         //    a level of a composed statement rooted at this read. Each list level reads the pages
-        //    its selections ask for (`NestedPages`).
-        let nested_pages =
-            NestedPages::new(self.ctx.config.max_page_size, self.ctx.config.max_offset, variables);
+        //    its selections ask for (`NestedPages`). Only a document's lists read a page: a direct
+        //    read takes its stored lists whole, as its transport reads them.
+        let nested_pages = matches!(door, Door::Document).then(|| {
+            NestedPages::new(self.ctx.config.max_page_size, self.ctx.config.max_offset, variables)
+        });
         let nested = if door.plans_nested_levels() {
             self.plan_nested_reads(
                 &query_def.return_type,
@@ -735,7 +737,7 @@ impl QueryRunner {
                 root_fields,
                 principal,
                 &selection,
-                matches!(door, Door::Document).then_some(&nested_pages),
+                nested_pages.as_ref(),
             )?
         } else {
             Vec::new()
@@ -827,7 +829,7 @@ impl QueryRunner {
         };
         // A nested list's page is read from its own arguments, each refused here, before any
         // statement, as a root page is.
-        if matches!(door, Door::Document) {
+        if let Some(nested_pages) = &nested_pages {
             nested_pages.check(root_fields)?;
         }
         let offset = enforce_max_offset(
@@ -917,7 +919,7 @@ impl QueryRunner {
             full_row,
             order_by.as_ref().and_then(|c| c.first()),
             selection.masked_set(),
-            &nested_pages,
+            nested_pages.as_ref(),
             &nested,
         )?;
         let built_in_sql = projection.as_ref().is_some_and(|kept| kept.built);
@@ -963,7 +965,7 @@ impl QueryRunner {
             nearest_k,
             nearest_count,
             decimals,
-            nested_pages: matches!(door, Door::Document).then_some(nested_pages),
+            nested_pages,
         })))
     }
 

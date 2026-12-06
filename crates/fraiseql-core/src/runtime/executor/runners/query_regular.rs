@@ -245,6 +245,9 @@ impl QueryRunner {
     /// when a projection cannot be built at all — never a silent fallback to
     /// "select everything", which is how a `node(id:)` lookup once served every
     /// column in its view (#827).
+    ///
+    /// `pages` are a document read's nested pages; a direct read has none, and takes its
+    /// stored lists whole.
     #[allow(clippy::too_many_arguments)] // Reason: each input is a separate decision the root read already made; bundling them would only rename the list.
     pub(super) fn build_projection_hint(
         &self,
@@ -253,7 +256,7 @@ impl QueryRunner {
         full_row: bool,
         nearest: Option<&crate::backend::OrderByClause>,
         masked: &std::collections::HashSet<(String, String)>,
-        pages: &super::query_params::NestedPages,
+        pages: Option<&super::query_params::NestedPages>,
         levels: &[crate::backend::ComposedEmbed],
     ) -> Result<Option<KeptProjection>> {
         let root_fields = query_match
@@ -282,13 +285,15 @@ impl QueryRunner {
         {
             // The stored document whole, its lists through objects cut to their page in SQL;
             // the shaper cuts the rest after the fetch (`document_cuts`).
-            let cuts = super::query_projection::document_cuts(
-                root_fields,
-                &self.ctx.schema,
-                &query_match.query_def.return_type,
-                pages,
-                levels,
-            );
+            let cuts = pages.map_or_else(Vec::new, |pages| {
+                super::query_projection::document_cuts(
+                    root_fields,
+                    &self.ctx.schema,
+                    &query_match.query_def.return_type,
+                    pages,
+                    levels,
+                )
+            });
             if distance_fields.is_empty() && cuts.is_empty() {
                 return Ok(None);
             }
@@ -315,6 +320,12 @@ impl QueryRunner {
             crate::runtime::localization_chain(&self.ctx.schema),
             masked.iter().cloned(),
         );
+        // Only a document read is projected in SQL (every other door reads the row whole).
+        let pages = pages.ok_or_else(|| FraiseQLError::Internal {
+            message: "a projected read is a document read, and carries its nested pages"
+                .to_string(),
+            source:  None,
+        })?;
         let projection = DocumentProjection {
             schema: &self.ctx.schema,
             return_type: &query_match.query_def.return_type,

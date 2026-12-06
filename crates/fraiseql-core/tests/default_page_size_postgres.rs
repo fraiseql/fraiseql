@@ -489,3 +489,17 @@ async fn a_list_of_scalars_is_cut_before_it_leaves_the_database() {
     let customers = &data(&exec, "{ customers { tags } }").await["customers"];
     assert_eq!(len(&customers[0]["tags"]), DEFAULT_PAGE);
 }
+
+/// A direct read (REST, gRPC, an export) reads the page its transport gives it, and its
+/// stored lists whole: the default page is a GraphQL document's.
+#[tokio::test]
+async fn a_direct_read_takes_its_stored_lists_whole() {
+    let exec = require_pg!(executor().await);
+    let direct = fraiseql_core::runtime::QueryMatcher::new(schema())
+        .match_query("{ customers { id orders { id } tags } }", None)
+        .unwrap();
+    let customers = exec.execute_query_direct(&direct, None, None, None).await.unwrap();
+    let customer = &customers["data"]["customers"][0];
+    assert_eq!(len(&customer["orders"]), EMBEDDED);
+    assert_eq!(len(&customer["tags"]), EMBEDDED);
+}
