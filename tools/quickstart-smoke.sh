@@ -31,12 +31,29 @@ SERVER_PID=""
 
 : "${SMOKE_DATABASE_URL:?SMOKE_DATABASE_URL must point at a writable PostgreSQL}"
 
+# The server block runs as its own process group (see step 5), so stopping it stops the
+# `fraiseql-server` the block started, not only the shell that ran the block: killing the
+# shell alone leaves the server running, bound to 8000, and the next run refuses the port.
+stop_server() {
+    [ -n "$SERVER_PID" ] || return 0
+    kill -TERM -- "-$SERVER_PID" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+        kill -0 -- "-$SERVER_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -KILL -- "-$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=""
+}
+
 cleanup() {
-    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+    stop_server
     psql "$SMOKE_DATABASE_URL" -q -c "DROP DATABASE IF EXISTS quickstart_smoke WITH (FORCE)" 2>/dev/null || true
     rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
+# An interrupted run exits through the EXIT trap too, so it stops the server as well.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() { echo "quickstart-smoke: FAIL — $*" >&2; exit 1; }
 
@@ -121,8 +138,11 @@ assert_block_contains 07.bash "fraiseql-server --schema-path schema.compiled.jso
 # make every later assertion meaningless.
 curl -s -o /dev/null --max-time 2 "http://localhost:8000/" 2>/dev/null &&
     fail "port 8000 is already in use — the quickstart serves on the default bind address"
+# Its own process group (job control on for the launch), whose id is the block's pid.
+set -m
 bash "$BLOCKS/07.bash" > server.log 2>&1 &
 SERVER_PID=$!
+set +m
 for _ in $(seq 1 30); do
     curl -s -o /dev/null "http://localhost:8000/graphql" && break
     kill -0 "$SERVER_PID" 2>/dev/null || { cat server.log >&2; fail "fraiseql-server exited during boot"; }
@@ -136,8 +156,7 @@ assert_block_contains 09.json '"name":"Ada"'
 echo "$RESPONSE" | grep -cF '"name":"Ada"' >/dev/null || fail "response does not match the doc's expected output: $RESPONSE"
 echo "$RESPONSE" | grep -cF '"email":"ada@example.com"' >/dev/null || fail "response does not match the doc's expected output: $RESPONSE"
 
-kill "$SERVER_PID" 2>/dev/null || true
-SERVER_PID=""
+stop_server
 
 # ── phase 2: the init scaffold's Python skeleton regenerates its schema ──────
 echo "## phase 2 — fraiseql init skeleton runs against the SDK"
