@@ -100,7 +100,7 @@ fn test_cross_tenant_data_access_via_id_guessing() {
     // Attacker tries to access another tenant's data by guessing IDs
     let query = "query { user(id: \"999999\") { id name email } }";
 
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     // Query is structurally valid
     validator
         .validate_query(query)
@@ -145,7 +145,7 @@ fn test_role_field_not_exposed_in_mutation_arguments() {
     });
 
     // Query should be structurally valid (for validation purposes)
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     validator
         .validate_query(update_user_mutation)
         .unwrap_or_else(|e| panic!("expected Ok for structurally valid mutation: {e}"));
@@ -191,7 +191,7 @@ fn test_introspection_to_discover_admin_fields() {
         }
     }";
 
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     // Query is structurally valid
     validator
         .validate_query(introspection_query)
@@ -212,7 +212,7 @@ fn test_batched_mutation_attack() {
         escalate3: updateUser(id: \"456\", role: \"admin\") { id role }
     }";
 
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     // Batch query is structurally valid
     validator
         .validate_query(batch_mutations)
@@ -234,7 +234,7 @@ fn test_alias_based_privilege_escalation() {
         }
     }";
 
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     // Aliased query is structurally valid
     validator
         .validate_query(aliased_mutation)
@@ -264,7 +264,7 @@ fn test_deeply_nested_field_access_attack() {
         }
     }";
 
-    let validator = RequestValidator::new().with_max_depth(10);
+    let validator = RequestValidator::without_schema().with_max_depth(10);
     // This query might exceed depth limits
     assert!(
         validator.validate_query(nested_query).is_ok()
@@ -332,7 +332,7 @@ fn test_no_role_modification_through_any_vector() {
     let assignment_vector = "mutation { user.role = \"admin\" }";
 
     // All should fail validation or execution
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // mutation_vector: structurally valid, but runtime rejection
     validator
@@ -359,7 +359,7 @@ fn test_privilege_escalation_with_malformed_token() {
     let malformed_token = "NotAValidJWT";
     let suspicious_query = "query { me { role } }";
 
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     // Query is valid
     validator
         .validate_query(suspicious_query)

@@ -683,8 +683,14 @@ impl QueryRunner {
         root_fields: &[FieldSelection],
         security_context: Option<&SecurityContext>,
         access: &SelectionAccess,
+        pages: Option<&crate::runtime::NestedPages>,
     ) -> Result<Vec<ComposedEmbed>> {
-        self.plan_nested_level(root_type, Some(root_view), root_fields, security_context, access)
+        let walk = LevelWalk {
+            security_context,
+            access,
+            pages,
+        };
+        self.plan_nested_level(root_type, Some(root_view), root_fields, walk)
     }
 
     /// The levels below a level of `parent_type`. `parent_view` is the view the parent's
@@ -696,9 +702,13 @@ impl QueryRunner {
         parent_type: &str,
         parent_view: Option<&str>,
         selections: &[FieldSelection],
-        security_context: Option<&SecurityContext>,
-        access: &SelectionAccess,
+        walk: LevelWalk<'_>,
     ) -> Result<Vec<ComposedEmbed>> {
+        let LevelWalk {
+            security_context,
+            access,
+            pages,
+        } = walk;
         let schema = &self.ctx.schema;
         if let Some(members) = abstract_members(schema, parent_type) {
             return self.refuse_composed_members(
@@ -706,8 +716,7 @@ impl QueryRunner {
                 parent_view,
                 &members,
                 selections,
-                security_context,
-                access,
+                walk,
             );
         }
         let Some(parent_def) = schema.find_type(parent_type) else {
@@ -718,7 +727,13 @@ impl QueryRunner {
         // `b: orders { total }` read the same rows.
         // A field selected once is read through its own selection; only a field selected
         // again is merged into a copy.
-        let mut fields: Vec<(&FieldDefinition, Cow<'_, [FieldSelection]>)> = Vec::new();
+        //
+        // A list level keeps the longest prefix any selection of it reads (its `offset` plus
+        // its `limit`); each selection's exact page is cut from it after the fetch, when the
+        // documents are projected (`project_documents`). `None` keeps every row: no pages
+        // (a transport's own read), or a selection with no bound.
+        let mut fields: Vec<(&FieldDefinition, Cow<'_, [FieldSelection]>, Option<u64>)> =
+            Vec::new();
         for sel in effective_selections(selections, parent_type, schema) {
             let Some(field) = parent_def.fields.iter().find(|f| f.name == sel.name) else {
                 continue;
@@ -726,14 +741,21 @@ impl QueryRunner {
             if object_type_of(&field.field_type).is_none() {
                 continue;
             }
-            match fields.iter_mut().find(|(f, _)| f.name == field.name) {
-                Some((_, subs)) => subs.to_mut().extend(sel.nested_fields.iter().cloned()),
-                None => fields.push((field, Cow::Borrowed(&sel.nested_fields))),
+            let keep = pages.filter(|_| field.field_type.is_list()).and_then(|pages| {
+                let page = pages.of(&sel.arguments).ok()?;
+                Some(u64::from(page.limit?) + u64::from(page.offset.unwrap_or(0)))
+            });
+            match fields.iter_mut().find(|(f, _, _)| f.name == field.name) {
+                Some((_, subs, kept)) => {
+                    subs.to_mut().extend(sel.nested_fields.iter().cloned());
+                    *kept = kept.zip(keep).map(|(a, b)| a.max(b));
+                },
+                None => fields.push((field, Cow::Borrowed(&sel.nested_fields), keep)),
             }
         }
 
         let mut embeds = Vec::new();
-        for (field, subs) in fields {
+        for (field, subs, keep) in fields {
             let Some(target) = object_type_of(&field.field_type) else {
                 continue;
             };
@@ -751,8 +773,7 @@ impl QueryRunner {
                 Some(NestedRowGate::Join { view, .. }) => Some(view.as_str()),
                 _ => None,
             };
-            let children =
-                self.plan_nested_level(target, level_view, &subs, security_context, access)?;
+            let children = self.plan_nested_level(target, level_view, &subs, walk)?;
 
             let (predicate, source, view) = match gate {
                 None => (None, None, None),
@@ -841,7 +862,7 @@ impl QueryRunner {
                     projection: None,
                     where_clause: predicate,
                     order_by: None,
-                    limit: None,
+                    limit: keep.map(|keep| u32::try_from(keep).unwrap_or(u32::MAX)),
                     offset: None,
                     keyset: None,
                     keys,
@@ -861,14 +882,10 @@ impl QueryRunner {
         parent_view: Option<&str>,
         members: &[&str],
         selections: &[FieldSelection],
-        security_context: Option<&SecurityContext>,
-        access: &SelectionAccess,
+        walk: LevelWalk<'_>,
     ) -> Result<Vec<ComposedEmbed>> {
         for member in members {
-            if !self
-                .plan_nested_level(member, parent_view, selections, security_context, access)?
-                .is_empty()
-            {
+            if !self.plan_nested_level(member, parent_view, selections, walk)?.is_empty() {
                 return Err(FraiseQLError::Authorization {
                     message:  format!(
                         "a level of '{parent_type}' read as '{member}' reaches a type whose row \
@@ -1282,6 +1299,14 @@ impl QueryRunner {
     }
 }
 
+/// What every level of a nested read is planned under.
+#[derive(Clone, Copy)]
+struct LevelWalk<'a> {
+    security_context: Option<&'a SecurityContext>,
+    access:           &'a SelectionAccess,
+    pages:            Option<&'a crate::runtime::NestedPages>,
+}
+
 /// Project stored documents through `root_fields` at `root_type`, every level included.
 pub(super) fn project_documents(
     documents: &[crate::backend::JsonbValue],
@@ -1289,9 +1314,17 @@ pub(super) fn project_documents(
     root_fields: &[FieldSelection],
     schema: &CompiledSchema,
     returns_list: bool,
+    pages: Option<&crate::runtime::NestedPages>,
 ) -> serde_json::Value {
-    let project = |document: &crate::backend::JsonbValue| {
-        crate::runtime::project_entity(&document.data, root_type, root_fields, schema)
+    let project = |document: &crate::backend::JsonbValue| match pages {
+        Some(pages) => crate::runtime::project_entity_paged(
+            &document.data,
+            root_type,
+            root_fields,
+            schema,
+            pages,
+        ),
+        None => crate::runtime::project_entity(&document.data, root_type, root_fields, schema),
     };
     if returns_list {
         serde_json::Value::Array(documents.iter().map(project).collect())

@@ -155,6 +155,7 @@ impl QueryRunner {
             &node_fields,
             security_context,
             &selection_access,
+            None,
         )?;
         // A gated nested level and an embedded relationship would share the statement's
         // embedded values; refused as the offset route's composed read refuses them.
@@ -686,12 +687,20 @@ impl QueryRunner {
         // 3d. The nested levels whose type scopes its rows, each read with that type's
         //     predicate. The node is one row by id: the same composed document read as the
         //     GraphQL root, rooted at that row.
+        // Its nested lists' pages, refused here, before the read, as a root read's are.
+        let pages = super::query_params::NestedPages::new(
+            self.ctx.config.max_page_size,
+            self.ctx.config.max_offset,
+            variables,
+        );
+        pages.check(&selections)?;
         let nested_reads = self.plan_nested_reads(
             &type_name,
             &sql_source,
             &selections,
             security_context,
             &selection_access,
+            Some(&pages),
         )?;
 
         // 4. Build WHERE clause: data->>'id' = uuid, AND'd under the security filter (which always
@@ -714,6 +723,7 @@ impl QueryRunner {
             selections,
             selection_access,
             nested_reads,
+            pages,
         })))
     }
 
@@ -739,6 +749,7 @@ impl QueryRunner {
             selections,
             selection_access,
             nested_reads,
+            pages,
         } = *read;
         let selections: &[FieldSelection] = &selections;
 
@@ -765,8 +776,13 @@ impl QueryRunner {
                 crate::runtime::localization_chain(&self.ctx.schema),
                 [],
             );
-            let typed_fields =
-                build_typed_projection_fields(selections, &self.ctx.schema, &type_name, &key);
+            let typed_fields = build_typed_projection_fields(
+                selections,
+                &self.ctx.schema,
+                &type_name,
+                &key,
+                &pages,
+            )?;
             let projection_sql = PostgresProjectionGenerator::new()
                 .generate_typed_projection_sql(&typed_fields)
                 .map_err(|e| FraiseQLError::Internal {
@@ -814,6 +830,7 @@ impl QueryRunner {
                 selections,
                 &self.ctx.schema,
                 Some(selection_access.masked_set()),
+                Some(&pages),
                 true,
             );
             value
@@ -845,6 +862,7 @@ impl QueryRunner {
                 selections,
                 &self.ctx.schema,
                 false,
+                Some(&pages),
             );
             // 6. Null what field-level RBAC masked, at every level.
             selection_access.null_masked(&mut value, &type_name, selections, &self.ctx.schema);
@@ -1180,6 +1198,8 @@ pub(in super::super) struct NodeRead {
     selection_access: super::query_nested::SelectionAccess,
     /// The nested levels whose type scopes its rows.
     nested_reads:     Vec<crate::backend::ComposedEmbed>,
+    /// The pages of its nested lists.
+    pages:            super::query_params::NestedPages,
 }
 
 /// What a `node` lookup may read of a Node type's view.

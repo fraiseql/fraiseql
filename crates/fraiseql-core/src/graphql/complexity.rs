@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::graphql::{
     document::{Document, Operation},
+    list_shapes::ListShapes,
     types::{Arguments, FieldSelection, FragmentDefinition},
 };
 
@@ -255,7 +256,8 @@ pub const MAX_VARIABLES_COUNT: usize = 1_000;
 pub struct ComplexityConfig {
     /// Maximum query depth (nesting level) — default: 10
     pub max_depth:      usize,
-    /// Maximum complexity score — default: 100
+    /// Maximum complexity score — default:
+    /// [`DEFAULT_MAX_QUERY_COMPLEXITY`](crate::schema::DEFAULT_MAX_QUERY_COMPLEXITY)
     pub max_complexity: usize,
     /// Maximum number of field aliases per query — default: 30
     pub max_aliases:    usize,
@@ -265,7 +267,7 @@ impl Default for ComplexityConfig {
     fn default() -> Self {
         Self {
             max_depth:      10,
-            max_complexity: 100,
+            max_complexity: crate::schema::DEFAULT_MAX_QUERY_COMPLEXITY as usize,
             max_aliases:    DEFAULT_MAX_ALIASES,
         }
     }
@@ -274,7 +276,8 @@ impl Default for ComplexityConfig {
 /// A document's [`QueryMetrics`] under the depth and complexity limits it was scored by.
 #[derive(Debug, Clone)]
 pub(super) struct Scored {
-    limits:  (usize, usize),
+    /// The depth and complexity limits, and the shapes (by address) the score read.
+    limits:  (usize, usize, usize),
     metrics: QueryMetrics,
 }
 
@@ -346,24 +349,51 @@ pub struct RequestValidator {
     validate_depth:        bool,
     /// Enable query complexity validation.
     validate_complexity:   bool,
+    /// Which fields read a page of rows ([`ListShapes`]); `None` only for a validator
+    /// built [`without_schema`](Self::without_schema).
+    shapes:                Option<std::sync::Arc<ListShapes>>,
 }
 
 impl RequestValidator {
-    /// Create a new validator with default settings.
+    /// A validator with the default limits, scoring against the schema's `shapes`: a list
+    /// with no page argument as its default page, a field that reads one object as 1.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(shapes: std::sync::Arc<ListShapes>) -> Self {
+        Self::from_config(&ComplexityConfig::default(), shapes)
     }
 
-    /// Create from a `ComplexityConfig`.
+    /// A validator with `config`'s limits, scoring against the schema's `shapes`.
     #[must_use]
-    pub const fn from_config(config: &ComplexityConfig) -> Self {
+    pub const fn from_config(
+        config: &ComplexityConfig,
+        shapes: std::sync::Arc<ListShapes>,
+    ) -> Self {
+        Self::with_shapes(config, Some(shapes))
+    }
+
+    /// A validator with the default limits that knows no schema: a field with no page
+    /// argument scores 1, whether it reads a list or one object, so a list written without
+    /// a page scores as one row.
+    ///
+    /// For tests and schema-less tooling (`fraiseql cost`, `fraiseql explain`) only. A
+    /// server or an executor scores against its schema with [`new`](Self::new); this
+    /// constructor is held to those call sites by `tools/check-schema-less-scoring.sh`.
+    #[must_use]
+    pub fn without_schema() -> Self {
+        Self::with_shapes(&ComplexityConfig::default(), None)
+    }
+
+    const fn with_shapes(
+        config: &ComplexityConfig,
+        shapes: Option<std::sync::Arc<ListShapes>>,
+    ) -> Self {
         Self {
-            max_depth:             config.max_depth,
-            max_complexity:        config.max_complexity,
+            max_depth: config.max_depth,
+            max_complexity: config.max_complexity,
             max_aliases_per_query: config.max_aliases,
-            validate_depth:        true,
-            validate_complexity:   true,
+            validate_depth: true,
+            validate_complexity: true,
+            shapes,
         }
     }
 
@@ -454,7 +484,9 @@ impl RequestValidator {
         document: &'a Document,
         variables: Option<&'a serde_json::Value>,
     ) -> QueryMetrics {
-        let limits = (self.max_depth, self.max_complexity);
+        let shapes_id =
+            self.shapes.as_ref().map_or(0, |shapes| std::sync::Arc::as_ptr(shapes) as usize);
+        let limits = (self.max_depth, self.max_complexity, shapes_id);
         if let Some(scored) = document.scored.get().filter(|scored| scored.limits == limits) {
             return scored.metrics.clone();
         }
@@ -465,6 +497,7 @@ impl RequestValidator {
             self.max_depth,
             self.max_complexity,
             variables,
+            self.shapes.as_deref(),
         );
         let metrics = analyzer.analyze_document(document);
         if !analyzer.read_a_variable {
@@ -633,6 +666,9 @@ struct DocumentAnalyzer<'a> {
     /// Whether a variable-valued page decided part of the score, which makes the score
     /// the request's rather than the document's.
     read_a_variable: bool,
+    /// Which fields read a page of rows. `None`: none is known, so every field with a
+    /// selection scores as a list of the ceiling's page.
+    shapes:          Option<&'a ListShapes>,
 }
 
 impl<'a> DocumentAnalyzer<'a> {
@@ -642,6 +678,7 @@ impl<'a> DocumentAnalyzer<'a> {
         max_depth: usize,
         max_complexity: usize,
         variables: Option<&'a serde_json::Value>,
+        shapes: Option<&'a ListShapes>,
     ) -> Self {
         let mut defaults: HashMap<&'a str, i64> = HashMap::new();
         for op in &document.operations {
@@ -670,7 +707,20 @@ impl<'a> DocumentAnalyzer<'a> {
             variables: variables.and_then(serde_json::Value::as_object),
             defaults,
             read_a_variable: false,
+            shapes,
         }
+    }
+
+    /// The type an operation's selection is of.
+    fn root_of(&self, op: &Operation) -> Option<&'a str> {
+        self.shapes.and_then(|shapes| shapes.root(op.kind))
+    }
+
+    /// What `field` of `parent` multiplies by with no page argument, and its selection's
+    /// type: 1, of a type unknown, when no shapes are known
+    /// ([`RequestValidator::without_schema`]).
+    fn shape_of(&self, parent: Option<&'a str>, field: &str) -> (usize, Option<&'a str>) {
+        self.shapes.map_or((1, None), |shapes| shapes.field(parent, field))
     }
 
     /// Metrics that force rejection on both the depth and complexity gates,
@@ -695,7 +745,8 @@ impl<'a> DocumentAnalyzer<'a> {
         let mut complexity = 0usize;
         let mut aliases = 0usize;
         for op in &document.operations {
-            let m = self.selection_metrics(&op.selections, FRAGMENT_SPREAD_DEPTH_LIMIT);
+            let root = self.root_of(op);
+            let m = self.selection_metrics(&op.selections, root, FRAGMENT_SPREAD_DEPTH_LIMIT);
             depth = depth.max(m.depth);
             complexity = complexity.saturating_add(m.complexity);
             aliases = aliases.saturating_add(m.aliases);
@@ -738,15 +789,21 @@ impl<'a> DocumentAnalyzer<'a> {
             return m;
         };
         self.visiting.insert(name);
-        let m = self.selection_metrics(&frag.selections, budget - 1);
+        let m = self.selection_metrics(
+            &frag.selections,
+            Some(frag.type_condition.as_str()),
+            budget - 1,
+        );
         self.visiting.remove(name);
         self.memo.insert(name, m);
         m
     }
 
+    /// The metrics of `selection_set`, selected on `parent` (`None`: a type unknown).
     fn selection_metrics(
         &mut self,
         selection_set: &'a [FieldSelection],
+        parent: Option<&'a str>,
         budget: usize,
     ) -> SelectionMetrics {
         let mut max_child_depth = 0usize;
@@ -763,8 +820,9 @@ impl<'a> DocumentAnalyzer<'a> {
                             aliases:    self_alias,
                         }
                     } else {
-                        let nested = self.selection_metrics(&sel.nested_fields, budget);
-                        let multiplier = self.limit_multiplier(&sel.arguments);
+                        let (absent, child) = self.shape_of(parent, &sel.name);
+                        let nested = self.selection_metrics(&sel.nested_fields, child, budget);
+                        let multiplier = self.limit_multiplier(&sel.arguments, absent);
                         SelectionMetrics {
                             depth:      nested.depth,
                             // Saturating: the multiplier compounds per nesting
@@ -778,7 +836,9 @@ impl<'a> DocumentAnalyzer<'a> {
                         }
                     }
                 },
-                Kind::InlineFragment => self.selection_metrics(&sel.nested_fields, budget),
+                Kind::InlineFragment => {
+                    self.selection_metrics(&sel.nested_fields, condition(sel).or(parent), budget)
+                },
                 Kind::Spread(name) => self.resolve_fragment(name, budget),
             };
             max_child_depth = max_child_depth.max(child.depth);
@@ -798,10 +858,13 @@ impl<'a> DocumentAnalyzer<'a> {
     }
 
     /// The pagination multiplier of a field's arguments, noting whether a variable
-    /// decided it.
-    fn limit_multiplier(&mut self, arguments: &'a Arguments) -> usize {
-        let (multiplier, from_a_variable) =
-            extract_limit_multiplier(arguments, self.variables, &self.defaults);
+    /// decided it; `absent` when they write no page.
+    fn limit_multiplier(&mut self, arguments: &'a Arguments, absent: usize) -> usize {
+        let Some((multiplier, from_a_variable)) =
+            extract_limit_multiplier(arguments, self.variables, &self.defaults)
+        else {
+            return absent;
+        };
         self.read_a_variable |= from_a_variable;
         multiplier
     }
@@ -810,12 +873,18 @@ impl<'a> DocumentAnalyzer<'a> {
     /// `1 + nested_complexity * pagination_multiplier`. This is exactly the
     /// per-field score [`selection_metrics`](Self::selection_metrics) assigns, so
     /// a cost walk with no `@cost` overrides equals the complexity score.
-    fn field_complexity(&mut self, field: &'a FieldSelection, budget: usize) -> usize {
+    fn field_complexity(
+        &mut self,
+        field: &'a FieldSelection,
+        parent: Option<&'a str>,
+        budget: usize,
+    ) -> usize {
         if field.nested_fields.is_empty() {
             1
         } else {
-            let nested = self.selection_metrics(&field.nested_fields, budget);
-            let multiplier = self.limit_multiplier(&field.arguments);
+            let (absent, child) = self.shape_of(parent, &field.name);
+            let nested = self.selection_metrics(&field.nested_fields, child, budget);
+            let multiplier = self.limit_multiplier(&field.arguments, absent);
             1usize.saturating_add(nested.complexity.saturating_mul(multiplier))
         }
     }
@@ -832,23 +901,26 @@ impl<'a> DocumentAnalyzer<'a> {
         root_weights: &HashMap<String, usize, S>,
     ) -> usize {
         document.operations.iter().fold(0usize, |cost, op: &'a Operation| {
-            cost.saturating_add(self.root_cost(&op.selections, root_weights))
+            let root = self.root_of(op);
+            cost.saturating_add(self.root_cost(&op.selections, root, root_weights))
         })
     }
 
     fn root_cost<S: std::hash::BuildHasher>(
         &mut self,
         selection_set: &'a [FieldSelection],
+        root: Option<&'a str>,
         root_weights: &HashMap<String, usize, S>,
     ) -> usize {
         let mut cost = 0usize;
         for sel in selection_set {
             let c = match Kind::of(sel) {
-                Kind::Field => root_weights
-                    .get(sel.name.as_str())
-                    .copied()
-                    .unwrap_or_else(|| self.field_complexity(sel, FRAGMENT_SPREAD_DEPTH_LIMIT)),
-                Kind::InlineFragment => self.root_cost(&sel.nested_fields, root_weights),
+                Kind::Field => root_weights.get(sel.name.as_str()).copied().unwrap_or_else(|| {
+                    self.field_complexity(sel, root, FRAGMENT_SPREAD_DEPTH_LIMIT)
+                }),
+                Kind::InlineFragment => {
+                    self.root_cost(&sel.nested_fields, condition(sel).or(root), root_weights)
+                },
                 Kind::Spread(name) => {
                     self.resolve_fragment(name, FRAGMENT_SPREAD_DEPTH_LIMIT).complexity
                 },
@@ -857,6 +929,15 @@ impl<'a> DocumentAnalyzer<'a> {
         }
         cost
     }
+}
+
+/// The type an inline fragment's condition names (`...on <type>`), if it names one.
+fn condition(selection: &FieldSelection) -> Option<&str> {
+    selection
+        .name
+        .strip_prefix("...on ")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
 }
 
 /// What a selection is: [`document`](crate::graphql::document) writes a fragment spread as a
@@ -890,12 +971,36 @@ pub fn estimate_query_cost<'a, S: std::hash::BuildHasher>(
     document: &'a Document,
     root_cost_weights: &HashMap<String, usize, S>,
     variables: Option<&'a serde_json::Value>,
+    shapes: &'a ListShapes,
+) -> usize {
+    document_cost(document, root_cost_weights, variables, Some(shapes))
+}
+
+/// [`estimate_query_cost`] for a document read against no schema: a field with no page
+/// argument scores 1 ([`RequestValidator::without_schema`]).
+///
+/// For tests and schema-less tooling only, held to those call sites by
+/// `tools/check-schema-less-scoring.sh`.
+#[must_use]
+pub fn estimate_query_cost_without_schema<'a, S: std::hash::BuildHasher>(
+    document: &'a Document,
+    root_cost_weights: &HashMap<String, usize, S>,
+    variables: Option<&'a serde_json::Value>,
+) -> usize {
+    document_cost(document, root_cost_weights, variables, None)
+}
+
+fn document_cost<'a, S: std::hash::BuildHasher>(
+    document: &'a Document,
+    root_cost_weights: &HashMap<String, usize, S>,
+    variables: Option<&'a serde_json::Value>,
+    shapes: Option<&'a ListShapes>,
 ) -> usize {
     let fragments = collect_fragments(document);
     // usize::MAX sentinels so a fragment cycle yields a saturating (rejected) cost
     // rather than an artificial cap.
     let mut analyzer =
-        DocumentAnalyzer::new(document, &fragments, usize::MAX, usize::MAX, variables);
+        DocumentAnalyzer::new(document, &fragments, usize::MAX, usize::MAX, variables, shapes);
     analyzer.document_cost(document, root_cost_weights)
 }
 
@@ -986,10 +1091,12 @@ impl DirectReadProjection {
 /// - `multiplier` is the page size clamped to `[1, 100]`, as `extract_limit_multiplier` clamps the
 ///   page argument the runner applies (`first`, else `last`, else `limit`).
 ///
-/// `limit: None` scores 1, which is what the document path scores for a list field
-/// carrying no pagination argument. That is inherited permissiveness, not a decision
-/// taken here: an unbounded list read is the most expensive one either path can issue,
-/// and it scores lowest on both. `max_page_size` (#421) is what bounds it today.
+/// `limit: None` scores 1. A direct read of a page reaches here with it: REST fills an
+/// absent `?limit=` with its default page, gRPC sends its `List` page, and an embedded
+/// level its embed page. What reaches here without one reads no page to score: a count,
+/// which selects nothing, and the rows a write returned, as many as it wrote. The
+/// document path scores a list written without a page as its default page
+/// ([`ListShapes`]), which is what a document's read is cut to.
 ///
 /// # Why the projection is a tree
 ///
@@ -1018,18 +1125,6 @@ pub fn estimate_direct_read_cost<S: std::hash::BuildHasher>(
     projection.complexity()
 }
 
-impl Default for RequestValidator {
-    fn default() -> Self {
-        Self {
-            max_depth:             10,
-            max_complexity:        100,
-            max_aliases_per_query: DEFAULT_MAX_ALIASES,
-            validate_depth:        true,
-            validate_complexity:   true,
-        }
-    }
-}
-
 /// Collect all fragment definitions from a parsed document.
 fn collect_fragments(document: &Document) -> Vec<&FragmentDefinition> {
     document.fragments.iter().collect()
@@ -1050,12 +1145,13 @@ const PAGINATION_MULTIPLIER_CEILING: usize = 100;
 /// The multiplier is the page size of the argument the runner applies
 /// ([`page_argument`](super::page_argument::page_argument)). A variable the request supplies
 /// decides it, `null` included (it scores the ceiling); an omitted variable takes its
-/// declared default, or the ceiling without one. A field that writes none of them scores 1.
+/// declared default, or the ceiling without one. A field that writes none of them is
+/// `None`: what it multiplies by is its shape's ([`ListShapes`]).
 fn extract_limit_multiplier(
     arguments: &Arguments,
     variables: Option<&serde_json::Map<String, serde_json::Value>>,
     defaults: &HashMap<&str, i64>,
-) -> (usize, bool) {
+) -> Option<(usize, bool)> {
     super::page_argument::page_argument(|name| {
         let argument = arguments.get(name)?;
         let value = crate::graphql::value_json::decode(&argument.value_json).ok()?;
@@ -1071,7 +1167,7 @@ fn extract_limit_multiplier(
             .flatten()
             .map(|n| (clamp_page(n), false))
     })
-    .map_or((1, false), |(_, scored)| scored)
+    .map(|(_, scored)| scored)
 }
 
 /// A page size as a multiplier, within `[1, PAGINATION_MULTIPLIER_CEILING]`; a negative one,

@@ -7,11 +7,20 @@
 use super::*;
 use crate::{graphql::RequestValidator, security::RequestBudget};
 
-/// The score's pagination multiplier of `users(<arguments>)`: the score over a root that
-/// writes them, against the same root unpaged.
+/// The score's pagination multiplier of `users(<arguments>)`, scored as the engine scores
+/// it: the score over a root that writes them, against the same root over a page of one.
 fn scored_page(arguments: &str, selection: &str, variables: Option<&serde_json::Value>) -> usize {
+    let (schema, one) = if selection == CONNECTION {
+        (relay_schema(|_| {}), "first: 1")
+    } else {
+        (plain_schema(), "limit: 1")
+    };
+    let shapes = std::sync::Arc::new(crate::graphql::list_shapes::ListShapes::of_schema(
+        &schema,
+        RuntimeConfig::default().max_page_size,
+    ));
     let score = |document: &str| {
-        RequestValidator::new()
+        RequestValidator::new(std::sync::Arc::clone(&shapes))
             .analyze_with_variables(document, variables)
             .expect("the document scores")
             .complexity
@@ -22,8 +31,20 @@ fn scored_page(arguments: &str, selection: &str, variables: Option<&serde_json::
         ""
     };
     let paged = score(&format!("{declared}{{ users({arguments}) {selection} }}"));
-    let unpaged = score(&format!("{{ users {selection} }}"));
-    (paged - 1) / (unpaged - 1)
+    let unit = score(&format!("{{ users({one}) {selection} }}"));
+    (paged - 1) / (unit - 1)
+}
+
+/// The score of `{ users(<arguments>) LIST }` against the plain schema's shapes.
+fn list_score(arguments: &str) -> usize {
+    let shapes = crate::graphql::list_shapes::ListShapes::of_schema(
+        &plain_schema(),
+        RuntimeConfig::default().max_page_size,
+    );
+    RequestValidator::new(std::sync::Arc::new(shapes))
+        .analyze(&format!("{{ users{arguments} {LIST} }}"))
+        .expect("the document scores")
+        .complexity
 }
 
 const CONNECTION: &str = "{ edges { node { id name } } }";
@@ -84,7 +105,7 @@ async fn a_list_is_scored_by_the_limit_it_reads() {
 }
 
 /// A name no root pages by is not a page: the runner refuses it as an argument the root
-/// does not declare, and the score does not multiply by it.
+/// does not declare, and the score does not multiply by it: it scores as the default page.
 #[tokio::test]
 async fn a_name_the_root_does_not_page_by_is_refused_and_not_scored() {
     let (relay, _) = relay_executor(relay_schema(|_| {}), RuntimeConfig::default());
@@ -105,7 +126,8 @@ async fn a_name_the_root_does_not_page_by_is_refused_and_not_scored() {
             .await;
         assert!(refused.is_err_and(|e| is_refusal(&e)), "{arguments} on {selection}");
     }
-    assert_eq!(scored_page("take: 5", LIST, None), 1);
+    // Not a page, so not multiplied by: the root scores the page it reads without one.
+    assert_eq!(list_score("(take: 5)"), list_score(""));
 }
 
 /// A REST relay page of `first` and `last` is charged for the page it reads, `first`.

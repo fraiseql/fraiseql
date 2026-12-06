@@ -1391,6 +1391,18 @@ lint-principal-producers:
 test-principal-producers-gate:
 	@bash tools/tests/principal_producers_test.sh
 
+# Gate: a validator built without a schema scores a list written without a page as one row,
+# so the schema-less constructors (`without_schema`) are held to tests and the tools that
+# read no schema. A server or executor that built one would admit what its limit refuses.
+.PHONY: lint-schema-less-scoring
+lint-schema-less-scoring:
+	@bash tools/check-schema-less-scoring.sh
+
+# Red-capability pin for the gate above, on a synthetic tree.
+.PHONY: test-schema-less-scoring-gate
+test-schema-less-scoring-gate:
+	@bash tools/tests/schema_less_scoring_test.sh
+
 # Gate: every config struct reachable from `ServerConfig` refuses unknown keys (#1337).
 # serde does not propagate `deny_unknown_fields` into nested structs, so a mistyped key
 # in a section was discarded in silence — leaving security switches at their defaults.
@@ -2247,6 +2259,8 @@ shell-gates: test-ddl-lock-gate
 # every request reading no enriched field exactly as one that runs it does.
 shell-gates: lint-principal-producers
 shell-gates: test-principal-producers-gate
+shell-gates: lint-schema-less-scoring
+shell-gates: test-schema-less-scoring-gate
 
 # #1337: `deny_unknown_fields` stops at the top level. Every section struct needs
 # its own, or a mistyped key is discarded and the setting stays at its default

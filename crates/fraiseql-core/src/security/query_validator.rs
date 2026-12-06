@@ -27,7 +27,25 @@
 //! # Examples
 //!
 //! ```rust
-//! use fraiseql_core::security::{QueryValidator, QueryValidatorConfig};
+//! use std::sync::Arc;
+//!
+//! use fraiseql_core::{
+//!     graphql::list_shapes::ListShapes,
+//!     schema::CompiledSchema,
+//!     security::{QueryValidator, QueryValidatorConfig},
+//! };
+//!
+//! // The schema says which fields read a list: here, the `users` query.
+//! let mut schema: CompiledSchema = serde_json::from_value(serde_json::json!({
+//!     "types": [{ "name": "User", "sql_source": "v_user", "fields": [
+//!         { "name": "id", "field_type": "Int" }, { "name": "name", "field_type": "String" }
+//!     ] }],
+//!     "queries": [{ "name": "users", "return_type": "User", "sql_source": "v_user",
+//!                   "returns_list": true }]
+//! }))
+//! .unwrap();
+//! schema.build_indexes();
+//! let shapes = Arc::new(ListShapes::of_schema(&schema, Some(1000)));
 //!
 //! // Create validator with standard limits
 //! let config = QueryValidatorConfig {
@@ -36,11 +54,13 @@
 //!     max_size_bytes: 100_000,
 //!     max_aliases: 30,
 //! };
-//! let validator = QueryValidator::from_config(config);
+//! let validator = QueryValidator::from_config(config, shapes);
 //!
-//! // Validate a query
-//! let query = "{ user { posts { comments { author { name } } } } }";
+//! // Validate a query. A list scores as the page it reads (at most 100) times what each
+//! // element selects: here, 1 + 10 × 2.
+//! let query = "{ users(limit: 10) { id name } }";
 //! let metrics = validator.validate(query).unwrap();
+//! assert_eq!(metrics.complexity, 21);
 //! println!("Query depth: {}", metrics.depth);
 //! println!("Query complexity: {}", metrics.complexity);
 //! println!("Query aliases: {}", metrics.alias_count);
@@ -49,7 +69,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    graphql::complexity::{ComplexityConfig, QueryMetrics, RequestValidator},
+    graphql::{
+        complexity::{ComplexityConfig, QueryMetrics, RequestValidator},
+        list_shapes::ListShapes,
+    },
     security::errors::{Result, SecurityError},
 };
 
@@ -75,14 +98,15 @@ impl QueryValidatorConfig {
     /// Create a permissive query validation configuration
     ///
     /// - Max depth: 20 levels
-    /// - Max complexity: 5000
+    /// - Max complexity: 2 000 000: three levels of lists read without a page
+    ///   ([`DEFAULT_MAX_QUERY_COMPLEXITY`](crate::schema::DEFAULT_MAX_QUERY_COMPLEXITY))
     /// - Max size: 1 MB
     /// - Max aliases: 100
     #[must_use]
     pub const fn permissive() -> Self {
         Self {
             max_depth:      20,
-            max_complexity: 5000,
+            max_complexity: 2_000_000,
             max_size_bytes: 1_000_000, // 1 MB
             max_aliases:    100,
         }
@@ -91,14 +115,15 @@ impl QueryValidatorConfig {
     /// Create a standard query validation configuration
     ///
     /// - Max depth: 10 levels
-    /// - Max complexity: 1000
+    /// - Max complexity: 100 000, the default: two levels of lists read without a page
+    ///   ([`DEFAULT_MAX_QUERY_COMPLEXITY`](crate::schema::DEFAULT_MAX_QUERY_COMPLEXITY))
     /// - Max size: 256 KB
     /// - Max aliases: 30
     #[must_use]
     pub const fn standard() -> Self {
         Self {
             max_depth:      10,
-            max_complexity: 1000,
+            max_complexity: crate::schema::DEFAULT_MAX_QUERY_COMPLEXITY as usize,
             max_size_bytes: 256_000, // 256 KB
             max_aliases:    30,
         }
@@ -107,14 +132,15 @@ impl QueryValidatorConfig {
     /// Create a strict query validation configuration
     ///
     /// - Max depth: 5 levels
-    /// - Max complexity: 500
+    /// - Max complexity: 10 000: one level of lists read without a page
+    ///   ([`DEFAULT_MAX_QUERY_COMPLEXITY`](crate::schema::DEFAULT_MAX_QUERY_COMPLEXITY))
     /// - Max size: 64 KB (regulated environments)
     /// - Max aliases: 10
     #[must_use]
     pub const fn strict() -> Self {
         Self {
             max_depth:      5,
-            max_complexity: 500,
+            max_complexity: 10_000,
             max_size_bytes: 64_000, // 64 KB
             max_aliases:    10,
         }
@@ -132,31 +158,36 @@ impl QueryValidatorConfig {
 #[derive(Debug, Clone)]
 pub struct QueryValidator {
     config: QueryValidatorConfig,
+    /// Which fields read a page of rows, for the complexity score; `None` only for a
+    /// validator built [`without_schema`](Self::without_schema).
+    shapes: Option<std::sync::Arc<ListShapes>>,
 }
 
 impl QueryValidator {
-    /// Create a new query validator from configuration
+    /// A validator with `config`'s limits, scoring against the schema's `shapes`
+    /// ([`ListShapes`]).
     #[must_use]
-    pub const fn from_config(config: QueryValidatorConfig) -> Self {
-        Self { config }
+    pub const fn from_config(
+        config: QueryValidatorConfig,
+        shapes: std::sync::Arc<ListShapes>,
+    ) -> Self {
+        Self {
+            config,
+            shapes: Some(shapes),
+        }
     }
 
-    /// Create validator with permissive settings
+    /// A validator with `config`'s limits that knows no schema: a field with no page
+    /// argument scores 1 ([`RequestValidator::without_schema`]).
+    ///
+    /// For tests and schema-less tooling only, held to those call sites by
+    /// `tools/check-schema-less-scoring.sh`.
     #[must_use]
-    pub const fn permissive() -> Self {
-        Self::from_config(QueryValidatorConfig::permissive())
-    }
-
-    /// Create validator with standard settings
-    #[must_use]
-    pub const fn standard() -> Self {
-        Self::from_config(QueryValidatorConfig::standard())
-    }
-
-    /// Create validator with strict settings
-    #[must_use]
-    pub const fn strict() -> Self {
-        Self::from_config(QueryValidatorConfig::strict())
+    pub const fn without_schema(config: QueryValidatorConfig) -> Self {
+        Self {
+            config,
+            shapes: None,
+        }
     }
 
     /// Validate a GraphQL query, enforcing all configured limits.
@@ -209,11 +240,18 @@ impl QueryValidator {
         }
 
         // Checks 2–5: AST-based analysis via RequestValidator
-        let rv = RequestValidator::from_config(&ComplexityConfig {
+        let limits = ComplexityConfig {
             max_depth:      self.config.max_depth,
             max_complexity: self.config.max_complexity,
             max_aliases:    self.config.max_aliases,
-        });
+        };
+        let rv = match &self.shapes {
+            Some(shapes) => RequestValidator::from_config(&limits, std::sync::Arc::clone(shapes)),
+            None => RequestValidator::without_schema()
+                .with_max_depth(limits.max_depth)
+                .with_max_complexity(limits.max_complexity)
+                .with_max_aliases(limits.max_aliases),
+        };
 
         let metrics = rv
             .analyze_with_variables(query, variables)

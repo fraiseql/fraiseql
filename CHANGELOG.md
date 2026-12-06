@@ -18,6 +18,33 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A GraphQL list read without a page argument reads the default page size.** A root
+  list written without `limit` reads `[validation] max_page_size` rows (1000 by default),
+  and a nested list its first `max_page_size` elements. Pass `limit` and `offset` to read
+  another page. An embedder whose `RuntimeConfig::max_page_size` is `None` reads every
+  row, as before. Streams, counts, aggregates, Relay connections and the lists below
+  them, function-backed queries and REST reads are unchanged.
+
+- **The default `[validation] max_query_complexity` is 100 000 (was 100), and a list is
+  scored as the page it reads.** A list field written without a page argument scores as
+  its default page, as `limit: 1000` does (the multiplier is clamped to 100); a field that
+  reads one object multiplies by 1. `{ users { id orders { id } } }` scores 10 201. The
+  default admits a two-level read without pages and refuses a three-level one: write a
+  page at some level, or declare a higher value. The `QueryValidatorConfig` presets are
+  rescaled to match: `strict()` 10 000 (was 500), `standard()` 100 000 (was 1000) and
+  `permissive()` 2 000 000 (was 5000) admit one, two and three levels of lists without
+  pages. A tool that reads no schema (`fraiseql cost`, `fraiseql explain`, `fraiseql
+  validate-documents` without `--schema`) cannot tell a list from one object and scores a
+  field written without a page as 1. The validators take the schema's `ListShapes`
+  (`Executor::list_shapes` supplies them): `RequestValidator::new(shapes)`,
+  `RequestValidator::from_config(&config, shapes)`, `QueryValidator::from_config(config,
+  shapes)` and `estimate_query_cost`'s fourth argument. One built without a schema is
+  named so: `RequestValidator::without_schema()`, `QueryValidator::without_schema(config)`
+  and `estimate_query_cost_without_schema`. `RequestValidator` no longer implements
+  `Default`, and `QueryValidator::{permissive, standard, strict}()` are removed: pass
+  `QueryValidatorConfig::{permissive, standard, strict}()` to `from_config`.
+  `AppState::with_validator` is no longer `const`.
+
 - **An extended federation type refuses a non-null field outside its key.** A type
   declared with `extends = true` may only add fields that are nullable, lists, its key or
   `@external`. `fraiseql compile` and schema load now refuse any other field, naming the
@@ -2863,6 +2890,11 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **A nested list's `limit` and `offset` are honoured.**
+  `{ customers { orders(limit: 2, offset: 3) { id } } }` returned every stored order; it
+  now returns the fourth and fifth. They are held to the root's bounds: a negative value,
+  or a `limit` over `max_page_size`, is refused with the message the root gives.
 
 - **An extending subgraph now resolves every key the owning subgraph sends.** `_entities`
   for a type declared with `extends = true` answered `null` for a key the subgraph held no

@@ -25,7 +25,12 @@ fn schema(weights: &[(&str, usize)]) -> CompiledSchema {
 /// What the GraphQL scorer charges `document` against `schema`'s weights.
 fn graphql_score(schema: &CompiledSchema, document: &str) -> u64 {
     let document = parse_graphql_document(document).unwrap();
-    u64::try_from(estimate_query_cost(&document, &schema.operation_cost_weights, None)).unwrap()
+    let shapes = crate::graphql::list_shapes::ListShapes::of_schema(
+        schema,
+        crate::runtime::RuntimeConfig::default().max_page_size,
+    );
+    u64::try_from(estimate_query_cost(&document, &schema.operation_cost_weights, None, &shapes))
+        .unwrap()
 }
 
 #[test]

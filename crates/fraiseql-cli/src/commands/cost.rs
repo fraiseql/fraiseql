@@ -33,8 +33,9 @@ pub fn run(query: &str) -> Result<CommandResult> {
     // Validate query syntax
     let _parsed = parse_query(query)?;
 
-    // AST-based complexity analysis
-    let validator = RequestValidator::default();
+    // AST-based complexity analysis. The command reads no schema, so it cannot tell a
+    // list from one object: a field written without a page scores 1.
+    let validator = RequestValidator::without_schema();
     let metrics = validator.analyze(query)?;
 
     let response = CostResponse {

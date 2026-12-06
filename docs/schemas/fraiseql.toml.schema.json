@@ -3742,7 +3742,7 @@
           "minimum": 0
         },
         "max_query_complexity": {
-          "description": "Maximum allowed query complexity score. `None` uses the server default (100).",
+          "description": "Maximum allowed query complexity score. `None` uses the server default (100 000):\na list read without a page argument scores as its default page, so a two-level\nread without pages is admitted and a three-level one is refused.",
           "type": [
             "integer",
             "null"
@@ -3760,7 +3760,7 @@
           "minimum": 0
         },
         "max_page_size": {
-          "description": "Maximum rows a top-level `first`/`last`/`limit` argument may request,\nguarding against unbounded-pagination denial of service (#421). `None`\nuses the server default (1000); the server also honours the\n`FRAISEQL_MAX_PAGE_SIZE` environment variable as an override.",
+          "description": "Maximum rows a `first`/`last`/`limit` argument may request, guarding\nagainst unbounded-pagination denial of service (#421). `None` uses the\nserver default (1000); the server also honours the\n`FRAISEQL_MAX_PAGE_SIZE` environment variable as an override. It is also\nthe default page size: a GraphQL list read without a page argument, at the\nroot or nested, reads this many rows.",
           "type": [
             "integer",
             "null"

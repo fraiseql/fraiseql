@@ -116,6 +116,7 @@ pub fn estimate_request_cost(
         &doc,
         &executor.schema().operation_cost_weights,
         variables,
+        &executor.list_shapes(),
     ) as u64)
 }
 

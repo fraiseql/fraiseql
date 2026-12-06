@@ -42,6 +42,10 @@ pub(super) struct ExecutorContext {
     /// decided once, here, from the schema and the RLS policy's declared paths.
     pub(super) nested_row_gates: super::runners::query_nested::NestedRowGates,
 
+    /// Which fields of the schema read a page of rows, for the complexity score and
+    /// the cost budget — decided once, here, from the schema and `max_page_size`.
+    pub(super) list_shapes: Arc<crate::graphql::list_shapes::ListShapes>,
+
     /// Shared database adapter for query execution.
     pub(super) adapter: Arc<dyn DatabaseAdapter>,
 

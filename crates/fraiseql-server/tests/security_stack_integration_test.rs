@@ -105,14 +105,14 @@ fn test_validation_error_distinct_from_forbidden() {
 
 #[test]
 fn test_validator_accepts_simple_query() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let result = validator.validate_query("{ user { id name } }");
     assert!(result.is_ok(), "Simple query should pass validation");
 }
 
 #[test]
 fn test_validator_rejects_empty_query() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let result = validator.validate_query("");
     assert!(result.is_err(), "Empty query must be rejected");
@@ -123,7 +123,7 @@ fn test_validator_rejects_empty_query() {
 
 #[test]
 fn test_validator_rejects_malformed_query() {
-    let validator = RequestValidator::new()
+    let validator = RequestValidator::without_schema()
         .with_depth_validation(true)
         .with_complexity_validation(true);
 
@@ -144,7 +144,8 @@ fn test_validator_rejects_malformed_query() {
 
 #[test]
 fn test_validator_enforces_depth_limit() {
-    let validator = RequestValidator::new().with_max_depth(3).with_depth_validation(true);
+    let validator =
+        RequestValidator::without_schema().with_max_depth(3).with_depth_validation(true);
 
     // Within limit
     let shallow = "{ user { id name } }";
@@ -161,7 +162,9 @@ fn test_validator_enforces_depth_limit() {
 
 #[test]
 fn test_validator_enforces_complexity_limit() {
-    let validator = RequestValidator::new().with_max_complexity(5).with_complexity_validation(true);
+    let validator = RequestValidator::without_schema()
+        .with_max_complexity(5)
+        .with_complexity_validation(true);
 
     // Simple query within limit
     let simple = "{ user { id } }";
@@ -178,7 +181,9 @@ fn test_validator_enforces_complexity_limit() {
 
 #[test]
 fn test_validator_depth_disabled_allows_deep_queries() {
-    let validator = RequestValidator::new().with_max_depth(1).with_depth_validation(false);
+    let validator = RequestValidator::without_schema()
+        .with_max_depth(1)
+        .with_depth_validation(false);
 
     let deep = "{ user { posts { comments { id } } } }";
     assert!(
@@ -189,14 +194,14 @@ fn test_validator_depth_disabled_allows_deep_queries() {
 
 #[test]
 fn test_validator_accepts_mutations() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let mutation = "mutation { createUser(input: { name: \"test\" }) { id } }";
     assert!(validator.validate_query(mutation).is_ok(), "Mutation should pass validation");
 }
 
 #[test]
 fn test_validator_accepts_query_with_variables() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let query = "query GetUser($id: ID!) { user(id: $id) { id name email } }";
     assert!(
         validator.validate_query(query).is_ok(),
@@ -206,7 +211,7 @@ fn test_validator_accepts_query_with_variables() {
 
 #[test]
 fn test_validator_accepts_fragments() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let query = "query { users { ...UserFields } } fragment UserFields on User { id name }";
     assert!(
         validator.validate_query(query).is_ok(),
@@ -216,7 +221,7 @@ fn test_validator_accepts_fragments() {
 
 #[test]
 fn test_validator_accepts_directives() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let query =
         "query GetUser($withEmail: Boolean!) { user { id name email @include(if: $withEmail) } }";
     assert!(
@@ -253,7 +258,7 @@ fn test_graphql_request_minimal() {
         document_id:    None,
     };
 
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     validator
         .validate_query(request.query.as_deref().unwrap())
         .unwrap_or_else(|e| panic!("expected Ok validating minimal request query: {e}"));

@@ -31,7 +31,7 @@ use fraiseql_server::{
 
 /// Helper function to create a validator with standard profile limits
 fn standard_profile_validator() -> RequestValidator {
-    RequestValidator::new()
+    RequestValidator::without_schema()
         .with_max_depth(15)
         .with_max_complexity(1000)
         .with_depth_validation(true)
@@ -40,7 +40,7 @@ fn standard_profile_validator() -> RequestValidator {
 
 /// Helper function to create a validator with regulated profile limits
 fn regulated_profile_validator() -> RequestValidator {
-    RequestValidator::new()
+    RequestValidator::without_schema()
         .with_max_depth(10)
         .with_max_complexity(500)
         .with_depth_validation(true)
@@ -49,7 +49,7 @@ fn regulated_profile_validator() -> RequestValidator {
 
 /// Helper function to create a validator with restricted profile limits
 fn restricted_profile_validator() -> RequestValidator {
-    RequestValidator::new()
+    RequestValidator::without_schema()
         .with_max_depth(5)
         .with_max_complexity(250)
         .with_depth_validation(true)
@@ -244,11 +244,11 @@ fn test_restricted_profile_complexity_limit() {
 #[test]
 fn test_profile_query_validator_builder_pattern() {
     // Verify all profiles can be built with builder pattern
-    let standard = RequestValidator::new().with_max_depth(15).with_max_complexity(1000);
+    let standard = RequestValidator::without_schema().with_max_depth(15).with_max_complexity(1000);
 
-    let regulated = RequestValidator::new().with_max_depth(10).with_max_complexity(500);
+    let regulated = RequestValidator::without_schema().with_max_depth(10).with_max_complexity(500);
 
-    let restricted = RequestValidator::new().with_max_depth(5).with_max_complexity(250);
+    let restricted = RequestValidator::without_schema().with_max_depth(5).with_max_complexity(250);
 
     // All should be created successfully
     standard
@@ -265,7 +265,7 @@ fn test_profile_query_validator_builder_pattern() {
 #[test]
 fn test_disabling_depth_validation() {
     // Verify depth validation can be disabled
-    let validator = RequestValidator::new()
+    let validator = RequestValidator::without_schema()
         .with_max_depth(5)
         .with_depth_validation(false) // Disable
         .with_complexity_validation(true);
@@ -283,7 +283,7 @@ fn test_disabling_depth_validation() {
 #[test]
 fn test_disabling_complexity_validation() {
     // Verify complexity validation can be disabled
-    let validator = RequestValidator::new()
+    let validator = RequestValidator::without_schema()
         .with_max_depth(15)
         .with_max_complexity(10)
         .with_complexity_validation(false); // Disable

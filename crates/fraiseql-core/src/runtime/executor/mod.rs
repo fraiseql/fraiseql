@@ -190,6 +190,7 @@ mod relay_direct;
 mod response_body;
 pub use response_body::ResponseBody;
 mod runners;
+pub use runners::query_params::NestedPages;
 mod subscription_plan;
 pub use runners::mutation::{StampContract, mutation_contract_errors};
 /// One definition of "is this argument a row count", re-exported so every

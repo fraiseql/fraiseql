@@ -9,7 +9,7 @@ use proptest::prelude::*;
 
 /// Build a minimal valid validator with both checks enabled.
 fn strict_validator(max_depth: usize, max_complexity: usize) -> RequestValidator {
-    RequestValidator::new()
+    RequestValidator::without_schema()
         .with_max_depth(max_depth)
         .with_complexity_validation(true)
         .with_max_complexity(max_complexity)
@@ -21,14 +21,14 @@ proptest! {
     /// Ok or a typed ValidationError.
     #[test]
     fn validate_query_never_panics(query in "\\PC*") {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let _ = validator.validate_query(&query);  // intentional
     }
 
     /// An empty string must always return MalformedQuery.
     #[test]
     fn empty_query_always_fails(ws in "[ \t\n\r]*") {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let result = validator.validate_query(&ws);
         prop_assert!(
             matches!(result, Err(ComplexityValidationError::MalformedQuery(_))),
@@ -84,7 +84,7 @@ proptest! {
     /// Disabling both validations must always pass non-empty queries.
     #[test]
     fn disabled_validation_passes_any_non_empty_string(query in "[a-z{ }]{1,50}") {
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(false)
             .with_complexity_validation(false);
         // May fail due to parse error, but must never panic

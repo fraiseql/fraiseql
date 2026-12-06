@@ -3683,6 +3683,7 @@ mod projection_tests {
             selection,
             &folders(),
             masked,
+            None,
             false,
         );
         value
@@ -3704,6 +3705,7 @@ mod projection_tests {
             &selection,
             &folders(),
             Some(&masked),
+            None,
             false,
         );
         assert_eq!(serde_json::to_string(&value).unwrap(), r#"{"margin":null,"parent":{"id":0}}"#);
@@ -3801,6 +3803,7 @@ mod projection_tests {
                 &selection,
                 &schema,
                 masked,
+                None,
                 built,
             );
             shaped
@@ -3890,6 +3893,7 @@ mod projection_tests {
                 &selection,
                 &schema,
                 Some(&masked),
+                None,
                 built,
             );
             assert_eq!(value["party"], json!({ "credit": "C" }), "built: {built}");
@@ -3906,7 +3910,15 @@ mod projection_tests {
             aliased("kind", "__typename", vec![]),
             field("margin", vec![]),
         ];
-        crate::runtime::shape_projected(&mut value, "Folder", &selection, &folders(), None, false);
+        crate::runtime::shape_projected(
+            &mut value,
+            "Folder",
+            &selection,
+            &folders(),
+            None,
+            None,
+            false,
+        );
         assert_eq!(
             serde_json::to_string(&value).unwrap(),
             r#"{"id":1,"kind":"Folder","margin":7}"#
@@ -3955,14 +3967,30 @@ mod projection_tests {
         ];
         let mut value =
             json!({ "id": 1, "parent": { "id": 0, "owner_name": "ada", "audit": "x" } });
-        crate::runtime::shape_projected(&mut value, "Folder", &selection, &folders(), None, false);
+        crate::runtime::shape_projected(
+            &mut value,
+            "Folder",
+            &selection,
+            &folders(),
+            None,
+            None,
+            false,
+        );
         assert_eq!(
             serde_json::to_string(&value).unwrap(),
             r#"{"id":1,"parent":{"ownerName":"ada","owner":"ada","id":0}}"#
         );
 
         let mut value = json!({ "parent": { "ownerName": "projected", "owner_name": "stored" } });
-        crate::runtime::shape_projected(&mut value, "Folder", &selection, &folders(), None, false);
+        crate::runtime::shape_projected(
+            &mut value,
+            "Folder",
+            &selection,
+            &folders(),
+            None,
+            None,
+            false,
+        );
         assert_eq!(value["parent"]["ownerName"], "projected", "{value}");
     }
 
@@ -3994,7 +4022,15 @@ mod projection_tests {
             |inner, _| vec![field("parent", inner)],
         );
         let mut value = doc;
-        crate::runtime::shape_projected(&mut value, "Folder", &selection, &folders(), None, false);
+        crate::runtime::shape_projected(
+            &mut value,
+            "Folder",
+            &selection,
+            &folders(),
+            None,
+            None,
+            false,
+        );
         let children = (0..7).fold(&value, |level, _| &level["parent"])["children"].clone();
         assert_eq!(children, json!([{ "id": 3, "parent": { "id": 2 } }]), "{value}");
     }
@@ -4013,11 +4049,27 @@ mod projection_tests {
         )];
         let built = json!({ "children": [{ "margin": 3, "id": 7 }, null] });
         let mut value = built.clone();
-        crate::runtime::shape_projected(&mut value, "Folder", &selection, &folders(), None, true);
+        crate::runtime::shape_projected(
+            &mut value,
+            "Folder",
+            &selection,
+            &folders(),
+            None,
+            None,
+            true,
+        );
         assert_eq!(value, built);
 
         let mut stored = json!({ "children": [{ "id": 7, "margin": 3 }] });
-        crate::runtime::shape_projected(&mut stored, "Folder", &selection, &folders(), None, false);
+        crate::runtime::shape_projected(
+            &mut stored,
+            "Folder",
+            &selection,
+            &folders(),
+            None,
+            None,
+            false,
+        );
         assert_eq!(stored, json!({ "children": [{ "margin": 7, "id": 3 }] }));
     }
 
@@ -4049,7 +4101,9 @@ mod projection_tests {
             field("id", vec![]),
             field("lineItems", vec![field("unitPrice", vec![]), field("skuCode", vec![])]),
         ];
-        crate::runtime::shape_projected(&mut value, "Order", &selection, &schema, None, false);
+        crate::runtime::shape_projected(
+            &mut value, "Order", &selection, &schema, None, None, false,
+        );
         assert_eq!(
             serde_json::to_string(&value).unwrap(),
             r#"{"id":"o1","lineItems":[{"unitPrice":9.99,"skuCode":"ABC"}]}"#

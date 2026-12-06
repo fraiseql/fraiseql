@@ -589,7 +589,7 @@ mod complexity_tests {
 
     #[test]
     fn test_operation_name_not_counted_as_field() {
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let metrics = validator
             .analyze("query getUserPosts { users { id name } }")
             .expect("valid query");
@@ -603,7 +603,7 @@ mod complexity_tests {
 
     #[test]
     fn test_arguments_not_counted_as_fields() {
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let metrics = validator
             .analyze("{ users(limit: 10, offset: 0) { id } }")
             .expect("valid query");
@@ -618,14 +618,14 @@ mod complexity_tests {
 
     #[test]
     fn test_simple_query_depth() {
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let metrics = validator.analyze("{ users { id name } }").expect("valid");
         assert_eq!(metrics.depth, 2);
     }
 
     #[test]
     fn test_deeply_nested_query_depth() {
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let query = "{ a { b { c { d { e { f { g { h } } } } } } } }";
         let metrics = validator.analyze(query).expect("valid");
         assert!(metrics.depth >= 8, "expected depth ≥ 8, got {}", metrics.depth);
@@ -633,7 +633,7 @@ mod complexity_tests {
 
     #[test]
     fn test_depth_validation_pass() {
-        let validator = RequestValidator::default().with_max_depth(5);
+        let validator = RequestValidator::without_schema().with_max_depth(5);
         validator
             .validate_query("{ user { id } }")
             .unwrap_or_else(|e| panic!("expected Ok: {e}"));
@@ -641,7 +641,7 @@ mod complexity_tests {
 
     #[test]
     fn test_depth_validation_fail() {
-        let validator = RequestValidator::default().with_max_depth(3);
+        let validator = RequestValidator::without_schema().with_max_depth(3);
         let deep = "{ user { profile { settings { theme } } } }";
         let result = validator.validate_query(deep);
         assert!(
@@ -654,7 +654,7 @@ mod complexity_tests {
 
     #[test]
     fn test_fragment_depth_bypass_blocked() {
-        let validator = RequestValidator::new().with_max_depth(3);
+        let validator = RequestValidator::without_schema().with_max_depth(3);
         let query = "
             fragment Deep on User { a { b { c { d { e } } } } }
             query { ...Deep }
@@ -667,7 +667,7 @@ mod complexity_tests {
 
     #[test]
     fn test_shallow_fragment_allowed() {
-        let validator = RequestValidator::new().with_max_depth(5);
+        let validator = RequestValidator::without_schema().with_max_depth(5);
         let query = "
             fragment UserFields on User { id name email }
             query { user { ...UserFields } }
@@ -679,7 +679,7 @@ mod complexity_tests {
 
     #[test]
     fn test_complexity_validation_pass() {
-        let validator = RequestValidator::default().with_max_complexity(20);
+        let validator = RequestValidator::without_schema().with_max_complexity(20);
         validator
             .validate_query("query { user { id name email } }")
             .unwrap_or_else(|e| panic!("expected Ok: {e}"));
@@ -687,7 +687,7 @@ mod complexity_tests {
 
     #[test]
     fn test_pagination_limit_multiplier() {
-        let validator = RequestValidator::new().with_max_complexity(50);
+        let validator = RequestValidator::without_schema().with_max_complexity(50);
         let query = "query { users(first: 100) { id name } }";
         assert!(
             validator.validate_query(query).is_err(),
@@ -697,7 +697,7 @@ mod complexity_tests {
 
     #[test]
     fn test_nested_list_multiplier() {
-        let validator = RequestValidator::new().with_max_complexity(50);
+        let validator = RequestValidator::without_schema().with_max_complexity(50);
         let query = "query { users(first: 10) { friends(first: 10) { id } } }";
         assert!(
             validator.validate_query(query).is_err(),
@@ -710,7 +710,7 @@ mod complexity_tests {
     /// must score exactly as the behaviourally identical literal form.
     #[test]
     fn pagination_multiplier_applies_to_variable_arguments() {
-        let validator = RequestValidator::new().with_max_complexity(100);
+        let validator = RequestValidator::without_schema().with_max_complexity(100);
         let literal = "query { users(first: 100) { posts(first: 100) { id } } }";
         let variable = "query Q($a: Int, $b: Int) { users(first: $a) { posts(first: $b) { id } } }";
         let vars = serde_json::json!({"a": 100, "b": 100});
@@ -732,7 +732,7 @@ mod complexity_tests {
     /// neutral multiplier 1.
     #[test]
     fn pagination_multiplier_fails_closed_on_unresolvable_variable() {
-        let validator = RequestValidator::new().with_max_complexity(100);
+        let validator = RequestValidator::without_schema().with_max_complexity(100);
         let query = "query Q($n: Int) { users(first: $n) { posts(first: $n) { id } } }";
         let doc = crate::graphql::parse_graphql_document(query).expect("valid query");
 
@@ -766,7 +766,7 @@ mod complexity_tests {
         // `analyze()` has no depth pre-check, so the scorer walks the full tree.
         // The compounding multiplier must saturate at usize::MAX, never panic
         // (the fuzz invariant) nor wrap to a small value.
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let metrics = validator
             .analyze(&deep_multiplied_query(12))
             .expect("deep query must analyze without panicking");
@@ -782,8 +782,9 @@ mod complexity_tests {
         // With depth validation off, the deep query reaches the complexity gate.
         // A saturated score must FAIL CLOSED (rejected) — never wrap under the
         // limit and slip through.
-        let validator =
-            RequestValidator::new().with_max_complexity(100).with_depth_validation(false);
+        let validator = RequestValidator::without_schema()
+            .with_max_complexity(100)
+            .with_depth_validation(false);
         let result = validator.validate_query(&deep_multiplied_query(12));
         assert!(
             matches!(result, Err(ComplexityValidationError::QueryTooComplex { .. })),
@@ -797,7 +798,7 @@ mod complexity_tests {
     /// document does not define (which scores the depth limit).
     #[test]
     fn an_inline_fragment_scores_its_fields() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let inline = validator.analyze("{ users { ... on User { id name } } }").expect("parses");
         let direct = validator.analyze("{ users { id name } }").expect("parses");
         assert_eq!(inline.complexity, direct.complexity);
@@ -806,14 +807,14 @@ mod complexity_tests {
 
     #[test]
     fn test_alias_count_within_limit() {
-        let validator = RequestValidator::new().with_max_aliases(5);
+        let validator = RequestValidator::without_schema().with_max_aliases(5);
         let query = "query { a: user { id } b: user { id } c: user { id } }";
         validator.validate_query(query).unwrap_or_else(|e| panic!("expected Ok: {e}"));
     }
 
     #[test]
     fn test_alias_count_exceeds_limit() {
-        let validator = RequestValidator::new().with_max_aliases(2);
+        let validator = RequestValidator::without_schema().with_max_aliases(2);
         let query = "query { a: user { id } b: user { id } c: user { id } }";
         assert!(
             matches!(
@@ -829,7 +830,7 @@ mod complexity_tests {
 
     #[test]
     fn test_default_alias_limit_is_30() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let fields_30: String = (0..30).fold(String::new(), |mut s, i| {
             use std::fmt::Write;
             let _ = write!(s, "f{i}: user {{ id }} ");
@@ -855,7 +856,7 @@ mod complexity_tests {
 
     #[test]
     fn test_empty_query_rejected() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let r1 = validator.validate_query("");
         assert!(
             matches!(r1, Err(ComplexityValidationError::MalformedQuery(_))),
@@ -870,7 +871,7 @@ mod complexity_tests {
 
     #[test]
     fn test_malformed_query_rejected() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let result = validator.validate_query("{ invalid query {{}}");
         assert!(
             matches!(result, Err(ComplexityValidationError::MalformedQuery(_))),
@@ -882,7 +883,7 @@ mod complexity_tests {
 
     #[test]
     fn test_valid_variables() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let vars = serde_json::json!({"id": "123"});
         validator
             .validate_variables(Some(&vars))
@@ -891,7 +892,7 @@ mod complexity_tests {
 
     #[test]
     fn test_invalid_variables_not_object() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let vars = serde_json::json!([1, 2, 3]);
         let result = validator.validate_variables(Some(&vars));
         assert!(
@@ -902,7 +903,7 @@ mod complexity_tests {
 
     #[test]
     fn test_validate_variables_too_many() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         // Build an object with MAX_VARIABLES_COUNT + 1 keys — must be rejected.
         let vars: serde_json::Value = serde_json::Value::Object(
             (0..=MAX_VARIABLES_COUNT)
@@ -918,7 +919,7 @@ mod complexity_tests {
 
     #[test]
     fn test_validate_variables_at_limit_is_ok() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         // Exactly MAX_VARIABLES_COUNT keys — must be accepted.
         let vars: serde_json::Value = serde_json::Value::Object(
             (0..MAX_VARIABLES_COUNT)
@@ -934,7 +935,7 @@ mod complexity_tests {
 
     #[test]
     fn test_disable_depth_and_complexity_validation() {
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(false)
             .with_complexity_validation(false)
             .with_max_depth(1)
@@ -949,7 +950,7 @@ mod complexity_tests {
 
     #[test]
     fn test_complexity_at_limit_is_allowed() {
-        let validator = RequestValidator::new().with_max_complexity(3);
+        let validator = RequestValidator::without_schema().with_max_complexity(3);
         validator
             .validate_query("query { a b c }")
             .unwrap_or_else(|e| panic!("complexity == max must be allowed: {e}"));
@@ -957,7 +958,7 @@ mod complexity_tests {
 
     #[test]
     fn test_complexity_just_over_limit_is_rejected() {
-        let validator = RequestValidator::new().with_max_complexity(3);
+        let validator = RequestValidator::without_schema().with_max_complexity(3);
         assert!(
             matches!(
                 validator.validate_query("query { a b c d }"),
@@ -969,7 +970,7 @@ mod complexity_tests {
 
     #[test]
     fn test_depth_at_limit_is_allowed() {
-        let validator = RequestValidator::default().with_max_depth(3);
+        let validator = RequestValidator::without_schema().with_max_depth(3);
         validator
             .validate_query("{ a { b { c } } }")
             .unwrap_or_else(|e| panic!("depth == max must be allowed: {e}"));
@@ -977,7 +978,7 @@ mod complexity_tests {
 
     #[test]
     fn test_depth_just_over_limit_is_rejected() {
-        let validator = RequestValidator::default().with_max_depth(3);
+        let validator = RequestValidator::without_schema().with_max_depth(3);
         assert!(
             matches!(
                 validator.validate_query("{ a { b { c { d } } } }"),
@@ -989,7 +990,7 @@ mod complexity_tests {
 
     #[test]
     fn test_skip_validation_requires_aliases_also_zero() {
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(false)
             .with_complexity_validation(false)
             .with_max_aliases(2);
@@ -1002,7 +1003,7 @@ mod complexity_tests {
 
     #[test]
     fn test_early_return_requires_depth_disabled() {
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(true)
             .with_complexity_validation(false)
             .with_max_aliases(0)
@@ -1018,7 +1019,7 @@ mod complexity_tests {
 
     #[test]
     fn test_early_return_requires_complexity_disabled() {
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(false)
             .with_complexity_validation(true)
             .with_max_aliases(0)
@@ -1034,7 +1035,7 @@ mod complexity_tests {
 
     #[test]
     fn test_deep_fragment_recursion_guard() {
-        let validator = RequestValidator::new().with_max_depth(5);
+        let validator = RequestValidator::without_schema().with_max_depth(5);
         let mut query = String::from("query { ...F0 }\n");
         for i in 0..34_usize {
             use std::fmt::Write;
@@ -1049,7 +1050,7 @@ mod complexity_tests {
 
     #[test]
     fn test_nested_aliases_counted_correctly() {
-        let validator = RequestValidator::new().with_max_aliases(3);
+        let validator = RequestValidator::without_schema().with_max_aliases(3);
         assert!(
             matches!(
                 validator.validate_query("query { a: user { id } b: user { c: name d: email } }"),
@@ -1071,7 +1072,10 @@ mod complexity_tests {
             max_complexity: 20,
             max_aliases:    3,
         };
-        let validator = RequestValidator::from_config(&config);
+        let validator = RequestValidator::without_schema()
+            .with_max_depth(config.max_depth)
+            .with_max_complexity(config.max_complexity)
+            .with_max_aliases(config.max_aliases);
         // Depth-6 query should fail
         let result = validator.validate_query("{ a { b { c { d { e { f } } } } } }");
         assert!(
@@ -1107,7 +1111,7 @@ mod complexity_tests {
         // The validation step itself must stay cheap regardless of fragment
         // topology. Pre-fix this call runs for ~88 s; memoized it is sub-ms. A
         // generous 2 s bound catches a regression without flaking under load.
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let query = fragment_bomb(31, 2);
         let start = std::time::Instant::now();
         let result = validator.validate_query(&query);
@@ -1128,7 +1132,7 @@ mod complexity_tests {
         // A→B→A is invalid GraphQL and a non-terminating walk pre-fix; the
         // analyzer must terminate and reject (over-limit), never hang or
         // overflow the stack.
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let query = "
             query { ...A }
             fragment A on T { ...B }
@@ -1148,7 +1152,7 @@ mod complexity_tests {
 
     #[test]
     fn self_referential_fragment_is_rejected() {
-        let validator = RequestValidator::default();
+        let validator = RequestValidator::without_schema();
         let query = "query { ...A } fragment A on T { x ...A }";
         let result = validator.validate_query(query);
         assert!(result.is_err(), "self-referential fragment must be rejected, got: {result:?}");
@@ -1160,7 +1164,7 @@ mod complexity_tests {
         // hidden in a fragment spread N times bypassed the limit entirely. Now
         // each spread contributes the fragment's aliases per occurrence:
         // 3 spreads × 2 aliases = 6.
-        let validator = RequestValidator::new().with_max_aliases(5);
+        let validator = RequestValidator::without_schema().with_max_aliases(5);
         let query = "
             query { ...F ...F ...F }
             fragment F on T { x: a y: b }
@@ -1182,7 +1186,7 @@ mod complexity_tests {
         // A fragment spread twice must contribute its metrics once per
         // occurrence (memoized, no drift): complexity for `...F ...F` is exactly
         // double a single `...F`, depth is unchanged.
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         let once = validator.analyze("query { ...F } fragment F on T { a b c }").expect("valid");
         let twice = validator
             .analyze("query { ...F ...F } fragment F on T { a b c }")
@@ -1199,13 +1203,14 @@ mod complexity_tests {
         let doc = parse_graphql_document(query).expect("valid query");
         let map: std::collections::HashMap<String, usize> =
             weights.iter().map(|(k, v)| ((*k).to_string(), *v)).collect();
-        estimate_query_cost(&doc, &map, None)
+        estimate_query_cost_without_schema(&doc, &map, None)
     }
 
     #[test]
     fn cost_with_no_overrides_equals_complexity() {
         let query = "{ users(limit: 10) { id name } posts { id } }";
-        let complexity = RequestValidator::default().analyze(query).expect("valid").complexity;
+        let complexity =
+            RequestValidator::without_schema().analyze(query).expect("valid").complexity;
         assert_eq!(
             cost(query, &[]),
             complexity,
@@ -1272,7 +1277,7 @@ mod parser_robustness {
 
     #[test]
     fn every_entry_point_reads_it() {
-        let validator = RequestValidator::new();
+        let validator = RequestValidator::without_schema();
         validator.validate_query(NBSP_INDENT).unwrap();
         validator.analyze_with_variables(NBSP_INDENT, None).unwrap();
     }

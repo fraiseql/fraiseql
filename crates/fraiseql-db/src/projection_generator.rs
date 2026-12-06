@@ -183,6 +183,49 @@ pub struct ProjectionField {
     /// [`source`](Self::source): the field is not stored, so there is no key to
     /// read. See [`ComputedExpr`] for why an arbitrary string cannot get here.
     pub computed: Option<ComputedExpr>,
+
+    /// The page of a list field's elements, in their stored order: the elements after
+    /// `offset`, at most `limit` of them. `None` for a field that is not a list, and
+    /// for a list read whole.
+    pub page: Option<ElementPage>,
+}
+
+/// How a read that takes a stored document whole cuts one of its keys before it leaves
+/// the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentCut {
+    /// A list: its first `keep` elements, in stored order.
+    List {
+        /// Elements kept.
+        keep: u64,
+    },
+    /// An object: these of its keys cut.
+    Object(Vec<(String, DocumentCut)>),
+}
+
+/// The window of a list's elements a projection reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ElementPage {
+    /// Elements read; `None` reads every element after `offset`.
+    pub limit:  Option<u32>,
+    /// Elements skipped, in stored order, before the page.
+    pub offset: Option<u32>,
+}
+
+impl ElementPage {
+    /// The SQL condition on an element's 1-based `ordinality` that keeps this page, or
+    /// `None` when it keeps every element.
+    fn condition(self, ordinality: &str) -> Option<String> {
+        let skip = u64::from(self.offset.unwrap_or(0));
+        let mut terms = Vec::new();
+        if skip > 0 {
+            terms.push(format!("{ordinality} > {skip}"));
+        }
+        if let Some(limit) = self.limit {
+            terms.push(format!("{ordinality} <= {}", skip + u64::from(limit)));
+        }
+        (!terms.is_empty()).then(|| terms.join(" AND "))
+    }
 }
 
 impl ProjectionField {
@@ -200,6 +243,7 @@ impl ProjectionField {
             sub_fields: None,
             localized: None,
             computed: None,
+            page: None,
         }
     }
 
@@ -218,6 +262,7 @@ impl ProjectionField {
             sub_fields: None,
             localized: None,
             computed: None,
+            page: None,
         }
     }
 
@@ -232,6 +277,7 @@ impl ProjectionField {
             sub_fields: None,
             localized: None,
             computed: None,
+            page: None,
         }
     }
 
@@ -249,6 +295,7 @@ impl ProjectionField {
             sub_fields: Some(sub_fields),
             localized: None,
             computed: None,
+            page: None,
         }
     }
 
@@ -268,6 +315,7 @@ impl ProjectionField {
             sub_fields: None,
             localized: None,
             computed: Some(expr),
+            page: None,
         }
     }
 
@@ -781,8 +829,9 @@ impl PostgresProjectionGenerator {
                          COALESCE(JSON_ARRAYAGG(CASE WHEN jsonb_typeof({item}) = 'object' THEN \
                          {} END ORDER BY {element}.ordinality NULL ON NULL RETURNING json), \
                          '[]'::json) FROM jsonb_array_elements({nested_path}) WITH ORDINALITY \
-                         AS {element}) END",
-                        json_object_sql(&inner)
+                         AS {element}{}) END",
+                        json_object_sql(&inner),
+                        Self::page_filter(field.page, &element),
                     ),
                 ));
             }
@@ -807,10 +856,93 @@ impl PostgresProjectionGenerator {
         } else {
             "->"
         };
-        Ok(ObjectPair::new(
-            format!("'{resp_key}'"),
-            format!("{path}{op}'{safe_jsonb_key}'"),
+        let value = format!("{path}{op}'{safe_jsonb_key}'");
+        // A list read whole is still read one page of elements at a time, in stored order:
+        // its elements as stored (a scalar, or a union or interface member the walk after
+        // shapes), cut before they leave the database.
+        if let Some(filter) = field.page.and_then(|page| page.condition("p.ordinality")) {
+            return Ok(ObjectPair::new(
+                format!("'{resp_key}'"),
+                format!(
+                    "CASE WHEN jsonb_typeof({value}) = 'array' THEN (SELECT \
+                     COALESCE(jsonb_agg(p.value ORDER BY p.ordinality), '[]'::jsonb) FROM \
+                     jsonb_array_elements({value}) WITH ORDINALITY AS p WHERE {filter}) ELSE \
+                     {value} END"
+                ),
+            ));
+        }
+        Ok(ObjectPair::new(format!("'{resp_key}'"), value))
+    }
+
+    /// The stored document whole, its lists cut by `cuts`, with `computed` fields merged
+    /// over it.
+    ///
+    /// A read that takes the stored document whole (its rows adjudicated, merged with
+    /// their nested levels) is shaped after the fetch. Its lists are still cut before
+    /// they leave the database: each list `cuts` names keeps its first `keep` elements,
+    /// and an object `cuts` names is rebuilt with its own lists cut. Only keys the
+    /// document holds are rebuilt, so a key it does not hold stays absent, and a value of
+    /// another kind than the cut expects is left as stored.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::generate_merged_projection_sql`], and for a cut key that is not a valid
+    /// field name.
+    pub fn generate_cut_document_sql(
+        &self,
+        cuts: &[(String, DocumentCut)],
+        computed: &[ProjectionField],
+    ) -> Result<String> {
+        let path = format!("\"{}\"", self.jsonb_column);
+        let document = if cuts.is_empty() {
+            path.clone()
+        } else {
+            Self::cut_object(&path, cuts, 0)?
+        };
+        if computed.is_empty() {
+            return Ok(document);
+        }
+        let pairs = computed
+            .iter()
+            .map(|field| Self::render_field(field, &path))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!("({document}) || {}", jsonb_object_sql(&pairs)))
+    }
+
+    /// `object` with the keys `cuts` names rebuilt, at nesting `depth`.
+    fn cut_object(object: &str, cuts: &[(String, DocumentCut)], depth: usize) -> Result<String> {
+        let entry = format!("c{depth}");
+        let mut arms = Vec::with_capacity(cuts.len());
+        let mut keys = Vec::with_capacity(cuts.len());
+        for (key, cut) in cuts {
+            validate_field_name(key)?;
+            let key = Self::escape_sql_string(key);
+            let value = format!("{entry}.value");
+            let rebuilt = match cut {
+                DocumentCut::List { keep } => format!(
+                    "CASE WHEN jsonb_typeof({value}) = 'array' THEN (SELECT \
+                     COALESCE(jsonb_agg(k{depth}.value ORDER BY k{depth}.ordinality), \
+                     '[]'::jsonb) FROM jsonb_array_elements({value}) WITH ORDINALITY AS \
+                     k{depth} WHERE k{depth}.ordinality <= {keep}) ELSE {value} END"
+                ),
+                DocumentCut::Object(inner) => Self::cut_object(&value, inner, depth + 1)?,
+            };
+            arms.push(format!(" WHEN '{key}' THEN {rebuilt}"));
+            keys.push(format!("'{key}'"));
+        }
+        Ok(format!(
+            "CASE WHEN jsonb_typeof({object}) = 'object' THEN {object} || COALESCE((SELECT \
+             jsonb_object_agg({entry}.key, CASE {entry}.key{} END) FROM jsonb_each({object}) \
+             AS {entry} WHERE {entry}.key IN ({})), '{{}}'::jsonb) ELSE {object} END",
+            arms.concat(),
+            keys.join(", ")
         ))
+    }
+
+    /// ` WHERE …` keeping a list's page of the elements named `element`, or nothing.
+    fn page_filter(page: Option<ElementPage>, element: &str) -> String {
+        page.and_then(|page| page.condition(&format!("{element}.ordinality")))
+            .map_or_else(String::new, |condition| format!(" WHERE {condition}"))
     }
 
     /// Generate complete SELECT clause with projection for a table.

@@ -1102,14 +1102,18 @@ async fn a_supplied_variable_overrides_its_default() {
     assert_eq!(adapter.recorded_limits(), [Some(2)]);
 }
 
-/// An explicit `null` is a supplied value: the default does not replace it.
+/// An explicit `null` is a supplied value: the variable's default does not replace it. It
+/// writes no page, so the list reads the default page size, not the variable's default.
 #[tokio::test]
 async fn an_explicit_null_is_not_replaced_by_the_default() {
     let (exec, adapter) = paginating_executor();
     exec.execute("query Q($l: Int = 1) { users(limit: $l) { id } }", Some(&json!({"l": null})))
         .await
         .expect("valid");
-    assert_eq!(adapter.recorded_limits(), [None]);
+    assert_eq!(
+        adapter.recorded_limits(),
+        [fraiseql_core::runtime::RuntimeConfig::default().max_page_size]
+    );
 }
 
 /// The widening shape: a defaulted `where` was dropped, so the read was unfiltered.

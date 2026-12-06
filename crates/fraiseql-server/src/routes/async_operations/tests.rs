@@ -168,7 +168,7 @@ async fn the_structural_limits_refuse_a_document_before_it_is_stored() {
     let wide = "{ users { a b c d e f g h i j } }";
     let limited = || {
         app().with_validator(
-            crate::validation::RequestValidator::new()
+            crate::validation::RequestValidator::without_schema()
                 .with_max_depth(4)
                 .with_max_complexity(5),
         )

@@ -276,6 +276,7 @@ fn read(schema: &CompiledSchema, selections: &[FieldSelection]) -> RootRead {
         nearest_k:      None,
         nearest_count:  None,
         decimals:       None,
+        nested_pages:   None,
     }
 }
 

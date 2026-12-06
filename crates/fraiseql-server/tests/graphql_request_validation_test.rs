@@ -67,7 +67,7 @@ fn test_query_with_variables() {
 /// Test query validation - simple queries should pass
 #[test]
 fn test_simple_query_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let simple_queries = vec![
         "{ user { id } }",
@@ -84,7 +84,7 @@ fn test_simple_query_validation() {
 /// Test query validation with multiple fields
 #[test]
 fn test_multi_field_query_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let multi_field = "{
         users {
@@ -102,7 +102,7 @@ fn test_multi_field_query_validation() {
 /// Test nested query validation
 #[test]
 fn test_nested_query_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let nested = "{
         posts {
@@ -124,7 +124,7 @@ fn test_nested_query_validation() {
 /// Test query depth validation with max depth setting
 #[test]
 fn test_query_depth_limit() {
-    let validator = RequestValidator::new().with_max_depth(4);
+    let validator = RequestValidator::without_schema().with_max_depth(4);
 
     // Shallow (2 levels) should pass
     let shallow = "{ user { profile { name } } }";
@@ -149,7 +149,7 @@ fn test_query_depth_limit() {
 /// Test query complexity validation
 #[test]
 fn test_query_complexity_limit() {
-    let validator = RequestValidator::new().with_max_complexity(10);
+    let validator = RequestValidator::without_schema().with_max_complexity(10);
 
     // Simple (low complexity) should pass
     let simple = "{ user { id } }";
@@ -167,7 +167,7 @@ fn test_query_complexity_limit() {
 /// Test variables validation
 #[test]
 fn test_variables_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // Valid variables object
     let valid_vars = json!({
@@ -214,7 +214,8 @@ fn test_variables_validation() {
 /// `max_query_complexity` entirely.
 #[test]
 fn test_pagination_query_validation() {
-    let validator = RequestValidator::new();
+    // A cap of 100: 25 rows of two fields score 51, the ceiling of 100 rows scores 201.
+    let validator = RequestValidator::without_schema().with_max_complexity(100);
 
     let with_pagination = "query($limit: Int!, $offset: Int!) {
         users(limit: $limit, offset: $offset) {
@@ -239,7 +240,7 @@ fn test_pagination_query_validation() {
 /// Test empty query rejection
 #[test]
 fn test_empty_query_rejection() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let empty_queries = vec!["", "   ", "\n", "\t"];
 
@@ -259,7 +260,7 @@ fn test_empty_query_rejection() {
 /// concerns (excessive depth/complexity, fragment bypass).
 #[test]
 fn test_structural_validator_rejects_known_invalid() {
-    let validator = RequestValidator::new().with_max_depth(3);
+    let validator = RequestValidator::without_schema().with_max_depth(3);
 
     // Excessive depth is rejected
     let too_deep = "{ a { b { c { d { e } } } } }";
@@ -335,7 +336,7 @@ fn test_complete_graphql_request() {
 /// Test request validation pipeline
 #[test]
 fn test_validation_pipeline() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // Step 1: Parse request
     let request = GraphQLRequest {
@@ -360,7 +361,7 @@ fn test_validation_pipeline() {
 /// Test performance: multiple simple queries
 #[test]
 fn test_batch_query_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let queries = vec![
         "{ user { id } }",
@@ -378,7 +379,7 @@ fn test_batch_query_validation() {
 #[test]
 fn test_query_depth_acceptance_by_level() {
     // Use a depth limit of 3 to verify correct depth counting
-    let validator = RequestValidator::new().with_max_depth(3);
+    let validator = RequestValidator::without_schema().with_max_depth(3);
 
     // These should pass (depth <= 3)
     let within_limit = vec![

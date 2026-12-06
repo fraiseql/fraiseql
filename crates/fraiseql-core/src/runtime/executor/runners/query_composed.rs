@@ -407,6 +407,7 @@ impl ComposedPlan {
                 fields,
                 security_context,
                 &self.resolved.selection,
+                None,
             )?
             .is_empty()
         {

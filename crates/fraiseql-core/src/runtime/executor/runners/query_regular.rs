@@ -245,6 +245,7 @@ impl QueryRunner {
     /// when a projection cannot be built at all — never a silent fallback to
     /// "select everything", which is how a `node(id:)` lookup once served every
     /// column in its view (#827).
+    #[allow(clippy::too_many_arguments)] // Reason: each input is a separate decision the root read already made; bundling them would only rename the list.
     pub(super) fn build_projection_hint(
         &self,
         query_match: &crate::runtime::matcher::QueryMatch,
@@ -252,6 +253,8 @@ impl QueryRunner {
         full_row: bool,
         nearest: Option<&crate::backend::OrderByClause>,
         masked: &std::collections::HashSet<(String, String)>,
+        pages: &super::query_params::NestedPages,
+        levels: &[crate::backend::ComposedEmbed],
     ) -> Result<Option<KeptProjection>> {
         let root_fields = query_match
             .selections
@@ -277,11 +280,20 @@ impl QueryRunner {
             || plan.projection_fields.is_empty()
             || plan.jsonb_strategy != JsonbStrategy::Project
         {
-            if distance_fields.is_empty() {
+            // The stored document whole, its lists through objects cut to their page in SQL;
+            // the shaper cuts the rest after the fetch (`document_cuts`).
+            let cuts = super::query_projection::document_cuts(
+                root_fields,
+                &self.ctx.schema,
+                &query_match.query_def.return_type,
+                pages,
+                levels,
+            );
+            if distance_fields.is_empty() && cuts.is_empty() {
                 return Ok(None);
             }
             let sql =
-                generator.generate_merged_projection_sql(&distance_fields).map_err(internal)?;
+                generator.generate_cut_document_sql(&cuts, &distance_fields).map_err(internal)?;
             // The stored row whole: its numbers arrive as written.
             return Ok(Some(KeptProjection {
                 hint:             Arc::new(SqlProjectionHint::new(
@@ -304,20 +316,27 @@ impl QueryRunner {
             masked.iter().cloned(),
         );
         let projection = DocumentProjection {
-            schema:          &self.ctx.schema,
-            return_type:     &query_match.query_def.return_type,
-            database:        self.ctx.adapter.database_type(),
+            schema: &self.ctx.schema,
+            return_type: &query_match.query_def.return_type,
+            database: self.ctx.adapter.database_type(),
             projected_count: plan.projection_fields.len(),
-            decimals:        &self.ctx.decimals,
+            decimals: &self.ctx.decimals,
+            pages,
         };
+        // A nested page read from a variable differs per request, so its projection is
+        // built per request and not kept.
         match query_match.prepared() {
-            Some(prepared) if distance_fields.is_empty() => prepared
-                .projection_once(&key, |fields, key| {
-                    let root_fields =
-                        fields.first().map_or(&[] as &[_], |s| s.nested_fields.as_slice());
-                    projection.build(root_fields, Vec::new(), key)
-                })
-                .map(Some),
+            Some(prepared)
+                if distance_fields.is_empty() && !pages.reads_a_variable(root_fields) =>
+            {
+                prepared
+                    .projection_once(&key, |fields, key| {
+                        let root_fields =
+                            fields.first().map_or(&[] as &[_], |s| s.nested_fields.as_slice());
+                        projection.build(root_fields, Vec::new(), key)
+                    })
+                    .map(Some)
+            },
             _ => projection.build(root_fields, distance_fields, &key).map(Some),
         }
     }
@@ -517,8 +536,16 @@ impl QueryRunner {
         let mut authorizer_rows = None;
         let mut projected = if let Some(abstract_read) = &abstract_read {
             // Each row as the object type it is, its own masks applied (#1612).
-            let mut projected =
-                abstract_read.project(&results, root_fields, &self.ctx.schema, &read.selection)?;
+            let mut projected = abstract_read.project(
+                &results,
+                root_fields,
+                &self.ctx.schema,
+                &read.selection,
+                read.nested_pages.as_ref().ok_or_else(|| FraiseQLError::Internal {
+                    message: "a document read carries its nested pages".to_string(),
+                    source:  None,
+                })?,
+            )?;
             read.selection
                 .null_masked(&mut projected, return_type, root_fields, &self.ctx.schema);
             projected
@@ -533,6 +560,7 @@ impl QueryRunner {
                 root_fields,
                 &self.ctx.schema,
                 query_match.query_def.returns_list,
+                read.nested_pages.as_ref(),
             );
             authorizer_rows = Some(results);
             read.selection
@@ -554,6 +582,7 @@ impl QueryRunner {
                 root_fields,
                 &self.ctx.schema,
                 Some(read.selection.masked_set()),
+                read.nested_pages.as_ref(),
                 read.built_in_sql,
             );
             projected
@@ -1382,6 +1411,7 @@ impl QueryRunner {
             root_fields,
             &self.ctx.schema,
             Some(selection.masked_set()),
+            None,
             built,
         );
         Ok(projected)
@@ -1452,6 +1482,7 @@ struct DocumentProjection<'a> {
     database:        crate::db::DatabaseType,
     projected_count: usize,
     decimals:        &'a crate::runtime::DecimalIndex,
+    pages:           &'a super::query_params::NestedPages,
 }
 
 impl DocumentProjection<'_> {
@@ -1473,8 +1504,13 @@ impl DocumentProjection<'_> {
         // before it is projected. A computed field (a vector distance) reads native columns
         // the paged subquery does not expose, so that read keeps the single-`SELECT` shape.
         let reads_only_document = computed.is_empty();
-        let mut typed_fields =
-            build_typed_projection_fields(root_fields, self.schema, self.return_type, key);
+        let mut typed_fields = build_typed_projection_fields(
+            root_fields,
+            self.schema,
+            self.return_type,
+            key,
+            self.pages,
+        )?;
         merge_computed_fields(&mut typed_fields, computed);
         // Decided from the fields the SQL is generated from, so the two cannot disagree.
         let decimals_as_text =

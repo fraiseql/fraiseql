@@ -1845,7 +1845,7 @@ mod security {
     fn test_alias_limit_enforced_when_depth_and_complexity_disabled() {
         use crate::graphql::complexity::{ComplexityValidationError, RequestValidator};
 
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(false)
             .with_complexity_validation(false)
             .with_max_aliases(2);
@@ -1874,7 +1874,7 @@ mod security {
     fn test_alias_within_limit_passes_when_depth_and_complexity_disabled() {
         use crate::graphql::complexity::RequestValidator;
 
-        let validator = RequestValidator::new()
+        let validator = RequestValidator::without_schema()
             .with_depth_validation(false)
             .with_complexity_validation(false)
             .with_max_aliases(5);
@@ -1972,6 +1972,9 @@ mod gate1_schema_derived {
         let config = RuntimeConfig {
             query_validation: Some(crate::security::QueryValidatorConfig {
                 max_depth: 30,
+                // Depth is under test: each `f` level scores as a list of the ceiling's
+                // page, which no complexity bound but none admits at 30 levels.
+                max_complexity: usize::MAX,
                 ..crate::security::QueryValidatorConfig::permissive()
             }),
             ..RuntimeConfig::default()
@@ -2126,9 +2129,9 @@ mod schema_cost_cap {
             "got {err:?}"
         );
 
-        // A cheap query executes normally.
+        // A cheap query executes normally: 1 + 2×1 = 3.
         executor
-            .execute("{ users { id name } }", None)
+            .execute("{ users(limit: 1) { id name } }", None)
             .await
             .unwrap_or_else(|e| panic!("cost 3 must pass per_request_max=50: {e:?}"));
     }

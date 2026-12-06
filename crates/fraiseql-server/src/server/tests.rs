@@ -265,6 +265,39 @@ mod executor_gate_config_tests {
         );
         assert_eq!(depth, Some(fraiseql_core::schema::DEFAULT_MAX_QUERY_DEPTH));
     }
+
+    /// Neither the runtime nor the compiled schema declares a complexity: both enforcement
+    /// points hold a document to the default, not to no bound.
+    #[test]
+    fn an_undeclared_complexity_is_the_default_on_both_enforcement_points() {
+        let schema = compiled_with(Some(10), None);
+        let config = ServerConfig {
+            validation: Some(ValidationConfig {
+                max_query_depth:         Some(8),
+                max_query_complexity:    None,
+                max_page_size:           None,
+                max_offset:              None,
+                max_semi_additive_cells: None,
+                max_response_bytes:      None,
+            }),
+            ..ServerConfig::default()
+        };
+        let rt = executor_runtime_config(
+            &schema,
+            &config,
+            fraiseql_guard::deployment::Deployment::Development,
+        )
+        .expect("valid schema");
+        let gate = rt.query_validation.expect("a runtime override must install the gate");
+        let default = fraiseql_core::schema::DEFAULT_MAX_QUERY_COMPLEXITY;
+        assert_eq!(gate.max_complexity, default as usize);
+
+        let (_, complexity) = super::super::initialization::effective_validation_limits(
+            None,
+            schema.validation_config.as_ref(),
+        );
+        assert_eq!(complexity, Some(default));
+    }
 }
 
 mod runtime_ceiling_tests {

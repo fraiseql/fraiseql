@@ -820,6 +820,126 @@ pub fn apply_pagination_order(
     Some(clauses)
 }
 
+/// The page a nested list reads: its own `limit` and `offset`, each held to the bound a
+/// root read's is, and the default page when it writes no `limit`.
+///
+/// A nested list reads the same default page a root list does, so a document cannot
+/// widen a read by moving the list one level down; and the arguments a client writes on
+/// it are read, never accepted and dropped.
+pub use crate::backend::ElementPage as NestedPage;
+
+/// Whether `value` holds a variable reference at any depth.
+fn contains_variable(value: &serde_json::Value) -> bool {
+    crate::graphql::value_json::variable_name(value).is_some()
+        || match value {
+            serde_json::Value::Array(items) => items.iter().any(contains_variable),
+            serde_json::Value::Object(map) => map.values().any(contains_variable),
+            _ => false,
+        }
+}
+
+/// Whether a `limit` or `offset` of `fields`, or of any field below them, is a variable.
+fn page_reads_a_variable(fields: &[crate::graphql::FieldSelection]) -> bool {
+    fields.iter().any(|field| {
+        ["limit", "offset"].iter().any(|name| {
+            field.arguments.get(name).is_some_and(|arg| {
+                crate::graphql::value_json::decode(&arg.value_json)
+                    .is_ok_and(|value| contains_variable(&value))
+            })
+        }) || page_reads_a_variable(&field.nested_fields)
+    })
+}
+
+/// Reads the page of every nested list a document selects.
+pub struct NestedPages {
+    max_page_size: Option<u32>,
+    max_offset:    Option<u32>,
+    variables:     std::collections::HashMap<String, serde_json::Value>,
+}
+
+impl NestedPages {
+    /// The pages a request reads under these bounds, its arguments' variables resolved
+    /// from `variables`.
+    #[must_use]
+    pub fn new(
+        max_page_size: Option<u32>,
+        max_offset: Option<u32>,
+        variables: Option<&serde_json::Value>,
+    ) -> Self {
+        let variables = variables
+            .and_then(serde_json::Value::as_object)
+            .map_or_else(std::collections::HashMap::new, |vars| {
+                vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            });
+        Self {
+            max_page_size,
+            max_offset,
+            variables,
+        }
+    }
+
+    /// The page of a nested list that writes no page argument.
+    #[must_use]
+    pub const fn default_page(&self) -> NestedPage {
+        NestedPage {
+            limit:  self.max_page_size,
+            offset: None,
+        }
+    }
+
+    /// The page of a nested list written with `arguments`.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::Validation`] when its `limit` or `offset` is not a non-negative
+    /// `Int`, or exceeds `max_page_size` or `max_offset`, as a root read's would.
+    pub fn of(&self, arguments: &crate::graphql::types::Arguments) -> Result<NestedPage> {
+        let value = |name: &str| -> Result<Option<serde_json::Value>> {
+            arguments
+                .get(name)
+                .map(|arg| {
+                    crate::graphql::value_json::decode_resolved(&arg.value_json, &self.variables)
+                })
+                .transpose()
+        };
+        let limit = enforce_max_page_size(
+            coerce_pagination_arg("limit", value("limit")?.as_ref())?,
+            self.max_page_size,
+            "limit",
+        )?;
+        let offset = enforce_max_offset(
+            coerce_pagination_arg("offset", value("offset")?.as_ref())?,
+            self.max_offset,
+            "offset",
+        )?;
+        Ok(NestedPage {
+            limit: limit.or(self.max_page_size),
+            offset,
+        })
+    }
+
+    /// Whether a `limit` or `offset` of `fields`, or of any field below them, is read from
+    /// a variable: a page that differs per request.
+    #[must_use]
+    pub fn reads_a_variable(&self, fields: &[crate::graphql::FieldSelection]) -> bool {
+        page_reads_a_variable(fields)
+    }
+
+    /// Check the page of `fields` and of every field below them, before any statement: a
+    /// page the read would refuse is refused whichever path reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`of`](Self::of), for the first field that fails.
+    pub fn check(&self, fields: &[crate::graphql::FieldSelection]) -> Result<()> {
+        for field in fields {
+            self.of(&field.arguments)?;
+            self.check(&field.nested_fields)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[path = "query_params_tests.rs"]
 mod query_params_tests;

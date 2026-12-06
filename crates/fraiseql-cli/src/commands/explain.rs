@@ -57,8 +57,9 @@ pub fn run(query: &str) -> Result<CommandResult> {
     // Parse the query to validate syntax
     let _parsed = parse_query(query)?;
 
-    // Analyze complexity using the AST-based validator.
-    let validator = RequestValidator::default();
+    // Analyze complexity using the AST-based validator. The command reads no schema, so it
+    // cannot tell a list from one object: a field written without a page scores 1.
+    let validator = RequestValidator::without_schema();
     let metrics = validator.analyze(query)?;
 
     let depth = metrics.depth;

@@ -110,6 +110,9 @@ pub mod complexity;
 /// Which pagination argument a root pages by, for the runner and the score alike.
 pub mod page_argument;
 
+/// Which fields of a schema read a page of rows, for the complexity score.
+pub mod list_shapes;
+
 /// `@defer`: splitting a resolved response into immediate and deferred payloads.
 pub mod defer;
 
@@ -129,7 +132,7 @@ pub use complexity::{
     ComplexityConfig, ComplexityValidationError, DEFAULT_MAX_ALIASES, DirectReadProjection,
     DocumentCache, DocumentParse, MAX_VARIABLES_COUNT, QueryMetrics, RequestValidator,
     SharedDocument, document_scope, estimate_direct_read_cost, estimate_query_cost,
-    parse_graphql_document,
+    estimate_query_cost_without_schema, parse_graphql_document,
 };
 pub use defer::DeferredPayload;
 pub use directive_evaluator::{

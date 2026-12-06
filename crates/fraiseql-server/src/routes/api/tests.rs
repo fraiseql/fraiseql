@@ -827,6 +827,17 @@ mod query_tests {
         assert!(cost > 0);
     }
 
+    /// A score saturated at `usize::MAX` estimates the most, not a wrapped or a panic.
+    #[test]
+    fn a_saturated_score_estimates_the_most() {
+        let complexity = ComplexityInfo {
+            depth:       12,
+            complexity:  usize::MAX,
+            alias_count: 0,
+        };
+        assert_eq!(estimate_cost(&complexity), usize::MAX);
+    }
+
     #[test]
     fn test_stats_response_structure() {
         let response = StatsResponse {

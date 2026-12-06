@@ -1547,7 +1547,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_query_size_within_limit() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         validator
             .validate("{ user { id name } }")
             .unwrap_or_else(|e| panic!("expected Ok for small query: {e}"));
@@ -1555,7 +1555,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_query_size_exceeds_limit() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let q = large_query(100_000);
         let result = validator.validate(&q);
         assert!(matches!(result, Err(SecurityError::QueryTooLarge { .. })));
@@ -1567,7 +1567,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_malformed_query_returns_error() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let result = validator.validate("this is not graphql {{{}}}");
         assert!(
             matches!(result, Err(SecurityError::MalformedQuery(_))),
@@ -1581,7 +1581,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_valid_query_depth() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let metrics = validator
             .validate("{ user { id name } }")
             .unwrap_or_else(|e| panic!("expected Ok for shallow query: {e}"));
@@ -1590,7 +1590,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_query_depth_exceeds_limit() {
-        let validator = QueryValidator::strict(); // max_depth = 5
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::strict()); // max_depth = 5
         // depth = 7 (a→b→c→d→e→f→g)
         let deep = "{ a { b { c { d { e { f { g } } } } } } }";
         let result = validator.validate(deep);
@@ -1602,7 +1602,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_very_deep_query_rejected() {
-        let validator = QueryValidator::strict(); // max_depth = 5
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::strict()); // max_depth = 5
         // depth = 8 (a→b→c→d→e→f→g→h)
         let deep = "{ a { b { c { d { e { f { g { h } } } } } } } }";
         let result = validator.validate(deep);
@@ -1618,7 +1618,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_valid_query_complexity() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let metrics = validator
             .validate("{ user { id name } }")
             .unwrap_or_else(|e| panic!("expected Ok for simple query: {e}"));
@@ -1627,7 +1627,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_complexity_calculated() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let metrics = validator.validate("{ user { id } }").unwrap();
         assert!(metrics.complexity > 0);
     }
@@ -1638,7 +1638,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_alias_amplification_rejected() {
-        let validator = QueryValidator::standard(); // max_aliases = 30
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard()); // max_aliases = 30
         let aliases: String =
             (0..31).map(|i| ["a", &i.to_string(), ": user { id } "].concat()).collect();
         let query = format!("{{ {aliases} }}");
@@ -1657,7 +1657,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_alias_within_limit_allowed() {
-        let validator = QueryValidator::standard(); // max_aliases = 30
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard()); // max_aliases = 30
         let aliases: String =
             (0..5).map(|i| ["a", &i.to_string(), ": user { id } "].concat()).collect();
         let query = format!("{{ {aliases} }}");
@@ -1673,7 +1673,7 @@ mod query_validator_tests {
     fn test_permissive_config() {
         let config = QueryValidatorConfig::permissive();
         assert_eq!(config.max_depth, 20);
-        assert_eq!(config.max_complexity, 5000);
+        assert_eq!(config.max_complexity, 2_000_000);
         assert_eq!(config.max_size_bytes, 1_000_000);
         assert_eq!(config.max_aliases, 100);
     }
@@ -1682,7 +1682,7 @@ mod query_validator_tests {
     fn test_standard_config() {
         let config = QueryValidatorConfig::standard();
         assert_eq!(config.max_depth, 10);
-        assert_eq!(config.max_complexity, 1000);
+        assert_eq!(config.max_complexity, 100_000);
         assert_eq!(config.max_size_bytes, 256_000);
         assert_eq!(config.max_aliases, 30);
     }
@@ -1691,20 +1691,20 @@ mod query_validator_tests {
     fn test_strict_config() {
         let config = QueryValidatorConfig::strict();
         assert_eq!(config.max_depth, 5);
-        assert_eq!(config.max_complexity, 500);
+        assert_eq!(config.max_complexity, 10_000);
         assert_eq!(config.max_size_bytes, 64_000);
         assert_eq!(config.max_aliases, 10);
     }
 
     #[test]
     fn test_validator_helpers() {
-        let permissive = QueryValidator::permissive();
+        let permissive = QueryValidator::without_schema(QueryValidatorConfig::permissive());
         assert_eq!(permissive.config().max_depth, 20);
 
-        let standard = QueryValidator::standard();
+        let standard = QueryValidator::without_schema(QueryValidatorConfig::standard());
         assert_eq!(standard.config().max_depth, 10);
 
-        let strict = QueryValidator::strict();
+        let strict = QueryValidator::without_schema(QueryValidatorConfig::strict());
         assert_eq!(strict.config().max_depth, 5);
     }
 
@@ -1714,7 +1714,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_metrics_returned_on_valid_query() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let query = "{ user { id name } }";
         let metrics = validator.validate(query).unwrap();
         assert!(metrics.depth >= 2); // user → (id, name)
@@ -1724,7 +1724,7 @@ mod query_validator_tests {
 
     #[test]
     fn test_alias_count_in_metrics() {
-        let validator = QueryValidator::standard();
+        let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
         let query = "{ a: user { id } b: user { id } }";
         let metrics = validator.validate(query).unwrap();
         assert_eq!(metrics.alias_count, 2);

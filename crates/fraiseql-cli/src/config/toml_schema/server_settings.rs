@@ -19,7 +19,9 @@ pub struct ValidationConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_query_depth: Option<u32>,
 
-    /// Maximum allowed query complexity score. `None` uses the server default (100).
+    /// Maximum allowed query complexity score. `None` uses the server default (100 000):
+    /// a list read without a page argument scores as its default page, so a two-level
+    /// read without pages is admitted and a three-level one is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_query_complexity: Option<u32>,
 
@@ -31,10 +33,12 @@ pub struct ValidationConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_response_bytes: Option<u64>,
 
-    /// Maximum rows a top-level `first`/`last`/`limit` argument may request,
-    /// guarding against unbounded-pagination denial of service (#421). `None`
-    /// uses the server default (1000); the server also honours the
-    /// `FRAISEQL_MAX_PAGE_SIZE` environment variable as an override.
+    /// Maximum rows a `first`/`last`/`limit` argument may request, guarding
+    /// against unbounded-pagination denial of service (#421). `None` uses the
+    /// server default (1000); the server also honours the
+    /// `FRAISEQL_MAX_PAGE_SIZE` environment variable as an override. It is also
+    /// the default page size: a GraphQL list read without a page argument, at the
+    /// root or nested, reads this many rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_page_size: Option<u32>,
 

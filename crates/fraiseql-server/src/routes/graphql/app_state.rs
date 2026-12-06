@@ -230,6 +230,7 @@ impl AppState {
     /// Create new application state.
     #[must_use]
     pub fn new(executor: Arc<Executor>) -> Self {
+        let list_shapes = executor.list_shapes();
         Self {
             capability_starts: Arc::default(),
             executor: Arc::new(ArcSwap::from(executor)),
@@ -264,7 +265,7 @@ impl AppState {
             apq_store: None,
             trusted_docs: None,
             apq_metrics: Arc::new(ApqMetrics::default()),
-            validator: crate::validation::RequestValidator::new(),
+            validator: crate::validation::RequestValidator::new(list_shapes),
             debug_config: None,
             pool_tuner: None,
             #[cfg(feature = "observers")]
@@ -862,7 +863,7 @@ impl AppState {
 
     /// Set the request validator (query depth/complexity limits).
     #[must_use]
-    pub const fn with_validator(mut self, validator: crate::validation::RequestValidator) -> Self {
+    pub fn with_validator(mut self, validator: crate::validation::RequestValidator) -> Self {
         self.validator = validator;
         self
     }

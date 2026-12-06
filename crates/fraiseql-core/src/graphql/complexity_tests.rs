@@ -147,7 +147,7 @@ fn the_composed_score_is_the_document_paths_score() {
         );
 
         let document = parse_graphql_document(&query).unwrap();
-        let document_score = estimate_query_cost(&document, &no_weights(), None);
+        let document_score = estimate_query_cost_without_schema(&document, &no_weights(), None);
 
         let composed = embed(
             parent_fields,
@@ -194,7 +194,7 @@ fn a_cost_weight_short_circuits_the_projection() {
 /// `query($n: Int = 3) { items(limit: $n) { id } }` as if it were unbounded.
 #[test]
 fn an_omitted_pagination_variable_scores_its_default() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let literal = validator.analyze("{ items(limit: 3) { id name } }").unwrap();
     let defaulted = validator
         .analyze_with_variables("query Q($n: Int = 3) { items(limit: $n) { id name } }", None)
@@ -215,7 +215,7 @@ fn an_omitted_pagination_variable_scores_its_default() {
 /// scores, so the shared name cannot lower another operation's cost.
 #[test]
 fn a_variable_defaulted_differently_by_two_operations_scores_the_larger() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let both = validator
         .analyze_with_variables(
             "query A($n: Int = 50) { items(limit: $n) { id } } \
@@ -230,10 +230,7 @@ fn a_variable_defaulted_differently_by_two_operations_scores_the_larger() {
 }
 
 fn validator_with_depth(max_depth: usize) -> RequestValidator {
-    RequestValidator::from_config(&ComplexityConfig {
-        max_depth,
-        ..ComplexityConfig::default()
-    })
+    RequestValidator::without_schema().with_max_depth(max_depth)
 }
 
 /// A document the executor's cache shares between requests keeps its score, but a
@@ -242,7 +239,7 @@ fn validator_with_depth(max_depth: usize) -> RequestValidator {
 #[test]
 #[allow(clippy::disallowed_methods)] // Reason: the test drives the converter beneath the guarded seam
 fn a_shared_document_scores_each_requests_pagination_variable() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
     let document =
         crate::graphql::document::parse("query Q($n: Int) { items(limit: $n) { id name } }")
             .unwrap();

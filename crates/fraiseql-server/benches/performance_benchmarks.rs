@@ -18,7 +18,7 @@ use fraiseql_server::{MetricsCollector, RequestValidator};
 
 /// Benchmark query validation performance
 fn bench_query_validation(c: &mut Criterion) {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let queries = [
         "{ user { id } }",

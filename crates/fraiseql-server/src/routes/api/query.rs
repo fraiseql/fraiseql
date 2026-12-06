@@ -97,7 +97,7 @@ pub async fn explain_handler(
     }
 
     // Compute AST-based complexity metrics.
-    let validator = RequestValidator::default();
+    let validator = RequestValidator::new(state.executor().list_shapes());
     let metrics = validator
         .analyze(&req.query)
         .map_err(|e| ApiError::validation_error(format!("Query parse error: {e}")))?;
@@ -247,11 +247,12 @@ pub(crate) fn generate_warnings(complexity: &ComplexityInfo) -> Vec<String> {
 
 /// Estimate execution cost based on AST-based complexity metrics.
 pub(crate) const fn estimate_cost(complexity: &ComplexityInfo) -> usize {
-    let base_cost = 50;
+    let base_cost: usize = 50;
     let depth_cost = complexity.depth.saturating_mul(10);
     let complexity_cost = complexity.complexity.saturating_mul(5);
 
-    base_cost + depth_cost + complexity_cost
+    // Saturating: a document's complexity saturates at `usize::MAX`.
+    base_cost.saturating_add(depth_cost).saturating_add(complexity_cost)
 }
 
 /// Check whether DB-level EXPLAIN is enabled in the debug configuration.

@@ -140,11 +140,17 @@ impl<'s> AbstractRead<'s> {
         root_fields: &[FieldSelection],
         schema: &CompiledSchema,
         access: &super::query_nested::SelectionAccess,
+        pages: &crate::runtime::NestedPages,
     ) -> Result<serde_json::Value> {
         let project = |document: &crate::backend::JsonbValue| -> Result<serde_json::Value> {
             let type_name = self.type_of(&document.data)?;
-            let mut row =
-                crate::runtime::project_entity(&document.data, type_name, root_fields, schema);
+            let mut row = crate::runtime::project_entity_paged(
+                &document.data,
+                type_name,
+                root_fields,
+                schema,
+                pages,
+            );
             access.null_masked(&mut row, type_name, root_fields, schema);
             Ok(row)
         };

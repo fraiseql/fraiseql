@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use super::query_params::NestedPages;
 use crate::{
     backend::{
         OrderByClause, ProjectionField, ScalarFieldType,
@@ -42,12 +43,21 @@ use crate::{
 /// is written as `null` (`[]` for a translations sibling) under its response key, its stored
 /// key never read. A mask is of a field of an object type; below an interface or a union
 /// the walk that resolves each value's type applies it.
+///
+/// A list reads the page its arguments ask for, and the default page when they ask for
+/// none ([`NestedPages`]): its elements are cut in SQL, at every depth, before they leave
+/// the database.
+///
+/// # Errors
+///
+/// As [`NestedPages::of`], for a list whose page is refused.
 pub fn build_typed_projection_fields(
     selections: &[FieldSelection],
     schema: &CompiledSchema,
     parent_type_name: &str,
     key: &ProjectionKey,
-) -> Vec<ProjectionField> {
+    pages: &NestedPages,
+) -> crate::error::Result<Vec<ProjectionField>> {
     let type_def = schema.find_type(parent_type_name);
     let request_chain = key.request_chain.as_deref();
     selections
@@ -56,22 +66,23 @@ pub fn build_typed_projection_fields(
             if sel.name == "__typename" {
                 // `find_type` holds object types alone: an abstract parent finds none.
                 return type_def
-                    .map(|_| ProjectionField::typename(sel.response_key(), parent_type_name));
+                    .map(|_| Ok(ProjectionField::typename(sel.response_key(), parent_type_name)));
             }
             if type_def.is_some() && key.masks(parent_type_name, &sel.name) {
                 let list = type_def.and_then(|td| td.translations_of(&sel.name)).is_some();
-                return Some(ProjectionField::masked(sel.response_key(), list));
+                return Some(Ok(ProjectionField::masked(sel.response_key(), list)));
             }
             // A localized field's translations sibling reads the field's stored map (#1513).
             if let Some(base) = type_def.and_then(|td| td.translations_of(&sel.name)) {
-                return Some(ProjectionField {
+                return Some(Ok(ProjectionField {
                     name:       sel.response_key().to_string(),
                     source:     base.name.to_string(),
                     kind:       FieldKind::Composite,
                     sub_fields: None,
                     localized:  crate::runtime::translations_read(schema, sel),
                     computed:   None,
-                });
+                    page:       None,
+                }));
             }
             let field_def =
                 type_def.and_then(|td| td.fields.iter().find(|f| f.name == sel.name.as_str()));
@@ -109,10 +120,29 @@ pub fn build_typed_projection_fields(
                 .and_then(|fd| fd.field_type.type_name())
                 .or(element)
                 .map(|child_type| {
-                    build_typed_projection_fields(&sel.nested_fields, schema, child_type, key)
-                });
+                    build_typed_projection_fields(
+                        &sel.nested_fields,
+                        schema,
+                        child_type,
+                        key,
+                        pages,
+                    )
+                })
+                .transpose();
+            let sub_fields = match sub_fields {
+                Ok(sub_fields) => sub_fields,
+                Err(e) => return Some(Err(e)),
+            };
+            // A list, of any element type, reads one page of its elements.
+            let page = match field_def.filter(|fd| fd.field_type.is_list()) {
+                Some(_) => match pages.of(&sel.arguments) {
+                    Ok(page) => Some(page),
+                    Err(e) => return Some(Err(e)),
+                },
+                None => None,
+            };
 
-            Some(ProjectionField {
+            Some(Ok(ProjectionField {
                 // Output under the response key (alias when present)…
                 name: sel.response_key().to_string(),
                 // …but read the JSONB column from the *source* field name so an
@@ -126,9 +156,102 @@ pub fn build_typed_projection_fields(
                     .and_then(|_| crate::runtime::selection_chain_in(schema, sel, request_chain))
                     .map(fraiseql_db::LocalizedRead::Label),
                 computed: None,
-            })
+                page,
+            }))
         })
         .collect()
+}
+
+/// The cuts a read taking its stored documents whole applies in SQL: every list
+/// `selections` reach through objects, kept to the longest prefix any selection of it
+/// reads (its `offset` plus its `limit`).
+///
+/// SQL stops at the lists reachable through objects. A list inside a list's elements
+/// would need each element rebuilt in turn, and the read is shaped after the fetch
+/// anyway: the shaper cuts every list to its exact page at every depth
+/// ([`crate::runtime::projection`]), so the prefix kept here bounds what leaves the
+/// database and the exact window is the shaper's. A list with no bound (the page ceiling
+/// turned off) or a page refused is not cut here; the refusal is
+/// [`NestedPages::check`]'s, before any statement.
+///
+/// A field read as a level of a composed statement (`levels`, the root's) is not cut in
+/// its parent's document: the level reads its rows from it, under its own row security,
+/// and keeps its own page of the rows that pass. Cutting the document first would cut
+/// the rows before they are filtered.
+#[must_use]
+pub fn document_cuts(
+    selections: &[FieldSelection],
+    schema: &CompiledSchema,
+    type_name: &str,
+    pages: &NestedPages,
+    levels: &[crate::backend::ComposedEmbed],
+) -> Vec<(String, crate::backend::DocumentCut)> {
+    use crate::backend::DocumentCut;
+    let Some(type_def) = schema.find_type(type_name) else {
+        return Vec::new();
+    };
+    // Every selection of one stored key: an alias reads the key the field names.
+    let mut cuts: Vec<(String, DocumentCut)> = Vec::new();
+    for sel in crate::runtime::projection::effective_selections(selections, type_name, schema) {
+        let Some(field_def) = type_def.fields.iter().find(|f| f.name == sel.name.as_str()) else {
+            continue;
+        };
+        let (stored, fallback) = crate::runtime::stored_key_candidates(&sel.name);
+        if levels.iter().any(|level| level.output_key == stored) {
+            continue;
+        }
+        let cut = if field_def.field_type.is_list() {
+            match pages.of(&sel.arguments) {
+                Ok(crate::backend::ElementPage {
+                    limit: Some(limit),
+                    offset,
+                }) => DocumentCut::List {
+                    keep: u64::from(limit) + u64::from(offset.unwrap_or(0)),
+                },
+                _ => continue,
+            }
+        } else if let crate::schema::FieldType::Object(child) = &field_def.field_type {
+            // An object that is not a level holds no level below it.
+            let inner = document_cuts(&sel.nested_fields, schema, child, pages, &[]);
+            if inner.is_empty() {
+                continue;
+            }
+            DocumentCut::Object(inner)
+        } else {
+            continue;
+        };
+        for key in std::iter::once(stored).chain(fallback) {
+            merge_cut(&mut cuts, key, cut.clone());
+        }
+    }
+    cuts
+}
+
+/// `cut` of `key` into `cuts`, widened to what both read when the key is already cut.
+fn merge_cut(
+    cuts: &mut Vec<(String, crate::backend::DocumentCut)>,
+    key: String,
+    cut: crate::backend::DocumentCut,
+) {
+    use crate::backend::DocumentCut;
+    let Some(slot) = cuts.iter_mut().find(|(k, _)| *k == key) else {
+        cuts.push((key, cut));
+        return;
+    };
+    match (&mut slot.1, cut) {
+        (DocumentCut::List { keep }, DocumentCut::List { keep: other }) => {
+            *keep = (*keep).max(other);
+        },
+        (DocumentCut::Object(inner), DocumentCut::Object(other)) => {
+            for (k, c) in other {
+                merge_cut(inner, k, c);
+            }
+        },
+        // One key read as a list and as an object cannot both be: leave it whole.
+        _ => {
+            cuts.retain(|(k, _)| *k != key);
+        },
+    }
 }
 
 /// Whether `fields`, projected from a document of `parent_type_name`, print every `Decimal`

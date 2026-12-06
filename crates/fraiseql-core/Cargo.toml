@@ -283,6 +283,10 @@ name = "argument_value_types_postgres"
 required-features = ["postgres"]
 
 [[test]]
+name = "default_page_size_postgres"
+required-features = ["postgres"]
+
+[[test]]
 name = "atomic_batch_pg"
 required-features = ["postgres"]
 

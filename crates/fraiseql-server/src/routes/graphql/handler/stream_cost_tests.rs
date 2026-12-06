@@ -78,6 +78,7 @@ fn cost(document: &str) -> u64 {
         &fraiseql_core::graphql::parse_graphql_document(document).unwrap(),
         &std::collections::HashMap::new(),
         None,
+        &executor().list_shapes(),
     ) as u64
 }
 
@@ -177,9 +178,11 @@ async fn the_per_request_budget_bounds_the_delivery_whole() {
 /// not, so the third is refused.
 #[tokio::test]
 async fn the_per_request_ceiling_bounds_the_delivery_whole() {
-    assert!(cost(STREAMED) <= cost(PAGE), "the admitted document fits beside two pages");
+    // The admitted document and two batches fit; the third takes the delivery past it.
+    let ceiling = cost(STREAMED) + 3 * cost(PAGE) - 1;
+    assert!(3 * cost(PAGE) <= ceiling, "the three batches alone fit");
     let executor = executor_with(fraiseql_core::runtime::RuntimeConfig {
-        max_operation_cost: Some(3 * cost(PAGE)),
+        max_operation_cost: Some(ceiling),
         ..fraiseql_core::runtime::RuntimeConfig::default()
     });
 

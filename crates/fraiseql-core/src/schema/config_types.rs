@@ -366,6 +366,26 @@ impl Default for DebugConfig {
 /// PostgreSQL 16 refuses a projection nested 2 044 `jsonb_build_object`s deep.
 pub const DEFAULT_MAX_QUERY_DEPTH: u32 = 11;
 
+/// The query complexity bound when `[validation] max_query_complexity` is not declared.
+///
+/// A list read without a page argument reads the default page and scores as one: 1, plus
+/// its page (at most 100) times what each element selects. A leaf scores 1. So an unpaged
+/// read nested `n` lists deep scores a little over `100^n`, and each bound below admits one
+/// depth of unpaged lists and refuses the next:
+///
+/// | Bound | Admits | Refuses |
+/// |---|---|---|
+/// | 10 000 ([`QueryValidatorConfig::strict`]) | one level, up to 99 leaves (`1 + 100 × 99` = 9 901) | two levels: `{ a { b { id } } }` scores 10 101 |
+/// | 100 000 (this default, [`QueryValidatorConfig::standard`]) | two levels, up to 9 leaves in the inner list beside one outer leaf (`{ users { id orders { id } } }` scores 10 201) | three levels: `{ a { b { c { id } } } }` scores 1 010 101 |
+/// | 2 000 000 ([`QueryValidatorConfig::permissive`]) | three levels, one leaf in each (`{ users { id orders { id items { id } } } }` scores 1 020 201) | four levels: 101 010 101 |
+///
+/// A read past its bound asks for a page at some level.
+///
+/// [`QueryValidatorConfig::strict`]: crate::security::QueryValidatorConfig::strict
+/// [`QueryValidatorConfig::standard`]: crate::security::QueryValidatorConfig::standard
+/// [`QueryValidatorConfig::permissive`]: crate::security::QueryValidatorConfig::permissive
+pub const DEFAULT_MAX_QUERY_COMPLEXITY: u32 = 100_000;
+
 /// Query validation limits (compiled from `[validation]` in `fraiseql.toml`).
 // #1337: this one has TWO producers — `ServerConfig.validation` (TOML) and
 // `CompiledSchema.validation_config` (the compiled artifact). Refusing unknown keys
@@ -379,7 +399,8 @@ pub struct ValidationConfig {
     /// Maximum allowed query nesting depth; [`DEFAULT_MAX_QUERY_DEPTH`] when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_query_depth:         Option<u32>,
-    /// Maximum allowed query complexity score.
+    /// Maximum allowed query complexity score; the server applies
+    /// [`DEFAULT_MAX_QUERY_COMPLEXITY`] when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_query_complexity:    Option<u32>,
     /// Maximum bytes a single read may deliver, measured on the rows that come
@@ -405,11 +426,15 @@ pub struct ValidationConfig {
     /// `None` leaves reads unbounded by size, which is the previous behaviour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_response_bytes:      Option<u64>,
-    /// Maximum number of rows a top-level `first`/`last`/`limit` argument may
-    /// request, guarding against unbounded-pagination denial of service (#421).
+    /// Maximum number of rows a `first`/`last`/`limit` argument may request,
+    /// guarding against unbounded-pagination denial of service (#421).
     /// When unset, the runtime default (1000) applies; set to a large value to
     /// raise the ceiling. The server also honours the `FRAISEQL_MAX_PAGE_SIZE`
     /// environment variable as an override.
+    ///
+    /// It is also the default page size: a GraphQL list read written without a page
+    /// argument, at the root or nested, reads this many rows. An embedder that sets the
+    /// runtime ceiling to `None` opts out of both, and such a list reads every row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_page_size:           Option<u32>,
     /// The deepest offset a client may page to (#1306). `OFFSET n` reads `n` rows to

@@ -17,6 +17,11 @@ use crate::{
 };
 
 /// The key of a request with no locale chain, for a caller nothing masks.
+/// The pages a document with no page argument reads: the default page at each list.
+fn no_pages() -> super::super::query_params::NestedPages {
+    super::super::query_params::NestedPages::new(Some(1000), None, None)
+}
+
 fn unmasked() -> ProjectionKey {
     ProjectionKey::new(None, [])
 }
@@ -36,7 +41,7 @@ fn field(name: &str, alias: Option<&str>, nested: Vec<FieldSelection>) -> FieldS
 /// `jsonb_build_object` generator and return the rendered SQL fragment.
 fn projection_sql(selections: &[FieldSelection], schema: &CompiledSchema, root: &str) -> String {
     let key = ProjectionKey::new(crate::runtime::localization_chain(schema), []);
-    let typed = build_typed_projection_fields(selections, schema, root, &key);
+    let typed = build_typed_projection_fields(selections, schema, root, &key, &no_pages()).unwrap();
     PostgresProjectionGenerator::new()
         .generate_typed_projection_sql(&typed)
         .unwrap()
@@ -215,7 +220,9 @@ fn decimal_schema() -> CompiledSchema {
 /// print every `Decimal` they can hold as text.
 fn decimals_as_text(selections: &[FieldSelection], parent: &str) -> bool {
     let schema = decimal_schema();
-    let fields = build_typed_projection_fields(selections, &schema, parent, &unmasked());
+    let fields =
+        build_typed_projection_fields(selections, &schema, parent, &unmasked(), &no_pages())
+            .unwrap();
     super::projects_decimals_as_text(
         &fields,
         &schema,
@@ -310,7 +317,14 @@ fn a_typename_below_an_abstract_position_is_left_to_the_walk() {
         vec![field("__typename", None, vec![])],
     )];
 
-    let typed = build_typed_projection_fields(&selections, &typename_schema(), "User", &unmasked());
+    let typed = build_typed_projection_fields(
+        &selections,
+        &typename_schema(),
+        "User",
+        &unmasked(),
+        &no_pages(),
+    )
+    .unwrap();
     let partner = typed[0].sub_fields.as_deref().unwrap_or_default();
     assert!(partner.is_empty(), "an interface position writes no literal: {partner:?}");
 
@@ -319,7 +333,9 @@ fn a_typename_below_an_abstract_position_is_left_to_the_walk() {
         &typename_schema(),
         "Node",
         &unmasked(),
-    );
+        &no_pages(),
+    )
+    .unwrap();
     assert!(at_an_abstract_root.is_empty(), "{at_an_abstract_root:?}");
 }
 
@@ -344,7 +360,8 @@ fn a_masked_field_is_projected_as_its_masked_value() {
         field("nameTranslations", Some("labels"), vec![]),
     ];
 
-    let typed = build_typed_projection_fields(&selections, &schema, "User", &key);
+    let typed =
+        build_typed_projection_fields(&selections, &schema, "User", &key, &no_pages()).unwrap();
     let written: Vec<_> = typed
         .iter()
         .map(|f| (f.name.as_str(), f.computed.as_ref().map(|e| e.as_sql())))

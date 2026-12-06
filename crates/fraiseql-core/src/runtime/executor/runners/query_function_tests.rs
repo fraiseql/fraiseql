@@ -902,6 +902,10 @@ async fn a_functions_read_is_charged_to_the_requests_meter() {
         &crate::graphql::parse_graphql_document(READ).unwrap(),
         &schema.operation_cost_weights,
         None,
+        &crate::graphql::list_shapes::ListShapes::of_schema(
+            &schema,
+            crate::runtime::RuntimeConfig::default().max_page_size,
+        ),
     ) as u64;
     assert!(cost > 0, "the fixture's read has a cost to charge");
     assert_eq!(meter.charges(), vec![cost]);

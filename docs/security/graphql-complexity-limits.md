@@ -8,7 +8,8 @@ Audit of all GraphQL query complexity and abuse protections in FraiseQL.
 |-------|---------|-------------|----------|
 | **Alias amplification** | 30 aliases | No (hardcoded) | `crates/fraiseql-server/src/validation.rs:459` |
 | **Query depth** | 10 levels | Yes (`max_query_depth` in `fraiseql.toml`) | `crates/fraiseql-server/src/validation.rs:457` |
-| **Top-level page size** | 1000 rows | Yes (`max_page_size` in `[validation]`, `FRAISEQL_MAX_PAGE_SIZE` env) | `crates/fraiseql-core/src/runtime/executor/runners/query_params.rs` (`enforce_max_page_size`) |
+| **Query complexity** | 100 000 | Yes (`max_query_complexity` in `[validation]`) | `crates/fraiseql-core/src/graphql/complexity.rs`, `graphql/list_shapes.rs` |
+| **Page size** | 1000 rows | Yes (`max_page_size` in `[validation]`, `FRAISEQL_MAX_PAGE_SIZE` env) | `crates/fraiseql-core/src/runtime/executor/runners/query_params.rs` (`enforce_max_page_size`, `NestedPages`) |
 | **Offset depth** | none | Yes (`max_offset` in `[validation]`, `FRAISEQL_MAX_OFFSET` env) | `crates/fraiseql-core/src/runtime/executor/runners/query_params.rs` (`enforce_max_offset`); see [pagination](../features/pagination.md#deep-offset) |
 | **Federation batch** | 1000 representations | No (hardcoded) | `crates/fraiseql-server/src/federation/` |
 | **Fragment cycles** | refused | No | `crates/fraiseql-core/src/graphql/fragment_resolver.rs` (`FragmentError::CircularFragmentReference`); the validator scores a spread cycle over its limits (`graphql/complexity.rs`) |
@@ -48,13 +49,21 @@ levels** down. A type that reaches itself (`Folder.parent`), or any object neste
 answers **400** rather than being truncated or served as stored. To read deeper, name the
 fields you want through GraphQL, whose sub-selections are bounded by `max_query_depth`.
 
-### Top-Level Page Size (Default 1000, Configurable)
+### Page Size (Default 1000, Configurable)
 
 The `first`/`last`/`limit` argument on a **root** query is capped before it reaches SQL
 (#421). This is the one pagination knob that sizes the database scan, the materialized
 JSONB, and the response buffer — an arbitrarily large value is an unbounded-pagination
-denial-of-service lever. (Nested `first`/`limit` is an in-memory slice of an already-fetched
-JSONB array in FraiseQL's view model, so it is not a separate cap.)
+denial-of-service lever.
+
+The same value is the **default page size**. A GraphQL list read written without a page
+argument reads `max_page_size` rows, in the relation's own order, and a nested list
+without one reads its first `max_page_size` elements. A page the client writes (`limit` or
+`offset`) reads in the order the query declares for paging. A nested `limit` and
+`offset` are honoured, and held to the same bounds as at the root: a negative value, or a
+`limit` over `max_page_size`, is refused. An embedder that sets
+`RuntimeConfig::max_page_size` to `None` opts out of the ceiling and the default page
+together.
 
 ```text
 Location: crates/fraiseql-core/src/runtime/executor/runners/query_params.rs (enforce_max_page_size)
@@ -138,9 +147,13 @@ long export is charged again per batch as it is delivered (see
 | Export with no total | At the page ceiling: `1 + fields × 100` |
 | `Prefer: count=exact` | 1, beside the read it counts |
 
-**An export with no total is a deliberate difference.** A read or a GraphQL list with no
-page argument scores ×1, because `max_page_size` bounds what it returns. An export is
-not held to `max_page_size` and reads the whole table, so it scores the ceiling.
+**An export with no total is a deliberate difference.** A read with no page argument
+scores the default page it returns: REST's `?limit=` default, and for a GraphQL list
+`max_page_size` (clamped to 100, as a written page is). A field that reads one object
+scores ×1. An export is not held to `max_page_size` and reads the whole table, so it
+scores the ceiling. A tool that reads no schema (`fraiseql cost`, `fraiseql explain`,
+`fraiseql validate-documents` without `--schema`) cannot tell a list from one object, and
+scores a field written without a page as ×1.
 
 **`per_request_max` now applies to these requests without tenancy too.** A deployment
 that sets it refuses a REST write, bulk write or export whose score exceeds it, with 400.
@@ -221,6 +234,10 @@ costed ahead of deployment with
 [validation]
 # Max query nesting depth (default: 11)
 max_query_depth = 11
+# Max query complexity score (default: 100000). A list read without a page argument
+# scores as its default page: a two-level read without pages is admitted, a
+# three-level one asks for a page at some level.
+max_query_complexity = 100000
 # Max rows a top-level first/last/limit may request (default: 1000). #421
 # Overridable at runtime with FRAISEQL_MAX_PAGE_SIZE (a positive integer).
 max_page_size = 1000

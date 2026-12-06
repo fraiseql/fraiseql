@@ -825,10 +825,15 @@ mod structural_limits {
         let wide = "subscription { orderChanged { a b c d e f g h i j } }";
         let mut accepted = Vec::new();
         for (what, validator, query, refused_for) in [
-            ("31 aliases, default limit 30", RequestValidator::new(), aliased(31), "alias"),
+            (
+                "31 aliases, default limit 30",
+                RequestValidator::without_schema(),
+                aliased(31),
+                "alias",
+            ),
             (
                 "complexity over 5",
-                RequestValidator::new().with_max_complexity(5),
+                RequestValidator::without_schema().with_max_complexity(5),
                 wide.to_string(),
                 "complexity",
             ),
@@ -845,7 +850,7 @@ mod structural_limits {
     /// The control: within the limits, the same subscription is not refused for one.
     #[tokio::test]
     async fn a_subscription_within_the_limits_is_not_refused_for_one() {
-        let url = serve(RequestValidator::new()).await;
+        let url = serve(RequestValidator::without_schema()).await;
         let answer = answer(&url, &aliased(30)).await;
         let message = refusal(&answer).unwrap_or_default();
         assert!(!message.contains("alias") && !message.contains("complexity"), "{answer}");

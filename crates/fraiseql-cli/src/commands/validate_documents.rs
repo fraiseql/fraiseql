@@ -8,6 +8,7 @@
 use std::{collections::HashMap, path::Path};
 
 use anyhow::{Context, Result};
+use fraiseql_core::graphql::list_shapes::ListShapes;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -82,17 +83,22 @@ pub fn run(
         );
     }
 
-    // #379: load the cost weights once when cost enforcement is requested.
-    let cost_weights: HashMap<String, usize> = match (max_cost, schema_path) {
-        (Some(_), Some(path)) => {
-            let json = std::fs::read_to_string(path)
-                .context(format!("Failed to read compiled schema: {path}"))?;
-            fraiseql_core::schema::CompiledSchema::from_json(&json, false)
-                .map_err(|e| anyhow::anyhow!("Failed to parse compiled schema {path}: {e}"))?
-                .operation_cost_weights
-        },
-        _ => HashMap::new(),
-    };
+    // #379: load the cost weights once when cost enforcement is requested, and the
+    // shapes a document is scored against: a list without a page scores its default page.
+    let (cost_weights, shapes): (HashMap<String, usize>, Option<ListShapes>) =
+        match (max_cost, schema_path) {
+            (Some(_), Some(path)) => {
+                let json = std::fs::read_to_string(path)
+                    .context(format!("Failed to read compiled schema: {path}"))?;
+                let schema = fraiseql_core::schema::CompiledSchema::from_json(&json, false)
+                    .map_err(|e| anyhow::anyhow!("Failed to parse compiled schema {path}: {e}"))?;
+                let page = fraiseql_core::runtime::RuntimeConfig::default().max_page_size;
+                let page = schema.validation_config.as_ref().and_then(|v| v.max_page_size).or(page);
+                let shapes = ListShapes::of_schema(&schema, page);
+                (schema.operation_cost_weights, Some(shapes))
+            },
+            _ => (HashMap::new(), None),
+        };
 
     let total = manifest.documents.len();
     let mut results: Vec<EntryResult> = Vec::with_capacity(total);
@@ -128,9 +134,21 @@ pub fn run(
         if let Some(cap) = max_cost {
             match fraiseql_core::graphql::parse_graphql_document(body) {
                 Ok(doc) => {
-                    let cost =
-                        fraiseql_core::graphql::estimate_query_cost(&doc, &cost_weights, None)
-                            as u64;
+                    // Against the schema's shapes when `--schema` names one; without it a
+                    // field written without a page scores 1.
+                    let cost = match shapes.as_ref() {
+                        Some(shapes) => fraiseql_core::graphql::estimate_query_cost(
+                            &doc,
+                            &cost_weights,
+                            None,
+                            shapes,
+                        ),
+                        None => fraiseql_core::graphql::estimate_query_cost_without_schema(
+                            &doc,
+                            &cost_weights,
+                            None,
+                        ),
+                    } as u64;
                     formatter.progress(&format!("  {key} - cost {cost}"));
                     if cost > cap {
                         results.push(EntryResult {

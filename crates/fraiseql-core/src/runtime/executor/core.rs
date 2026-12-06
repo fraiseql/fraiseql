@@ -117,6 +117,7 @@ fn build_introspection(schema: &CompiledSchema) -> IntrospectionResponses {
 fn resolve_gate1(
     config: &RuntimeConfig,
     schema: &CompiledSchema,
+    shapes: Arc<crate::graphql::list_shapes::ListShapes>,
 ) -> crate::security::QueryValidator {
     let effective = config.query_validation.clone().unwrap_or_else(|| {
         let declared = schema.validation_config.as_ref();
@@ -132,7 +133,7 @@ fn resolve_gate1(
             max_aliases:    usize::MAX,
         }
     });
-    crate::security::QueryValidator::from_config(effective)
+    crate::security::QueryValidator::from_config(effective, shapes)
 }
 
 /// Maximum number of distinct query strings whose parsed ASTs are cached in memory.
@@ -355,7 +356,11 @@ impl Executor {
         relay: Option<Arc<dyn RelayDispatch>>,
         writer: Option<Arc<dyn Writer>>,
     ) -> Self {
-        let gate1 = resolve_gate1(&config, &schema);
+        let list_shapes = Arc::new(crate::graphql::list_shapes::ListShapes::of_schema(
+            &schema,
+            config.max_page_size,
+        ));
+        let gate1 = resolve_gate1(&config, &schema, Arc::clone(&list_shapes));
         // One depth bound: the resolver refuses at the gate's depth, so a document the
         // gate admits is never refused by a second, fixed limit — and one it refuses is
         // refused by the resolver too on the paths that classify before the gate runs.
@@ -398,6 +403,7 @@ impl Executor {
             schema,
             schema_version,
             nested_row_gates,
+            list_shapes,
             adapter,
             adapter_name,
             writer,
@@ -461,6 +467,13 @@ impl Executor {
     #[must_use]
     pub fn schema(&self) -> &CompiledSchema {
         &self.ctx.schema
+    }
+
+    /// Which fields of this executor's schema read a page of rows: what a validator or a
+    /// cost estimate scores a document against.
+    #[must_use]
+    pub fn list_shapes(&self) -> Arc<crate::graphql::list_shapes::ListShapes> {
+        Arc::clone(&self.ctx.list_shapes)
     }
 
     /// Whether this executor's adapter applies session variables to its reads, asked of

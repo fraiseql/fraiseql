@@ -2395,7 +2395,7 @@
           "minimum": 0
         },
         "max_query_complexity": {
-          "description": "Maximum allowed query complexity score.",
+          "description": "Maximum allowed query complexity score; the server applies\n[`DEFAULT_MAX_QUERY_COMPLEXITY`] when unset.",
           "type": [
             "integer",
             "null"
@@ -2413,7 +2413,7 @@
           "minimum": 0
         },
         "max_page_size": {
-          "description": "Maximum number of rows a top-level `first`/`last`/`limit` argument may\nrequest, guarding against unbounded-pagination denial of service (#421).\nWhen unset, the runtime default (1000) applies; set to a large value to\nraise the ceiling. The server also honours the `FRAISEQL_MAX_PAGE_SIZE`\nenvironment variable as an override.",
+          "description": "Maximum number of rows a `first`/`last`/`limit` argument may request,\nguarding against unbounded-pagination denial of service (#421).\nWhen unset, the runtime default (1000) applies; set to a large value to\nraise the ceiling. The server also honours the `FRAISEQL_MAX_PAGE_SIZE`\nenvironment variable as an override.\n\nIt is also the default page size: a GraphQL list read written without a page\nargument, at the root or nested, reads this many rows. An embedder that sets the\nruntime ceiling to `None` opts out of both, and such a list reads every row.",
           "type": [
             "integer",
             "null"

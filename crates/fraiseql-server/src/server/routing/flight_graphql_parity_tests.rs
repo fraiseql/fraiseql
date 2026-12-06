@@ -111,7 +111,7 @@ async fn flight_refuses_a_document_over_the_depth_limit() {
     let server = server().await;
     let state = server
         .build_app_state()
-        .with_validator(RequestValidator::new().with_max_depth(2));
+        .with_validator(RequestValidator::without_schema().with_max_depth(2));
     assert_parity("depth", &server, state, "{ a { b { c { d } } } }", "maximum depth").await;
 }
 
@@ -120,7 +120,7 @@ async fn flight_refuses_a_document_over_the_complexity_limit() {
     let server = server().await;
     let state = server
         .build_app_state()
-        .with_validator(RequestValidator::new().with_max_complexity(3));
+        .with_validator(RequestValidator::without_schema().with_max_complexity(3));
     assert_parity("complexity", &server, state, "{ a b c d e f g h }", "maximum complexity").await;
 }
 
@@ -129,7 +129,7 @@ async fn flight_refuses_a_document_over_the_alias_limit() {
     let server = server().await;
     let state = server
         .build_app_state()
-        .with_validator(RequestValidator::new().with_max_aliases(1));
+        .with_validator(RequestValidator::without_schema().with_max_aliases(1));
     assert_parity("aliases", &server, state, "{ a0: x a1: x a2: x }", "maximum alias count").await;
 }
 

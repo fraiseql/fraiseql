@@ -23,7 +23,7 @@ use super::{
     query::QueryRunner,
     query_nested::{LevelAuthz, Over, SelectionAccess},
     query_params::{
-        apply_pagination_order, client_where_argument, coerce_pagination_arg,
+        NestedPages, apply_pagination_order, client_where_argument, coerce_pagination_arg,
         combine_explicit_arg_where, enforce_max_offset, enforce_max_page_size,
         inject_param_where_clause, nearest_order_and_limit,
     },
@@ -457,6 +457,9 @@ pub(in super::super) struct RootRead {
     /// Where the documents this read returns hold a `Decimal`: they are read as text and
     /// those digits kept as strings.
     pub(super) decimals:       Option<std::sync::Arc<crate::backend::traits::DecimalShape>>,
+    /// The pages a document read's nested lists read, which its shaper cuts the lists
+    /// the projection did not build to; `None` for a direct read and a count.
+    pub(super) nested_pages:   Option<NestedPages>,
 }
 
 impl RootRead {
@@ -721,7 +724,10 @@ impl QueryRunner {
         };
 
         // 7. The nested levels whose type scopes its rows, each read with that type's predicate as
-        //    a level of a composed statement rooted at this read.
+        //    a level of a composed statement rooted at this read. Each list level reads the pages
+        //    its selections ask for (`NestedPages`).
+        let nested_pages =
+            NestedPages::new(self.ctx.config.max_page_size, self.ctx.config.max_offset, variables);
         let nested = if door.plans_nested_levels() {
             self.plan_nested_reads(
                 &query_def.return_type,
@@ -729,6 +735,7 @@ impl QueryRunner {
                 root_fields,
                 principal,
                 &selection,
+                matches!(door, Door::Document).then_some(&nested_pages),
             )?
         } else {
             Vec::new()
@@ -794,6 +801,7 @@ impl QueryRunner {
                 nearest_k: None,
                 nearest_count: None,
                 decimals: self.ctx.decimals.read_by(&query_def.name).cloned(),
+                nested_pages: None,
             })));
         };
 
@@ -809,6 +817,19 @@ impl QueryRunner {
             self.ctx.config.max_page_size,
             "limit",
         )?;
+        // A document's list read without a page reads the default page: `max_page_size`,
+        // unless the operator turned it off. A direct read's page is its transport's. The
+        // page the client wrote is kept: only that one reads in the declared order (13.).
+        let written_limit = limit;
+        let limit = match door {
+            Door::Document if query_def.returns_list => limit.or(self.ctx.config.max_page_size),
+            _ => limit,
+        };
+        // A nested list's page is read from its own arguments, each refused here, before any
+        // statement, as a root page is.
+        if matches!(door, Door::Document) {
+            nested_pages.check(root_fields)?;
+        }
         let offset = enforce_max_offset(
             if pages(query_def.auto_params.has_offset) {
                 coerce_pagination_arg("offset", query_match.arguments.get("offset"))?
@@ -896,6 +917,8 @@ impl QueryRunner {
             full_row,
             order_by.as_ref().and_then(|c| c.first()),
             selection.masked_set(),
+            &nested_pages,
+            &nested,
         )?;
         let built_in_sql = projection.as_ref().is_some_and(|kept| kept.built);
         // A projection that prints every `Decimal` its rows can hold as text leaves
@@ -906,9 +929,12 @@ impl QueryRunner {
         };
         let projection = projection.map(|kept| kept.hint);
 
-        // 13. #1303: the total order this query declares, when the read is paged. After the
-        //     projection, which reads the ordering's first clause to project a distance.
-        let order_by = apply_pagination_order(order_by, query_def, limit, offset);
+        // 13. #1303: the total order this query declares, when the client pages the read. After the
+        //     projection, which reads the ordering's first clause to project a distance. A read cut
+        //     to the default page keeps its own order: with no page written there is no next page
+        //     to continue from, and the declared identity need not exist on the relation (a
+        //     relation of `data` alone is read whole without it).
+        let order_by = apply_pagination_order(order_by, query_def, written_limit, offset);
 
         // #1314: a composed read has no counting statement; its short result is signalled
         // unverified.
@@ -937,6 +963,7 @@ impl QueryRunner {
             nearest_k,
             nearest_count,
             decimals,
+            nested_pages: matches!(door, Door::Document).then_some(nested_pages),
         })))
     }
 

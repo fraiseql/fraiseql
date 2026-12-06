@@ -211,6 +211,10 @@ fn cost(document: &str) -> u64 {
         &fraiseql_core::graphql::parse_graphql_document(document).unwrap(),
         &schema().operation_cost_weights,
         None,
+        &fraiseql_core::graphql::list_shapes::ListShapes::of_schema(
+            &schema(),
+            fraiseql_core::runtime::RuntimeConfig::default().max_page_size,
+        ),
     ) as u64
 }
 

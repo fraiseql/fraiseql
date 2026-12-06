@@ -255,3 +255,55 @@ fn validate_documents_max_cost_applies_schema_weights() {
     // exits 2 but never mentions the weighted cost.
     assert!(stderr.contains("500"), "output must show the weighted cost: {stderr}");
 }
+
+/// `--schema` supplies which fields read a list, so a list written without a page is scored
+/// as the default page it reads, as the server scores it. The same document scores 3
+/// without `--schema` (`validate_documents_max_cost_admits_cheap_documents`).
+#[test]
+fn validate_documents_max_cost_scores_against_the_schemas_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = "{ users { id name } }"; // a list of the default page: 1 + 100 × 2 = 201
+    let manifest = serde_json::json!({
+        "version": 1,
+        "documents": { sha256_key(doc): doc }
+    });
+    let manifest_path = write_manifest(&dir, &manifest);
+
+    let schema = serde_json::json!({
+        "types": [{
+            "name": "User",
+            "sql_source": "v_user",
+            "fields": [
+                { "name": "id", "field_type": "Int" },
+                { "name": "name", "field_type": "String" }
+            ]
+        }],
+        "queries": [{
+            "name": "users",
+            "return_type": "User",
+            "sql_source": "v_user",
+            "returns_list": true
+        }]
+    });
+    let schema_path = dir.path().join("schema.compiled.json");
+    std::fs::write(&schema_path, serde_json::to_string(&schema).unwrap()).unwrap();
+
+    let out = cli()
+        .args([
+            "validate-documents",
+            &manifest_path,
+            "--max-cost",
+            "100",
+            "--schema",
+            schema_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "the unpaged list must fail --max-cost 100: {stderr}"
+    );
+    assert!(stderr.contains("201"), "output must show the list's cost: {stderr}");
+}

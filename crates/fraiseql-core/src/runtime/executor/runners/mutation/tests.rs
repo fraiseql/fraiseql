@@ -7437,6 +7437,10 @@ mod before_mutation_read_bridge {
             &crate::graphql::parse_graphql_document(document).unwrap(),
             &schema.operation_cost_weights,
             None,
+            &crate::graphql::list_shapes::ListShapes::of_schema(
+                &schema,
+                crate::runtime::RuntimeConfig::default().max_page_size,
+            ),
         ) as u64
     }
 

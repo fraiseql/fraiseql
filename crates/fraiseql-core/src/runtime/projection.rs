@@ -837,17 +837,57 @@ pub fn project_entity(
     if selections.is_empty() {
         return JsonValue::Object(Map::new());
     }
-    project_entity_at(entity, type_name, selections, schema, None)
+    project_entity_at(entity, type_name, selections, schema, Masked::default())
 }
 
-/// The fields a caller may not read and that mask, by `(type, field)`.
-type Masked<'a> = Option<&'a HashSet<(String, String)>>;
+/// [`project_entity`], every list cut to the page its selection reads.
+pub fn project_entity_paged(
+    entity: &JsonValue,
+    type_name: &str,
+    selections: &[FieldSelection],
+    schema: &CompiledSchema,
+    pages: &crate::runtime::NestedPages,
+) -> JsonValue {
+    if selections.is_empty() {
+        return JsonValue::Object(Map::new());
+    }
+    let walk = Masked {
+        set:   None,
+        pages: Some(pages),
+    };
+    project_entity_at(entity, type_name, selections, schema, walk)
+}
+
+/// What a walk of stored documents applies at every level: the fields a caller may not
+/// read and that mask, by `(type, field)`, and the pages its lists read.
+#[derive(Clone, Copy, Default)]
+struct Masked<'a> {
+    set:   Option<&'a HashSet<(String, String)>>,
+    pages: Option<&'a crate::runtime::NestedPages>,
+}
+
+impl Masked<'_> {
+    /// `items`, cut to the page `selection` reads: its elements after `offset`, at most
+    /// `limit` of them, in stored order. A walk given no pages reads every element.
+    ///
+    /// The page was checked before the read (`NestedPages::check`), so a page that
+    /// cannot be read here is the default page.
+    fn cut(self, items: Vec<JsonValue>, selection: &FieldSelection) -> Vec<JsonValue> {
+        let Some(pages) = self.pages else {
+            return items;
+        };
+        let page = pages.of(&selection.arguments).unwrap_or_else(|_| pages.default_page());
+        let skip = page.offset.map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let take = page.limit.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        items.into_iter().skip(skip).take(take).collect()
+    }
+}
 
 /// Whether `masked` masks `field` of `type_name`.
 /// Whether `field` of `type_name` is masked. At a union or an interface, a field any type
 /// it can be masks is masked: the level is not shaped as one of them.
 fn is_masked(masked: Masked<'_>, schema: &CompiledSchema, type_name: &str, field: &str) -> bool {
-    let Some(masked) = masked.filter(|m| !m.is_empty()) else {
+    let Some(masked) = masked.set.filter(|m| !m.is_empty()) else {
         return false;
     };
     let masks = |t: &str| masked.contains(&(t.to_string(), field.to_string()));
@@ -990,6 +1030,15 @@ fn project_field_value(
                 }
             }
         } else if fd.field_type.is_list() {
+            // A stored list, of any element type, is read one page of its elements.
+            let parsed;
+            let value = match value {
+                JsonValue::Array(items) => {
+                    parsed = JsonValue::Array(masked.cut(items.clone(), selection));
+                    &parsed
+                },
+                other => other,
+            };
             // #489: a nested LIST-of-object field. The SQL/stored side returns the
             // raw aggregated sub-blob (snake_case keys, unselected keys included);
             // project every element at the element type — the same recasing +
@@ -1008,7 +1057,9 @@ fn project_field_value(
                 if let JsonValue::String(s) = value {
                     if let Ok(JsonValue::Array(arr)) = serde_json::from_str::<JsonValue>(s) {
                         return JsonValue::Array(
-                            arr.iter()
+                            masked
+                                .cut(arr, selection)
+                                .iter()
                                 .map(|el| {
                                     project_list_element(el, child_type, nested, schema, masked)
                                 })
@@ -1068,17 +1119,21 @@ pub fn shape_projected(
     selections: &[FieldSelection],
     schema: &CompiledSchema,
     masked: Option<&HashSet<(String, String)>>,
+    pages: Option<&crate::runtime::NestedPages>,
     built: bool,
 ) {
+    let walk = Masked { set: masked, pages };
     match value {
         // A list-returning query: each element is an entity of `type_name`.
         JsonValue::Array(items) => {
             for item in items {
-                shape_projected(item, type_name, selections, schema, masked, built);
+                if let JsonValue::Object(object) = item {
+                    shape_root(object, type_name, selections, schema, walk, built);
+                }
             }
         },
         JsonValue::Object(object) => {
-            shape_root(object, type_name, selections, schema, masked, built);
+            shape_root(object, type_name, selections, schema, walk, built);
         },
         _ => {},
     }
@@ -1092,10 +1147,12 @@ pub fn shape_unprojected_root(
     selections: &[FieldSelection],
     schema: &CompiledSchema,
     masked: Option<&HashSet<(String, String)>>,
+    pages: Option<&crate::runtime::NestedPages>,
     built: bool,
 ) {
     if let JsonValue::Object(object) = value {
-        *object = shape_level(std::mem::take(object), type_name, selections, schema, masked, built);
+        let walk = Masked { set: masked, pages };
+        *object = shape_level(std::mem::take(object), type_name, selections, schema, walk, built);
     }
 }
 
@@ -1203,6 +1260,13 @@ fn shape_field(
 ) -> JsonValue {
     let nested = sel.nested_fields.as_slice();
     if field_def.field_type.is_list() {
+        // A list the projection did not build arrived as stored, or as the prefix the
+        // read kept of it (`document_cuts`): it is cut to its page here. One the
+        // projection built was cut to its page in SQL.
+        let value = match value {
+            JsonValue::Array(items) if !built => JsonValue::Array(masked.cut(items, sel)),
+            other => other,
+        };
         let Some(child) = field_def.field_type.inner_type().and_then(FieldType::type_name) else {
             return value;
         };

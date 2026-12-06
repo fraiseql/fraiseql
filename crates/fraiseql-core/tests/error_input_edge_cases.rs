@@ -19,7 +19,7 @@ use serde_json::json;
 
 #[test]
 fn test_deeply_nested_query_rejected() {
-    let validator = QueryValidator::from_config(QueryValidatorConfig {
+    let validator = QueryValidator::without_schema(QueryValidatorConfig {
         max_depth:      10,
         max_complexity: 10_000,
         max_size_bytes: 1_000_000,
@@ -42,7 +42,7 @@ fn test_deeply_nested_query_rejected() {
 
 #[test]
 fn test_very_high_complexity_query_rejected() {
-    let validator = QueryValidator::from_config(QueryValidatorConfig {
+    let validator = QueryValidator::without_schema(QueryValidatorConfig {
         max_depth:      100,
         max_complexity: 100,
         max_size_bytes: 10_000_000,
@@ -65,7 +65,7 @@ fn test_very_high_complexity_query_rejected() {
 
 #[test]
 fn test_empty_query_handled() {
-    let validator = QueryValidator::standard();
+    let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
 
     // Empty string: fails size check (0 bytes is valid) but AST parse must not panic
     let result = validator.validate("");
@@ -75,7 +75,7 @@ fn test_empty_query_handled() {
 
 #[test]
 fn test_malformed_graphql_handled() {
-    let validator = QueryValidator::standard();
+    let validator = QueryValidator::without_schema(QueryValidatorConfig::standard());
 
     // Mismatched braces
     let result = validator.validate("{ user { name }");
@@ -89,7 +89,7 @@ fn test_malformed_graphql_handled() {
 
 #[test]
 fn test_query_exceeding_size_limit_rejected() {
-    let validator = QueryValidator::from_config(QueryValidatorConfig {
+    let validator = QueryValidator::without_schema(QueryValidatorConfig {
         max_depth:      10,
         max_complexity: 1000,
         max_size_bytes: 100,

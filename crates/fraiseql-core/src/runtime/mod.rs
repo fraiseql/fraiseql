@@ -59,6 +59,7 @@ mod decimal_shape;
 mod embed_selection;
 mod enum_coercion;
 mod executor;
+pub(crate) use executor::NestedPages;
 #[cfg(test)]
 pub(crate) use executor::test_support;
 mod explain;
@@ -172,7 +173,7 @@ pub use planner::{ExecutionPlan, PlannedProjection, QueryPlanner};
 pub use projection::{
     FieldMapping, ProjectionMapper, ResultProjector, project_entity, stored_key_candidates,
 };
-pub(crate) use projection::{shape_projected, shape_unprojected_root};
+pub(crate) use projection::{project_entity_paged, shape_projected, shape_unprojected_root};
 pub use query_function::{QueryFunctionRequest, QueryFunctionResolver};
 pub use request_locale::{
     localization_chain, localize, request_locale, scoped_request_locale, with_request_locale,
@@ -263,8 +264,12 @@ pub struct RuntimeConfig {
     /// request, guarding against unbounded-pagination denial of service (#421):
     /// the top-level row count is the one knob that sizes the database result set
     /// and the serialized response. A request exceeding this is rejected with a
-    /// [`crate::FraiseQLError::Validation`]. `None` disables the ceiling. Default
-    /// `Some(1000)`.
+    /// [`crate::FraiseQLError::Validation`]. Default `Some(1000)`.
+    ///
+    /// It is also the default page: a GraphQL list read written without a page argument
+    /// (at the root or nested) reads this many rows, and is scored at that size.
+    /// `None` disables the ceiling and the default page with it: a list written without a
+    /// page reads every row.
     pub max_page_size: Option<u32>,
 
     /// The deepest `offset` a client may page to (#1306): a deeper one is refused with a

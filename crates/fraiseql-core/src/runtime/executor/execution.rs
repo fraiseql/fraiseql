@@ -221,6 +221,7 @@ impl Executor {
                     &doc,
                     &self.ctx.schema.operation_cost_weights,
                     variables,
+                    &self.ctx.list_shapes,
                 ) as u64;
                 if cost > cap {
                     return Err(FraiseQLError::CostExceeded {
@@ -553,6 +554,7 @@ impl Executor {
                     &document,
                     &self.ctx.schema.operation_cost_weights,
                     variables,
+                    &self.ctx.list_shapes,
                 ) as u64)?;
             }
         }

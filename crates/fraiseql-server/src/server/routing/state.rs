@@ -257,7 +257,9 @@ impl Server {
         // Priority: runtime TOML > compiled schema > defaults. The merge is the
         // shared `effective_validation_limits`, also used to install the
         // executor gate (#379), so the two enforcement points cannot disagree.
-        let mut validator = crate::validation::RequestValidator::new();
+        // Scored against the executor's schema: a list read without a page scores its
+        // default page, a field that reads one object 1.
+        let mut validator = crate::validation::RequestValidator::new(self.executor.list_shapes());
         let runtime_vc = self.config.validation.as_ref();
         let compiled_vc = self.executor.schema().validation_config.as_ref();
 
@@ -279,8 +281,10 @@ impl Server {
             validator = validator.with_max_complexity(complexity as usize);
             let source = if runtime_vc.and_then(|v| v.max_query_complexity).is_some() {
                 "runtime toml"
-            } else {
+            } else if compiled_vc.and_then(|v| v.max_query_complexity).is_some() {
                 "compiled schema"
+            } else {
+                "default"
             };
             info!(max_query_complexity = complexity, source, "Query complexity limit configured");
         }

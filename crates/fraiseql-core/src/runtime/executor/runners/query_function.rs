@@ -198,6 +198,7 @@ impl QueryRunner {
             root_fields,
             &self.ctx.schema,
             query_def.returns_list,
+            None,
         );
         selection_access.null_masked(
             &mut projected,

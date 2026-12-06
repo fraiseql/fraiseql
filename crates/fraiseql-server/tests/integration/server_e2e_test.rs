@@ -21,7 +21,7 @@ use serde_json::json;
 /// Test that validation catches empty queries
 #[test]
 fn test_empty_query_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     let result = validator.validate_query("");
     assert!(result.is_err(), "expected Err for empty query, got: {result:?}");
@@ -33,7 +33,7 @@ fn test_empty_query_validation() {
 /// Test that depth validation correctly identifies deeply nested queries
 #[test]
 fn test_depth_validation() {
-    let validator = RequestValidator::new().with_max_depth(3);
+    let validator = RequestValidator::without_schema().with_max_depth(3);
 
     // Shallow query should pass
     let shallow = "{ user { id } }";
@@ -55,7 +55,7 @@ fn test_depth_validation() {
 /// Test that complexity validation prevents overly complex queries
 #[test]
 fn test_complexity_validation() {
-    let validator = RequestValidator::new().with_max_complexity(5);
+    let validator = RequestValidator::without_schema().with_max_complexity(5);
 
     // Simple query should pass
     let simple = "{ user { id name } }";
@@ -74,7 +74,7 @@ fn test_complexity_validation() {
 /// Test that variables validation works correctly
 #[test]
 fn test_variables_validation() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // Valid variables object
     let valid = json!({
@@ -101,7 +101,7 @@ fn test_variables_validation() {
 /// Test that validation can be disabled
 #[test]
 fn test_disable_validation() {
-    let validator = RequestValidator::new()
+    let validator = RequestValidator::without_schema()
         .with_depth_validation(false)
         .with_complexity_validation(false)
         .with_max_depth(1)
@@ -187,7 +187,7 @@ fn test_graphql_request_with_operation_name() {
 /// Test request validation integration
 #[test]
 fn test_request_validation_integration() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // Test with valid request
     let valid_request = GraphQLRequest {
@@ -261,7 +261,7 @@ fn test_error_extensions() {
 /// Test validator builder pattern
 #[test]
 fn test_validator_builder_pattern() {
-    let validator = RequestValidator::new()
+    let validator = RequestValidator::without_schema()
         .with_max_depth(5)
         .with_max_complexity(50)
         .with_depth_validation(true)
@@ -347,7 +347,7 @@ fn test_error_response_into_response() {
 /// Test string handling in query validation
 #[test]
 fn test_string_literal_handling() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // String literals in selection sets are not valid GraphQL syntax -
     // the AST parser correctly rejects them
@@ -365,7 +365,7 @@ fn test_string_literal_handling() {
 /// Test validator with minimal configuration
 #[test]
 fn test_minimal_validator() {
-    let validator = RequestValidator::new();
+    let validator = RequestValidator::without_schema();
 
     // Default validator should accept basic queries
     let simple = "{ user }";

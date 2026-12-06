@@ -36,12 +36,14 @@ async fn a_document_projection_reads_the_request_only_through_its_key() {
         )
         .unwrap(),
     );
+    let no_pages = crate::runtime::NestedPages::new(Some(1000), None, None);
     let projection = DocumentProjection {
         schema:          &schema,
         return_type:     "User",
         database:        crate::db::DatabaseType::PostgreSQL,
         projected_count: 2,
         decimals:        &crate::runtime::DecimalIndex::default(),
+        pages:           &no_pages,
     };
     let key = ProjectionKey::new(Some(vec!["fr-FR".to_string(), "en-US".to_string()]), []);
     let fields = [leaf("id"), leaf("name")];
