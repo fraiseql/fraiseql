@@ -130,15 +130,19 @@ impl Mod97Validator {
             return false;
         }
 
-        let value_upper = value.to_uppercase();
-
-        // Must contain only alphanumeric characters
-        if !value_upper.chars().all(|c| c.is_ascii_alphanumeric()) {
+        // Must contain only ASCII letters and digits, checked before case folding:
+        // a non-ASCII letter can uppercase to an ASCII one (`ſ` to `S`) or to fewer
+        // bytes (`ı` to `I`), and then the length checked above no longer holds.
+        if !value.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return false;
         }
+        let value_upper = value.to_ascii_uppercase();
 
         // Rearrange: move first 4 characters to the end
-        let rearranged = format!("{}{}", &value_upper[4..], &value_upper[..4]);
+        let Some((head, tail)) = value_upper.split_at_checked(4) else {
+            return false;
+        };
+        let rearranged = format!("{tail}{head}");
 
         // Convert to numeric string: A=10, B=11, ..., Z=35
         let mut numeric = String::new();

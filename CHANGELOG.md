@@ -2906,6 +2906,10 @@ disagreed, and the promise was the part that was wrong.
   now returns the fourth and fifth. They are held to the root's bounds: a negative value,
   or a `limit` over `max_page_size`, is refused with the message the root gives.
 
+- **`Mod97Validator::validate` reads only ASCII letters and digits.** It folded case
+  before checking the characters, so `ſ` passed as `S` in an otherwise valid IBAN, and a
+  value such as `ıı`, shorter once uppercased, panicked. Both now return `false`.
+
 - **The image render endpoint refuses a non-hex colour of hex length.** `background` and
   `watermark_color` given six or eight bytes that were not all hex digits, such as
   `1é123`, ended the request without a response when a multi-byte character fell inside

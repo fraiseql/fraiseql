@@ -90,6 +90,17 @@ mod checksum_tests {
         assert!(Mod97Validator::validate("gb82west12345698765432"));
     }
 
+    /// Only ASCII letters and digits are read. A non-ASCII letter whose uppercase
+    /// is ASCII is refused rather than read as that letter: `ıı` (four bytes) would
+    /// uppercase to the two-byte `II`, shorter than the four characters moved to
+    /// the end, and `ſ` would stand in for the `S` of a valid IBAN.
+    #[test]
+    fn test_mod97_non_ascii_letters_are_refused() {
+        for value in ["ıı", "ıııı", "GB82WEſT12345698765432"] {
+            assert!(!Mod97Validator::validate(value), "{value:?} must be refused");
+        }
+    }
+
     #[test]
     fn test_mod97_error_message() {
         assert_eq!(Mod97Validator::error_message(), "Invalid checksum (MOD-97 algorithm)");
