@@ -2587,12 +2587,16 @@ disagreed, and the promise was the part that was wrong.
   `TrustedDocumentStore::resolve` is no longer public: `trusted_documents::admit` is
   how a transport admits a document.
 
-- **pg_tviews 0.1.0-beta.41 is the supported release.** The test image builds it at the
-  tag's commit, 1d30fa2a; jsonb_delta stays at v0.3.0. Only beta.40 updates to beta.41, and
-  writes to the tables a TVIEW reads fail from installing the library until `ALTER EXTENSION
-  pg_tviews UPDATE`. pg_tviews is now the only writer of a TVIEW's table, and refuses
+- **pg_tviews 0.1.0-beta.43 is the supported release.** The test image builds it at the
+  tag's commit, 83043d62; jsonb_delta stays at v0.3.0 and pgrx at 0.17.0. An existing
+  database steps beta.41 → beta.42 → beta.43, one `ALTER EXTENSION pg_tviews UPDATE` per
+  step, and writes to the tables a TVIEW reads fail from installing each library until its
+  update. Since beta.41, pg_tviews is the only writer of a TVIEW's table and refuses
   (`0A000`) a definition whose result depends on row order or on anything but the rows it
-  reads. See "Upgrading pg_tviews to beta.41" in `docs/architecture/mutation-response.md`.
+  reads. beta.43 also refuses at create a join by columns no unique key covers, a
+  definition reading a partition directly, and a key named twice in `jsonb_build_object`;
+  and a TVIEW whose writes it did not see fails its reads (`55000`) until it is refreshed.
+  See "Upgrading pg_tviews to beta.43" in `docs/architecture/mutation-response.md`.
 
 - **The complexity score and the direct-read charge use the page size the runner
   applies.** A relay connection pages by `first`, or by `last` when no `first` is given,
@@ -4290,10 +4294,10 @@ disagreed, and the promise was the part that was wrong.
   with a server error.
 
 - **A TVIEW row is computed with the database's settings, not the writer's session.** The
-  test image builds pg_tviews v0.1.0-beta.41, whose refresh does not see the settings of the
-  session whose write caused it: the session variables FraiseQL sets for a mutation
-  (`[session_variables]`, `fraiseql.started_at`) no longer change what a refreshed row holds,
-  so the row is the same whichever caller's write refreshed it.
+  test image builds pg_tviews v0.1.0-beta.43, whose refresh (since beta.41) does not see the
+  settings of the session whose write caused it: the session variables FraiseQL sets for a
+  mutation (`[session_variables]`, `fraiseql.started_at`) no longer change what a refreshed
+  row holds, so the row is the same whichever caller's write refreshed it.
 
 - **A window `lag` or `lead` default is returned as the value given.** A text default
   is returned as that text, and one holding quotes or a backslash is kept as written: the

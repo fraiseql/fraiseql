@@ -10,8 +10,8 @@
 ARG PG_IMAGE=pgvector/pgvector:pg18
 
 FROM ${PG_IMAGE} AS build
-ARG PG_TVIEWS_TAG=v0.1.0-beta.41
-ARG PG_TVIEWS_COMMIT=1d30fa2a6b54fb27c3aaf6f0aa6844f042b5b405
+ARG PG_TVIEWS_TAG=v0.1.0-beta.43
+ARG PG_TVIEWS_COMMIT=83043d62c565d5c85ff089260bc017a5f6e1d8c6
 ARG PGRX_VERSION=0.17.0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

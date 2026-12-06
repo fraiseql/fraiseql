@@ -500,7 +500,7 @@ connection and merges the report into the function's `cascade`:
   fails naming pg_tviews, and commits nothing.
 * **Observed** as the histogram `fraiseql_cascade_derived_entries` on `/metrics`.
 
-The tests run against `docker/pg-tviews` (PostgreSQL 18 with pg_tviews v0.1.0-beta.41 and the
+The tests run against `docker/pg-tviews` (PostgreSQL 18 with pg_tviews v0.1.0-beta.43 and the
 jsonb_delta it requires, built from source, preloaded): `make test-pg-tviews`.
 
 **What pg_tviews needs.** pg_tviews must be in `shared_preload_libraries` and installed by a
@@ -510,6 +510,20 @@ table a TVIEW reads, or flushes, must run at `READ COMMITTED`: at `REPEATABLE RE
 `SERIALIZABLE` pg_tviews refuses it with `0A000`. FraiseQL opens its write transactions at
 the database's default level, `READ COMMITTED` unless `default_transaction_isolation` is set
 otherwise, and the webhook pipeline offers no other level (#1894).
+
+**Upgrading pg_tviews to beta.43.** Only beta.42 updates to beta.43, and only beta.41 to
+beta.42: from beta.41, take both steps in turn (install the new library, restart PostgreSQL,
+then run `ALTER EXTENSION pg_tviews UPDATE;` in each database that has the extension), or drop
+the extension and create the TVIEWs again from their definitions. From installing the library
+until the update, every write to a table a TVIEW reads fails with `55000`, FraiseQL's
+mutations included. beta.43 refuses at create (`0A000`) definitions that earlier releases
+accepted and could leave stale: a join by columns no unique key of the joined table covers, a
+definition reading a partition directly, and one literal key named twice in
+`jsonb_build_object`; the error names the way out. The update marks a TVIEW it cannot
+re-derive invalid. Its reads then fail with `55000` until `tviews.pg_tviews_reregister()`
+succeeds. A TVIEW whose writes pg_tviews did not see (its triggers disabled, a data-only
+restore with `--disable-triggers`) is marked the same way until `tviews.pg_tviews_refresh()`.
+pg_tviews' own upgrade notes list the rest.
 
 **Upgrading pg_tviews to beta.41.** Only beta.40 updates to beta.41: install the new library,
 restart PostgreSQL, then run `ALTER EXTENSION pg_tviews UPDATE;` in each database that has the
