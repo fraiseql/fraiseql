@@ -894,21 +894,25 @@ impl NestedPages {
     /// [`FraiseQLError::Validation`] when its `limit` or `offset` is not a non-negative
     /// `Int`, or exceeds `max_page_size` or `max_offset`, as a root read's would.
     pub fn of(&self, arguments: &crate::graphql::types::Arguments) -> Result<NestedPage> {
-        let value = |name: &str| -> Result<Option<serde_json::Value>> {
-            arguments
-                .get(name)
-                .map(|arg| {
-                    crate::graphql::value_json::decode_resolved(&arg.value_json, &self.variables)
-                })
-                .transpose()
+        let (limit, offset) = (arguments.get("limit"), arguments.get("offset"));
+        // Nothing written, nothing to refuse: the default page, as the reads below would
+        // give it. Most lists write no page, and every field of a document is asked.
+        if limit.is_none() && offset.is_none() {
+            return Ok(self.default_page());
+        }
+        let value = |arg: Option<&crate::graphql::types::GraphQLArgument>| {
+            arg.map(|arg| {
+                crate::graphql::value_json::decode_resolved(&arg.value_json, &self.variables)
+            })
+            .transpose()
         };
         let limit = enforce_max_page_size(
-            coerce_pagination_arg("limit", value("limit")?.as_ref())?,
+            coerce_pagination_arg("limit", value(limit)?.as_ref())?,
             self.max_page_size,
             "limit",
         )?;
         let offset = enforce_max_offset(
-            coerce_pagination_arg("offset", value("offset")?.as_ref())?,
+            coerce_pagination_arg("offset", value(offset)?.as_ref())?,
             self.max_offset,
             "offset",
         )?;
