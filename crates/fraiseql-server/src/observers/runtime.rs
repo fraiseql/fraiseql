@@ -1373,6 +1373,19 @@ impl ObserverRuntime {
         Ok(())
     }
 
+    /// Stop the shared runtime if it is running: what server shutdown does with the
+    /// observer runtime, within its shutdown timeout. It takes the runtime's write lock,
+    /// so it waits for every holder of a read guard on `runtime`.
+    pub(crate) async fn stop_shared(runtime: &RwLock<Self>) {
+        let mut guard = runtime.write().await;
+        if guard.health().running {
+            match guard.stop().await {
+                Ok(()) => info!("Observer runtime stopped cleanly"),
+                Err(e) => warn!("Observer runtime shutdown error: {e}"),
+            }
+        }
+    }
+
     /// Stop the observer runtime gracefully
     ///
     /// # Errors

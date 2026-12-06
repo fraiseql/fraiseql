@@ -259,3 +259,166 @@ mod dlq_endpoints {
         assert_eq!(json["by_action"]["webhook"], 2, "both failures are webhook actions");
     }
 }
+
+// ── #2984: a retry holds no runtime lock while it dispatches ────────────────
+
+mod lock_scope {
+    use std::{collections::HashMap, sync::Arc, time::Duration};
+
+    use axum::http::{Method, StatusCode};
+    use fraiseql_observers::{
+        ActionConfig, DeadLetterQueue, DlqItem, EntityEvent, EventKind, EventMatcher,
+        FailurePolicy, ObserverDefinition, ObserverExecutor, RetryConfig,
+    };
+    use sqlx::PgPool;
+    use tokio::sync::{Notify, RwLock};
+    use uuid::Uuid;
+
+    use super::{super::DlqState, as_operator};
+    use crate::observers::runtime::{ObserverRuntime, ObserverRuntimeConfig};
+
+    /// How long the runtime's write lock may take to acquire while a retry dispatches.
+    const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+    /// The executor's dead letter queue: `push` parks until released, so a dispatch
+    /// whose action fails stays inside `process_event` for as long as the test holds it.
+    #[derive(Default)]
+    struct ParkingDlq {
+        entered: Notify,
+        release: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl DeadLetterQueue for ParkingDlq {
+        async fn push(
+            &self,
+            _event: EntityEvent,
+            _action: ActionConfig,
+            _error: String,
+        ) -> fraiseql_observers::Result<Uuid> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(Uuid::new_v4())
+        }
+
+        async fn get_pending(&self, _limit: i64) -> fraiseql_observers::Result<Vec<DlqItem>> {
+            Ok(Vec::new())
+        }
+
+        async fn mark_success(&self, _id: Uuid) -> fraiseql_observers::Result<()> {
+            Ok(())
+        }
+
+        async fn mark_retry_failed(
+            &self,
+            _id: Uuid,
+            _error: &str,
+        ) -> fraiseql_observers::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A webhook nothing answers: the dispatch fails at once, and the failure goes to the
+    /// executor's dead letter queue.
+    fn failing_webhook() -> ActionConfig {
+        ActionConfig::Webhook {
+            url:                Some("http://127.0.0.1:1/hook".to_string()),
+            url_env:            None,
+            method:             None,
+            headers:            HashMap::new(),
+            body_template:      None,
+            signing_secret:     None,
+            signing_secret_env: None,
+            headers_env:        HashMap::new(),
+        }
+    }
+
+    /// A runtime holding one DLQ item, whose executor dispatches it to `failing_webhook`
+    /// with one attempt and sends the failure to a `ParkingDlq`.
+    async fn runtime_with_a_parking_retry() -> (DlqState, Uuid, Arc<ParkingDlq>) {
+        let pool = PgPool::connect_lazy("postgres://test:test@localhost/test").expect("lazy pool");
+        let runtime = ObserverRuntime::new(ObserverRuntimeConfig::new(pool));
+        let event = EntityEvent::new(
+            EventKind::Created,
+            "T".to_string(),
+            Uuid::new_v4(),
+            serde_json::json!({}),
+        );
+        let id = runtime
+            .dlq()
+            .push(event, failing_webhook(), "boom".to_string())
+            .await
+            .expect("push");
+
+        let observer = ObserverDefinition {
+            event_type: "INSERT".to_string(),
+            entity:     "T".to_string(),
+            condition:  None,
+            actions:    vec![failing_webhook()],
+            retry:      RetryConfig {
+                max_attempts: 1,
+                ..RetryConfig::default()
+            },
+            on_failure: FailurePolicy::Dlq,
+        };
+        let matcher = EventMatcher::build(HashMap::from([("o".to_string(), observer)]))
+            .expect("build matcher");
+        let parking = Arc::new(ParkingDlq::default());
+        let executor_dlq: Arc<dyn DeadLetterQueue> = parking.clone();
+        *runtime.executor_ref().write().await =
+            Some(Arc::new(ObserverExecutor::new(matcher, executor_dlq)));
+
+        (
+            DlqState {
+                runtime: Arc::new(RwLock::new(runtime)),
+            },
+            id,
+            parking,
+        )
+    }
+
+    /// While the retry at `uri(item)` is inside its dispatch, a start can install its
+    /// executor (the executor's write lock) and shutdown's stop of the observer runtime
+    /// takes the runtime's write lock and completes; the retry then finishes.
+    async fn shutdown_stops_while_a_retry_dispatches(uri: impl Fn(Uuid) -> String) {
+        let (state, id, parking) = runtime_with_a_parking_retry().await;
+        let uri = uri(id);
+        let entered = parking.entered.notified();
+
+        let retry = {
+            let (state, uri) = (state.clone(), uri.clone());
+            tokio::spawn(async move { as_operator(state, Method::POST, &uri).await })
+        };
+        tokio::time::timeout(LOCK_WAIT, entered)
+            .await
+            .expect("the retry reaches its dispatch");
+
+        // A start installs its executor under the executor's write lock.
+        let executor_lock = Arc::clone(state.runtime.read().await.executor_ref());
+        let installed = tokio::time::timeout(LOCK_WAIT, executor_lock.write())
+            .await
+            .expect("a start installs its executor while a retry dispatches");
+        drop(installed);
+
+        tokio::time::timeout(LOCK_WAIT, ObserverRuntime::stop_shared(&state.runtime))
+            .await
+            .expect("shutdown stops the observer runtime while a retry dispatches");
+
+        parking.release.notify_one();
+        let response = tokio::time::timeout(LOCK_WAIT, retry)
+            .await
+            .expect("the retry finishes once released")
+            .expect("the retry task");
+        assert_ne!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+    }
+
+    #[tokio::test]
+    async fn retry_all_holds_no_runtime_lock_while_it_dispatches() {
+        shutdown_stops_while_a_retry_dispatches(|_| "/dlq/retry-all".to_string()).await;
+    }
+
+    #[tokio::test]
+    async fn a_single_retry_holds_no_runtime_lock_while_it_dispatches() {
+        shutdown_stops_while_a_retry_dispatches(|id| format!("/dlq/{id}/retry")).await;
+    }
+}

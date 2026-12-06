@@ -2872,6 +2872,15 @@ disagreed, and the promise was the part that was wrong.
   list field `[]` and every other field `null`. A type the subgraph owns still answers
   `null` for a key it has no row for.
 
+- **A DLQ retry no longer holds the observer runtime's locks while it re-dispatches
+  (#2984).** `POST /api/observers/dlq/retry-all` and `POST /api/observers/dlq/{id}/retry`
+  held a read lock on the observer runtime and on its executor until the last action
+  returned. Server shutdown waited behind them for the runtime's write lock, so a long
+  retry-all could use up the shutdown timeout and skip the observer runtime's clean stop;
+  an observer start waited the same way to install its executor. A retry now takes the
+  queue and the executor and releases both locks before it dispatches. Each item is still
+  claimed once, so concurrent retries dispatch it at most once.
+
 - **A subscription no longer sends the same row state twice when changes to it arrive
   faster than they are served.** Each change is served the row's current state, so two
   changes read after the second write landed sent that state twice over WebSocket, a
