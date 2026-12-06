@@ -63,6 +63,8 @@ impl StreamRefusal {
 struct IdentityRecheck {
     app:           AppState,
     headers:       HeaderMap,
+    /// The connection's peer, the address a refusal is recorded from.
+    peer:          Option<std::net::IpAddr>,
     /// `None` when the auth layer produced no principal: the subject is identified again
     /// from the request alone, as admission identified it (an API key on its headers).
     authenticated: Option<SecurityContext>,
@@ -166,18 +168,20 @@ impl StreamAuthGuard {
     /// again would only confirm the answer it was admitted with. `None` when the auth
     /// layer produced none: the subject is identified again from the request alone, as
     /// admission identified it, its key looked up at most once per the application's
-    /// `stream_key_recheck_interval`.
+    /// `stream_key_recheck_interval`. A refusal is recorded as from `peer`.
     #[must_use]
     pub fn with_identity(
         mut self,
         app: Option<&AppState>,
         headers: &HeaderMap,
+        peer: Option<std::net::IpAddr>,
         authenticated: Option<SecurityContext>,
         policy: AdmissionPolicy,
     ) -> Self {
         self.identity = app.map(|app| IdentityRecheck {
             app: app.clone(),
             headers: headers.clone(),
+            peer,
             key_lookup: authenticated
                 .is_none()
                 .then(|| KeyLookup::new(app.stream_key_recheck_interval)),
@@ -236,6 +240,7 @@ impl StreamAuthGuard {
         match crate::admission::identify(
             &identity.app,
             &identity.headers,
+            identity.peer,
             identity.authenticated.clone(),
             &identity.policy,
         )

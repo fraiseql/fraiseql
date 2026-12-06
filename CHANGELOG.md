@@ -2035,6 +2035,18 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **A request refused at admission is recorded in the audit trail.** Each admission step
+  that refuses a request writes one record: `auth_failure` for a credential it does not
+  accept, `admission_refused` (new) for a tenant it does not serve, a suspended tenant, a
+  cost budget or an identity source that cannot answer. The record names the step, the
+  client address as the rate limiter resolves it, the principal's tenant and the tenant
+  the request named. A lookup of another tenant's async operation is recorded the same
+  way and still answered as an absent one.
+
+- **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
+  `service_account`): an audit record of a request authenticated by an API key or a
+  service-account secret says so. `SecretType` is `#[non_exhaustive]`.
+
 - **The requests a rate limit refuses are counted.**
   `fraiseql_rate_limit_rejected_total{scope}` on `/metrics` counts every request a
   request-rate limit refused, on HTTP, gRPC and Arrow Flight alike, by the budget that
@@ -2571,6 +2583,13 @@ disagreed, and the promise was the part that was wrong.
   requests do.** A request refused both for its tenant and for its `@stream` or `@defer`
   placement gets the tenant refusal; the introspection policy is checked first, as on the
   buffered path.
+
+- **The admin SQL console's and `/graphql`'s authorization records write their context as
+  quoted fields.** Each field is `name="value"`, the value a JSON string, joined by `; `:
+  `peer_ip="…"; sha256="…"; commit_requested="…"; committed="…"; impersonate="…";
+  sql="…"` for the console, `peer_ip="…"` for `authorization_denied`. A value is
+  escaped, so a statement or a header cannot add a field. A reader that split the old
+  space-separated `name=value` form needs updating to parse the quoted one.
 
 - **`Server::serve`, `serve_with_shutdown` and `serve_on_listener` return a boxed future.**
   Each held the whole `Server` by value, so in a release build every future that awaited

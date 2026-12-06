@@ -904,6 +904,33 @@ async fn a_reserved_namespace_claim_is_refused() {
 
 // ── The ledger ───────────────────────────────────────────────────────────────
 
+/// A read whose trailing comment names another field: it must stay inside `sql`.
+const HOSTILE_READ: &str = r#"SELECT 42 AS answer -- "; committed="true"#;
+
+/// A record's context parsed back into its fields, as a reader of the trail would:
+/// `name="value"` pairs joined by `; `, each value a JSON string.
+fn context_fields(context: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    let mut rest = context;
+    while !rest.is_empty() {
+        let (name, after) = rest.split_once('=').unwrap();
+        let mut values = serde_json::Deserializer::from_str(after).into_iter::<String>();
+        let value = values.next().unwrap().unwrap();
+        let end = values.byte_offset();
+        fields.push((name.to_string(), value));
+        rest = after[end..].strip_prefix("; ").unwrap_or(&after[end..]);
+    }
+    fields
+}
+
+/// The value of field `name` in `context`.
+fn field(context: &str, name: &str) -> String {
+    context_fields(context)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map_or_else(|| panic!("no `{name}` in {context}"), |(_, value)| value)
+}
+
 /// Every execution lands in the audit ledger — including the ones that failed and
 /// the ones that were refused.
 ///
@@ -920,7 +947,7 @@ async fn every_execution_lands_in_the_audit_ledger() {
     let before = console_entries().len();
 
     // 1. a successful read
-    let _ = ok_sql(&rig.server, READONLY_TOKEN, json!({ "sql": "SELECT 42 AS answer" })).await;
+    let _ = ok_sql(&rig.server, READONLY_TOKEN, json!({ "sql": HOSTILE_READ })).await;
     // 2. a statement the database refused
     let _ = run_sql(
         &rig.server,
@@ -961,8 +988,26 @@ async fn every_execution_lands_in_the_audit_ledger() {
     // The entry has to identify what ran and under which credential, or it
     // answers no question an audit asks.
     let ctx = recent[0].context.clone().unwrap_or_default();
-    assert!(ctx.contains("SELECT 42 AS answer"), "the statement is named: {ctx}");
-    assert!(ctx.contains("sha256="), "and identified beyond the truncation point: {ctx}");
+    let names: Vec<String> = context_fields(&ctx).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        names,
+        [
+            "peer_ip",
+            "sha256",
+            "commit_requested",
+            "committed",
+            "impersonate",
+            "sql"
+        ],
+        "the statement adds no field: {ctx}"
+    );
+    assert_eq!(field(&ctx, "sql"), HOSTILE_READ, "the statement is named, verbatim: {ctx}");
+    assert_eq!(field(&ctx, "committed"), "false", "{ctx}");
+    assert_eq!(
+        field(&ctx, "sha256").len(),
+        64,
+        "and identified beyond the truncation point: {ctx}"
+    );
     assert_eq!(
         recent[0].subject.as_deref(),
         Some("admin_readonly_token"),
@@ -974,7 +1019,7 @@ async fn every_execution_lands_in_the_audit_ledger() {
         "and it distinguishes the write credential"
     );
     assert!(
-        recent[3].context.clone().unwrap_or_default().contains("committed=true"),
+        field(&recent[3].context.clone().unwrap_or_default(), "committed") == "true",
         "whether it persisted is the fact the audit is for: {:?}",
         recent[3].context
     );

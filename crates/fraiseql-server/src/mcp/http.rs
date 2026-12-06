@@ -111,6 +111,10 @@ async fn require_credential(
     let McpCredentialGate { state, validator } = &*gate;
     let token = extract_bearer(request.headers());
     let tenant_claim = state.executor().schema().tenant_claim().to_owned();
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
     let identified = identify_caller(
         state,
         Some(validator),
@@ -118,6 +122,7 @@ async fn require_credential(
         token,
         uuid::Uuid::new_v4().to_string(),
         request.headers(),
+        peer,
         &AdmissionPolicy::MCP_ENDPOINT,
     )
     .await;

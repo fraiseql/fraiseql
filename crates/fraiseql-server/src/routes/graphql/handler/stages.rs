@@ -45,7 +45,8 @@ pub(super) struct Admitted {
 }
 
 /// Run the admission prefix: [`admission::identify`] under
-/// [`AdmissionPolicy::GRAPHQL`], then [`resolve_query_body`].
+/// [`AdmissionPolicy::GRAPHQL`], for the request from `peer_ip`, then
+/// [`resolve_query_body`].
 ///
 /// The buffered handler and the SSE handler both start here, so a stage added to one
 /// reaches the other. They used not to: the SSE handler ran its own copy of the prefix,
@@ -58,15 +59,21 @@ pub(super) struct Admitted {
 pub(super) async fn admit(
     state: &AppState,
     headers: &HeaderMap,
+    peer_ip: &str,
     security_context: Option<SecurityContext>,
     request: &mut GraphQLRequest,
     method: Method,
 ) -> Result<Admitted, ErrorResponse> {
     // Each stage is boxed for the reason `execute_graphql_request` gives.
-    let identified =
-        Box::pin(admission::identify(state, headers, security_context, &AdmissionPolicy::GRAPHQL))
-            .await
-            .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
+    let identified = Box::pin(admission::identify(
+        state,
+        headers,
+        peer_ip.parse().ok(),
+        security_context,
+        &AdmissionPolicy::GRAPHQL,
+    ))
+    .await
+    .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
     let query = Box::pin(resolve_query_body(state, request, method)).await?;
     Ok(Admitted { identified, query })
 }

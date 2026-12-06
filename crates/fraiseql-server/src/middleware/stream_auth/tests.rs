@@ -76,6 +76,8 @@ mod key_cadence {
     /// Just past three intervals.
     const THREE_INTERVALS: Duration = Duration::from_millis(30_001);
     const KEY: &str = "the-key";
+    /// The connection's peer.
+    const PEER: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
 
     fn headers(key: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -101,6 +103,7 @@ mod key_cadence {
         let guard = StreamAuthGuard::new(Some(&admitted), None, None).with_identity(
             Some(&app),
             &headers(presented),
+            Some(PEER),
             None,
             AdmissionPolicy::REST,
         );
@@ -153,6 +156,17 @@ mod key_cadence {
             principal.recheck().await.err(),
             Some(StreamRefusal::Unauthenticated(INVALID_API_KEY))
         );
+    }
+
+    /// A re-check's refusal is recorded from the connection's peer, as the request's was.
+    #[cfg(feature = "auth")]
+    #[tokio::test(start_paused = true)]
+    async fn a_recheck_refusal_is_recorded_from_the_connections_peer() {
+        let (mut principal, _store) = stream("a-key-since-removed").await;
+        tokio::time::advance(EVERY).await;
+        principal.recheck().await.unwrap_err();
+        let records = crate::admission::audit::captured::take_contexts();
+        assert_eq!(records, [format!("peer_ip=\"{PEER}\"")], "{records:?}");
     }
 
     #[tokio::test(start_paused = true)]

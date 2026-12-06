@@ -1324,7 +1324,7 @@ mod credential_tests {
         let bearer = idp.token("alice", "jti-transport");
         for (token, headers) in [(Some(bearer), http::HeaderMap::new()), (None, secret)] {
             let identified = service(&idp)
-                .authenticate(token, "req-1".to_string(), &headers)
+                .authenticate(token, "req-1".to_string(), &headers, None)
                 .await
                 .map_err(|refused| text(&refused))
                 .unwrap();

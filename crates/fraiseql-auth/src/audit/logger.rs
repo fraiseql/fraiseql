@@ -120,6 +120,13 @@ pub enum AuditEventType {
     /// ledger that holds only the statements that worked describes a different
     /// session than the one that happened.
     AdminSqlExecution,
+    /// Admission refused an authenticated or anonymous request for its tenant: an
+    /// unregistered or suspended tenant, a tenant the caller is not bound to, an exhausted
+    /// quota or cost budget, or an identity source that could not answer.
+    ///
+    /// Distinct from `AuthFailure`, whose credential did not authenticate, and from
+    /// `AuthorizationDenied`, whose principal may not read what it asked for.
+    AdmissionRefused,
 }
 
 impl AuditEventType {
@@ -145,6 +152,7 @@ impl AuditEventType {
             AuditEventType::AuthFailure => "auth_failure",
             AuditEventType::AuthorizationDenied => "authorization_denied",
             AuditEventType::AdminSqlExecution => "admin_sql_execution",
+            AuditEventType::AdmissionRefused => "admission_refused",
         }
     }
 }
@@ -178,6 +186,10 @@ pub enum SecretType {
     /// recording them as `jwt_token` would put operator actions and end-user
     /// sessions in one bucket for every compliance query that filters on this.
     AdminToken,
+    /// A static or stored API key.
+    ApiKey,
+    /// A `[service_accounts]` secret.
+    ServiceAccount,
 }
 
 impl SecretType {
@@ -195,6 +207,8 @@ impl SecretType {
             SecretType::StateToken => "state_token",
             SecretType::CsrfToken => "csrf_token",
             SecretType::AdminToken => "admin_token",
+            SecretType::ApiKey => "api_key",
+            SecretType::ServiceAccount => "service_account",
         }
     }
 }

@@ -664,9 +664,14 @@ impl FromRequestParts<RestState> for RestSecurityContext {
                     .map_err(IntoResponse::into_response)?;
             let refuse = |refusal: Refusal| refusal_response(refusal, &sanitizer);
 
+            let peer = parts
+                .extensions
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|info| info.0.ip());
             let identified = admission::identify(
                 &state.app,
                 &parts.headers,
+                peer,
                 security_ctx,
                 &AdmissionPolicy::REST,
             )
@@ -1341,6 +1346,10 @@ async fn rest_sse_handler_in_scope(
             .with_identity(
                 Some(&rest.app),
                 &parts.headers,
+                parts
+                    .extensions
+                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                    .map(|info| info.0.ip()),
                 authenticated,
                 AdmissionPolicy::REST,
             );

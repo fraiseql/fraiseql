@@ -58,6 +58,7 @@ impl Server {
         let mut state = AppState::new(self.executor.clone())
             .with_reload_config(self.config.schema_path.clone());
         state.capability_starts = std::sync::Arc::clone(&self.capability_starts);
+        state.client_address = self.client_address.clone();
 
         // The validation-error budget, from the policy the rate limiter was built from. A
         // server holding two policies (compiled and server file) never got this far:

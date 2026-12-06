@@ -24,7 +24,7 @@ use super::graphql::{AppState, tenant_dispatch};
 use crate::{
     admission::{self, AdmissionPolicy, Refusal},
     async_operations::AsyncOperationsRuntime,
-    extractors::OptionalSecurityContext,
+    extractors::{OptionalSecurityContext, PeerIp},
     routes::idempotency::{IdempotencyCheck, IdempotencyScope, StoredResponse, hash_body},
 };
 
@@ -93,6 +93,7 @@ async fn submit(
     State(state): State<AsyncOperationsState>,
     Path(operation): Path<String>,
     OptionalSecurityContext(ctx): OptionalSecurityContext,
+    PeerIp(peer): PeerIp,
     headers: HeaderMap,
     Json(body): Json<SubmitBody>,
 ) -> Response {
@@ -114,6 +115,7 @@ async fn submit(
     let identified = match admission::identify(
         &state.app,
         &headers,
+        peer.parse().ok(),
         Some(ctx),
         &AdmissionPolicy::ASYNC_OPERATIONS,
     )
@@ -248,7 +250,7 @@ async fn submit(
     // #1512, #1520: the request's scope (locale, session headers) is resolved now, from this
     // request, and stored with the operation: the worker that executes it has no request to
     // resolve one from. The tenant's executor, read without charging its quotas a second time.
-    let scope = match state.app.executor_for_tenant(tenant.key()) {
+    let scope = match tenant.executor(&state.app) {
         Ok(executor) => match crate::request_scope::RequestScope::resolve(
             executor.schema(),
             Some(&headers),
@@ -258,7 +260,7 @@ async fn submit(
             Ok(scope) => scope,
             Err(e) => return error_response(StatusCode::BAD_REQUEST, &e.to_string()),
         },
-        Err(e) => return error_response(tenant_refusal_status(&e), &e.to_string()),
+        Err(refusal) => return refusal_response(&refusal),
     };
     let op_id = match state
         .runtime
@@ -302,13 +304,14 @@ async fn status(
     State(state): State<AsyncOperationsState>,
     Path(op_id): Path<String>,
     OptionalSecurityContext(ctx): OptionalSecurityContext,
+    PeerIp(peer): PeerIp,
     headers: HeaderMap,
 ) -> Response {
     let (ctx, op_id) = match caller_and_id(ctx, &op_id) {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let (ctx, tenant) = match lookup_tenant(&state, &headers, ctx).await {
+    let (ctx, tenant) = match lookup_tenant(&state, &headers, &peer, ctx).await {
         Ok(pair) => pair,
         Err(resp) => return *resp,
     };
@@ -318,27 +321,49 @@ async fn status(
     // absent rather than becoming an existence oracle.
     match state.runtime.store.get_scoped(op_id, ctx.user_id.as_str(), tenant.key()).await {
         Ok(Some(op)) => (StatusCode::OK, Json(op_json(&op))).into_response(),
-        Ok(None) => error_response(StatusCode::NOT_FOUND, "no such operation"),
+        Ok(None) => absent(&state, op_id, &tenant, "status").await,
         Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
+}
+
+/// The answer to a lookup that found no operation of the caller's: `404`, the same bytes
+/// whether the operation is absent or another tenant's. Another tenant's is recorded as
+/// refused for its tenant, naming the owner; the answer does not tell the two apart.
+///
+/// The owner is read on every miss, absent and another tenant's alike, so the two take the
+/// same work and the same time: an answer for an absent operation never returns before
+/// the read.
+async fn absent(
+    state: &AsyncOperationsState,
+    op_id: Uuid,
+    tenant: &admission::Tenant,
+    step: &'static str,
+) -> Response {
+    if let Ok(Some(owner)) = state.runtime.store.tenant_of(op_id).await {
+        if owner.as_deref() != tenant.key() {
+            tenant.record_another_tenants(owner.as_deref(), step);
+        }
+    }
+    error_response(StatusCode::NOT_FOUND, "no such operation")
 }
 
 async fn cancel(
     State(state): State<AsyncOperationsState>,
     Path(op_id): Path<String>,
     OptionalSecurityContext(ctx): OptionalSecurityContext,
+    PeerIp(peer): PeerIp,
     headers: HeaderMap,
 ) -> Response {
     let (ctx, op_id) = match caller_and_id(ctx, &op_id) {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let (ctx, tenant) = match lookup_tenant(&state, &headers, ctx).await {
+    let (ctx, admitted) = match lookup_tenant(&state, &headers, &peer, ctx).await {
         Ok(pair) => pair,
         Err(resp) => return *resp,
     };
     let submitter = ctx.user_id.as_str();
-    let tenant = tenant.key();
+    let tenant = admitted.key();
 
     // Truthful cancellation (#746): a queued operation is cancelled outright
     // and reported as such; a running one gets a REQUEST (honoured at the
@@ -368,7 +393,7 @@ async fn cancel(
                 StatusCode::CONFLICT,
                 &format!("operation is already terminal ({}); nothing to cancel", op.state),
             ),
-            Ok(None) => error_response(StatusCode::NOT_FOUND, "no such operation"),
+            Ok(None) => absent(&state, op_id, &admitted, "cancel").await,
             Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         },
         Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -409,16 +434,18 @@ const UNAUTHENTICATED_SUBMISSION: &str = "async operations require an authentica
                                           the submission snapshots your security context for \
                                           the background execution";
 
-/// The caller and the tenant a lookup of their operation is scoped to.
+/// The caller, from `peer`, and the tenant a lookup of their operation is scoped to.
 async fn lookup_tenant(
     state: &AsyncOperationsState,
     headers: &HeaderMap,
+    peer: &str,
     ctx: fraiseql_core::security::SecurityContext,
 ) -> std::result::Result<(fraiseql_core::security::SecurityContext, admission::Tenant), Box<Response>>
 {
     let identified = admission::identify(
         &state.app,
         headers,
+        peer.parse().ok(),
         Some(ctx),
         &AdmissionPolicy::ASYNC_OPERATION_LOOKUP,
     )

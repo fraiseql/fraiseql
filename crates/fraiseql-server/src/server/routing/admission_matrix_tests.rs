@@ -663,14 +663,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
             ExecutionRecheck => NotApplicable(AT_REQUEST_TIME),
             ResultRead => NotApplicable(NO_STORED_RESULT),
-            TenantCostBudget => Applied(at(
-                "fraiseql-server/src/mcp/handler.rs",
-                "call_tool_authenticated",
-                "tenant_dispatch::charge_cost_budget",
-            )),
+            TenantCostBudget => {
+                Applied(at("fraiseql-server/src/mcp/handler.rs", "call_tool_from", ".charge"))
+            },
             HookReadCost | FunctionQueryReadCost => Applied(at(
                 "fraiseql-server/src/mcp/handler.rs",
-                "call_tool_authenticated",
+                "call_tool_from",
                 "tenant_dispatch::tenant_cost_meter",
             )),
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),

@@ -81,7 +81,7 @@ fn admitted(
     ctx: Option<&SecurityContext>,
     h: &HeaderMap,
 ) -> Result<Option<String>, Refusal> {
-    admit_upgrade(state, ctx, h)
+    admit_upgrade(state, ctx, h, crate::admission::Origin::default())
         .map(|tenant| tenant.and_then(|tenant| tenant.key().map(str::to_owned)))
 }
 

@@ -65,6 +65,9 @@ pub struct AppState {
     /// ADR-0018).
     pub service_account_authenticator:
         Option<Arc<crate::service_account::ServiceAccountAuthenticator>>,
+    /// How a client's address is read: by the rate limiter's proxy rule. Admission names
+    /// it in a refusal's audit record.
+    pub client_address: crate::middleware::ClientAddress,
     /// APQ persistent query store (optional, enabled via compiled schema config).
     pub apq_store: Option<ArcApqStorage>,
     /// Trusted document store (optional, enabled via `[security.trusted_documents]`).
@@ -262,6 +265,7 @@ impl AppState {
             state_encryption: None,
             api_key_authenticator: None,
             service_account_authenticator: None,
+            client_address: crate::middleware::ClientAddress::default(),
             apq_store: None,
             trusted_docs: None,
             apq_metrics: Arc::new(ApqMetrics::default()),
@@ -446,6 +450,13 @@ impl AppState {
     #[must_use]
     pub fn with_domain_registry(mut self, registry: Arc<DomainRegistry>) -> Self {
         self.domain_registry = registry;
+        self
+    }
+
+    /// Read a client's address by `client_address`, the rate limiter's proxy rule.
+    #[must_use]
+    pub fn with_client_address(mut self, client_address: crate::middleware::ClientAddress) -> Self {
+        self.client_address = client_address;
         self
     }
 

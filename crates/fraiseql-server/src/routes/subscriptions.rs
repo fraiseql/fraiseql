@@ -611,16 +611,22 @@ pub async fn subscription_handler(
     // The principal as authenticated is kept too: the periodic re-check identifies it
     // again, so a subject the resolver no longer admits stops being served.
     let authenticated = security_context.clone();
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip());
+    let mut origin = crate::admission::Origin::default();
     let security_context = match state.app.as_ref() {
         Some(app) => match crate::admission::identify(
             app,
             &headers,
+            peer,
             security_context,
             &crate::admission::AdmissionPolicy::SUBSCRIPTION,
         )
         .await
         {
-            Ok(identified) => identified.into_security_context(),
+            Ok(identified) => {
+                origin = identified.origin().clone();
+                identified.into_security_context()
+            },
             Err(refusal) => {
                 warn!(?refusal, "Subscription upgrade refused by admission");
                 return crate::error::ErrorResponse::from_error(
@@ -632,7 +638,7 @@ pub async fn subscription_handler(
         None => security_context,
     };
 
-    let tenant = match admit_upgrade(&state, security_context.as_ref(), &headers) {
+    let tenant = match admit_upgrade(&state, security_context.as_ref(), &headers, origin) {
         Ok(tenant) => tenant,
         Err(refusal) => {
             warn!(?refusal, "Subscription upgrade refused by admission");
@@ -650,7 +656,7 @@ pub async fn subscription_handler(
         security_context.as_ref(),
         tenant.as_ref(),
         &headers,
-        peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip()),
+        peer,
     ) {
         Ok(slot) => slot,
         Err(exhausted) => {
@@ -677,6 +683,7 @@ pub async fn subscription_handler(
     .with_identity(
         state.app.as_ref(),
         &headers,
+        peer,
         authenticated,
         crate::admission::AdmissionPolicy::SUBSCRIPTION,
     );
@@ -741,16 +748,17 @@ fn take_connection_slot(
 ///
 /// # Errors
 ///
-/// [`Refusal::Tenant`] or [`Refusal::Dispatch`].
+/// [`Refusal::Tenant`] or [`Refusal::Dispatch`], recorded as from `origin`.
 fn admit_upgrade(
     state: &SubscriptionState,
     security_context: Option<&SecurityContext>,
     headers: &HeaderMap,
+    origin: crate::admission::Origin,
 ) -> Result<Option<Tenant>, Refusal> {
     let Some(app) = state.app.as_ref() else {
         return Ok(None);
     };
-    let tenant = Tenant::of(app, security_context, headers)?;
+    let tenant = Tenant::of(app, security_context, headers, origin)?;
     drop(tenant.dispatch(app)?);
     Ok(Some(tenant))
 }

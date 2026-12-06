@@ -40,8 +40,9 @@ use crate::{
 ///
 /// # Errors
 ///
-/// The refusal: an ambiguous credential, an expired, invalid or ended token, an invalid
-/// API key, or a subject enrichment denies or cannot resolve.
+/// The refusal, recorded as from `peer`: an ambiguous credential, an expired, invalid or
+/// ended token, an invalid API key, or a subject enrichment denies or cannot resolve.
+#[allow(clippy::too_many_arguments)] // Reason: the credential, the request and its peer; a struct would only rename them
 pub(crate) async fn identify_caller(
     state: &AppState,
     validator: Option<&McpTokenValidator>,
@@ -49,22 +50,36 @@ pub(crate) async fn identify_caller(
     token: Option<String>,
     request_id: String,
     headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
     policy: &AdmissionPolicy,
 ) -> Result<admission::Identified, Refusal> {
+    let origin = admission::Origin::new(state.client_address.of(headers, peer), None);
     // A service-account secret is decided before any bearer token is validated, and
     // one beside a bearer token is refused as ambiguous.
-    let principal = admission::service_account(state, headers, token.is_some())?;
+    let principal = admission::service_account(state, headers, token.is_some(), &origin)?;
     let principal = match (principal, validator, token) {
         (Some(principal), _, _) => Some(principal),
         (None, Some(validator), Some(token)) => {
             let user = validator.validate(&token).await.map_err(|e| {
                 tracing::warn!(error = %e, "MCP token validation failed");
-                Refusal::from_token_error(&e)
+                let refusal = Refusal::from_token_error(&e);
+                admission::audit::refused(&refusal, &origin, "validate", None);
+                refusal
             })?;
             // GHSA-7482-9g53-rj7f: a valid signature is not a live session.
-            admission::check_revocation(state, &user, &token).await.inspect_err(|_| {
-                tracing::debug!(user_id = %user.user_id, "MCP Bearer token is revoked");
-            })?;
+            let session = admission::Origin::new(
+                origin.address().to_string(),
+                Some(&fraiseql_core::security::SecurityContext::from_token_claims(
+                    &user,
+                    request_id.clone(),
+                    Some(tenant_claim),
+                )),
+            );
+            admission::check_revocation(state, &user, &token, &session).await.inspect_err(
+                |_| {
+                    tracing::debug!(user_id = %user.user_id, "MCP Bearer token is revoked");
+                },
+            )?;
             Some(fraiseql_core::security::SecurityContext::from_token_claims(
                 &user,
                 request_id,
@@ -79,7 +94,15 @@ pub(crate) async fn identify_caller(
     // by the transport itself, and cannot be forged by a caller. The mutation runner
     // records it into the change-log row's `extra_metadata.transport`.
     let principal = principal.map(|ctx| ctx.with_transport("mcp"));
-    admission::identify(state, headers, principal, policy).await
+    admission::identify(state, headers, peer, principal, policy).await
+}
+
+/// The transport peer of an HTTP request, when the server recorded it.
+pub(crate) fn peer_of(parts: &http::request::Parts) -> Option<std::net::IpAddr> {
+    parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip())
 }
 
 /// Extract a Bearer token from an HTTP `Authorization` header.
@@ -240,6 +263,7 @@ impl FraiseQLMcpService {
         token: Option<String>,
         request_id: String,
         headers: &axum::http::HeaderMap,
+        peer: Option<std::net::IpAddr>,
     ) -> Result<admission::Identified, CallToolResult> {
         identify_caller(
             &self.state,
@@ -248,6 +272,7 @@ impl FraiseQLMcpService {
             token,
             request_id,
             headers,
+            peer,
             &AdmissionPolicy::MCP,
         )
         .await
@@ -277,7 +302,22 @@ impl FraiseQLMcpService {
         request_id: String,
         headers: &axum::http::HeaderMap,
     ) -> CallToolResult {
-        let identified = match self.authenticate(token, request_id, headers).await {
+        self.call_tool_from(tool_name, arguments, token, request_id, headers, None)
+            .await
+    }
+
+    /// [`call_tool_authenticated`](Self::call_tool_authenticated), for a request from
+    /// `peer`, whose refusal's record names it.
+    async fn call_tool_from(
+        &self,
+        tool_name: &str,
+        arguments: Option<&serde_json::Map<String, serde_json::Value>>,
+        token: Option<String>,
+        request_id: String,
+        headers: &axum::http::HeaderMap,
+        peer: Option<std::net::IpAddr>,
+    ) -> CallToolResult {
+        let identified = match self.authenticate(token, request_id, headers, peer).await {
             Ok(identified) => identified,
             Err(err_result) => return err_result,
         };
@@ -343,13 +383,12 @@ impl FraiseQLMcpService {
                 security_context.map(fraiseql_core::security::SecurityContext::actor_type),
             )
         });
+        // Charged through admission, which records a refusal.
         let charge_cost = |cost: Option<u64>| {
-            crate::routes::graphql::tenant_dispatch::charge_cost_budget(
-                state,
-                tenant.key(),
-                security_context,
-                cost,
-            )?;
+            tenant.charge(state, security_context, cost).map_err(|refusal| match refusal {
+                Refusal::Cost(error) | Refusal::Tenant(error) | Refusal::Dispatch(error) => error,
+                other => fraiseql_error::FraiseQLError::internal(format!("{other:?}")),
+            })?;
             if let (Some(meter), Some(cost)) = (&hook_meter, cost) {
                 meter.admitted(cost);
             }
@@ -418,6 +457,19 @@ impl FraiseQLMcpService {
         request_id: String,
         headers: &axum::http::HeaderMap,
     ) -> Result<ReadResourceResult, rmcp::ErrorData> {
+        self.read_resource_from(uri, token, request_id, headers, None).await
+    }
+
+    /// [`read_resource_authenticated`](Self::read_resource_authenticated), for a request
+    /// from `peer`, whose refusal's record names it.
+    async fn read_resource_from(
+        &self,
+        uri: &str,
+        token: Option<String>,
+        request_id: String,
+        headers: &axum::http::HeaderMap,
+        peer: Option<std::net::IpAddr>,
+    ) -> Result<ReadResourceResult, rmcp::ErrorData> {
         let Some(name) = super::resources::query_name_from_uri(uri) else {
             return Err(rmcp::ErrorData::resource_not_found(
                 format!("Unknown resource URI: {uri}"),
@@ -425,7 +477,7 @@ impl FraiseQLMcpService {
             ));
         };
 
-        let result = self.call_tool_authenticated(name, None, token, request_id, headers).await;
+        let result = self.call_tool_from(name, None, token, request_id, headers, peer).await;
 
         if result.is_error == Some(true) {
             let detail = first_text(&result).unwrap_or_else(|| "resource read refused".to_string());
@@ -514,6 +566,7 @@ impl ServerHandler for FraiseQLMcpService {
         let parts = context.extensions.get::<http::request::Parts>();
         let token = parts.and_then(|parts| extract_bearer(&parts.headers));
         let headers = parts.map_or_default(|parts| parts.headers.clone());
+        let peer = parts.and_then(peer_of);
 
         async move {
             MCP_TOOL_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -521,13 +574,7 @@ impl ServerHandler for FraiseQLMcpService {
             tracing::info!(tool = %tool_name, "MCP tool call");
 
             let result = self
-                .call_tool_authenticated(
-                    &tool_name,
-                    arguments.as_ref(),
-                    token,
-                    request_id,
-                    &headers,
-                )
+                .call_tool_from(&tool_name, arguments.as_ref(), token, request_id, &headers, peer)
                 .await;
 
             if result.is_error == Some(true) {
@@ -589,10 +636,11 @@ impl ServerHandler for FraiseQLMcpService {
         let parts = context.extensions.get::<http::request::Parts>();
         let token = parts.and_then(|parts| extract_bearer(&parts.headers));
         let headers = parts.map_or_default(|parts| parts.headers.clone());
+        let peer = parts.and_then(peer_of);
         let uri = request.uri;
 
         async move {
-            self.read_resource_authenticated(&uri, token, request_id, &headers)
+            self.read_resource_from(&uri, token, request_id, &headers, peer)
                 .await
                 .map(Into::into)
         }

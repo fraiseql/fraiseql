@@ -452,7 +452,6 @@ fn audit_execution(
     use sha2::{Digest as _, Sha256};
 
     let digest = hex::encode(Sha256::digest(body.sql.as_bytes()));
-    let preview: String = body.sql.chars().take(AUDIT_SQL_PREVIEW_BYTES).collect();
     let privilege = match privilege {
         AdminPrivilege::ReadOnly => "admin_readonly_token",
         AdminPrivilege::ReadWrite => "admin_token",
@@ -467,10 +466,18 @@ fn audit_execution(
         operation:     "admin_sql".to_string(),
         success:       result.is_ok(),
         error_message: result.err().map(ToString::to_string),
-        context:       Some(format!(
-            "peer_ip={peer_ip} sha256={digest} commit_requested={} committed={committed} \
-             impersonate={impersonating} sql={preview}",
-            body.commit
+        // Quoted fields, so a statement or an impersonated id cannot add one; the
+        // statement last and cut to its preview.
+        context:       Some(crate::admission::audit::context_bounded(
+            &[
+                ("peer_ip", Some(peer_ip)),
+                ("sha256", Some(digest.as_str())),
+                ("commit_requested", Some(if body.commit { "true" } else { "false" })),
+                ("committed", Some(if committed { "true" } else { "false" })),
+                ("impersonate", Some(impersonating)),
+                ("sql", Some(body.sql.as_str())),
+            ],
+            AUDIT_SQL_PREVIEW_BYTES,
         )),
         chain_hash:    None,
     });

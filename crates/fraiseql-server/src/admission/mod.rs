@@ -15,6 +15,11 @@
 //! resolves and validates its document, and replays an idempotent mutation, before it
 //! dispatches. A transport only maps a [`Refusal`] to its wire. Where transports differ, the
 //! difference is a field of their [`AdmissionPolicy`], not a copy of a step.
+//!
+//! A step that refuses records the refusal itself, through [`audit::refused`], naming the
+//! request's [`Origin`]: the client address [`identify`] resolved, and the principal.
+
+pub mod audit;
 
 use axum::http::HeaderMap;
 use fraiseql_core::security::{
@@ -22,6 +27,7 @@ use fraiseql_core::security::{
 };
 use fraiseql_error::FraiseQLError;
 
+pub use self::audit::Origin;
 use crate::{
     routes::graphql::{
         app_state::AppState,
@@ -154,6 +160,62 @@ impl Refusal {
         }
     }
 
+    /// The words a refusal of this class is recorded with: [`message`](Self::message), or
+    /// for a tenant, dispatch or cost refusal its class. Never the request's credential.
+    #[must_use]
+    pub const fn audit_reason(&self) -> &'static str {
+        match self {
+            Self::Tenant(_) => "tenant not resolved",
+            Self::Dispatch(FraiseQLError::ServiceUnavailable { .. }) => "tenant suspended",
+            Self::Dispatch(FraiseQLError::RateLimited { .. }) => "tenant quota exhausted",
+            Self::Dispatch(_) => "tenant not served",
+            Self::Cost(_) => "cost budget exceeded",
+            Self::IdentityUnavailable => "identity unavailable",
+            Self::TokenExpired => TOKEN_EXPIRED,
+            Self::TokenInvalid => TOKEN_INVALID,
+            Self::TokenRevoked => TOKEN_REVOKED,
+            Self::AmbiguousCredentials => crate::service_account::AMBIGUOUS_CREDENTIALS,
+            Self::InvalidApiKey => INVALID_API_KEY,
+            Self::IdentityDenied => EnrichmentOutcome::DENIED_MESSAGE,
+        }
+    }
+
+    /// The credential this refusal is of, when it is a credential's: what its record says
+    /// was presented, whoever the principal was.
+    #[must_use]
+    pub const fn presented(&self) -> Option<fraiseql_core::security::Provenance> {
+        use fraiseql_core::security::Provenance;
+        match self {
+            Self::TokenExpired | Self::TokenInvalid | Self::TokenRevoked => {
+                Some(Provenance::BearerToken)
+            },
+            Self::InvalidApiKey => Some(Provenance::ApiKey),
+            Self::AmbiguousCredentials => Some(Provenance::ServiceAccount),
+            Self::IdentityDenied
+            | Self::IdentityUnavailable
+            | Self::Tenant(_)
+            | Self::Dispatch(_)
+            | Self::Cost(_) => None,
+        }
+    }
+
+    /// What a refusal of this class is recorded as: a credential or identity refusal is an
+    /// authentication failure, the rest admission's.
+    #[must_use]
+    pub const fn audit_kind(&self) -> audit::Kind {
+        match self {
+            Self::TokenExpired
+            | Self::TokenInvalid
+            | Self::TokenRevoked
+            | Self::AmbiguousCredentials
+            | Self::InvalidApiKey
+            | Self::IdentityDenied => audit::Kind::AuthFailure,
+            Self::IdentityUnavailable | Self::Tenant(_) | Self::Dispatch(_) | Self::Cost(_) => {
+                audit::Kind::AdmissionRefused
+            },
+        }
+    }
+
     /// The refusal of a bearer token that did not validate: expired, or otherwise invalid.
     #[must_use]
     pub const fn from_token_error(error: &SecurityError) -> Self {
@@ -172,18 +234,23 @@ impl Refusal {
 ///
 /// # Errors
 ///
-/// [`Refusal::AmbiguousCredentials`].
+/// [`Refusal::AmbiguousCredentials`], recorded as from `origin`.
 pub fn service_account(
     state: &AppState,
     headers: &HeaderMap,
     bearer_presented: bool,
+    origin: &Origin,
 ) -> Result<Option<SecurityContext>, Refusal> {
     let Some(ref accounts) = state.service_account_authenticator else {
         return Ok(None);
     };
     match accounts.resolve(headers, bearer_presented) {
         SaAuth::Authenticated(ctx) => Ok(Some(*ctx)),
-        SaAuth::Ambiguous => Err(Refusal::AmbiguousCredentials),
+        SaAuth::Ambiguous => {
+            let refusal = Refusal::AmbiguousCredentials;
+            audit::refused(&refusal, origin, "service_account", None);
+            Err(refusal)
+        },
         SaAuth::NoSecret | SaAuth::Unmatched => Ok(None),
     }
 }
@@ -193,22 +260,26 @@ pub fn service_account(
 ///
 /// # Errors
 ///
-/// [`Refusal::TokenRevoked`], also when the revocation store cannot answer.
+/// [`Refusal::TokenRevoked`], also when the revocation store cannot answer, recorded as
+/// from `origin`.
 pub async fn check_revocation(
     state: &AppState,
     user: &AuthenticatedUser,
     token: &str,
+    origin: &Origin,
 ) -> Result<(), Refusal> {
     crate::middleware::oidc_auth::check_revocation(state.revocation_manager.as_ref(), user, token)
         .await
         .map(|_| ())
         .map_err(|_| Refusal::TokenRevoked)
+        .inspect_err(|refusal| audit::refused(refusal, origin, "check_revocation", None))
 }
 
 /// A request whose principal is known: authenticated, stamped and enriched.
 #[derive(Debug)]
 pub struct Identified {
     security_context: Option<SecurityContext>,
+    origin:           Origin,
 }
 
 impl Identified {
@@ -224,6 +295,12 @@ impl Identified {
         self.security_context
     }
 
+    /// Who sent the request, as a refusal's record names them.
+    #[must_use]
+    pub const fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
     /// Resolve the tenant the request runs as: the principal's for an authenticated
     /// caller, the request's hints otherwise. Strict cross-source validation is on exactly
     /// when the compiled schema configures RLS.
@@ -233,14 +310,15 @@ impl Identified {
     /// [`Refusal::Tenant`] for a malformed hint, or hints that disagree under strict
     /// validation.
     pub fn tenant(&self, state: &AppState, headers: &HeaderMap) -> Result<Tenant, Refusal> {
-        Tenant::of(state, self.security_context(), headers)
+        Tenant::of(state, self.security_context(), headers, self.origin.clone())
     }
 }
 
 /// The tenant a request runs as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tenant {
-    key: Option<String>,
+    key:    Option<String>,
+    origin: Origin,
 }
 
 impl Tenant {
@@ -250,23 +328,50 @@ impl Tenant {
     /// # Errors
     ///
     /// [`Refusal::Tenant`] for a malformed hint, or hints that disagree under strict
-    /// validation.
+    /// validation, recorded as from `origin`.
     pub fn of(
         state: &AppState,
         security_context: Option<&SecurityContext>,
         headers: &HeaderMap,
+        origin: Origin,
     ) -> Result<Self, Refusal> {
-        tenant_dispatch::resolve_tenant_key(state, security_context, headers)
-            .map(|key| Self { key })
-            .map_err(Refusal::Tenant)
+        match tenant_dispatch::resolve_tenant_key(state, security_context, headers) {
+            Ok(key) => Ok(Self { key, origin }),
+            Err(error) => {
+                let refusal = Refusal::Tenant(error);
+                let requested = audit::requested_tenant(headers);
+                audit::refused(&refusal, &origin, "tenant", requested.as_deref());
+                Err(refusal)
+            },
+        }
     }
 
     /// A tenant named by `key`, for a unit test of what runs after admission.
     #[cfg(all(test, feature = "rest"))]
     pub(crate) fn named(key: &str) -> Self {
         Self {
-            key: Some(key.to_string()),
+            key:    Some(key.to_string()),
+            origin: Origin::default(),
         }
+    }
+
+    /// Record `refusal` at `step`, as a request for this tenant.
+    fn refused(&self, refusal: Refusal, step: &'static str) -> Refusal {
+        audit::refused(&refusal, &self.origin, step, self.key());
+        refusal
+    }
+
+    /// Record that a resource of tenant `owner` was asked for as this tenant at `step`, and
+    /// answered as absent: a transport's own tenant check, which refuses without a
+    /// [`Refusal`]. The answer stays the absent one; only the record names the owner.
+    pub fn record_another_tenants(&self, owner: Option<&str>, step: &'static str) {
+        audit::record(
+            audit::Kind::AdmissionRefused,
+            "another tenant's resource",
+            &self.origin,
+            step,
+            owner,
+        );
     }
 
     /// The tenant's key, or `None` for the default executor.
@@ -285,7 +390,9 @@ impl Tenant {
         &self,
         state: &AppState,
     ) -> Result<arc_swap::Guard<std::sync::Arc<fraiseql_core::runtime::Executor>>, Refusal> {
-        state.executor_for_tenant(self.key()).map_err(Refusal::Dispatch)
+        state
+            .executor_for_tenant(self.key())
+            .map_err(|error| self.refused(Refusal::Dispatch(error), "dispatch"))
     }
 
     /// The tenant's executor, holding its concurrency permit for as long as the returned
@@ -296,7 +403,8 @@ impl Tenant {
     /// [`Refusal::Dispatch`] for an unregistered key, a suspended tenant or an exhausted
     /// quota.
     pub fn dispatch(&self, state: &AppState) -> Result<TenantDispatch, Refusal> {
-        tenant_dispatch::dispatch_to_tenant(state, self.key()).map_err(Refusal::Dispatch)
+        tenant_dispatch::dispatch_to_tenant(state, self.key())
+            .map_err(|error| self.refused(Refusal::Dispatch(error), "dispatch"))
     }
 
     /// The meter a request whose cost the engine scores read by read lends with its request
@@ -326,7 +434,7 @@ impl Tenant {
         cost: Option<u64>,
     ) -> Result<(), Refusal> {
         tenant_dispatch::charge_cost_budget(state, self.key(), security_context, cost)
-            .map_err(Refusal::Cost)
+            .map_err(|error| self.refused(Refusal::Cost(error), "charge"))
     }
 }
 
@@ -339,28 +447,42 @@ impl Tenant {
 /// `run_as` ceiling takes precedence over a static API key on the same header (ADR-0018),
 /// so the key is tried only for a request the layer resolved to no one.
 ///
+/// The request comes from `peer`; its client address is resolved from it and `headers` by
+/// the server's proxy rule, the one the rate limiter keys on.
+///
 /// # Errors
 ///
 /// [`Refusal::InvalidApiKey`], [`Refusal::IdentityDenied`] or
-/// [`Refusal::IdentityUnavailable`].
+/// [`Refusal::IdentityUnavailable`], recorded.
 pub async fn identify(
     state: &AppState,
     headers: &HeaderMap,
+    peer: Option<std::net::IpAddr>,
     security_context: Option<SecurityContext>,
     policy: &AdmissionPolicy,
 ) -> Result<Identified, Refusal> {
+    let mut origin = Origin::new(state.client_address.of(headers, peer), security_context.as_ref());
     let mut security_context = security_context;
     if policy.api_key && security_context.is_none() {
-        security_context = authenticate_api_key(state, headers).await?;
+        security_context = authenticate_api_key(state, headers)
+            .await
+            .inspect_err(|refusal| audit::refused(refusal, &origin, "identify", None))?;
+        // A key that authenticated is the principal a later refusal names.
+        origin = origin.as_principal(security_context.as_ref());
     }
     if policy.stamp_trace {
         security_context = stamp_trace_context(headers, security_context);
     }
     #[cfg(feature = "auth")]
     if policy.enrich {
-        enrich_identity(state, security_context.as_mut()).await?;
+        enrich_identity(state, security_context.as_mut())
+            .await
+            .inspect_err(|refusal| audit::refused(refusal, &origin, "identify", None))?;
     }
-    Ok(Identified { security_context })
+    Ok(Identified {
+        origin: origin.as_principal(security_context.as_ref()),
+        security_context,
+    })
 }
 
 /// The principal a static API key on `headers` names, or `None` when none is presented.
@@ -419,3 +541,7 @@ async fn enrich_identity(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "audit_guard_tests.rs"]
+mod audit_guard_tests;

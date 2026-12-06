@@ -100,6 +100,8 @@ async fn an_operation_over_its_tenants_cost_budget_is_refused() {
     let router = router(quota, |_| {});
     let (_, body) = post_as_acme(&router, "{ users { id } }", "application/json").await;
     assert!(body.contains("OPERATION_COST_EXCEEDED"), "a refusal, not an answer: {body}");
+    #[cfg(feature = "auth")]
+    assert_eq!(super::audit::captured::take(), ["admission_refused@charge/jwt_token"]);
 }
 
 /// Every batch of a streamed delivery runs on the tenant's executor, the first included.
@@ -144,7 +146,8 @@ async fn a_principal_carries_the_requests_trace_where_its_policy_stamps_it() {
         (AdmissionPolicy::GRAPHQL, Some("4bf92f3577b34da6a3ce929d0e0e4736")),
         (AdmissionPolicy::ASYNC_OPERATIONS, None),
     ] {
-        let identified = identify(&state, &headers, Some(principal()), &policy).await.unwrap();
+        let identified =
+            identify(&state, &headers, None, Some(principal()), &policy).await.unwrap();
         let trace = identified.security_context().and_then(SecurityContext::trace_id);
         assert_eq!(trace, expected, "{policy:?}");
     }
@@ -165,11 +168,14 @@ async fn an_api_key_is_read_only_when_no_principal_was_resolved() {
         AdmissionPolicy::REST,
         AdmissionPolicy::MCP,
     ] {
-        let identified = identify(&state, &headers, Some(principal()), &policy).await.unwrap();
+        let identified =
+            identify(&state, &headers, None, Some(principal()), &policy).await.unwrap();
         let subject = identified.security_context().map(|c| c.user_id.as_str());
         assert_eq!(subject, Some("u-1"), "{policy:?}");
 
-        let refused = identify(&state, &headers, None, &policy).await.unwrap_err();
+        let refused = identify(&state, &headers, None, None, &policy).await.unwrap_err();
         assert!(matches!(refused, super::Refusal::InvalidApiKey), "{policy:?}: {refused:?}");
+        #[cfg(feature = "auth")]
+        assert_eq!(super::audit::captured::take(), ["auth_failure@identify/api_key"], "{policy:?}");
     }
 }

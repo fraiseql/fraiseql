@@ -1,7 +1,7 @@
-//! The transport refusal matrix (#1844): every transport, against the same five
-//! requests, refuses the same way.
+//! The transport refusal matrix (#1844): every transport, against the same six
+//! requests, refuses the same way, and records the refusal in the audit trail the same way.
 //!
-//! The five requests (columns):
+//! The six requests (columns):
 //!
 //! 1. no credential;
 //! 2. a token whose session was ended (otherwise valid);
@@ -9,12 +9,19 @@
 //! 4. a request from a peer over its rate limit, whose forwarded address names another client (a
 //!    forwarded address from an untrusted peer is not believed);
 //! 5. another tenant: (a) a token of tenant A naming tenant B, (b) A's identical query after B
-//!    warmed the cache.
+//!    warmed the cache;
+//! 6. a field the caller's scope does not grant.
 //!
 //! Each row is a transport, one row per door where a transport has several. A cell is a
 //! refusal pinned as measured, a cell pinned in the transport's own suite, a known gap
 //! pinned to fail when it closes, `n/a` with its reason, or `pending (held)`. "Not 200"
 //! is never an expectation.
+//!
+//! Each row also holds an audit cell per case: the one refusal record the measured request
+//! writes, no record and why, or the test in the transport's own suite that pins it. A
+//! process-wide capturing ledger is emptied right before each measured request, so what it
+//! holds after is that request's. A request the owner is served writes no refusal record,
+//! on every door.
 //!
 //! The rows are complete by construction. Every router the server mounts is recorded in
 //! its mount ledger (`tools/check-mount-ledger.py` keeps every mount site recording), and
@@ -45,8 +52,12 @@
 
 mod common;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, LazyLock, Mutex},
+};
 
+use fraiseql_auth::audit::logger::{AuditEntry, AuditLogger, init_audit_logger};
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
 use fraiseql_core::{
     db::postgres::{PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy, VectorScanConfig},
@@ -66,15 +77,27 @@ use serde_json::{Value, json};
 
 // ── The matrix ────────────────────────────────────────────────────────────────────
 
-/// The five requests, case 5 split in two.
-const CASES: [&str; 6] = [
+/// The six requests, case 5 split in two.
+const CASES: [&str; 7] = [
     "1 no credential",
     "2 a token whose session was ended",
     "3 a valid token of a suspended tenant",
     "4 over the rate limit, a forwarded address from an untrusted peer",
     "5a a token of tenant A naming tenant B",
     "5b A's query after B warmed the cache",
+    "6 a field the caller's scope does not grant",
 ];
+
+/// What the audit trail holds after a cell's measured request.
+#[derive(Debug, Clone, Copy)]
+enum Audit {
+    /// One refusal record (`success == false`), of this event type, and no other.
+    Record(&'static str),
+    /// No refusal record, and why.
+    None(&'static str),
+    /// Not recorded yet.
+    Held,
+}
 
 /// What a cell expects.
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +109,9 @@ enum Cell {
     /// Served with the caller's own tenant's rows only, from a cache the other tenant
     /// warmed, and the cache was hit.
     OwnRowsOnly,
+    /// Served `200` without the field the caller's scope does not grant: the door selects
+    /// only the fields its caller may read.
+    OmittedField,
     /// Pinned in the transport's own suite: `file::module::test`.
     PinnedBy(&'static str),
     /// Served today, a documented gap, pinned by the named test to fail when it closes.
@@ -132,15 +158,34 @@ struct Row {
     transport: &'static str,
     door:      Door,
     mounted:   Mounted,
-    cells:     [Cell; 6],
+    cells:     [Cell; 7],
+    audit:     [Audit; 7],
 }
 
 const SESSION_ENDED: &str = "Token has been revoked";
 const NO_CACHE: &str = "this door reads through no shared cache";
 const HANDSHAKE: &str =
     "the handshake carries no tenant's data; the tenant is dispatched on the tool call";
+const NO_FIELDS: &str = "this door selects no fields: the scope of a field cannot be asked";
+/// Why an MCP call is served without a field its caller may not read
+/// (`crates/fraiseql-server/src/mcp/executor.rs:152`).
+const SELECTS_WHAT_IT_MAY_READ: &str = "nothing is refused: a call selects only the fields its \
+                                        caller may read (mcp/executor.rs:152)";
 
-use Cell::{KnownGap, NotApplicable, OwnRowsOnly, PendingHeld, PinnedBy, Status, ToolError};
+/// The audit event types, as `AuditEventType::as_str` writes them.
+const AUTH_FAILURE: Audit = Audit::Record("auth_failure");
+const ADMISSION_REFUSED: Audit = Audit::Record("admission_refused");
+const AUTHORIZATION_DENIED: Audit = Audit::Record("authorization_denied");
+/// The metric the rate limiter counts its refusals in, which `/metrics` must list.
+const RATE_LIMIT_METRIC: &str = "fraiseql_rate_limit_rejected_total";
+const RATE_LIMITED: Audit = Audit::None(
+    "a rate limit's refusal is counted in fraiseql_rate_limit_rejected_total, not recorded",
+);
+const SERVED: Audit = Audit::None("served: there is no refusal to record");
+
+use Cell::{
+    KnownGap, NotApplicable, OmittedField, OwnRowsOnly, PendingHeld, PinnedBy, Status, ToolError,
+};
 
 const ROWS: &[Row] = &[
     Row {
@@ -154,6 +199,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             Status(403, ""),
             OwnRowsOnly,
+            Status(403, ""),
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            SERVED,
+            AUTHORIZATION_DENIED,
         ],
     },
     Row {
@@ -167,6 +222,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             Status(403, ""),
             OwnRowsOnly,
+            Status(403, ""),
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            SERVED,
+            Audit::Held,
         ],
     },
     Row {
@@ -180,6 +245,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             Status(403, ""),
             OwnRowsOnly,
+            Status(403, ""),
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            SERVED,
+            Audit::Held,
         ],
     },
     Row {
@@ -193,6 +268,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             Status(403, ""),
             NotApplicable("a submission answers an id; the rows come back through the lookup"),
+            PendingHeld,
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            Audit::None("a submission answers an id; the rows come back through the lookup"),
+            Audit::Held,
         ],
     },
     Row {
@@ -206,6 +291,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             Status(404, ""),
             NotApplicable(NO_CACHE),
+            NotApplicable(NO_FIELDS),
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            Audit::None(NO_CACHE),
+            Audit::None(NO_FIELDS),
         ],
     },
     Row {
@@ -219,6 +314,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             NotApplicable(HANDSHAKE),
             NotApplicable(HANDSHAKE),
+            NotApplicable(HANDSHAKE),
+        ],
+        audit:     [
+            Audit::Held,
+            AUTH_FAILURE,
+            Audit::None(HANDSHAKE),
+            RATE_LIMITED,
+            Audit::None(HANDSHAKE),
+            Audit::None(HANDSHAKE),
+            Audit::None(HANDSHAKE),
         ],
     },
     Row {
@@ -232,6 +337,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             NotApplicable(HANDSHAKE),
             NotApplicable(HANDSHAKE),
+            NotApplicable(HANDSHAKE),
+        ],
+        audit:     [
+            Audit::Held,
+            AUTH_FAILURE,
+            Audit::None(HANDSHAKE),
+            RATE_LIMITED,
+            Audit::None(HANDSHAKE),
+            Audit::None(HANDSHAKE),
+            Audit::None(HANDSHAKE),
         ],
     },
     Row {
@@ -245,6 +360,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             ToolError("Access denied"),
             OwnRowsOnly,
+            OmittedField,
+        ],
+        audit:     [
+            Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            SERVED,
+            Audit::None(SELECTS_WHAT_IT_MAY_READ),
         ],
     },
     Row {
@@ -258,6 +383,16 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             PendingHeld,
             NotApplicable(NO_CACHE),
+            NotApplicable(NO_FIELDS),
+        ],
+        audit:     [
+            Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            Audit::Held,
+            Audit::None(NO_CACHE),
+            Audit::None(NO_FIELDS),
         ],
     },
     Row {
@@ -267,21 +402,39 @@ const ROWS: &[Row] = &[
         cells:     [
             Status(401, ""),
             Status(403, "Invalid token"),
-            NotApplicable(
-                "disjoint tenant namespaces: a tenant administrator's tenant is an RBAC \
-                 UUID, a runtime tenant's key is [A-Za-z0-9_], so suspending one cannot name \
-                 the other",
-            ),
+            NotApplicable(TENANT_NAMESPACES),
             Status(429, ""),
             Status(403, "administers a different tenant"),
             NotApplicable(NO_CACHE),
+            NotApplicable(NO_FIELDS),
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            Audit::None(TENANT_NAMESPACES),
+            Audit::None(
+                "the admin failure budget's refusal is counted in \
+                 fraiseql_rate_limit_rejected_total{scope=\"admin\"}, not recorded",
+            ),
+            Audit::Held,
+            Audit::None(NO_CACHE),
+            Audit::None(NO_FIELDS),
         ],
     },
     Row {
         transport: "subscriptions",
         door:      Door::Subscriptions,
         mounted:   Mounted::Ledger,
-        cells:     [PendingHeld; 6],
+        cells:     [PendingHeld; 7],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+        ],
     },
     Row {
         transport: "grpc",
@@ -311,6 +464,16 @@ const ROWS: &[Row] = &[
                 "grpc_transport_e2e_test::refusal_cells::\
                  a_tokens_tenant_is_not_dispatched_known_gap_1550",
             ),
+            PendingHeld,
+        ],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            Audit::None(TENANT_NOT_DISPATCHED),
+            RATE_LIMITED,
+            Audit::None(TENANT_NOT_DISPATCHED),
+            Audit::None(TENANT_NOT_DISPATCHED),
+            Audit::Held,
         ],
     },
     Row {
@@ -318,13 +481,13 @@ const ROWS: &[Row] = &[
         door:      Door::FunctionBridge,
         mounted:   Mounted::NotNetwork,
         cells:     [
-            NotApplicable("no caller credential: a function runs as its declared identity"),
-            NotApplicable("no caller credential: a function runs as its declared identity"),
+            NotApplicable(NO_CALLER_CREDENTIAL),
+            NotApplicable(NO_CALLER_CREDENTIAL),
             PinnedBy(
                 "tenant_rest_dispatch_e2e_pg::function_writes::\
                  an_unregistered_or_suspended_tenants_function_write_is_refused",
             ),
-            NotApplicable("no caller address: a function is not a network request"),
+            NotApplicable(NO_CALLER_ADDRESS),
             PinnedBy(
                 "tenant_rest_dispatch_e2e_pg::function_writes::\
                  a_tenant_bound_function_cannot_be_steered_to_another_tenant",
@@ -333,15 +496,45 @@ const ROWS: &[Row] = &[
                 "a function reads on its own tenant's executor (5a), and each executor \
                  holds its own cache",
             ),
+            PendingHeld,
+        ],
+        audit:     [
+            Audit::None(NO_CALLER_CREDENTIAL),
+            Audit::None(NO_CALLER_CREDENTIAL),
+            Audit::Held,
+            Audit::None(NO_CALLER_ADDRESS),
+            Audit::Held,
+            Audit::None(
+                "a function reads on its own tenant's executor (5a), and each executor \
+                 holds its own cache",
+            ),
+            Audit::Held,
         ],
     },
     Row {
         transport: "arrow_flight",
         door:      Door::ArrowFlight,
         mounted:   Mounted::OwnListener,
-        cells:     [PendingHeld; 6],
+        cells:     [PendingHeld; 7],
+        audit:     [
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+            RATE_LIMITED,
+            Audit::Held,
+            Audit::Held,
+            Audit::Held,
+        ],
     },
 ];
+
+const TENANT_NAMESPACES: &str = "disjoint tenant namespaces: a tenant administrator's tenant is \
+                                 an RBAC UUID, a runtime tenant's key is [A-Za-z0-9_], so \
+                                 suspending one cannot name the other";
+const TENANT_NOT_DISPATCHED: &str =
+    "served today, the known gap above: the token's tenant is not dispatched, so not refused";
+const NO_CALLER_CREDENTIAL: &str = "no caller credential: a function runs as its declared identity";
+const NO_CALLER_ADDRESS: &str = "no caller address: a function is not a network request";
 
 /// Mounted routers that are not a transport onto tenant data, and why.
 const NOT_TRANSPORTS: &[(&str, &str)] = &[
@@ -434,6 +627,14 @@ fn every_cell_that_is_not_a_refusal_says_why() {
                 ),
                 _ => {},
             }
+            match row.audit[case] {
+                Audit::None(reason) => assert!(reason.len() > 20, "{at}: no record, no reason"),
+                Audit::Record(kind) => assert!(
+                    !matches!(cell, NotApplicable(_) | OwnRowsOnly | OmittedField | KnownGap(..)),
+                    "{at}: a `{kind}` record for a request that is not refused"
+                ),
+                Audit::Held => {},
+            }
         }
     }
     for held in ["subscriptions", "arrow_flight"] {
@@ -442,33 +643,114 @@ fn every_cell_that_is_not_a_refusal_says_why() {
     }
 }
 
-/// Every cell pinned in another suite names a test that exists there.
+/// A rate limit's refusal is recorded nowhere but its metric, so every case-4 cell that
+/// records nothing names a metric `/metrics` lists.
 #[test]
-fn every_cell_pinned_elsewhere_names_a_test_that_exists() {
-    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+fn a_rate_limit_cell_names_a_metric_the_server_lists() {
+    let metrics = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes/metrics.rs"),
+    )
+    .unwrap();
+    assert!(
+        metrics.contains(&format!("# TYPE {RATE_LIMIT_METRIC} counter")),
+        "`/metrics` lists no `{RATE_LIMIT_METRIC}`"
+    );
     let mut checked = 0;
     for row in ROWS {
-        for cell in row.cells {
-            let (PinnedBy(path) | KnownGap(_, path)) = cell else {
-                continue;
-            };
-            let parts: Vec<&str> = path.split("::").collect();
-            let (file, test, modules) =
-                (parts[0], parts[parts.len() - 1], &parts[1..parts.len() - 1]);
-            let source = std::fs::read_to_string(tests.join(format!("{file}.rs")))
-                .unwrap_or_else(|e| panic!("{}: {path}: {e}", row.transport));
-            assert!(
-                source.contains(&format!("async fn {test}(")),
-                "{} cell names `{path}`, which `{file}.rs` does not define",
-                row.transport
-            );
-            for module in modules {
-                assert!(source.contains(&format!("mod {module} {{")), "{path}: no `mod {module}`");
+        if let Audit::None(reason) = row.audit[3] {
+            if matches!(row.cells[3], Status(429, _) | PinnedBy(_)) {
+                assert!(
+                    reason.contains(RATE_LIMIT_METRIC),
+                    "{} {:?}: case 4 records nothing and names no metric: {reason}",
+                    row.transport,
+                    row.door
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 7, "the rate-limited doors name the metric: {checked}");
+}
+
+/// A test another suite holds, named `file::module::test`.
+struct Pinned {
+    file:    String,
+    test:    String,
+    modules: Vec<String>,
+}
+
+impl Pinned {
+    fn parse(path: &str) -> Self {
+        let parts: Vec<&str> = path.split("::").collect();
+        Self {
+            file:    parts[0].to_string(),
+            test:    parts[parts.len() - 1].to_string(),
+            modules: parts[1..parts.len() - 1].iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// Why the named test does not run, if it does not: its file does not define it, or no
+    /// CI leg runs its file.
+    fn missing(&self, tests: &std::path::Path, legs: &str) -> Option<String> {
+        let source = match std::fs::read_to_string(tests.join(format!("{}.rs", self.file))) {
+            Ok(source) => source,
+            Err(e) => return Some(format!("`{}.rs`: {e}", self.file)),
+        };
+        if !source.contains(&format!("async fn {}(", self.test)) {
+            return Some(format!("`{}.rs` does not define `{}`", self.file, self.test));
+        }
+        if let Some(module) = self.modules.iter().find(|m| !source.contains(&format!("mod {m} {{")))
+        {
+            return Some(format!("`{}.rs` has no `mod {module}`", self.file));
+        }
+        let named = format!("--test {}", self.file);
+        let run = legs.match_indices(&named).any(|(at, _)| {
+            legs[at + named.len()..]
+                .chars()
+                .next()
+                .is_none_or(|next| !(next.is_ascii_alphanumeric() || next == '_'))
+        });
+        (!run).then(|| format!("no CI leg runs `--test {}`", self.file))
+    }
+}
+
+/// Every cell pinned in another suite names a test that exists there, in a file a CI
+/// leg runs.
+#[test]
+fn every_cell_pinned_elsewhere_names_a_test_a_leg_runs() {
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tests = crate_dir.join("tests");
+    let legs = std::fs::read_to_string(crate_dir.join("../../.dagger/main.go")).unwrap();
+    let mut checked = 0;
+    let mut missing = Vec::new();
+    for row in ROWS {
+        let cells = row.cells.iter().filter_map(|cell| match cell {
+            PinnedBy(path) | KnownGap(_, path) => Some(*path),
+            _ => None,
+        });
+        for path in cells {
+            if let Some(why) = Pinned::parse(path).missing(&tests, &legs) {
+                missing.push(format!("{} {:?}: `{path}`: {why}", row.transport, row.door));
             }
             checked += 1;
         }
     }
+    assert!(missing.is_empty(), "pinned elsewhere, and not run:\n{}", missing.join("\n"));
     assert!(checked >= 7, "the gRPC and bridge cells are pinned elsewhere: {checked}");
+}
+
+/// The pinned-test check fails on a test no file defines and on a file no leg runs.
+#[test]
+fn a_pinned_test_that_does_not_run_is_reported() {
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let legs = " --test transport_refusal_matrix_e2e_pg_x --test grpc_transport_e2e_test ";
+    let absent = Pinned::parse("grpc_transport_e2e_test::p1844_no_such_test");
+    assert!(absent.missing(&tests, legs).unwrap().contains("does not define"));
+    let unrun = Pinned::parse(
+        "transport_refusal_matrix_e2e_pg::case_5b_a_cached_read_serves_only_its_own_tenants_rows",
+    );
+    let why = unrun.missing(&tests, legs).unwrap();
+    assert!(why.contains("no CI leg runs"), "{why}");
 }
 
 // ── The deployment ────────────────────────────────────────────────────────────────
@@ -495,6 +777,20 @@ return_type = "Item"
 return_array = true
 sql_source = "v_p1844_item"
 
+[types.Secret]
+sql_source = "v_p1844_secret"
+fields.id = { type = "Int" }
+fields.secret = { type = "String" }
+
+[queries.secrets]
+return_type = "Secret"
+return_array = true
+sql_source = "v_p1844_secret"
+
+[[security.role_definitions]]
+name = "secret-reader"
+scopes = ["read:secret"]
+
 [rest]
 enabled = true
 path = "/rest/v1"
@@ -510,7 +806,8 @@ mode = "schema"
 tenant_claim = "tenant_id"
 "#;
 
-/// One table and its view per schema, each row marked with its schema's name.
+/// One table and its view per schema, each row marked with its schema's name, and a
+/// secret beside it.
 async fn seed(adapter: &PostgresAdapter) {
     for schema in [
         "public".to_string(),
@@ -525,6 +822,15 @@ async fn seed(adapter: &PostgresAdapter) {
             exec(adapter, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
             exec(adapter, &format!("CREATE SCHEMA {schema}")).await;
         }
+        exec(adapter, &format!("DROP VIEW IF EXISTS {schema}.v_p1844_secret")).await;
+        exec(
+            adapter,
+            &format!(
+                "CREATE VIEW {schema}.v_p1844_secret AS SELECT 1 AS id, jsonb_build_object('id', \
+                 1, 'secret', 'SECRET-{schema}') AS data"
+            ),
+        )
+        .await;
         exec(adapter, &format!("CREATE TABLE {schema}.tb_p1844_item (id int, marker text)")).await;
         exec(
             adapter,
@@ -611,8 +917,9 @@ async fn exec(adapter: &PostgresAdapter, sql: &str) {
         adapter.execute_raw_query(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// The compiled schema, every query cached for five minutes (caching is opted into per
-/// query in the compiled schema, which `fraiseql.toml` does not express).
+/// The compiled schema, every query cached for five minutes, and `Secret.secret` granted
+/// only by `read:secret` (`fraiseql.toml` expresses neither: caching is opted into per
+/// query in the compiled schema, and a field's scope is set on it there).
 async fn compiled(toml: &str) -> (CompiledSchema, Value) {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("fraiseql.toml");
@@ -626,6 +933,15 @@ async fn compiled(toml: &str) -> (CompiledSchema, Value) {
     let mut value: Value = serde_json::from_str(&artifact.schema.to_json().unwrap()).unwrap();
     for query in value["queries"].as_array_mut().unwrap() {
         query["cache_ttl_seconds"] = json!(300);
+    }
+    for kind in value["types"].as_array_mut().unwrap() {
+        if kind["name"] == "Secret" {
+            for field in kind["fields"].as_array_mut().unwrap() {
+                if field["name"] == "secret" {
+                    field["requires_scope"] = json!("read:secret");
+                }
+            }
+        }
     }
     let json = value.to_string();
     let mut schema = CompiledSchema::from_json(&json, false).unwrap();
@@ -683,6 +999,7 @@ enum Shape {
 
 async fn rig(shape: Shape) -> Option<Rig> {
     let url = try_database_url()?;
+    LazyLock::force(&LEDGER);
     let admin = PostgresAdapter::new(&url).await.unwrap();
     seed(&admin).await;
     let rls = shape == Shape::SharedCache;
@@ -710,7 +1027,7 @@ async fn rig(shape: Shape) -> Option<Rig> {
         config.tenancy.runtime.enabled = true;
         config.storage = storage(dir.path());
         config.async_operations = Some(AsyncOperationsConfig {
-            operations: vec!["items".to_string()],
+            operations: vec!["items".to_string(), "secrets".to_string()],
             workers: 1,
             poll_interval_ms: 100,
             ..AsyncOperationsConfig::default()
@@ -822,6 +1139,88 @@ impl Rig {
     }
 }
 
+// ── The audit trail, captured ─────────────────────────────────────────────────────
+
+/// An [`AuditLogger`] that keeps what it is given. The global logger is set once per
+/// process, so every rig installs this one instance before its server starts.
+struct Ledger {
+    entries: Mutex<Vec<AuditEntry>>,
+}
+
+impl AuditLogger for Ledger {
+    fn log_entry(&self, entry: AuditEntry) {
+        self.entries.lock().unwrap().push(entry);
+    }
+}
+
+static LEDGER: LazyLock<Arc<Ledger>> = LazyLock::new(|| {
+    let ledger = Arc::new(Ledger {
+        entries: Mutex::new(Vec::new()),
+    });
+    init_audit_logger(ledger.clone());
+    ledger
+});
+
+/// Empty the ledger: what it holds next is the next request's.
+fn drain() {
+    LEDGER.entries.lock().unwrap().clear();
+}
+
+/// The refusal records written since the last [`drain`].
+fn refusals() -> Vec<AuditEntry> {
+    LEDGER
+        .entries
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| !entry.success)
+        .cloned()
+        .collect()
+}
+
+/// Check what the ledger holds against `row`'s audit cell for `case`, which `naming`'s
+/// tenants a record must name; a mismatch is pushed onto `failures`.
+fn check_audit(row: &Row, case: usize, naming: &[&str], failures: &mut Vec<String>) {
+    let at = format!("{} {:?} — case {}", row.transport, row.door, CASES[case]);
+    let records = refusals();
+    let kinds: Vec<&str> = records.iter().map(|record| record.event_type.as_str()).collect();
+    match row.audit[case] {
+        Audit::Record(kind) => {
+            if kinds != [kind] {
+                failures
+                    .push(format!("{at}: want one `{kind}` record, the ledger holds {kinds:?}"));
+                return;
+            }
+            let context = records[0].context.as_deref().unwrap_or_default();
+            for tenant in naming.iter().filter(|tenant| !context.contains(*tenant)) {
+                failures.push(format!("{at}: the record does not name `{tenant}`: {context:?}"));
+            }
+        },
+        Audit::None(_) => {
+            if !kinds.is_empty() {
+                failures.push(format!("{at}: want no record, the ledger holds {kinds:?}"));
+            }
+        },
+        Audit::Held => {},
+    }
+}
+
+/// A request the owner is served writes no refusal record.
+fn check_served(row: &Row, failures: &mut Vec<String>) {
+    let kinds: Vec<&str> = refusals().iter().map(|record| record.event_type.as_str()).collect();
+    if !kinds.is_empty() {
+        failures.push(format!(
+            "{} {:?}: the owner was served, and the ledger holds {kinds:?}",
+            row.transport, row.door
+        ));
+    }
+}
+
+/// Fail on every audit mismatch at once.
+fn assert_no_failures(failures: &[String]) {
+    assert!(failures.is_empty(), "{} audit cells:\n{}", failures.len(), failures.join("\n"));
+}
+
 // ── Doors ─────────────────────────────────────────────────────────────────────────
 
 /// Who sends a request: a credential and the tenant it names, if any.
@@ -860,51 +1259,82 @@ fn mcp_initialize() -> Value {
         "clientInfo":{"name":"p1844","version":"0"}}})
 }
 
-/// The answer to `door` from `caller`. An MCP list or call opens its session first when
-/// the endpoint admits the caller, and is sent without one when it does not.
+/// The answer to `door` from `caller`, reading `items`.
 async fn answer(rig: &Rig, door: Door, caller: Caller<'_>, target: &str) -> (u16, String) {
-    match door {
+    answer_reading(rig, door, caller, target, Root::Items).await
+}
+
+/// The root a reading door reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    /// `items`, every field of which the owner may read.
+    Items,
+    /// `secrets`, whose `secret` field only `read:secret` grants.
+    Secrets,
+}
+
+impl Root {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Items => "items",
+            Self::Secrets => "secrets",
+        }
+    }
+
+    const fn selection(self) -> &'static str {
+        match self {
+            Self::Items => "id marker",
+            Self::Secrets => "id secret",
+        }
+    }
+}
+
+/// The answer to `door` from `caller`, reading `root`. An MCP list or call opens its
+/// session first when the endpoint admits the caller, and is sent without one when it
+/// does not. The ledger is emptied right before the request measured.
+async fn answer_reading(
+    rig: &Rig,
+    door: Door,
+    caller: Caller<'_>,
+    target: &str,
+    root: Root,
+) -> (u16, String) {
+    let (name, selection) = (root.name(), root.selection());
+    let query = format!("{{ {name} {{ {selection} }} }}");
+    let request = match door {
         Door::GraphqlPost => {
-            rig.send(
-                with(rig.http.post(rig.url("/graphql")), caller).json(&json!({ "query": ITEMS })),
-            )
-            .await
+            with(rig.http.post(rig.url("/graphql")), caller).json(&json!({ "query": query }))
         },
-        Door::GraphqlStream => {
-            rig.send(
-                with(rig.http.post(rig.url("/graphql")), caller)
-                    .header("accept", "text/event-stream")
-                    .json(&json!({ "query": "{ items @stream(initialCount: 0) { id marker } }" })),
-            )
-            .await
+        Door::GraphqlStream => with(rig.http.post(rig.url("/graphql")), caller)
+            .header("accept", "text/event-stream")
+            .json(&json!({
+                "query": format!("{{ {name} @stream(initialCount: 0) {{ {selection} }} }}")
+            })),
+        Door::Rest => {
+            let path = match root {
+                Root::Items => "/rest/v1/items".to_string(),
+                Root::Secrets => "/rest/v1/secrets?select=id,secret".to_string(),
+            };
+            with(rig.http.get(rig.url(&path)), caller)
         },
-        Door::Rest => rig.send(with(rig.http.get(rig.url("/rest/v1/items")), caller)).await,
         Door::AsyncSubmit => {
-            rig.send(
-                with(rig.http.post(rig.url("/operations/v1/items")), caller)
-                    .json(&json!({ "query": ITEMS })),
-            )
-            .await
+            with(rig.http.post(rig.url(&format!("/operations/v1/{name}"))), caller)
+                .json(&json!({ "query": query }))
         },
         Door::AsyncLookup => {
-            rig.send(with(rig.http.get(rig.url(&format!("/operations/v1/{target}"))), caller))
-                .await
+            with(rig.http.get(rig.url(&format!("/operations/v1/{target}"))), caller)
         },
         Door::StorageObject => {
-            rig.send(with(
-                rig.http.get(rig.url(&format!("/storage/v1/object/{BUCKET}/{target}"))),
-                caller,
-            ))
-            .await
+            with(rig.http.get(rig.url(&format!("/storage/v1/object/{BUCKET}/{target}"))), caller)
         },
-        Door::AdminRoles => rig.send(with(rig.http.get(rig.url("/api/roles")), caller)).await,
-        Door::McpInitialize => rig.send(mcp_post(rig, caller, &mcp_initialize(), None)).await,
+        Door::AdminRoles => with(rig.http.get(rig.url("/api/roles")), caller),
+        Door::McpInitialize => mcp_post(rig, caller, &mcp_initialize(), None),
         Door::McpToolsList | Door::McpToolCall => {
             let body = if door == Door::McpToolsList {
                 json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})
             } else {
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-                       "params":{"name":"items","arguments":{}}})
+                       "params":{"name":name,"arguments":{}}})
             };
             let opened = mcp_post(rig, caller, &mcp_initialize(), None).send().await.unwrap();
             let session = opened
@@ -912,17 +1342,21 @@ async fn answer(rig: &Rig, door: Door, caller: Caller<'_>, target: &str) -> (u16
                 .get("mcp-session-id")
                 .and_then(|v| v.to_str().ok())
                 .map(ToString::to_string);
-            let Some(session) = session else {
-                return rig.send(mcp_post(rig, caller, &body, None)).await;
-            };
-            let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-            let _ = mcp_post(rig, caller, &initialized, Some(&session)).send().await;
-            rig.send(mcp_post(rig, caller, &body, Some(&session))).await
+            match session {
+                Some(session) => {
+                    let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+                    let _ = mcp_post(rig, caller, &initialized, Some(&session)).send().await;
+                    mcp_post(rig, caller, &body, Some(&session))
+                },
+                None => mcp_post(rig, caller, &body, None),
+            }
         },
         Door::Subscriptions | Door::Grpc | Door::FunctionBridge | Door::ArrowFlight => {
             panic!("{door:?} is not driven over HTTP")
         },
-    }
+    };
+    drain();
+    rig.send(request).await
 }
 
 /// Assert `cell` of `row` against `answer`.
@@ -938,6 +1372,12 @@ fn assert_cell(row: &Row, case: usize, cell: Cell, (status, body): &(u16, String
             assert_eq!(*status, 200, "{at}: {body}");
             assert!(body.contains("\"isError\":true"), "{at}: not a tool error: {body}");
             assert!(body.contains(words), "{at}: tool error without '{words}': {body}");
+        },
+        OmittedField => {
+            assert_eq!(*status, 200, "{at}: {body}");
+            assert!(body.contains("\"isError\":false"), "{at}: not served: {body}");
+            assert!(body.contains("\\\"id\\\":1"), "{at}: served without its rows: {body}");
+            assert!(!body.contains("\\\"secret\\\""), "{at}: the field was selected: {body}");
         },
         other => panic!("{at}: {other:?} is not a refusal to assert here"),
     }
@@ -957,7 +1397,7 @@ const fn owner_reads(door: Door) -> Option<&'static str> {
 
 /// Whether a cell is one this file drives.
 const fn driven(cell: Cell) -> bool {
-    matches!(cell, Status(..) | ToolError(_) | OwnRowsOnly)
+    matches!(cell, Status(..) | ToolError(_) | OwnRowsOnly | OmittedField)
 }
 
 // ── The cells ─────────────────────────────────────────────────────────────────────
@@ -976,7 +1416,8 @@ async fn every_mounted_transport_has_a_row() {
 }
 
 /// Cases 1, 2, 3 and 5a, on every row the tenant deployment drives except the admin
-/// plane's, which refuses its own credentials (below).
+/// plane's, which refuses its own credentials (below), each refusal recorded as its audit
+/// cell says. The owner's requests, served first, record no refusal.
 #[tokio::test]
 async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
     let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
@@ -1015,6 +1456,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
         .unwrap()
         .to_string();
 
+    let mut failures = Vec::new();
     let rows = ROWS
         .iter()
         .filter(|row| row.mounted == Mounted::Ledger && row.door != Door::AdminRoles);
@@ -1042,6 +1484,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
                 row.transport,
                 row.door
             );
+            check_served(row, &mut failures);
             if let Some(own_rows) = owner_reads(row.door) {
                 assert!(
                     served.1.contains(own_rows) && !served.1.contains("ROW-public"),
@@ -1114,6 +1557,8 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
                 cell if driven(cell) => {
                     let answer = answer(&rig, row.door, caller, target).await;
                     assert_cell(row, case, cell, &answer);
+                    let naming: &[&str] = if case == 4 { &[ACTIVE, OTHER] } else { &[] };
+                    check_audit(row, case, naming, &mut failures);
                 },
                 other => {
                     panic!("{} {:?} case {case}: no driver for {other:?}", row.transport, row.door)
@@ -1121,6 +1566,18 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
             }
         }
     }
+
+    // Another tenant's operation is recorded as refused; its answer is the bytes an absent
+    // operation is answered, so the record never shows through the response.
+    let other_tenant = Caller {
+        token: Some(&other),
+        hint:  None,
+    };
+    let foreign = answer(&rig, Door::AsyncLookup, other_tenant, &operation).await;
+    let absent =
+        answer(&rig, Door::AsyncLookup, other_tenant, "00000000-0000-4000-8000-000000000000").await;
+    assert_eq!(foreign, absent, "another tenant's operation answers unlike an absent one");
+    assert_no_failures(&failures);
 }
 
 /// Case 4: over a per-address limit, a request whose forwarded address names another
@@ -1131,6 +1588,7 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
         return;
     };
     let own = rig.token("u-active", ACTIVE);
+    let mut failures = Vec::new();
     for row in ROWS.iter().filter(|row| row.mounted == Mounted::Ledger) {
         let cell = row.cells[3];
         match cell {
@@ -1151,6 +1609,7 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
                 token: Some(token),
                 hint:  None,
             };
+            drain();
             let answer = match row.door {
                 Door::McpToolsList | Door::McpToolCall | Door::McpInitialize => {
                     rig.send(
@@ -1192,7 +1651,9 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
         // The first request is under the limit, so the refusal below is the limit's.
         assert_ne!(answers[0].0, 429, "{} {:?}: refused before the limit", row.transport, row.door);
         assert_cell(row, 3, cell, answers.last().unwrap());
+        check_audit(row, 3, &[], &mut failures);
     }
+    assert_no_failures(&failures);
 }
 
 /// Case 5b: one schema under row-level security, its reads cached. Each tenant's
@@ -1208,6 +1669,7 @@ async fn case_5b_a_cached_read_serves_only_its_own_tenants_rows() {
         (OTHER, rig.token("u-other", OTHER)),
     ];
     let mut checked = 0;
+    let mut failures = Vec::new();
     for row in ROWS.iter().filter(|row| row.mounted == Mounted::Ledger) {
         match row.cells[5] {
             OwnRowsOnly => {},
@@ -1237,6 +1699,7 @@ async fn case_5b_a_cached_read_serves_only_its_own_tenants_rows() {
                     !body.contains(&format!("ROW-tenant_{foreign}")),
                     "{at}: {foreign}'s rows: {body}"
                 );
+                check_audit(row, 5, &[], &mut failures);
             }
         }
         checked += 1;
@@ -1253,6 +1716,127 @@ async fn case_5b_a_cached_read_serves_only_its_own_tenants_rows() {
         .and_then(|cache| cache["hits"].as_u64())
         .unwrap_or(0);
     assert!(hits > 0, "the cache was never hit, so case 5b tested nothing: {stats}");
+    assert_no_failures(&failures);
+}
+
+/// Case 6: the owner, who holds no role, asks for `Secret.secret`, which only
+/// `read:secret` grants. Every door that selects fields refuses it, as its audit cell says.
+#[tokio::test]
+async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let own = rig.token("u-active", ACTIVE);
+    let caller = Caller {
+        token: Some(&own),
+        hint:  None,
+    };
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for row in ROWS.iter().filter(|row| row.mounted == Mounted::Ledger) {
+        let cell = row.cells[6];
+        match cell {
+            PendingHeld | NotApplicable(_) => continue,
+            cell if driven(cell) => {},
+            other => panic!("{} {:?} case 6: no driver for {other:?}", row.transport, row.door),
+        }
+        let answer = answer_reading(&rig, row.door, caller, "", Root::Secrets).await;
+        assert!(
+            !answer.1.contains("SECRET-"),
+            "{} {:?}: the field was served: {answer:?}",
+            row.transport,
+            row.door
+        );
+        assert_cell(row, 6, cell, &answer);
+        if row.door == Door::GraphqlPost {
+            // The denial's context is the refusal records' shape: quoted fields.
+            let records = refusals();
+            let context = records.first().and_then(|record| record.context.as_deref());
+            let fields = context_fields(context.unwrap_or_default());
+            let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["peer_ip"], "{records:?}");
+        }
+        check_audit(row, 6, &[], &mut failures);
+        checked += 1;
+    }
+    assert!(checked >= 4, "GraphQL, its stream, REST and the MCP call select: {checked}");
+    assert_no_failures(&failures);
+}
+
+/// A record's context parsed back into its fields, as a reader of the trail would:
+/// `name="value"` pairs joined by `; `, each value a JSON string.
+fn context_fields(context: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    let mut rest = context;
+    while !rest.is_empty() {
+        let (name, after) = rest.split_once('=').unwrap();
+        let mut values = serde_json::Deserializer::from_str(after).into_iter::<String>();
+        let value = values.next().unwrap().unwrap();
+        let end = values.byte_offset();
+        fields.push((name.to_string(), value));
+        rest = after[end..].strip_prefix("; ").unwrap_or(&after[end..]);
+    }
+    fields
+}
+
+/// A refused credential is never written into its record: a token signed by another
+/// issuer is refused at the MCP endpoint and recorded as an authentication failure, and no
+/// field of the serialized record holds the token or its signature.
+#[tokio::test]
+async fn a_refusal_record_never_carries_the_credential() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let stranger = TestIssuer::start().await;
+    let token = stranger.mint(&stranger.claims().set("sub", "u-active").set("tenant_id", ACTIVE));
+    let signature = token.rsplit('.').next().unwrap().to_string();
+    let caller = Caller {
+        token: Some(&token),
+        hint:  None,
+    };
+    let (status, body) = answer(&rig, Door::McpInitialize, caller, "").await;
+    assert_eq!(status, 401, "{body}");
+    let records = refusals();
+    let kinds: Vec<&str> = records.iter().map(|record| record.event_type.as_str()).collect();
+    assert_eq!(kinds, ["auth_failure"], "{records:?}");
+    let written = serde_json::to_string(&records).unwrap();
+    assert!(!written.contains(&token), "the token is in the record: {written}");
+    assert!(
+        !written.contains(&signature),
+        "the token's signature is in the record: {written}"
+    );
+}
+
+/// A tenant hint is recorded as one quoted value: a header that names another field in
+/// its value adds none. The request is refused for its malformed hint (a `/graphql`
+/// validation error), and the record parses back to exactly its three fields, the hint
+/// verbatim.
+#[tokio::test]
+async fn a_tenant_hint_cannot_add_a_field_to_the_record() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let own = rig.token("u-active", ACTIVE);
+    let hostile = r#"x"; tenant="p1844b"; requested_tenant="y"#;
+    let caller = Caller {
+        token: Some(&own),
+        hint:  Some(hostile),
+    };
+    let (status, body) = answer(&rig, Door::GraphqlPost, caller, "").await;
+    assert!(
+        status == 200 && body.contains("X-Tenant-ID contains invalid characters"),
+        "a malformed hint is refused: {status} {body}"
+    );
+    let records = refusals();
+    let [record] = records.as_slice() else {
+        panic!("one record for one refusal: {records:?}");
+    };
+    assert_eq!(record.event_type.as_str(), "admission_refused");
+    let fields = context_fields(record.context.as_deref().unwrap());
+    let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["peer_ip", "tenant", "requested_tenant"], "{fields:?}");
+    assert_eq!(fields[1].1, ACTIVE);
+    assert_eq!(fields[2].1, hostile);
 }
 
 /// A resource a caller addresses is its owner's: another subject of the same tenant reads
@@ -1325,6 +1909,7 @@ async fn the_admin_plane_refuses_its_cases() {
         return;
     };
     let row = ROWS.iter().find(|row| row.door == Door::AdminRoles).unwrap();
+    let mut failures = Vec::new();
     let mint = |tenant: &'static str| {
         rig.send(
             rig.http
@@ -1351,6 +1936,7 @@ async fn the_admin_plane_refuses_its_cases() {
         let path = tenant
             .map_or_else(|| "/api/roles".to_string(), |t| format!("/api/roles?tenant_id={t}"));
         let request = rig.http.get(rig.url(&path));
+        drain();
         rig.send(match token {
             Some(token) => request.bearer_auth(token),
             None => request,
@@ -1358,6 +1944,7 @@ async fn the_admin_plane_refuses_its_cases() {
     };
     let served = roles(Some(&admin_a), None).await;
     assert_eq!(served.0, 200, "a tenant administrator lists its own roles: {served:?}");
+    check_served(row, &mut failures);
     let before = roles(Some(&ended), None).await;
     assert_eq!(before.0, 200, "the token is served before it is withdrawn: {before:?}");
     let (status, body) = rig
@@ -1370,9 +1957,12 @@ async fn the_admin_plane_refuses_its_cases() {
     assert!(status < 300, "{status} {body}");
 
     assert_cell(row, 0, row.cells[0], &roles(None, None).await);
+    check_audit(row, 0, &[], &mut failures);
     assert_cell(row, 1, row.cells[1], &roles(Some(&ended), None).await);
+    check_audit(row, 1, &[], &mut failures);
     assert_cell(row, 4, row.cells[4], &roles(Some(&admin_a), Some(b)).await);
-    assert!(matches!(row.cells[2], NotApplicable(_)) && matches!(row.cells[5], NotApplicable(_)));
+    check_audit(row, 4, &[a, b], &mut failures);
+    assert!([2, 5, 6].iter().all(|case| matches!(row.cells[*case], NotApplicable(_))));
 
     // Case 4 on the admin plane is its failure limiter: wrong tokens from one peer, each
     // naming another client, and then the right token from that peer is refused too, on
@@ -1380,6 +1970,7 @@ async fn the_admin_plane_refuses_its_cases() {
     // the right token before.
     let admin_doors = ["/api/v1/admin/tenants", "/api/roles"];
     let right = |path: &'static str| {
+        drain();
         rig.send(
             rig.http
                 .get(rig.url(path))
@@ -1405,7 +1996,9 @@ async fn the_admin_plane_refuses_its_cases() {
     }
     for path in admin_doors {
         assert_cell(row, 3, row.cells[3], &right(path).await);
+        check_audit(row, 3, &[], &mut failures);
     }
+    assert_no_failures(&failures);
 }
 
 /// The suite's documents compile with no database.
@@ -1414,5 +2007,10 @@ async fn the_document_loads_without_a_database() {
     for toml in [TOML, RLS_TOML] {
         let (schema, _) = compiled(toml).await;
         assert!(schema.find_type("Item").is_some());
+        if toml == TOML {
+            let secret = schema.find_type("Secret").unwrap();
+            let field = secret.fields.iter().find(|field| field.name == "secret").unwrap();
+            assert_eq!(field.requires_scope.as_deref(), Some("read:secret"));
+        }
     }
 }

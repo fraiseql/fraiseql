@@ -64,6 +64,46 @@ fn marker(key: &str) -> String {
     format!("ROWS-OF-{key}")
 }
 
+/// The audit records written in this process, kept: installed before any request, so it
+/// is the process's logger.
+#[cfg(feature = "auth")]
+mod ledger {
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use fraiseql_auth::audit::logger::{AuditEntry, AuditLogger, init_audit_logger};
+
+    pub struct Ledger(Mutex<Vec<AuditEntry>>);
+
+    impl AuditLogger for Ledger {
+        fn log_entry(&self, entry: AuditEntry) {
+            self.0.lock().unwrap().push(entry);
+        }
+    }
+
+    pub static LEDGER: LazyLock<Arc<Ledger>> = LazyLock::new(|| {
+        let ledger = Arc::new(Ledger(Mutex::new(Vec::new())));
+        init_audit_logger(ledger.clone());
+        ledger
+    });
+
+    /// The refusal records of `step` naming `tenant` as the tenant asked for.
+    pub fn refused_at(step: &str, tenant: &str) -> Vec<AuditEntry> {
+        let requested = format!("requested_tenant=\"{tenant}\"");
+        LEDGER
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                !entry.success
+                    && entry.operation == step
+                    && entry.context.as_deref().is_some_and(|c| c.contains(&requested))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 /// The compiled schema, in schema-per-tenant mode with one MCP-exposed query.
 fn schema_json() -> String {
     serde_json::to_string(&serde_json::json!({
@@ -132,6 +172,8 @@ async fn exec(adapter: &PostgresAdapter, sql: &str) {
 /// Build the fixture and the `AppState` the binary builds for multi-tenant mode:
 /// a real registry holding a real per-tenant PostgreSQL executor for each key.
 async fn setup() -> Option<(PostgresAdapter, AppState)> {
+    #[cfg(feature = "auth")]
+    std::sync::LazyLock::force(&ledger::LEDGER);
     let url = try_database_url()?;
     let admin = PostgresAdapter::new(&url).await.expect("connect to the test database");
 
@@ -412,6 +454,17 @@ async fn a_tenants_mcp_tool_calls_are_charged_to_its_cost_window() {
         refused.contains(&true),
         "three tool calls against a window of 1 were all served: {refused:?}"
     );
+    // Each refusal is recorded as admission's, at the charge.
+    #[cfg(feature = "auth")]
+    {
+        let records = ledger::refused_at("charge", TENANT_B);
+        let refusals = refused.iter().filter(|r| **r).count();
+        assert_eq!(records.len(), refusals, "{records:?}");
+        assert!(
+            records.iter().all(|r| r.event_type.as_str() == "admission_refused"),
+            "{records:?}"
+        );
+    }
 
     teardown(&admin).await;
 }

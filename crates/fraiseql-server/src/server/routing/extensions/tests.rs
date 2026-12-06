@@ -92,7 +92,8 @@ mod storage_admission {
         state: &AppState,
         pairs: &[(&str, &str)],
     ) -> Result<Option<String>, (StatusCode, String)> {
-        match identify_storage_caller(state, Some(STORAGE_TOKEN), None, &headers(pairs)).await {
+        match identify_storage_caller(state, Some(STORAGE_TOKEN), None, &headers(pairs), None).await
+        {
             Ok((user, _)) => Ok(user.and_then(|user| user.user_id)),
             Err(response) => {
                 let status = response.status();
@@ -132,6 +133,14 @@ mod storage_admission {
                 crate::service_account::AMBIGUOUS_CREDENTIALS.to_string()
             )
         );
+        #[cfg(feature = "auth")]
+        assert_eq!(recorded(), ["auth_failure@service_account/service_account"]);
+    }
+
+    /// The refusal records this test's thread wrote, as `event@step/secret`.
+    #[cfg(feature = "auth")]
+    fn recorded() -> Vec<String> {
+        crate::admission::audit::captured::take()
     }
 
     #[cfg(feature = "auth")]
@@ -142,6 +151,7 @@ mod storage_admission {
             .with_resolver(Arc::new(crate::identity::tests::resolver_returning(&[])));
         let refused = identify(&state, &[("x-api-key", KEY)]).await.unwrap_err();
         assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+        assert_eq!(recorded(), ["auth_failure@identify/api_key"]);
     }
 
     /// A validated bearer token names its subject, and one whose session was revoked is
@@ -174,6 +184,7 @@ mod storage_admission {
                 Some(STORAGE_TOKEN),
                 Some(&validator),
                 &headers,
+                None,
             )
             .await
             {
@@ -186,6 +197,24 @@ mod storage_admission {
             };
             assert_eq!(answer, expected, "{jti}");
         }
+        #[cfg(feature = "auth")]
+        assert_eq!(recorded(), ["auth_failure@check_revocation/jwt_token"]);
+
+        // A token another issuer signed is refused where storage validates it.
+        let stranger = TestIdp::start().await;
+        let bearer = format!("Bearer {}", stranger.token("alice", "j-stranger"));
+        let refused = identify_storage_caller(
+            &state,
+            Some(STORAGE_TOKEN),
+            Some(&validator),
+            &headers(&[("authorization", bearer.as_str())]),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        #[cfg(feature = "auth")]
+        assert_eq!(recorded(), ["auth_failure@validate/jwt_token"]);
     }
 
     /// The controls: the storage token is the admin, a request with no credential is
@@ -199,5 +228,19 @@ mod storage_admission {
         assert_eq!(identify(&state, &[]).await.unwrap(), None);
         let refused = identify(&state, &[("authorization", "Bearer other")]).await.unwrap_err();
         assert_eq!(refused, (StatusCode::UNAUTHORIZED, "Invalid storage token".to_string()));
+    }
+
+    /// Without a validator, a bearer that is not the storage token is a credential refusal,
+    /// recorded as one; the storage token and an anonymous request are refused nothing.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_bearer_that_is_not_the_storage_token_is_recorded() {
+        let state = state();
+        let admin = format!("Bearer {STORAGE_TOKEN}");
+        identify(&state, &[("authorization", admin.as_str())]).await.unwrap();
+        identify(&state, &[]).await.unwrap();
+        assert!(recorded().is_empty(), "nothing is refused");
+        identify(&state, &[("authorization", "Bearer other")]).await.unwrap_err();
+        assert_eq!(recorded(), ["auth_failure@validate/jwt_token"]);
     }
 }

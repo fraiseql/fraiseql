@@ -90,8 +90,15 @@ pub(in super::super) async fn handle_sse(
     // The principal as authenticated, before admission enriches it: what every
     // continuation batch identifies again.
     let authenticated = security_context.clone();
-    let admitted =
-        Box::pin(stages::admit(&state, &headers, security_context, &mut request, method)).await?;
+    let admitted = Box::pin(stages::admit(
+        &state,
+        &headers,
+        &peer_ip,
+        security_context,
+        &mut request,
+        method,
+    ))
+    .await?;
 
     // The delivery is planned against the executor its batches run on: the tenant's own,
     // with its schema, its depth limit and its `max_offset`. The buffered pipeline's order
@@ -302,6 +309,7 @@ pub(in super::super) async fn handle_sse(
     .with_identity(
         Some(&state),
         &headers,
+        peer_ip.parse().ok(),
         authenticated,
         crate::admission::AdmissionPolicy::GRAPHQL,
     );

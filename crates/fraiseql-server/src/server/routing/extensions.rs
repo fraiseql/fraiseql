@@ -422,11 +422,16 @@ impl Server {
                     let validator = validator.clone();
                     let state = admission_state.clone();
                     async move {
+                        let peer = request
+                            .extensions()
+                            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                            .map(|info| info.0.ip());
                         let (user, dispatch) = match admit_storage_request(
                             &state,
                             storage_token.as_deref(),
                             validator.as_deref(),
                             request.headers(),
+                            peer,
                         )
                         .await
                         {
@@ -466,6 +471,7 @@ async fn admit_storage_request(
     storage_token: Option<&str>,
     validator: Option<&fraiseql_core::security::OidcValidator>,
     headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
 ) -> Result<
     (
         Option<fraiseql_storage::StorageUser>,
@@ -474,10 +480,15 @@ async fn admit_storage_request(
     Box<axum::response::Response>,
 > {
     let (user, identified) =
-        identify_storage_caller(state, storage_token, validator, headers).await?;
+        identify_storage_caller(state, storage_token, validator, headers, peer).await?;
     let tenant = match identified {
         Some(identified) => identified.tenant(state, headers),
-        None => admission::Tenant::of(state, None, headers),
+        None => admission::Tenant::of(
+            state,
+            None,
+            headers,
+            admission::Origin::new(state.client_address.of(headers, peer), None),
+        ),
     }
     .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
     let dispatch = tenant.dispatch(state).map_err(|refusal| Box::new(storage_refusal(refusal)))?;
@@ -499,12 +510,13 @@ async fn admit_storage_request(
 /// # Errors
 ///
 /// The refusal response: 401 for a credential, with `WWW-Authenticate`, and 403 or 503 for
-/// a subject enrichment denies or cannot resolve.
+/// a subject enrichment denies or cannot resolve. Each is recorded as from `peer`.
 async fn identify_storage_caller(
     state: &AppState,
     storage_token: Option<&str>,
     validator: Option<&fraiseql_core::security::OidcValidator>,
     headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
 ) -> Result<
     (Option<fraiseql_storage::StorageUser>, Option<admission::Identified>),
     Box<axum::response::Response>,
@@ -525,18 +537,18 @@ async fn identify_storage_caller(
         return Ok((Some(admin), None));
     }
 
-    let principal = admission::service_account(state, headers, token.is_some())
+    let origin = admission::Origin::new(state.client_address.of(headers, peer), None);
+    let principal = admission::service_account(state, headers, token.is_some(), &origin)
         .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
     let (principal, claims) = match (principal, token, validator) {
         (Some(principal), ..) => (Some(principal), fraiseql_storage::ClaimValues::new()),
         (None, Some(token), Some(validator)) => {
             let user = validator.validate_token(&token).await.map_err(|e| {
                 tracing::debug!(error = %e, "Storage auth: token validation failed");
-                Box::new(storage_refusal(Refusal::from_token_error(&e)))
+                let refusal = Refusal::from_token_error(&e);
+                admission::audit::refused(&refusal, &origin, "validate", None);
+                Box::new(storage_refusal(refusal))
             })?;
-            admission::check_revocation(state, &user, &token)
-                .await
-                .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
             // #974: a token is the only credential carrying claims, so it is the only one
             // a `require_claims` rule can match.
             let claims = fraiseql_storage::normalise_claims(&user.extra_claims);
@@ -544,26 +556,40 @@ async fn identify_storage_caller(
             // The schema's tenant claim, as `/graphql` reads it: the tenant step dispatches
             // on it.
             let tenant_claim = state.executor().schema().tenant_claim().to_owned();
-            (
-                Some(fraiseql_core::security::SecurityContext::from_token_claims(
-                    &user,
-                    request_id,
-                    Some(&tenant_claim),
-                )),
-                claims,
+            let principal = fraiseql_core::security::SecurityContext::from_token_claims(
+                &user,
+                request_id,
+                Some(&tenant_claim),
+            );
+            admission::check_revocation(
+                state,
+                &user,
+                &token,
+                &origin.as_principal(Some(&principal)),
             )
+            .await
+            .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
+            (Some(principal), claims)
         },
         (None, Some(_), None) => {
             tracing::debug!("Storage auth: bearer did not match storage_token");
+            admission::audit::record(
+                admission::audit::Kind::AuthFailure,
+                "Invalid storage token",
+                &origin,
+                "validate",
+                None,
+            );
             return Err(Box::new(
                 (StatusCode::UNAUTHORIZED, "Invalid storage token").into_response(),
             ));
         },
         (None, None, _) => (None, fraiseql_storage::ClaimValues::new()),
     };
-    let identified = admission::identify(state, headers, principal, &AdmissionPolicy::STORAGE)
-        .await
-        .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
+    let identified =
+        admission::identify(state, headers, peer, principal, &AdmissionPolicy::STORAGE)
+            .await
+            .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
     let user = identified.security_context().map(|ctx| fraiseql_storage::StorageUser {
         user_id: Some(ctx.user_id.to_string()),
         roles: ctx.scopes.clone(),

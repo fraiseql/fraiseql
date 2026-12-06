@@ -558,7 +558,8 @@ async fn execute_graphql_request(
     // repeatedly on `Server`-shaped futures. The cost is one allocation per stage
     // per request, against a database round-trip.
     let admitted =
-        Box::pin(stages::admit(&state, headers, security_context, &mut request, method)).await?;
+        Box::pin(stages::admit(&state, headers, peer_ip, security_context, &mut request, method))
+            .await?;
     Box::pin(execute_admitted(state, request, method, admitted, headers, peer_ip)).await
 }
 
@@ -616,6 +617,9 @@ async fn execute_admitted(
         request.variables.as_ref(),
     )?;
 
+    // The client address a refusal's record names, as admission resolved it.
+    #[cfg(feature = "auth")]
+    let audit_address = identified.origin().address().to_string();
     let security_context = identified.into_security_context();
 
     // ── Idempotency (#747) ───────────────────────────────────────────────────
@@ -816,7 +820,10 @@ async fn execute_admitted(
                 operation:     op_name.to_string(),
                 success:       false,
                 error_message: Some(resource),
-                context:       Some(format!("peer_ip={peer_ip}")),
+                context:       Some(crate::admission::audit::context(&[(
+                    "peer_ip",
+                    Some(audit_address.as_str()),
+                )])),
                 chain_hash:    None,
             });
         }

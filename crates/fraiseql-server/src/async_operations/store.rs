@@ -238,6 +238,22 @@ impl AsyncOperationStore {
         Ok(row.as_ref().map(row_to_op))
     }
 
+    /// The tenant `op_id` was submitted under, whoever submitted it: `None` for an absent
+    /// operation, `Some(None)` for the default tenant. Read only to record a lookup refused
+    /// for its tenant; never answered to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError::Database`] on a storage failure.
+    pub async fn tenant_of(&self, op_id: Uuid) -> Result<Option<Option<String>>> {
+        let row = sqlx::query("SELECT tenant_key FROM _system.async_operations WHERE op_id = $1")
+            .bind(op_id)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(|e| db_err("get operation tenant", &e))?;
+        Ok(row.map(|row| sqlx::Row::get::<Option<String>, _>(&row, "tenant_key")))
+    }
+
     /// Claim up to `limit` executable operations for this worker.
     ///
     /// Claimable: `queued` without a pending cancellation, or `running` whose

@@ -196,12 +196,15 @@ mod logger_tests {
     fn test_event_type_strings() {
         assert_eq!(AuditEventType::JwtValidation.as_str(), "jwt_validation");
         assert_eq!(AuditEventType::OidcTokenExchange.as_str(), "oidc_token_exchange");
+        assert_eq!(AuditEventType::AdmissionRefused.as_str(), "admission_refused");
     }
 
     #[test]
     fn test_secret_type_strings() {
         assert_eq!(SecretType::JwtToken.as_str(), "jwt_token");
         assert_eq!(SecretType::ClientSecret.as_str(), "client_secret");
+        assert_eq!(SecretType::ApiKey.as_str(), "api_key");
+        assert_eq!(SecretType::ServiceAccount.as_str(), "service_account");
     }
 
     // Vulnerability #15: Audit logger bounds documentation tests
