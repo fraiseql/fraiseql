@@ -24,10 +24,14 @@
 # `tests.rs`, `*_tests.rs` or `*_test.rs`. An inline `#[cfg(test)]` module in any other
 # file is not one: a call there fails the gate, and belongs in the module's test file.
 # Comment lines are not read.
+#
+# Files are found with `find`, not `git ls-files`: the Dagger ShellGates leg copies the
+# source without `.git` and runs `git init` on it, so the index is empty there, and every
+# listed site would read as stale. `find` sees the same tree in both places.
 set -euo pipefail
 # SCHEMA_LESS_SCORING_ROOT sets the tree to check instead (for
 # tools/tests/schema_less_scoring_test.sh).
-cd "${SCHEMA_LESS_SCORING_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "${SCHEMA_LESS_SCORING_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 # Each production file that may name a schema-less constructor, and how many times.
 ALLOWED=(
@@ -58,7 +62,8 @@ while IFS= read -r path; do
   is_test_position "$path" && continue
   n=$(grep -vE '^\s*//' "$path" | grep -cE 'without_schema' || true)
   [ "$n" -gt 0 ] && found["$path"]=$n
-done < <(git ls-files '*.rs')
+done < <(find . \( -name target -o -name .git -o -name node_modules \) -prune \
+  -o -name '*.rs' -type f -print | sed 's|^\./||')
 
 fail=0
 declare -A allowed=()

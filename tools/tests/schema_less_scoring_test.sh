@@ -6,6 +6,11 @@
 # site: a production call goes RED, the same call in a test position stays GREEN, a second
 # call in an allowed file goes RED, a commented mention stays GREEN, a listed site that
 # stops naming one goes RED, and a renamed definition goes RED.
+#
+# Each case runs on two shapes of the tree: one with no `.git` at all (a `git archive`
+# extract), and one with a `.git` whose index is empty (what the Dagger ShellGates leg
+# runs on: it copies the source without `.git`, then runs `git init`). A gate that reads
+# the files through git sees nothing in either, so case 1 goes RED there.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -36,17 +41,20 @@ tree() {
 }
 
 expect() {
-  local want="$1" needle="$2" name="$3"
-  git -C "$ws" init -q && git -C "$ws" add -A
-  SCHEMA_LESS_SCORING_ROOT="$ws" bash "$gate" > "${tmp}/out" 2>&1
-  local rc=$?
-  if [ "$rc" -ne "$want" ]; then
-    fail "${name} — rc=${rc} (want ${want})"
-  elif ! grep -qF -- "$needle" "${tmp}/out"; then
-    fail "${name} — output did not contain '${needle}'"
-  else
-    pass "$name"
-  fi
+  local want="$1" needle="$2" name="$3" shape rc
+  for shape in "no .git" "empty index"; do
+    rm -rf "${ws}/.git"
+    [ "$shape" = "empty index" ] && git -C "$ws" init -q
+    SCHEMA_LESS_SCORING_ROOT="$ws" bash "$gate" > "${tmp}/out" 2>&1
+    rc=$?
+    if [ "$rc" -ne "$want" ]; then
+      fail "${name} [${shape}] — rc=${rc} (want ${want})"
+    elif ! grep -qF -- "$needle" "${tmp}/out"; then
+      fail "${name} [${shape}] — output did not contain '${needle}'"
+    else
+      pass "${name} [${shape}]"
+    fi
+  done
 }
 
 echo "schema-less scoring gate:"
