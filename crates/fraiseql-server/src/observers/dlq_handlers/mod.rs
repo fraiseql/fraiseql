@@ -283,6 +283,18 @@ async fn claim_and_process(
     }
 }
 
+/// The runtime's DLQ and executor, taken out of their locks: a retry dispatches with these
+/// and holds neither the runtime's lock nor the executor's while it awaits. Server
+/// shutdown takes the runtime's write lock within its timeout, and a dispatch can wait on
+/// a slow action for as long as the action allows. `None` when no executor is installed.
+async fn dispatch_handles(
+    runtime: &RwLock<ObserverRuntime>,
+) -> (Arc<InMemoryDlq>, Option<Arc<fraiseql_observers::ObserverExecutor>>) {
+    let runtime = runtime.read().await;
+    let executor = runtime.executor_ref().read().await.clone();
+    (Arc::clone(runtime.dlq()), executor)
+}
+
 /// `POST /api/observers/dlq/{id}/retry`
 ///
 /// Atomically claims a single DLQ item and re-processes it through the observer
@@ -293,12 +305,10 @@ pub async fn dlq_retry_handler(
     _: OperatorOnly,
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
-    let runtime = state.runtime.read().await;
-
-    // Acquire the executor before claiming: if it is unavailable we return 503
-    // without removing the item.
-    let executor_guard = runtime.executor_ref().read().await;
-    let Some(executor) = executor_guard.as_ref() else {
+    // Take the executor before claiming: if it is unavailable we return 503 without
+    // removing the item.
+    let (dlq, executor) = dispatch_handles(&state.runtime).await;
+    let Some(executor) = executor else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(RetryResponse {
@@ -310,7 +320,7 @@ pub async fn dlq_retry_handler(
             .into_response();
     };
 
-    match claim_and_process(runtime.dlq(), executor, id).await {
+    match claim_and_process(&dlq, &executor, id).await {
         RetryOutcome::NotFound => (
             StatusCode::NOT_FOUND,
             Json(RetryResponse {
@@ -351,8 +361,7 @@ pub async fn dlq_retry_all_handler(
     State(state): State<DlqState>,
     _: OperatorOnly,
 ) -> impl IntoResponse {
-    let runtime = state.runtime.read().await;
-    let dlq = runtime.dlq();
+    let (dlq, executor) = dispatch_handles(&state.runtime).await;
 
     // Snapshot the ids to drain; each is then claimed atomically below.
     let ids: Vec<Uuid> = dlq.list_all().into_iter().map(|item| item.id).collect();
@@ -368,8 +377,7 @@ pub async fn dlq_retry_all_handler(
         );
     }
 
-    let executor_guard = runtime.executor_ref().read().await;
-    let Some(executor) = executor_guard.as_ref() else {
+    let Some(executor) = executor else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(RetryAllResponse {
@@ -384,7 +392,7 @@ pub async fn dlq_retry_all_handler(
     let mut failed = 0;
 
     for id in ids {
-        match claim_and_process(dlq, executor, id).await {
+        match claim_and_process(&dlq, &executor, id).await {
             // Claimed and dispatched by a racing per-item retry — not our work.
             RetryOutcome::NotFound => {},
             RetryOutcome::Succeeded => retried += 1,

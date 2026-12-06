@@ -155,13 +155,7 @@ impl Server {
         let stopped = tokio::time::timeout(timeout, async {
             #[cfg(feature = "observers")]
             if let Some(ref runtime) = self.observer_runtime {
-                let mut guard = runtime.write().await;
-                if guard.health().running {
-                    match guard.stop().await {
-                        Ok(()) => info!("Observer runtime stopped cleanly"),
-                        Err(e) => warn!("Observer runtime shutdown error: {e}"),
-                    }
-                }
+                crate::observers::ObserverRuntime::stop_shared(runtime).await;
             }
         })
         .await;
