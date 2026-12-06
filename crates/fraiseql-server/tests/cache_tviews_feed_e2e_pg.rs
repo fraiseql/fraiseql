@@ -6,10 +6,10 @@
 //! goes to a base table behind the server's back, as another application would: only the
 //! feed can tell the server about it.
 //!
-//! Every test first proves its read is served from the cache: it edits the TVIEW row
-//! directly (which `pg_tviews` does not publish) and reads the old value again. Only then
-//! does it write a base table and wait for the new value, so a test cannot pass because
-//! nothing was cached.
+//! Every test first proves its read is served from the cache: it writes a base table in a
+//! transaction that publishes nothing ([`Running::write_behind`]) and reads the old value
+//! again. Only then does it write a base table and wait for the new value, so a test cannot
+//! pass because nothing was cached.
 //!
 //! Publishing is a per-database setting, and it makes every server over that database hear
 //! writes made behind its back: the suite runs in a database of its own ([`DATABASE`]),
@@ -393,21 +393,26 @@ impl Running {
         client(&self.url).await.batch_execute(statement).await.unwrap();
     }
 
-    /// Set `key` of the `data` of `table`'s row `pk` (every row when `None`) to `behind`,
-    /// without `pg_tviews` publishing it: a read the cache serves still shows the old value.
+    /// Set `column` of the base table `table`'s row `pk` (every row when `None`) to
+    /// `behind`, in a write committed without publishing, so the server's cache keeps the old
+    /// value: a read the cache serves still shows it, one the cache missed shows `behind`.
     ///
-    /// `pg_tviews` refuses any write to a TVIEW's table but its own (`trg_tview_guard`,
-    /// `55000`). The guard is disabled for this one statement, inside one transaction, and
-    /// enabled again before it commits. It is named, so a guard renamed upstream fails here
-    /// rather than leaving the write refused for a reason this suite does not test.
-    async fn write_behind(&self, table: &str, key: &str, pk: Option<i64>) {
-        let pk_column = table.replacen("tv_", "pk_", 1);
+    /// The write goes through `pg_tviews` like any other: the TVIEW rows over `table` are
+    /// refreshed, and only the change feed stays silent. Its transaction sets
+    /// `pg_tviews.publish_changes = off` (`SET LOCAL`), which only a role allowed to set it
+    /// can do, as a maintenance write by such a role does in a deployment. A role-level
+    /// setting is not used: the server trusts the feed only when no role overrides it in the
+    /// database (`PUBLISHING_PROBE`), since that role's writes would never be heard. This
+    /// replaces editing the TVIEW row with `trg_tview_guard` disabled, which newer
+    /// `pg_tviews` releases treat as a write they missed: the TVIEW is then marked invalid
+    /// and refuses its reads.
+    async fn write_behind(&self, table: &str, column: &str, pk: Option<i64>) {
+        let pk_column = table.replacen("tb_", "pk_", 1);
         let filter = pk.map_or_else(String::new, |pk| format!(" WHERE {pk_column} = {pk}"));
         self.sql(&format!(
             "BEGIN;
-             ALTER TABLE {SCHEMA}.{table} DISABLE TRIGGER trg_tview_guard;
-             UPDATE {SCHEMA}.{table} SET data = data || jsonb_build_object('{key}', 'behind'){filter};
-             ALTER TABLE {SCHEMA}.{table} ENABLE TRIGGER trg_tview_guard;
+             SET LOCAL pg_tviews.publish_changes = off;
+             UPDATE {SCHEMA}.{table} SET {column} = 'behind'{filter};
              COMMIT;"
         ))
         .await;
@@ -479,7 +484,7 @@ impl Running {
     async fn cache_both_composed_reads(&self) {
         assert!(shows(&self.get(&with_comments(POST_A)).await, "A"), "post A is read");
         assert!(shows(&self.get(&with_comments(POST_B)).await, "B"), "post B is read");
-        self.write_behind("tv_p1589", "title", None).await;
+        self.write_behind("tb_p1589", "title", None).await;
         assert!(shows(&self.get(&with_comments(POST_A)).await, "A"), "A's read is cached");
         assert!(shows(&self.get(&with_comments(POST_B)).await, "B"), "B's read is cached");
     }
@@ -555,6 +560,10 @@ async fn a_write_that_captured_no_collections_evicts_every_composed_read_of_its_
     let Some(server) = serve_with_feed_through(Some(&proxy)).await else {
         return;
     };
+    // Two writes publish nothing here, on different tables. The marker renames both posts
+    // (`tb_p1589.title` = `behind`, behind the server's back); the subject
+    // is this server's own comment on post A (`tb_c1589.body` = `unpublished`). Post B shows
+    // `behind` only once its composed read is evicted, and that eviction is the subject's.
     server.cache_both_composed_reads().await;
     let feed = isolate_own_writes(&proxy);
 
@@ -594,8 +603,8 @@ async fn a_report_that_cannot_list_a_types_rows_evicts_every_collection_of_it() 
     assert!(shows(&post_b, "behind"), "post B's composed read was not evicted: {post_b}");
 }
 
-/// The guard [`Running::write_behind`] steps around is on: a plain write to a TVIEW's table
-/// is refused, so only that helper writes rows the feed never announces.
+/// The guard on a TVIEW's table is on: a plain write to it is refused, so a TVIEW row
+/// changes only when `pg_tviews` refreshes it from a base table.
 #[tokio::test]
 async fn a_write_to_a_tview_table_outside_pg_tviews_is_refused() {
     let Some(server) = serve().await else {
@@ -623,7 +632,7 @@ async fn a_write_the_server_did_not_run_evicts_the_reads_of_its_type() {
         return;
     };
     assert!(shows(&server.get(POSTS).await, "A"));
-    server.write_behind("tv_p1589", "title", Some(1)).await;
+    server.write_behind("tb_p1589", "title", Some(1)).await;
     assert!(shows(&server.get(POSTS).await, "A"), "the read is cached");
 
     server
@@ -639,7 +648,7 @@ async fn a_comment_added_to_a_post_evicts_the_composed_read_of_that_post() {
         return;
     };
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"));
-    server.write_behind("tv_c1589", "body", Some(1)).await;
+    server.write_behind("tb_c1589", "body", Some(1)).await;
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"), "the read is cached");
 
     server
@@ -658,7 +667,7 @@ async fn a_comment_added_to_another_post_keeps_the_composed_read() {
     };
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"));
     assert!(shows(&server.get(COMMENTS).await, "first"));
-    server.write_behind("tv_c1589", "body", Some(1)).await;
+    server.write_behind("tb_c1589", "body", Some(1)).await;
 
     server
         .sql(&format!(
@@ -857,7 +866,7 @@ async fn a_write_committed_unpublished_clears_the_cache_on_the_next_heartbeat() 
         return;
     };
     assert!(shows(&server.get(POSTS).await, "A"), "post A is read");
-    server.write_behind("tv_p1589", "title", Some(1)).await;
+    server.write_behind("tb_p1589", "title", Some(1)).await;
     assert!(shows(&server.get(POSTS).await, "A"), "the read is cached");
 
     let hold = QueueHold::fill(&server.url).await;
@@ -903,7 +912,7 @@ async fn a_count_the_server_cannot_read_ends_its_session() {
         return;
     };
     assert!(shows(&server.get(POSTS).await, "A"), "post A is read");
-    server.write_behind("tv_p1589", "title", Some(1)).await;
+    server.write_behind("tb_p1589", "title", Some(1)).await;
     assert!(shows(&server.get(POSTS).await, "A"), "the read is cached");
 
     server
@@ -954,7 +963,7 @@ async fn the_feed_evicts_the_reads_by_id_of_the_rows_it_names_only() {
     assert_eq!(read(POST_A).await, "A");
     assert_eq!(read(POST_B).await, "B");
     // Unpublished edits of the TVIEW rows: a read served from the cache does not show them.
-    server.write_behind("tv_p1589", "title", None).await;
+    server.write_behind("tb_p1589", "title", None).await;
     assert_eq!(read(POST_A).await, "A", "post A is cached");
     assert_eq!(read(POST_B).await, "B", "post B is cached");
 
@@ -1003,7 +1012,7 @@ async fn a_feed_that_listens_late_is_waited_for() {
 
     assert!(shows(&server.get(POST_A_WITH_COMMENTS).await, "first"));
     assert!(shows(&server.get(COMMENTS).await, "first"));
-    server.write_behind("tv_c1589", "body", Some(1)).await;
+    server.write_behind("tb_c1589", "body", Some(1)).await;
     server
         .sql(&format!(
             "INSERT INTO {SCHEMA}.tb_c1589 VALUES (3, gen_random_uuid(), 2, 'on B')"
