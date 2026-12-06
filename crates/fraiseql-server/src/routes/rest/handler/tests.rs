@@ -301,6 +301,20 @@ mod prefer {
         assert!(prefer.count_exact);
     }
 
+    /// A preference whose length reaches past a prefix's end inside a multi-byte
+    /// character is compared without splitting that character, and ignored as
+    /// unknown. Ten `a` then `€` cover the `resolution=` boundary (byte 11), twelve
+    /// cover `max-affected=` (byte 13).
+    #[test]
+    fn prefer_parse_multibyte_preference_is_ignored() {
+        for value in ["aaaaaaaaaa€", "aaaaaaaaaaaa€", "count=exact, aaaaaaaaaaaa€"] {
+            let prefer = PreferHeader::parse(value);
+            assert_eq!(prefer.resolution, None, "{value}");
+            assert_eq!(prefer.max_affected, None, "{value}");
+        }
+        assert!(PreferHeader::parse("count=exact, aaaaaaaaaaaa€").count_exact);
+    }
+
     #[test]
     fn prefer_parse_unknown_ignored() {
         let prefer = PreferHeader::parse("respond-async, count=exact");
