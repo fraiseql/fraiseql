@@ -593,7 +593,20 @@ async fn execute_admitted(
 
     // ── Whether they may ─────────────────────────────────────────────────────
     stages::enforce_introspection_policy(&state, &query, identified.security_context())?;
-    stages::validate_request(&state, &query, &request, peer_ip)?;
+
+    // The tenant: the token's for an authenticated caller, the client hints otherwise. A
+    // refusal keeps its own class: a header naming a tenant the token is not bound to
+    // is FORBIDDEN, a malformed header a validation error. Resolved before the structural
+    // limits, which score the document against the schema of the executor it runs on: the
+    // lookup charges none of the tenant's quotas, which dispatch below does.
+    let tenant = identified
+        .tenant(&state, headers)
+        .map_err(|refusal| ErrorResponse::from_error(admission_error(&refusal)))?;
+    let scored_by = tenant
+        .executor(&state)
+        .map_err(|refusal| ErrorResponse::from_error(admission_error(&refusal)))?;
+    stages::validate_request(&state, &scored_by, &query, &request, peer_ip)?;
+    drop(scored_by);
 
     #[cfg(feature = "federation")]
     let cb_entity_types = stages::check_federation_circuit_breakers(
@@ -603,12 +616,6 @@ async fn execute_admitted(
         request.variables.as_ref(),
     )?;
 
-    // The tenant: the token's for an authenticated caller, the client hints otherwise. A
-    // refusal keeps its own class: a header naming a tenant the token is not bound to
-    // is FORBIDDEN, a malformed header a validation error.
-    let tenant = identified
-        .tenant(&state, headers)
-        .map_err(|refusal| ErrorResponse::from_error(admission_error(&refusal)))?;
     let security_context = identified.into_security_context();
 
     // ── Idempotency (#747) ───────────────────────────────────────────────────
@@ -997,3 +1004,6 @@ mod tests;
 
 #[cfg(test)]
 mod stream_cost_tests;
+
+#[cfg(test)]
+mod shapes_follow_executor_tests;

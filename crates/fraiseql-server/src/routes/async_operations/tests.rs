@@ -193,3 +193,94 @@ async fn a_document_within_the_limits_reaches_the_store() {
     let (status, body) = submit(app(), &aliased(30)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stored, the pool fails: {body}");
 }
+
+/// The tenant a submission runs as, and the schema its document is scored against.
+mod tenant_scoring {
+    use fraiseql_core::db::types::JsonbValue;
+
+    use super::*;
+    use crate::{
+        routes::{
+            before_mutation::hook_reads_tests::{TENANT, principal},
+            graphql::TenantExecutorRegistry,
+        },
+        service_account::ServicePrincipal,
+        validation::RequestValidator,
+    };
+
+    /// Selects the allowlisted operation: 3 where `users` reads one object, 201 where it
+    /// reads a list of the default page.
+    const DOCUMENT: &str = "{ users { id name } }";
+
+    /// `users`, reading a list when `list`, else one `User`.
+    fn executor(list: bool) -> Arc<Executor> {
+        let mut schema: CompiledSchema = serde_json::from_value(json!({
+            "types": [{
+                "name": "User",
+                "sql_source": "v_user",
+                "fields": [
+                    { "name": "id", "field_type": "Int" },
+                    { "name": "name", "field_type": "String" }
+                ]
+            }],
+            "queries": [{
+                "name": OPERATION,
+                "return_type": "User",
+                "sql_source": "v_user",
+                "returns_list": list
+            }]
+        }))
+        .unwrap();
+        schema.build_indexes();
+        let adapter = FailingAdapter::new()
+            .with_response("v_user", vec![JsonbValue::new(json!({ "id": 1, "name": "a" }))]);
+        Arc::new(Executor::new(schema, Arc::new(adapter)))
+    }
+
+    /// The default reads `default_list`, its gate held to 50; tenant [`TENANT`] runs on
+    /// `tenant` when given, and is unregistered otherwise.
+    fn app(default_list: bool, tenant: Option<bool>) -> AppState {
+        let default = executor(default_list);
+        let app = AppState::new(Arc::clone(&default))
+            .with_validator(RequestValidator::new(default.list_shapes()).with_max_complexity(50));
+        let registry = TenantExecutorRegistry::new(Arc::clone(&app.executor));
+        if let Some(list) = tenant {
+            registry.upsert(TENANT, executor(list));
+        }
+        app.with_tenant_registry(Arc::new(registry))
+    }
+
+    /// [`DOCUMENT`] submitted as tenant [`TENANT`].
+    async fn submit_as_tenant(app: AppState) -> (StatusCode, Value) {
+        let mut request = Request::post(format!("/operations/v1/{OPERATION}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "query": DOCUMENT }).to_string()))
+            .unwrap();
+        request.extensions_mut().insert(ServicePrincipal(principal()));
+        let response = router(state(app)).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// A tenant's submission is scored against the tenant's schema: its list is refused
+    /// where the default schema reads one object.
+    #[tokio::test]
+    async fn a_tenants_submission_is_scored_against_the_tenants_schema() {
+        let (status, body) = submit_as_tenant(app(false, Some(true))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.to_string().contains("maximum complexity"), "{body}");
+
+        let (status, body) = submit_as_tenant(app(true, Some(false))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stored, the pool fails: {body}");
+    }
+
+    /// A submission naming an unregistered tenant, with a document over the cap, is refused
+    /// for its tenant: the tenant is resolved before the document is scored.
+    #[tokio::test]
+    async fn a_submission_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal() {
+        let (status, body) = submit_as_tenant(app(true, None)).await;
+        assert!(body.to_string().contains("is not registered"), "{status} {body}");
+        assert!(!body.to_string().contains("maximum complexity"), "{body}");
+    }
+}

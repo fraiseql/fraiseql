@@ -154,6 +154,9 @@ scores ×1. An export is not held to `max_page_size` and reads the whole table, 
 scores the ceiling. A tool that reads no schema (`fraiseql cost`, `fraiseql explain`,
 `fraiseql validate-documents` without `--schema`) cannot tell a list from one object, and
 scores a field written without a page as ×1.
+Which fields read a list is the schema of the executor the request runs on: a tenant's
+own, or the default as the last hot reload left it. The tenant is resolved first, so a
+request refused both for its tenant and for its document gets the tenant refusal.
 
 **`per_request_max` now applies to these requests without tenancy too.** A deployment
 that sets it refuses a REST write, bulk write or export whose score exceeds it, with 400.

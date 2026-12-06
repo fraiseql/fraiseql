@@ -741,13 +741,17 @@ mod structural_limits {
 
     /// `/ws` on an ephemeral port, its application under `validator`.
     async fn serve(validator: RequestValidator) -> String {
+        serve_app(AppState::new(executor()).with_validator(validator)).await
+    }
+
+    /// `/ws` on an ephemeral port over `app`.
+    async fn serve_app(app: AppState) -> String {
         let mut schema = CompiledSchema::default();
         schema
             .subscriptions
             .push(fraiseql_core::schema::SubscriptionDefinition::new("orderChanged", "Order"));
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
-        let state = SubscriptionState::new(manager)
-            .with_app(AppState::new(executor()).with_validator(validator));
+        let state = SubscriptionState::new(manager).with_app(app);
         let app = axum::Router::new()
             .route("/ws", axum::routing::get(subscription_handler))
             .with_state(state);
@@ -766,11 +770,27 @@ mod structural_limits {
 
     /// The first answer `/ws` sends a subscription to `query`, as JSON.
     async fn answer(url: &str, query: &str) -> Value {
+        answer_with(url, query, None, || ()).await
+    }
+
+    /// [`answer`], on a connection naming `tenant` in `X-Tenant-ID` when given, running
+    /// `acked` once the connection is acknowledged and before the subscription is sent.
+    async fn answer_with(
+        url: &str,
+        query: &str,
+        tenant: Option<&'static str>,
+        acked: impl FnOnce(),
+    ) -> Value {
         let mut request = url.into_client_request().unwrap();
         request.headers_mut().insert(
             "sec-websocket-protocol",
             tungstenite::http::HeaderValue::from_static("graphql-transport-ws"),
         );
+        if let Some(tenant) = tenant {
+            request
+                .headers_mut()
+                .insert("x-tenant-id", tungstenite::http::HeaderValue::from_static(tenant));
+        }
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         let send = |message: Value| {
             let text = message.to_string();
@@ -783,6 +803,7 @@ mod structural_limits {
         };
         let ack = next(socket.next().await);
         assert_eq!(ack["type"], "connection_ack", "{ack}");
+        acked();
         socket
             .send(
                 send(json!({ "id": "1", "type": "subscribe", "payload": { "query": query } }))
@@ -845,6 +866,87 @@ mod structural_limits {
             }
         }
         assert!(accepted.is_empty(), "not refused for the limit: {accepted:#?}");
+    }
+
+    /// `orderChanged`, whose `items` reads a list when `list`, else one `Item`.
+    fn order_executor(list: bool) -> Arc<Executor> {
+        let item = json!({ "Object": "Item" });
+        let items = if list {
+            json!({ "List": { "item": item } })
+        } else {
+            item
+        };
+        let mut schema: CompiledSchema = serde_json::from_value(json!({
+            "types": [
+                {
+                    "name": "Order",
+                    "sql_source": "v_order",
+                    "fields": [
+                        { "name": "id", "field_type": "Int" },
+                        { "name": "items", "field_type": items }
+                    ]
+                },
+                {
+                    "name": "Item",
+                    "sql_source": "v_item",
+                    "fields": [
+                        { "name": "id", "field_type": "Int" },
+                        { "name": "name", "field_type": "String" }
+                    ]
+                }
+            ],
+            "subscriptions": [{ "name": "orderChanged", "return_type": "Order" }]
+        }))
+        .unwrap();
+        schema.build_indexes();
+        Arc::new(Executor::new(schema, Arc::new(FailingAdapter::new())))
+    }
+
+    /// Within a cap of 50 where `items` reads one `Item`, over it where `items` reads a list
+    /// of the default page.
+    const ITEMS: &str = "subscription { orderChanged { items { id name } } }";
+
+    /// The default reads `default_list`, its gate held to 50; tenant `acme` runs on
+    /// `tenant`. The registry is returned, to suspend the tenant with.
+    fn tenant_app(default_list: bool, tenant: bool) -> (AppState, Arc<TenantExecutorRegistry>) {
+        let default = order_executor(default_list);
+        let app = AppState::new(Arc::clone(&default))
+            .with_validator(RequestValidator::new(default.list_shapes()).with_max_complexity(50));
+        let registry = Arc::new(TenantExecutorRegistry::new(Arc::clone(&app.executor)));
+        registry.upsert("acme", order_executor(tenant));
+        (app.with_tenant_registry(Arc::clone(&registry)), registry)
+    }
+
+    /// A tenant's subscription is scored against the tenant's schema: its list is refused
+    /// where the default schema reads one object, its one object not refused for its
+    /// complexity where the default reads a list.
+    #[tokio::test]
+    async fn a_tenants_subscription_is_scored_against_the_tenants_schema() {
+        let (app, _registry) = tenant_app(false, true);
+        let url = serve_app(app).await;
+        let answer = answer_with(&url, ITEMS, Some("acme"), || ()).await;
+        let message = refusal(&answer).unwrap_or_default();
+        assert!(message.contains("maximum complexity"), "{answer}");
+
+        let (app, _registry) = tenant_app(true, false);
+        let url = serve_app(app).await;
+        let answer = answer_with(&url, ITEMS, Some("acme"), || ()).await;
+        let message = refusal(&answer).unwrap_or_default();
+        assert!(!message.contains("maximum complexity"), "{answer}");
+    }
+
+    /// A subscription for a tenant suspended since the upgrade, with a document over the
+    /// cap, is refused for its tenant: the tenant is resolved before the document is scored.
+    #[tokio::test]
+    async fn a_subscription_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal() {
+        let (app, registry) = tenant_app(true, true);
+        let url = serve_app(app).await;
+        let answer = answer_with(&url, ITEMS, Some("acme"), || {
+            registry.suspend("acme").unwrap();
+        })
+        .await;
+        let message = refusal(&answer).unwrap_or_default();
+        assert!(message.contains("is suspended"), "{answer}");
     }
 
     /// The control: within the limits, the same subscription is not refused for one.

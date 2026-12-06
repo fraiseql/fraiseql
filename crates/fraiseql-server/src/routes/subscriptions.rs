@@ -1497,11 +1497,16 @@ async fn handle_client_message(
             };
 
             // The structural limits `/graphql` applies (depth, complexity, alias count, the
-            // variables payload), with its message, before the subscription is planned.
+            // variables payload), with its message, before the subscription is planned:
+            // scored against the schema of the executor it runs on, the tenant's own when
+            // the connection runs as one.
             if let Some(app) = state.app.as_ref() {
                 let variables = serde_json::to_value(&payload.variables).ok();
+                let scored_by =
+                    tenant_executor.clone().unwrap_or_else(|| Arc::clone(&app.executor()));
                 if let Err(refusal) = crate::routes::graphql::handler::stages::document_refusal(
                     app,
+                    &scored_by,
                     admitted.text(),
                     variables.as_ref(),
                     payload.operation_name.as_deref(),

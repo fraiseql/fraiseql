@@ -164,3 +164,87 @@ async fn flight_refuses_a_variables_payload_that_is_not_an_object() {
     )
     .await;
 }
+
+/// The tenant a Flight ticket runs as, and the schema its document is scored against.
+mod tenant_scoring {
+    use fraiseql_core::{db::types::JsonbValue, runtime::Executor};
+    use serde_json::json;
+
+    use super::*;
+    use crate::routes::{
+        before_mutation::hook_reads_tests::{TENANT, principal},
+        graphql::TenantExecutorRegistry,
+    };
+
+    /// 3 where `users` reads one object, 201 where it reads a list of the default page.
+    const DOCUMENT: &str = "{ users { id name } }";
+
+    /// `users`, reading a list when `list`, else one `User`.
+    fn executor(list: bool) -> Arc<Executor> {
+        let mut schema: CompiledSchema = serde_json::from_value(json!({
+            "types": [{
+                "name": "User",
+                "sql_source": "v_user",
+                "fields": [
+                    { "name": "id", "field_type": "Int" },
+                    { "name": "name", "field_type": "String" }
+                ]
+            }],
+            "queries": [{
+                "name": "users",
+                "return_type": "User",
+                "sql_source": "v_user",
+                "returns_list": list
+            }]
+        }))
+        .unwrap();
+        schema.build_indexes();
+        let adapter = FailingAdapter::new()
+            .with_response("v_user", vec![JsonbValue::new(json!({ "id": 1, "name": "a" }))]);
+        Arc::new(Executor::new(schema, Arc::new(adapter)))
+    }
+
+    /// The default reads `default_list`, its gate held to 50; tenant [`TENANT`] runs on
+    /// `tenant` when given, and is unregistered otherwise.
+    fn state(default_list: bool, tenant: Option<bool>) -> AppState {
+        let default = executor(default_list);
+        let state = AppState::new(Arc::clone(&default))
+            .with_validator(RequestValidator::new(default.list_shapes()).with_max_complexity(50));
+        let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
+        if let Some(list) = tenant {
+            registry.upsert(TENANT, executor(list));
+        }
+        state.with_tenant_registry(Arc::new(registry))
+    }
+
+    /// Flight's answer to [`DOCUMENT`] as tenant [`TENANT`]: its error text, or `None`.
+    async fn refusal(state: AppState) -> Option<String> {
+        PolicyGatedExecutor::new(state)
+            .execute_with_security(DOCUMENT, None, &principal())
+            .await
+            .err()
+            .map(|e| e.to_string())
+    }
+
+    /// A tenant's ticket is scored against the tenant's schema: its list is refused where
+    /// the default schema reads one object, its one object admitted where it reads a list.
+    #[tokio::test]
+    async fn a_tenants_ticket_is_scored_against_the_tenants_schema() {
+        let refused = refusal(state(false, Some(true))).await.unwrap_or_default();
+        assert!(refused.contains("maximum complexity"), "{refused}");
+
+        let admitted = refusal(state(true, Some(false))).await;
+        assert!(
+            !admitted.as_deref().unwrap_or_default().contains("maximum complexity"),
+            "{admitted:?}"
+        );
+    }
+
+    /// A ticket for an unregistered tenant, with a document over the cap, is refused for its
+    /// tenant: the tenant is resolved before the document is scored.
+    #[tokio::test]
+    async fn a_ticket_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal() {
+        let refused = refusal(state(true, None)).await.unwrap_or_default();
+        assert!(refused.contains("is not registered"), "{refused}");
+    }
+}

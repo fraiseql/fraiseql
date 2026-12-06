@@ -947,6 +947,81 @@ fn each_applied_cell_makes_its_call_and_each_different_cell_does_not() {
     assert!(wrong.is_empty(), "the matrix disagrees with the code: {wrong:#?}");
 }
 
+/// Where `calls` first includes `callee`, as [`makes_call`] matches it.
+fn first_call(calls: &[String], callee: &str) -> Option<usize> {
+    (0..calls.len()).find(|&i| makes_call(&calls[i..=i], callee))
+}
+
+/// Each surface that scores a document against the tenant's schema looks the tenant's
+/// executor up before it asks the structural limits: `(surface, file, function, the
+/// lookup, the limits)`. A request refused both for its tenant and for its document gets
+/// the tenant refusal.
+const TENANT_BEFORE_LIMITS: &[(Surface, &str, &str, &str, &str)] = &[
+    (
+        Surface::GraphQl,
+        "fraiseql-server/src/routes/graphql/handler.rs",
+        "execute_admitted",
+        ".executor",
+        "stages::validate_request",
+    ),
+    (
+        Surface::GraphQl,
+        "fraiseql-server/src/routes/graphql/handler/sse.rs",
+        "handle_sse",
+        ".executor",
+        "stages::validate_request",
+    ),
+    (
+        Surface::AsyncOperations,
+        "fraiseql-server/src/routes/async_operations.rs",
+        "submit",
+        ".executor",
+        "document_refusal",
+    ),
+    (
+        Surface::Subscriptions,
+        "fraiseql-server/src/routes/subscriptions.rs",
+        "handle_client_message",
+        "tenant_executor",
+        "document_refusal",
+    ),
+    (
+        Surface::Flight,
+        "fraiseql-server/src/arrow/policy_seam.rs",
+        "execute_with_security",
+        ".executor_for_tenant",
+        "stages::document_refusal",
+    ),
+];
+
+#[test]
+fn each_surface_looks_the_tenant_up_before_the_structural_limits() {
+    let mut wrong = Vec::new();
+    for &(surface, file, function, lookup, limits) in TENANT_BEFORE_LIMITS {
+        assert!(
+            matches!(cell(surface, Check::StructuralLimits), Cell::Applied(_)),
+            "{surface:?} applies the structural limits"
+        );
+        let calls = calls_in(file, function);
+        match (first_call(&calls, lookup), first_call(&calls, limits)) {
+            (Some(l), Some(g)) if l < g => {},
+            (l, g) => wrong.push(format!(
+                "{surface:?}: {function} calls {lookup} at {l:?} and {limits} at {g:?}"
+            )),
+        }
+    }
+    assert!(wrong.is_empty(), "the tenant is not looked up first: {wrong:#?}");
+}
+
+#[test]
+fn the_order_scan_tells_first_from_second() {
+    let calls = calls_in("fraiseql-server/src/routes/async_operations.rs", "submit");
+    let lookup = first_call(&calls, ".executor").expect("the lookup is made");
+    let limits = first_call(&calls, "document_refusal").expect("the limits are asked");
+    assert!(lookup < limits, "{calls:?}");
+    assert!(first_call(&calls, "admit::trusted_documents").is_none(), "{calls:?}");
+}
+
 #[test]
 fn the_call_scan_tells_a_call_from_its_absence() {
     let calls =

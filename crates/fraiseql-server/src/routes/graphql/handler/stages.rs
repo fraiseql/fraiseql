@@ -241,12 +241,14 @@ pub fn introspection_refusal(
 /// exceeded its validation-error budget.
 pub(super) fn validate_request(
     state: &AppState,
+    executor: &fraiseql_core::runtime::Executor,
     query: &str,
     request: &GraphQLRequest,
     peer_ip: &str,
 ) -> Result<(), ErrorResponse> {
     match document_refusal(
         state,
+        executor,
         query,
         request.variables.as_ref(),
         request.operation_name.as_deref(),
@@ -266,16 +268,22 @@ pub(super) fn validate_request(
 /// validator would make the parse pure waste (the executor parses what it needs
 /// through its own cache; see F001 in `docs/history/IMPROVEMENTS.md`).
 ///
+/// The complexity is scored against the schema of `executor`, the one the request runs
+/// on: a tenant's own, or the default as a hot reload last swapped it in. The validator
+/// keeps the limits; which fields read a list is that executor's to say, so a transport
+/// resolves its tenant before it asks.
+///
 /// # Errors
 ///
 /// Returns the refusal every transport sends, with the counters already charged.
 pub fn document_refusal(
     state: &AppState,
+    executor: &fraiseql_core::runtime::Executor,
     query: &str,
     variables: Option<&serde_json::Value>,
     operation_name: Option<&str>,
 ) -> Result<(), Box<GraphQLError>> {
-    let validator = &state.validator;
+    let validator = &state.validator.scored_against(executor.list_shapes());
     let metrics = &state.metrics;
 
     let validation_outcome = if validator.is_no_op() {

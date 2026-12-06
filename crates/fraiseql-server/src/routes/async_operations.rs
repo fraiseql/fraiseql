@@ -166,22 +166,29 @@ async fn submit(
         );
     }
 
+    let tenant = match identified.tenant(&state.app, &headers) {
+        Ok(tenant) => tenant,
+        Err(refusal) => return refusal_response(&refusal),
+    };
+
     // The structural limits `/graphql` applies (depth, complexity, alias count, the
     // variables payload), at the door: a document over a limit is refused now, not queued
-    // to fail in a job.
+    // to fail in a job. Scored against the schema of the tenant's executor, which the
+    // lookup reads without charging the tenant's quotas.
+    let scored_by = match tenant.executor(&state.app) {
+        Ok(executor) => executor,
+        Err(refusal) => return refusal_response(&refusal),
+    };
     if let Err(refusal) = crate::routes::graphql::handler::stages::document_refusal(
         &state.app,
+        &scored_by,
         &query,
         body.variables.as_ref(),
         None,
     ) {
         return error_response(StatusCode::BAD_REQUEST, &refusal.message);
     }
-
-    let tenant = match identified.tenant(&state.app, &headers) {
-        Ok(tenant) => tenant,
-        Err(refusal) => return refusal_response(&refusal),
-    };
+    drop(scored_by);
     let Some(ctx) = identified.into_security_context() else {
         return error_response(StatusCode::UNAUTHORIZED, UNAUTHENTICATED_SUBMISSION);
     };

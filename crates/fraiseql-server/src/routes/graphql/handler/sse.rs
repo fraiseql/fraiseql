@@ -168,13 +168,18 @@ pub(in super::super) async fn handle_sse(
     // @stream is queries-only by construction.
     let stages::Admitted { identified, query } = admitted;
     stages::enforce_introspection_policy(&state, &query, identified.security_context())?;
-    stages::validate_request(&state, &query, &request, &peer_ip)?;
 
     // Refused as the buffered pipeline refuses: a header naming a tenant the token is not
-    // bound to is FORBIDDEN, a malformed one a validation error.
+    // bound to is FORBIDDEN, a malformed one a validation error. Resolved before the
+    // structural limits, which score the document against the tenant's schema.
     let tenant = identified
         .tenant(&state, &headers)
         .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
+    let scored_by = tenant
+        .executor(&state)
+        .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
+    stages::validate_request(&state, &scored_by, &query, &request, &peer_ip)?;
+    drop(scored_by);
     let security_context = identified.into_security_context();
 
     state.metrics.queries_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -383,6 +383,17 @@ impl RequestValidator {
         Self::with_shapes(&ComplexityConfig::default(), None)
     }
 
+    /// This validator's limits, scoring against `shapes`: the schema of the executor a
+    /// request runs on, which a hot reload or a tenant's own schema makes another than the
+    /// one the validator was built with.
+    #[must_use]
+    pub fn scored_against(&self, shapes: std::sync::Arc<ListShapes>) -> Self {
+        Self {
+            shapes: Some(shapes),
+            ..self.clone()
+        }
+    }
+
     const fn with_shapes(
         config: &ComplexityConfig,
         shapes: Option<std::sync::Arc<ListShapes>>,

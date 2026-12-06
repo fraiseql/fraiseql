@@ -2553,6 +2553,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **A request refused both for its tenant and for its document now gets the tenant
+  refusal.** `/graphql` (with its `@stream` deliveries), `/operations/v1`, `/ws` and
+  Flight resolve the tenant before they score the document's complexity, which they now
+  score against the schema of the executor the request runs on: the tenant's own, or the
+  default as the last hot reload left it.
+
 - **`Server::serve`, `serve_with_shutdown` and `serve_on_listener` return a boxed future.**
   Each held the whole `Server` by value, so in a release build every future that awaited
   one passed clippy's `large_futures` threshold; they are now plain `fn`s returning

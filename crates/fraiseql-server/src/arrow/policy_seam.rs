@@ -89,10 +89,10 @@ impl QueryExecutor for PolicyGatedExecutor {
         crate::trusted_documents::admit(self.state.trusted_docs.as_deref(), None, Some(query))
             .map_err(trusted_document_refusal)?;
 
-        // 1b. The introspection policy and the structural limits, asked through the functions
-        //     `/graphql` asks, so a document one transport refuses the other refuses with the
-        //     same message. Flight has no peer address here, so the per-peer budget for repeated
-        //     failures, which is HTTP's, does not apply.
+        // 1b. The introspection policy and (after 2.) the structural limits, asked through the
+        //     functions `/graphql` asks, so a document one transport refuses the other refuses
+        //     with the same message. Flight has no peer address here, so the per-peer budget for
+        //     repeated failures, which is HTTP's, does not apply.
         if let Some(detail) =
             stages::introspection_refusal(&self.state, query, Some(security_context))
         {
@@ -102,18 +102,21 @@ impl QueryExecutor for PolicyGatedExecutor {
                 action:   None,
             });
         }
-        stages::document_refusal(&self.state, query, variables, None)
-            .map_err(|refusal| fraiseql_core::error::FraiseQLError::validation(refusal.message))?;
 
-        // 2. Tenant resolution, through the seam MCP and HTTP use (#858). Flight has no HTTP
+        // 2. Tenant resolution, through the seam MCP and HTTP use (#858), before the structural
+        //    limits, which score the document against the tenant's schema. Flight has no HTTP
         //    headers at this point, so resolution rests on the session's `SecurityContext` alone;
         //    when the schema declares RLS the resolver is strict and an unresolvable tenant is
-        //    refused rather than defaulted.
+        //    refused rather than defaulted. The lookup charges none of the tenant's quotas.
         let tenant_key = tenant_dispatch::resolve_tenant_key(
             &self.state,
             Some(security_context),
             &HeaderMap::new(),
         )?;
+        let scored_by = self.state.executor_for_tenant(tenant_key.as_deref())?;
+        stages::document_refusal(&self.state, &scored_by, query, variables, None)
+            .map_err(|refusal| fraiseql_core::error::FraiseQLError::validation(refusal.message))?;
+        drop(scored_by);
 
         // 3. Dispatch: the suspended-tenant gate and per-tenant concurrency/RPS quotas. `dispatch`
         //    holds the concurrency permit for the rest of this call and releases it on drop. An
