@@ -41,7 +41,7 @@ use crate::{
     metadata::{NewStorageObject, StorageMetadataRepo, StorageMetadataRow},
     policy::{BucketPolicy, MetadataValues, StoragePolicyStore, validate_metadata},
     rls::StorageRlsEvaluator,
-    tenant::ObjectTenant,
+    tenant::{AnotherTenants, ObjectTenant},
     uploads::UploadSessionRepo,
 };
 
@@ -712,7 +712,10 @@ async fn get_handler(
     // answer (#876), so neither reveals which one it was.
     let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
-        Ok(None) => return object_not_visible(bucket, &user),
+        Ok(None) => {
+            let missing = object_not_visible(bucket, &user);
+            return not_held(&state, &tenant, &bucket_name, &key, "read", missing).await;
+        },
         Err(e) => return storage_error_response(&e),
     };
 
@@ -819,7 +822,10 @@ async fn delete_handler(
     // Look up metadata for RLS check
     let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
-        Ok(None) => return error_response(StatusCode::NOT_FOUND, "not_found", "Object not found"),
+        Ok(None) => {
+            let missing = error_response(StatusCode::NOT_FOUND, "not_found", "Object not found");
+            return not_held(&state, &tenant, &bucket_name, &key, "delete", missing).await;
+        },
         Err(e) => return storage_error_response(&e),
     };
 
@@ -1056,7 +1062,10 @@ async fn presign_handler(
         // Missing and not-yours give the same answer (#876).
         let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
             Ok(Some(row)) => row,
-            Ok(None) => return object_not_visible(bucket, &user),
+            Ok(None) => {
+                let missing = object_not_visible(bucket, &user);
+                return not_held(&state, &tenant, &bucket_name, &key, "presign", missing).await;
+            },
             Err(e) => return storage_error_response(&e),
         };
         if !state
@@ -1359,7 +1368,10 @@ async fn get_metadata_handler(
 
     let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
-        Ok(None) => return object_not_visible(bucket, &user),
+        Ok(None) => {
+            let missing = object_not_visible(bucket, &user);
+            return not_held(&state, &tenant, &bucket_name, &key, "metadata", missing).await;
+        },
         Err(e) => return storage_error_response(&e),
     };
     if !state.rls.can_read(&user.caller(Timestamp::now()), bucket, &row) {
@@ -1437,7 +1449,8 @@ async fn put_metadata_handler(
     // Answered only after the authorization decision, so a caller who may not
     // set metadata here learns nothing about whether the object exists.
     if existing.is_none() {
-        return error_response(StatusCode::NOT_FOUND, "not_found", "Object not found");
+        let missing = error_response(StatusCode::NOT_FOUND, "not_found", "Object not found");
+        return not_held(&state, &tenant, &bucket_name, &key, "metadata", missing).await;
     }
 
     match state.metadata.set_metadata(&tenant, &bucket_name, &key, &metadata).await {
@@ -1445,6 +1458,42 @@ async fn put_metadata_handler(
         Ok(false) => error_response(StatusCode::NOT_FOUND, "not_found", "Object not found"),
         Err(e) => storage_error_response(&e),
     }
+}
+
+/// The answer to a request for `key` in `bucket` that `tenant` does not hold: `missing`,
+/// whose bytes are those of a key no tenant holds, marked by [`held_elsewhere`].
+///
+/// The owner is looked up on every miss, a key another tenant holds and one nobody holds
+/// alike, and whatever `missing` answers: were it looked up only on some misses, how long
+/// a miss takes would tell whether another tenant holds the key.
+pub(super) async fn not_held(
+    state: &StorageState,
+    tenant: &ObjectTenant,
+    bucket: &str,
+    key: &str,
+    step: &'static str,
+    missing: Response,
+) -> Response {
+    let owner = state.metadata.held_elsewhere(tenant, bucket, key).await;
+    held_elsewhere(missing, owner, step)
+}
+
+/// `missing`, carrying [`AnotherTenants`] naming `owner` and `step` for the server to
+/// record when another tenant holds what was asked for and `missing` is a `404`; its bytes
+/// do not change.
+///
+/// A `401` carries nothing: it refuses a caller with no identity, which no tenant's record
+/// can name. A lookup that failed records nothing and changes nothing: the request was
+/// already answered as absent.
+pub(super) fn held_elsewhere(
+    mut missing: Response,
+    owner: Result<Option<ObjectTenant>, FraiseQLError>,
+    step: &'static str,
+) -> Response {
+    if let (StatusCode::NOT_FOUND, Ok(Some(owner))) = (missing.status(), owner) {
+        missing.extensions_mut().insert(AnotherTenants { owner, step });
+    }
+    missing
 }
 
 fn object_not_visible(bucket: &BucketConfig, user: &StorageUser) -> Response {

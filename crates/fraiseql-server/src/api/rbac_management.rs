@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use self::db_backend::{AuditFilter, RbacDbError};
-use super::admin_principal::{AdminPrincipal, foreign_tenant_response};
+use super::admin_principal::{AdminPrincipal, ForeignTenant, foreign_tenant_response};
 
 /// Default page size for list endpoints.
 ///
@@ -334,7 +334,7 @@ enum Refusal {
     /// A malformed id, or a row the principal may not see (`404`, like a missing one).
     Rbac(RbacDbError),
     /// The request named a tenant the principal does not administer.
-    ForeignTenant,
+    ForeignTenant(ForeignTenant),
     /// A write to the permission catalogue, which only the platform changes.
     PlatformOnly,
 }
@@ -343,7 +343,7 @@ impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         match self {
             Self::Rbac(e) => e.into_response(),
-            Self::ForeignTenant => foreign_tenant_response(),
+            Self::ForeignTenant(foreign) => foreign_tenant_response(foreign),
             Self::PlatformOnly => (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
@@ -374,7 +374,7 @@ fn scoped_tenant(principal: AdminPrincipal, raw: Option<&str>) -> Result<Option<
     principal
         .scope(requested)
         .map(|t| t.map(|u| u.to_string()))
-        .map_err(|_| Refusal::ForeignTenant)
+        .map_err(Refusal::ForeignTenant)
 }
 
 /// Whether `principal` may see a row whose stored tenant is `tenant` (`None` = global).

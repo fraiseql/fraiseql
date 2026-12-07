@@ -178,8 +178,9 @@ async fn create_idp(
     Json(payload): Json<CreateSamlIdpRequest>,
 ) -> Response {
     // A tenant administrator creates IdPs for its own tenant, named or not (#1089).
-    let Ok(tenant_id) = principal.scope(payload.tenant_id) else {
-        return foreign_tenant_response();
+    let tenant_id = match principal.scope(payload.tenant_id) {
+        Ok(tenant_id) => tenant_id,
+        Err(foreign) => return foreign_tenant_response(foreign),
     };
     let spec = SamlIdpSpec {
         idp_name: payload.idp_name,
@@ -200,8 +201,9 @@ async fn list_idps(
     Extension(principal): Extension<AdminPrincipal>,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    let Ok(tenant) = principal.scope(q.tenant_id) else {
-        return foreign_tenant_response();
+    let tenant = match principal.scope(q.tenant_id) {
+        Ok(tenant) => tenant,
+        Err(foreign) => return foreign_tenant_response(foreign),
     };
     match state.registry.list_stored().await {
         Ok(records) => {

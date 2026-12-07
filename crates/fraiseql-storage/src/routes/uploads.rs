@@ -283,7 +283,7 @@ pub(super) async fn patch_upload_handler(
     let Some((session, bucket_name)) =
         load_owned_session(&state, &tenant, user.as_ref(), &id).await
     else {
-        return with_tus(session_not_visible(user.as_ref()));
+        return with_tus(session_missing(&state, &tenant, user.as_ref(), &id).await);
     };
     if let Some(response) = reap_if_expired(&state, &tenant, &session).await {
         return with_tus(response);
@@ -418,7 +418,7 @@ pub(super) async fn head_upload_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some((session, _)) = load_owned_session(&state, &tenant, user.as_ref(), &id).await else {
-        return with_tus(session_not_visible(user.as_ref()));
+        return with_tus(session_missing(&state, &tenant, user.as_ref(), &id).await);
     };
     if let Some(response) = reap_if_expired(&state, &tenant, &session).await {
         return with_tus(response);
@@ -445,7 +445,7 @@ pub(super) async fn delete_upload_handler(
     let Some((session, bucket_name)) =
         load_owned_session(&state, &tenant, user.as_ref(), &id).await
     else {
-        return with_tus(session_not_visible(user.as_ref()));
+        return with_tus(session_missing(&state, &tenant, user.as_ref(), &id).await);
     };
     let object_key = tenant.backend_key(&bucket_name, &session.key);
     with_tus(teardown_session(&state, &session, &object_key, StatusCode::NO_CONTENT).await)
@@ -484,6 +484,23 @@ async fn load_owned_session(
     }
     let bucket = session.bucket.clone();
     Some((session, bucket))
+}
+
+/// [`session_not_visible`], for session `id` that `tenant` did not start, marked by
+/// [`held_elsewhere`](super::held_elsewhere) when another tenant did. The starter is looked
+/// up on every miss of a well-formed id, for the reason [`not_held`](super::not_held) gives.
+async fn session_missing(
+    state: &StorageState,
+    tenant: &ObjectTenant,
+    user: Option<&Extension<StorageUser>>,
+    id: &str,
+) -> Response {
+    let missing = session_not_visible(user);
+    let Ok(upload_id) = uuid::Uuid::parse_str(id) else {
+        return missing;
+    };
+    let owner = state.uploads.held_elsewhere(tenant, upload_id).await;
+    super::held_elsewhere(missing, owner, "upload")
 }
 
 /// The uniform refusal for a session the caller cannot see: `401` for an

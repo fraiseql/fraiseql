@@ -186,6 +186,37 @@ impl StorageMetadataRepo {
         Ok(row.map(Into::into))
     }
 
+    /// The tenant other than `tenant` holding `key` in `bucket`, if one does, `Some(None)`
+    /// is the default tenant. Answered from the `(bucket, key)` index.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FraiseQLError::File` if the database query fails.
+    pub async fn held_elsewhere(
+        &self,
+        tenant: &ObjectTenant,
+        bucket: &str,
+        key: &str,
+    ) -> Result<Option<ObjectTenant>, FraiseQLError> {
+        let held = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT tenant_key FROM _fraiseql_storage_objects \
+             WHERE bucket = $1 AND key = $2 AND tenant_key IS DISTINCT FROM $3 \
+             LIMIT 1",
+        )
+        .bind(bucket)
+        .bind(key)
+        .bind(tenant.key())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| {
+            FraiseQLError::File(FileError::Backend {
+                message: e.to_string(),
+                source:  Some(Box::new(e)),
+            })
+        })?;
+        Ok(held.map(ObjectTenant::stored))
+    }
+
     /// Delete an object metadata row by bucket and key, in `tenant`.
     ///
     /// Returns `true` if a row was actually deleted, `false` if no matching row existed.

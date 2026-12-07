@@ -1361,8 +1361,9 @@ async fn mint_token(
     Json(payload): Json<MintScimTokenRequest>,
 ) -> Response {
     // A tenant administrator mints provisioning credentials for its own tenant only (#1089).
-    let Ok(tenant_id) = principal.scope(payload.tenant_id) else {
-        return foreign_tenant_response();
+    let tenant_id = match principal.scope(payload.tenant_id) {
+        Ok(tenant_id) => tenant_id,
+        Err(foreign) => return foreign_tenant_response(foreign),
     };
     match state
         .tokens

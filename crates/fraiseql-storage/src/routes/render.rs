@@ -387,7 +387,10 @@ pub(super) async fn render_handler(
     // answer identically).
     let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
-        Ok(None) => return object_not_visible(bucket, &user),
+        Ok(None) => {
+            let missing = object_not_visible(bucket, &user);
+            return super::not_held(&state, &tenant, &bucket_name, &key, "render", missing).await;
+        },
         Err(e) => return storage_error_response(&e),
     };
     if !state.rls.can_read(&user.caller(Timestamp::now()), bucket, &row) {

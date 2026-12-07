@@ -169,3 +169,49 @@ async fn a_token_the_credential_store_cannot_check_is_recorded() {
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answer.records, ["admission_refused@admin_authenticate/identity unavailable"]);
 }
+
+/// A router behind the tenant-admin gate that refuses a tenant its principal does not
+/// administer is recorded once, at step `admin_scope`, naming the transport peer, the
+/// tenant administered and the tenant named; the `403` it answers names neither.
+#[tokio::test]
+async fn a_tenant_the_principal_does_not_administer_is_recorded_naming_both() {
+    use crate::api::admin_principal::{ForeignTenant, foreign_tenant_response};
+    let own = uuid::Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
+    let named = uuid::Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
+    let app = Router::new()
+        .route(
+            "/",
+            get(move || async move { foreign_tenant_response(ForeignTenant { own, named }) }),
+        )
+        .layer(from_fn_with_state(
+            AdminPrincipalState::new(TOKEN.to_string(), None, 5),
+            admin_principal_middleware,
+        ));
+    let mut request = Request::builder()
+        .uri("/")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let peer: SocketAddr = format!("{PEER}:443").parse().unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    captured::take_entries();
+    let response = app.oneshot(request).await.unwrap();
+    let entries = captured::take_entries();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        response.extensions().get::<ForeignTenant>().is_none(),
+        "the marker is taken off"
+    );
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!body.contains(&own.to_string()) && !body.contains(&named.to_string()), "{body}");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].event_type.as_str(), "admission_refused");
+    assert_eq!(entries[0].operation, "admin_scope");
+    assert_eq!(
+        entries[0].context.as_deref(),
+        Some(
+            format!("peer_ip=\"{PEER}\"; tenant=\"{own}\"; requested_tenant=\"{named}\"").as_str()
+        )
+    );
+}

@@ -164,6 +164,28 @@ impl UploadSessionRepo {
         .map_err(db_err)
     }
 
+    /// The tenant other than `tenant` that started upload `upload_id`, if one did.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FraiseQLError::File` on database failure.
+    pub async fn held_elsewhere(
+        &self,
+        tenant: &ObjectTenant,
+        upload_id: uuid::Uuid,
+    ) -> Result<Option<ObjectTenant>, FraiseQLError> {
+        let held = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT tenant_key FROM _fraiseql_storage_uploads \
+             WHERE upload_id = $1 AND tenant_key IS DISTINCT FROM $2",
+        )
+        .bind(upload_id)
+        .bind(tenant.key())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(held.map(ObjectTenant::stored))
+    }
+
     /// Advance a session past an accepted chunk, pinned to the offset the
     /// caller appended at. Returns `false` when the pinned offset no longer
     /// matches — a concurrent `PATCH` won the append and this one must answer

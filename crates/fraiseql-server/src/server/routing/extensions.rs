@@ -426,7 +426,7 @@ impl Server {
                             .extensions()
                             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
                             .map(|info| info.0.ip());
-                        let (user, tenant, dispatch) = match admit_storage_request(
+                        let (user, objects, tenant, dispatch) = match admit_storage_request(
                             &state,
                             storage_token.as_deref(),
                             validator.as_deref(),
@@ -441,10 +441,17 @@ impl Server {
                         if let Some(user) = user {
                             request.extensions_mut().insert(user);
                         }
-                        request.extensions_mut().insert(tenant);
-                        let response = next.run(request).await;
+                        request.extensions_mut().insert(objects);
+                        let mut response = next.run(request).await;
                         // The tenant's concurrency permit is held until the handler is done.
                         drop(dispatch);
+                        // A request for what another tenant holds is answered as absent
+                        // and recorded here, where the admitted tenant is known.
+                        if let Some(another) =
+                            response.extensions_mut().remove::<fraiseql_storage::AnotherTenants>()
+                        {
+                            tenant.record_another_tenants(another.owner.key(), another.step);
+                        }
                         response
                     }
                 },
@@ -462,8 +469,8 @@ impl Server {
 /// refused here as on `/graphql`. The storage admin carries no principal, so its tenant is
 /// whatever the request's hints name. The admitted tenant is returned as the
 /// [`ObjectTenant`](fraiseql_storage::ObjectTenant) the storage routes scope every object
-/// to. The returned dispatch holds the tenant's concurrency permit and must live until the
-/// handler has answered.
+/// to, beside the admitted tenant itself. The returned dispatch holds the tenant's
+/// concurrency permit and must live until the handler has answered.
 ///
 /// # Errors
 ///
@@ -478,6 +485,7 @@ async fn admit_storage_request(
     (
         Option<fraiseql_storage::StorageUser>,
         fraiseql_storage::ObjectTenant,
+        admission::Tenant,
         crate::routes::graphql::tenant_dispatch::TenantDispatch,
     ),
     Box<axum::response::Response>,
@@ -497,7 +505,7 @@ async fn admit_storage_request(
     let dispatch = tenant.dispatch(state).map_err(|refusal| Box::new(storage_refusal(refusal)))?;
     let objects = fraiseql_storage::ObjectTenant::new(tenant.key())
         .map_err(|e| Box::new(storage_refusal(admission::Refusal::Tenant(e))))?;
-    Ok((user, objects, dispatch))
+    Ok((user, objects, tenant, dispatch))
 }
 
 /// Identify a storage request's caller.

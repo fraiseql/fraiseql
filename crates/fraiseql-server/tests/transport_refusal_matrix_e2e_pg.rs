@@ -381,7 +381,7 @@ const ROWS: &[Row] = &[
             Status(401, SESSION_ENDED),
             Status(503, "suspended"),
             Status(429, ""),
-            PendingHeld,
+            Status(404, ""),
             NotApplicable(NO_CACHE),
             NotApplicable(NO_FIELDS),
         ],
@@ -390,7 +390,7 @@ const ROWS: &[Row] = &[
             AUTH_FAILURE,
             ADMISSION_REFUSED,
             RATE_LIMITED,
-            Audit::Held,
+            ADMISSION_REFUSED,
             Audit::None(NO_CACHE),
             Audit::None(NO_FIELDS),
         ],
@@ -416,7 +416,7 @@ const ROWS: &[Row] = &[
                 "the admin failure budget's refusal is counted in \
                  fraiseql_rate_limit_rejected_total{scope=\"admin\"}, not recorded",
             ),
-            Audit::Held,
+            ADMISSION_REFUSED,
             Audit::None(NO_CACHE),
             Audit::None(NO_FIELDS),
         ],
@@ -1577,6 +1577,10 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
     let absent =
         answer(&rig, Door::AsyncLookup, other_tenant, "00000000-0000-4000-8000-000000000000").await;
     assert_eq!(foreign, absent, "another tenant's operation answers unlike an absent one");
+    // And another tenant's object: the bytes a key no tenant holds is answered.
+    let foreign = answer(&rig, Door::StorageObject, other_tenant, "owned.txt").await;
+    let absent = answer(&rig, Door::StorageObject, other_tenant, "never-stored.txt").await;
+    assert_eq!(foreign, absent, "another tenant's object answers unlike an absent one");
     assert_no_failures(&failures);
 }
 

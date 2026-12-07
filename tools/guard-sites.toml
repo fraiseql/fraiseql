@@ -725,7 +725,7 @@ shard = "matrix"
 id = "authz.admin.foreign-tenant"
 file = "crates/fraiseql-server/src/api/admin_principal.rs"
 function = "scope"
-anchor = "(Self::Tenant(_), Some(_)) => Err(ForeignTenant),"
+anchor = "(Self::Tenant(own), Some(named)) => Err(ForeignTenant { own, named }),"
 mutant = "(Self::Tenant(_), Some(named)) => Ok(Some(named)),"
 killers = ["the_admin_plane_refuses_its_cases"]
 shard = "matrix"

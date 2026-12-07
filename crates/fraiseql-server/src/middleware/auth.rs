@@ -17,7 +17,7 @@ use axum::{
 use dashmap::DashMap;
 use subtle::ConstantTimeEq as _;
 
-use crate::admission::audit;
+use crate::{admission::audit, api::admin_principal::ForeignTenant};
 
 /// Window length (in seconds) for the admin brute-force rate limiter.
 const ADMIN_AUTH_WINDOW_SECS: u64 = 60;
@@ -410,7 +410,21 @@ pub async fn admin_principal_middleware(
         return (StatusCode::FORBIDDEN, "Invalid token").into_response();
     };
     request.extensions_mut().insert(principal);
-    next.run(request).await
+    let mut response = next.run(request).await;
+    // A router refused a tenant the principal does not administer: recorded here, where the
+    // transport peer is known, naming both tenants.
+    if let Some(foreign) = response.extensions_mut().remove::<ForeignTenant>() {
+        let origin = audit::Origin::new(peer_key, None).bound_to(foreign.own.to_string());
+        let named = foreign.named.to_string();
+        audit::record(
+            audit::Kind::AdmissionRefused,
+            "a tenant this credential does not administer",
+            &origin,
+            "admin_scope",
+            Some(&named),
+        );
+    }
+    response
 }
 
 /// The record of an admin request with no `Authorization` header.

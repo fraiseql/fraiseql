@@ -16,7 +16,11 @@ fn a_tenant_principal_is_confined_to_its_own_tenant() {
     let t = AdminPrincipal::Tenant(T);
     assert_eq!(t.scope(None), Ok(Some(T)), "naming no tenant means its own, never all");
     assert_eq!(t.scope(Some(T)), Ok(Some(T)));
-    assert_eq!(t.scope(Some(U)), Err(ForeignTenant), "another tenant is refused");
+    assert_eq!(
+        t.scope(Some(U)),
+        Err(ForeignTenant { own: T, named: U }),
+        "another tenant is refused"
+    );
 }
 
 #[test]

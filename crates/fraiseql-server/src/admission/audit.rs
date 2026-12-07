@@ -50,6 +50,14 @@ impl Origin {
         Self::new(self.address.clone(), principal)
     }
 
+    /// The same client, its principal bound to `tenant`: a principal that carries no
+    /// [`SecurityContext`], such as a tenant administrator.
+    #[must_use]
+    pub fn bound_to(mut self, tenant: String) -> Self {
+        self.tenant = Some(tenant);
+        self
+    }
+
     /// The client address.
     #[must_use]
     pub fn address(&self) -> &str {

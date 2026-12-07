@@ -1785,6 +1785,16 @@ async fn resumable_create_validates_up_front() {
 mod render_tests {
     use super::*;
 
+    /// A render of another tenant's object answers as a render of a key nobody holds, and
+    /// is marked as that tenant's at `render`.
+    #[tokio::test]
+    async fn a_render_of_another_tenants_object_is_marked() {
+        let (state, _keep) = super::another_tenants::held_in_acme().await;
+        let uri = "/storage/v1/render/docs/{key}?w=10";
+        super::another_tenants::as_another_tenant(&state, &["user"], "GET", uri, "", "render")
+            .await;
+    }
+
     /// A real 64×48 PNG produced by the image crate.
     fn small_png() -> Vec<u8> {
         let img = image::RgbImage::from_fn(64, 48, |x, _| {
@@ -3825,5 +3835,222 @@ mod object_tenant {
             assert_eq!(head.status(), StatusCode::GONE);
         })
         .await;
+    }
+}
+
+/// A request for what another tenant holds is answered with the bytes of a request for
+/// what no tenant holds, and its response carries [`AnotherTenants`](crate::AnotherTenants)
+/// naming the holder and the door, for the server to record. One cell per door; the render
+/// door's is in `render_tests`, with the feature that compiles it.
+mod another_tenants {
+    use axum::{body::Body, http::Request, response::Response};
+    use tower::ServiceExt as _;
+
+    use super::{
+        BucketAccess, StatusCode, StorageState, put_req, router_in, storage_router, test_state,
+        tus_create, tus_delete_req, tus_head_req, tus_patch_req,
+    };
+    use crate::{AnotherTenants, ObjectTenant, STORAGE_ADMIN_ROLE};
+
+    /// What a response says, and the marker it carries.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Said {
+        status: StatusCode,
+        body:   Vec<u8>,
+    }
+
+    async fn said(response: Response) -> (Said, Option<AnotherTenants>) {
+        let marker = response.extensions().get::<AnotherTenants>().cloned();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec();
+        (Said { status, body }, marker)
+    }
+
+    fn request(method: &str, uri: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    /// `owned.txt` held in tenant `acme` of a private bucket `docs`.
+    pub(super) async fn held_in_acme() -> (StorageState, impl std::any::Any) {
+        let (state, keep) = test_state("docs", BucketAccess::Private).await;
+        let acme = ObjectTenant::new(Some("acme")).unwrap();
+        let owner = router_in(state.clone(), &acme, "user-a", &["user"]);
+        let resp = owner.oneshot(put_req("docs", "owned.txt", b"A")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        (state, keep)
+    }
+
+    /// Send `method uri body` as tenant `other`, for `owned.txt` and for a key nobody
+    /// holds: the two answers are the same bytes, a `404`, and only the first is marked as
+    /// `acme`'s, at `step`.
+    pub(super) async fn as_another_tenant(
+        state: &StorageState,
+        roles: &[&str],
+        method: &str,
+        uri: &str,
+        body: &str,
+        step: &'static str,
+    ) {
+        let other = ObjectTenant::new(Some("other")).unwrap();
+        let app = router_in(state.clone(), &other, "user-b", roles);
+        let (foreign, marker) = said(
+            app.clone()
+                .oneshot(request(method, &uri.replace("{key}", "owned.txt"), body))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let (absent, none) = said(
+            app.oneshot(request(method, &uri.replace("{key}", "never-stored.txt"), body))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(
+            foreign, absent,
+            "{method} {uri}: another tenant's answers unlike an absent one"
+        );
+        assert_eq!(
+            marker,
+            Some(AnotherTenants {
+                owner: ObjectTenant::new(Some("acme")).unwrap(),
+                step,
+            }),
+            "{method} {uri}"
+        );
+        assert_eq!(none, None, "{method} {uri}: a key nobody holds is no tenant's");
+    }
+
+    #[tokio::test]
+    async fn a_read_of_another_tenants_object_is_marked() {
+        let (state, _keep) = held_in_acme().await;
+        for method in ["GET", "HEAD"] {
+            as_another_tenant(
+                &state,
+                &["user"],
+                method,
+                "/storage/v1/object/docs/{key}",
+                "",
+                "read",
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_of_another_tenants_object_is_marked() {
+        let (state, _keep) = held_in_acme().await;
+        let uri = "/storage/v1/object/docs/{key}";
+        as_another_tenant(&state, &["user"], "DELETE", uri, "", "delete").await;
+    }
+
+    #[tokio::test]
+    async fn a_signed_read_of_another_tenants_object_is_marked() {
+        let (state, _keep) = held_in_acme().await;
+        let body = r#"{"operation":"download","expires_in_secs":60}"#;
+        let uri = "/storage/v1/presign/docs/{key}";
+        as_another_tenant(&state, &["user"], "POST", uri, body, "presign").await;
+    }
+
+    #[tokio::test]
+    async fn a_metadata_read_of_another_tenants_object_is_marked() {
+        let (state, _keep) = held_in_acme().await;
+        let uri = "/storage/v1/metadata/docs/{key}";
+        as_another_tenant(&state, &["user"], "GET", uri, "", "metadata").await;
+    }
+
+    /// The write is authorised before the object is looked for, so the caller here may set
+    /// metadata anywhere.
+    #[tokio::test]
+    async fn a_metadata_write_to_another_tenants_object_is_marked() {
+        let (state, _keep) = held_in_acme().await;
+        let uri = "/storage/v1/metadata/docs/{key}";
+        let body = r#"{"metadata":{"k":"v"}}"#;
+        as_another_tenant(&state, &[STORAGE_ADMIN_ROLE], "PUT", uri, body, "metadata").await;
+    }
+
+    /// An upload session another tenant started answers as one nobody started, on each
+    /// session door.
+    #[tokio::test]
+    async fn a_session_door_on_another_tenants_upload_is_marked() {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let acme = ObjectTenant::new(Some("acme")).unwrap();
+        let other = ObjectTenant::new(Some("other")).unwrap();
+        let location =
+            tus_create(&router_in(state.clone(), &acme, "user-a", &["user"]), "docs", "up.bin", 10)
+                .await;
+        let nobodys = "/storage/v1/uploads/00000000-0000-4000-8000-000000000000";
+        let app = router_in(state.clone(), &other, "user-a", &["user"]);
+        let requests: [fn(&str) -> Request<Body>; 3] = [
+            tus_head_req,
+            |l| tus_patch_req(l, 0, b"xxxxx"),
+            tus_delete_req,
+        ];
+        for build in requests {
+            let (foreign, marker) =
+                said(app.clone().oneshot(build(&location)).await.unwrap()).await;
+            let (absent, none) = said(app.clone().oneshot(build(nobodys)).await.unwrap()).await;
+            assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+            assert_eq!(foreign, absent, "another tenant's session answers unlike an absent one");
+            assert_eq!(
+                marker,
+                Some(AnotherTenants {
+                    owner: ObjectTenant::new(Some("acme")).unwrap(),
+                    step:  "upload",
+                })
+            );
+            assert_eq!(none, None);
+        }
+    }
+
+    /// The default tenant's object, asked for as a named tenant, names the default tenant.
+    #[tokio::test]
+    async fn the_default_tenant_is_named_as_none() {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let owner = router_in(state.clone(), &ObjectTenant::default_tenant(), "user-a", &["user"]);
+        let resp = owner.oneshot(put_req("docs", "owned.txt", b"A")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let other = ObjectTenant::new(Some("other")).unwrap();
+        let app = router_in(state.clone(), &other, "user-b", &["user"]);
+        let get = request("GET", "/storage/v1/object/docs/owned.txt", "");
+        let (_, marker) = said(app.oneshot(get).await.unwrap()).await;
+        assert_eq!(
+            marker,
+            Some(AnotherTenants {
+                owner: ObjectTenant::default_tenant(),
+                step:  "read",
+            })
+        );
+    }
+
+    /// An anonymous caller on a private bucket is answered `401` and carries no marker: it
+    /// has no identity a record could name, though the holder is still looked up.
+    #[tokio::test]
+    async fn an_anonymous_request_is_not_marked() {
+        let (state, _keep) = held_in_acme().await;
+        let other = ObjectTenant::new(Some("other")).unwrap();
+        let anon = storage_router(state.clone()).layer(axum::Extension(other));
+        let get = request("GET", "/storage/v1/object/docs/owned.txt", "");
+        let (answer, marker) = said(anon.oneshot(get).await.unwrap()).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(marker, None);
+    }
+
+    /// A same-tenant object the caller may not read is its own tenant's: no marker.
+    #[tokio::test]
+    async fn an_object_of_the_callers_own_tenant_is_not_marked() {
+        let (state, _keep) = held_in_acme().await;
+        let acme = ObjectTenant::new(Some("acme")).unwrap();
+        let app = router_in(state.clone(), &acme, "user-b", &["user"]);
+        let get = request("GET", "/storage/v1/object/docs/owned.txt", "");
+        let (answer, marker) = said(app.oneshot(get).await.unwrap()).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        assert_eq!(marker, None);
     }
 }

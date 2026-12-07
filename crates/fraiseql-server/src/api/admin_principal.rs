@@ -47,7 +47,12 @@ pub enum AdminPrincipal {
 
 /// A request named a tenant its principal does not administer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ForeignTenant;
+pub struct ForeignTenant {
+    /// The tenant the principal administers.
+    pub own:   Uuid,
+    /// The tenant the request named.
+    pub named: Uuid,
+}
 
 impl AdminPrincipal {
     /// The tenant a request may act on, given the tenant it names.
@@ -64,7 +69,7 @@ impl AdminPrincipal {
             (Self::Platform, requested) => Ok(requested),
             (Self::Tenant(own), None) => Ok(Some(own)),
             (Self::Tenant(own), Some(named)) if named == own => Ok(Some(own)),
-            (Self::Tenant(_), Some(_)) => Err(ForeignTenant),
+            (Self::Tenant(own), Some(named)) => Err(ForeignTenant { own, named }),
         }
     }
 
@@ -87,14 +92,18 @@ impl AdminPrincipal {
     }
 }
 
-/// The `403` a router answers for [`ForeignTenant`].
+/// The `403` a router answers for `foreign`. It carries `foreign` in its extensions, for
+/// [`admin_principal_middleware`](crate::middleware::admin_principal_middleware) to record
+/// naming both tenants; its bytes name neither.
 #[must_use]
-pub fn foreign_tenant_response() -> Response {
-    (
+pub fn foreign_tenant_response(foreign: ForeignTenant) -> Response {
+    let mut response = (
         StatusCode::FORBIDDEN,
         Json(json!({ "error": "this credential administers a different tenant" })),
     )
-        .into_response()
+        .into_response();
+    response.extensions_mut().insert(foreign);
+    response
 }
 
 // ─── Credential store ─────────────────────────────────────────────────────────

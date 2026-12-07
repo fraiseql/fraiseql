@@ -55,6 +55,11 @@ impl ObjectTenant {
         Ok(Self(Some(key.to_string())))
     }
 
+    /// The tenant a metadata row's `tenant_key` column names.
+    pub(crate) const fn stored(key: Option<String>) -> Self {
+        Self(key)
+    }
+
     /// The tenant's key, `None` for the default tenant: the value of the metadata
     /// tables' `tenant_key` column.
     #[must_use]
@@ -74,6 +79,19 @@ impl ObjectTenant {
             Some(tenant) => format!("{TENANT_PREFIX}/{tenant}/{bucket}/{key}"),
         }
     }
+}
+
+/// Another tenant holds the object a request asked for, which its own tenant does not.
+///
+/// A storage handler answers such a request exactly as one for a key no tenant holds, and
+/// attaches this to the response for the server to record. It names the owner only in
+/// the response's extensions, never in its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnotherTenants {
+    /// The tenant holding the object.
+    pub owner: ObjectTenant,
+    /// The handler that answered: `read`, `delete`, `presign`, `render` or `metadata`.
+    pub step:  &'static str,
 }
 
 #[cfg(test)]
