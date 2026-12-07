@@ -28,6 +28,8 @@ impl SchemaExtractor for RustExtractor {
             let params = parse_annotation_params(&cap[1]);
             let name = cap[2].to_string();
 
+            #[allow(clippy::string_slice)]
+            // Reason: the offset is a bound of a regex match on `source`
             let struct_line = source
                 [..cap.get(0).expect("regex group 0 is always Some on a successful match").start()]
                 .lines()
@@ -141,14 +143,14 @@ impl SchemaExtractor for RustExtractor {
 
 pub(super) fn extract_rust_query_args(source: &str, fn_start: usize) -> Vec<IntermediateArgument> {
     let mut args = Vec::new();
+    #[allow(clippy::string_slice)] // Reason: the caller passes the end of a regex match on `source`
     let rest = &source[fn_start..];
-    let Some(open) = rest.find('(') else {
+    let Some((_, after_open)) = rest.split_once('(') else {
         return args;
     };
-    let Some(close) = rest[open..].find(')') else {
+    let Some((sig, _)) = after_open.split_once(')') else {
         return args;
     };
-    let sig = &rest[open + 1..open + close];
 
     let arg_re = Regex::new(r"(\w+)\s*:\s*(\S+)").expect("valid regex");
     for cap in arg_re.captures_iter(sig) {

@@ -139,14 +139,14 @@ pub(super) fn extract_scala_fields(body: &str) -> Vec<IntermediateField> {
 
 pub(super) fn extract_scala_query_args(source: &str, fn_start: usize) -> Vec<IntermediateArgument> {
     let mut args = Vec::new();
+    #[allow(clippy::string_slice)] // Reason: the caller passes the end of a regex match on `source`
     let rest = &source[fn_start..];
-    let Some(open) = rest.find('(') else {
+    let Some((_, after_open)) = rest.split_once('(') else {
         return args;
     };
-    let Some(close) = rest[open..].find(')') else {
+    let Some((sig, _)) = after_open.split_once(')') else {
         return args;
     };
-    let sig = &rest[open + 1..open + close];
 
     let arg_re = Regex::new(r"(\w+)\s*:\s*(\w+)").expect("valid regex");
     for cap in arg_re.captures_iter(sig) {

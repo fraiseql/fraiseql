@@ -143,11 +143,11 @@ pub(super) fn extract_kotlin_query_args(
 ) -> Vec<IntermediateArgument> {
     let mut args = Vec::new();
     // The regex already consumed up to "(", so we're right after it
+    #[allow(clippy::string_slice)] // Reason: the caller passes the end of a regex match on `source`
     let rest = &source[fn_paren_start..];
-    let Some(close) = rest.find(')') else {
+    let Some((sig, _)) = rest.split_once(')') else {
         return args;
     };
-    let sig = &rest[..close];
 
     let arg_re = Regex::new(r"(\w+)\s*:\s*(\w+)").expect("valid regex");
     for cap in arg_re.captures_iter(sig) {

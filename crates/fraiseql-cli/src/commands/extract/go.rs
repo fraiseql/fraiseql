@@ -29,6 +29,8 @@ impl SchemaExtractor for GoExtractor {
             let params = parse_annotation_params(&cap[1]);
             let name = cap[2].to_string();
 
+            #[allow(clippy::string_slice)]
+            // Reason: the offset is a bound of a regex match on `source`
             let struct_line = source
                 [..cap.get(0).expect("regex group 0 is always Some on a successful match").end()]
                 .lines()

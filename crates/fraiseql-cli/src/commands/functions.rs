@@ -589,7 +589,11 @@ const MAX_SUMMARY_CHARS: usize = 80;
 fn summarize(text: &str) -> String {
     let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match one_line.char_indices().nth(MAX_SUMMARY_CHARS) {
-        Some((byte_offset, _)) => format!("{}…", &one_line[..byte_offset]),
+        Some((byte_offset, _)) => {
+            #[allow(clippy::string_slice)] // Reason: `byte_offset` comes from `char_indices`
+            let kept = &one_line[..byte_offset];
+            format!("{kept}…")
+        },
         None => one_line,
     }
 }

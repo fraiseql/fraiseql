@@ -31,6 +31,8 @@ impl SchemaExtractor for PythonExtractor {
             // Match ends after "class Name", skip to next line for body
             let match_end =
                 cap.get(0).expect("regex group 0 is always Some on a successful match").end();
+            #[allow(clippy::string_slice)]
+            // Reason: `match_end` is the end of a regex match on `source`
             let body_start_line = source[..match_end].lines().count();
             let mut fields = Vec::new();
             for line in lines.iter().skip(body_start_line) {
@@ -162,16 +164,16 @@ impl SchemaExtractor for PythonExtractor {
 /// `-> Post | None` is nullable, `-> Post` is a plain non-null result.
 /// Returns `(None, false, false)` when no annotation is present.
 fn parse_python_return_annotation(source: &str, fn_start: usize) -> (Option<String>, bool, bool) {
+    #[allow(clippy::string_slice)] // Reason: the caller passes the end of a regex match on `source`
     let rest = &source[fn_start..];
     // Annotation lives between the signature's `->` and the `:` that opens the body.
-    let Some(arrow) = rest.find("->") else {
+    let Some((_, after_arrow)) = rest.split_once("->") else {
         return (None, false, false);
     };
-    let after_arrow = &rest[arrow + 2..];
-    let Some(colon) = after_arrow.find(':') else {
+    let Some((ann, _)) = after_arrow.split_once(':') else {
         return (None, false, false);
     };
-    let ann = after_arrow[..colon].trim();
+    let ann = ann.trim();
 
     if let Some(inner) = ann.strip_prefix("list[").and_then(|s| s.strip_suffix(']')) {
         (Some(inner.trim().to_string()), true, false)
@@ -190,14 +192,14 @@ pub(super) fn extract_python_query_args(
 ) -> Vec<IntermediateArgument> {
     let mut args = Vec::new();
     // Find the function signature between parens
+    #[allow(clippy::string_slice)] // Reason: the caller passes the end of a regex match on `source`
     let rest = &source[fn_start..];
-    let Some(open) = rest.find('(') else {
+    let Some((_, after_open)) = rest.split_once('(') else {
         return args;
     };
-    let Some(close) = rest[open..].find(')') else {
+    let Some((sig, _)) = after_open.split_once(')') else {
         return args;
     };
-    let sig = &rest[open + 1..open + close];
 
     let arg_re = Regex::new(r"(\w+):\s*(\w+)").expect("valid regex");
     for cap in arg_re.captures_iter(sig) {

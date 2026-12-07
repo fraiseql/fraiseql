@@ -22,9 +22,10 @@ impl SchemaExtractor for TypeScriptExtractor {
 
         for cap in type_start_re.captures_iter(source) {
             let name = cap[1].to_string();
-            let after_match =
-                cap.get(0).expect("regex group 0 is always Some on a successful match").end();
-            if let Some(body) = extract_balanced_braces(&source[after_match..]) {
+            #[allow(clippy::string_slice)] // Reason: the end of a regex match on `source`
+            let after_match = &source
+                [cap.get(0).expect("regex group 0 is always Some on a successful match").end()..];
+            if let Some(body) = extract_balanced_braces(after_match) {
                 let fields = extract_ts_fields(&body);
                 types.push(IntermediateType {
                     subscription_policy: None,
@@ -52,9 +53,10 @@ impl SchemaExtractor for TypeScriptExtractor {
 
         for cap in query_start_re.captures_iter(source) {
             let name = cap[1].to_string();
-            let after_match =
-                cap.get(0).expect("regex group 0 is always Some on a successful match").end();
-            if let Some(body) = extract_balanced_braces(&source[after_match..]) {
+            #[allow(clippy::string_slice)] // Reason: the end of a regex match on `source`
+            let after_match = &source
+                [cap.get(0).expect("regex group 0 is always Some on a successful match").end()..];
+            if let Some(body) = extract_balanced_braces(after_match) {
                 let params = parse_ts_query_params(&body);
                 let return_type = params.get("returnType").cloned().unwrap_or_default();
                 let returns_list = params.get("returnArray").is_some_and(|v| v == "true");
@@ -106,13 +108,18 @@ impl SchemaExtractor for TypeScriptExtractor {
 pub(super) fn extract_balanced_braces(s: &str) -> Option<String> {
     let start = s.find('{')?;
     let mut depth = 0;
-    for (i, ch) in s[start..].char_indices() {
+    #[allow(clippy::string_slice)] // Reason: `start` is the offset of an ASCII `{`
+    let from_brace = &s[start..];
+    for (i, ch) in from_brace.char_indices() {
         match ch {
             '{' => depth += 1,
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(s[start + 1..start + i].to_string());
+                    #[allow(clippy::string_slice)] // Reason: `start` is an ASCII `{` and `i` is the
+                    // `char_indices` offset of a `}` after it
+                    let body = &s[start + 1..start + i];
+                    return Some(body.to_string());
                 }
             },
             _ => {},

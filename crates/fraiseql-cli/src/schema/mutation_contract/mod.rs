@@ -709,11 +709,19 @@ fn call_arguments(code: &str, in_string: &[bool], open_end: usize) -> Vec<String
                 b'(' | b'[' => depth += 1,
                 b')' | b']' if depth > 0 => depth -= 1,
                 b')' => {
-                    args.push(code[start..i].trim().to_string());
+                    #[allow(clippy::string_slice)]
+                    // Reason: `start` is just past the call's `(` or an ASCII `,`,
+                    // and `i` is the offset of an ASCII `)`
+                    let arg = &code[start..i];
+                    args.push(arg.trim().to_string());
                     break;
                 },
                 b',' if depth == 0 => {
-                    args.push(code[start..i].trim().to_string());
+                    #[allow(clippy::string_slice)]
+                    // Reason: `start` is just past the call's `(` or an ASCII `,`,
+                    // and `i` is the offset of an ASCII `,`
+                    let arg = &code[start..i];
+                    args.push(arg.trim().to_string());
                     start = i + 1;
                 },
                 _ => {},
@@ -726,11 +734,11 @@ fn call_arguments(code: &str, in_string: &[bool], open_end: usize) -> Vec<String
 
 /// `param => value` or `param := value` → `(param, value)`.
 fn named_argument(arg: &str) -> Option<(&str, &str)> {
-    let at = arg.find("=>").or_else(|| arg.find(":="))?;
-    let param = arg[..at].trim();
+    let (param, value) = arg.split_once("=>").or_else(|| arg.split_once(":="))?;
+    let param = param.trim();
     let is_identifier = !param.is_empty()
         && param.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$');
-    is_identifier.then(|| (param, arg[at + 2..].trim()))
+    is_identifier.then(|| (param, value.trim()))
 }
 
 /// The value of a plain string literal (`'T'`, `''` escapes, optionally `::text` /
@@ -738,19 +746,19 @@ fn named_argument(arg: &str) -> Option<(&str, &str)> {
 fn string_literal(expr: &str) -> Option<String> {
     let rest = expr.trim().strip_prefix('\'')?;
     let mut value = String::new();
-    let mut chars = rest.char_indices();
-    let close = loop {
-        let (at, c) = chars.next()?;
+    let mut chars = rest.chars();
+    let after = loop {
+        let c = chars.next()?;
         if c != '\'' {
             value.push(c);
-        } else if rest[at + 1..].starts_with('\'') {
+        } else if chars.as_str().starts_with('\'') {
             value.push('\'');
             chars.next();
         } else {
-            break at;
+            break chars.as_str();
         }
     };
-    let tail = rest[close + 1..].trim().to_ascii_lowercase();
+    let tail = after.trim().to_ascii_lowercase();
     let plain = tail.is_empty()
         || tail.strip_prefix("::").is_some_and(|t| matches!(t.trim(), "text" | "varchar"));
     plain.then_some(value)

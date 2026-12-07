@@ -129,8 +129,7 @@ fn extract_examples(cmd: &Command) -> Vec<String> {
     // Look for EXAMPLES section in after_help
     if let Some(after_help) = cmd.get_after_help() {
         let text = after_help.to_string();
-        if let Some(examples_start) = text.find("EXAMPLES:") {
-            let examples_section = &text[examples_start + 9..];
+        if let Some((_, examples_section)) = text.split_once("EXAMPLES:") {
             return examples_section
                 .lines()
                 .map(str::trim)

@@ -531,10 +531,9 @@ pub(crate) fn parse_host_port(url: &str) -> Option<(String, u16)> {
     let host_port = host_part.split('@').next_back()?;
 
     // Handle IPv6 addresses: [::1]:5432
-    if host_port.starts_with('[') {
-        let bracket_end = host_port.find(']')?;
-        let host = host_port[1..bracket_end].to_string();
-        let after_bracket = &host_port[bracket_end + 1..];
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        let (host, after_bracket) = bracketed.split_once(']')?;
+        let host = host.to_string();
         let port = after_bracket.trim_start_matches(':').parse::<u16>().ok()?;
         return Some((host, port));
     }
