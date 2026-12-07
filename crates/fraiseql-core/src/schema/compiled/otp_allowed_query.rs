@@ -49,7 +49,9 @@ pub fn otp_allowed_statement(query: &str) -> Result<String, String> {
             continue;
         }
         statement.push(c);
-        rest = &rest[c.len_utf8()..];
+        #[allow(clippy::string_slice)] // Reason: `c` is the first character of `rest`
+        let after = &rest[c.len_utf8()..];
+        rest = after;
     }
     if quote.is_some() {
         return Err("it has an unterminated quote".to_string());

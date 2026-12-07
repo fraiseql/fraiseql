@@ -260,8 +260,11 @@ fn parse_field_set(input: &str) -> Result<Vec<Selection>, String> {
                 }
             }
             let level = stack.last_mut().ok_or("unbalanced braces")?;
+            #[allow(clippy::string_slice)]
+            // Reason: `start` and `end` come from `char_indices` and `len_utf8`
+            let name = input[start..end].to_string();
             level.push(Selection {
-                name:     input[start..end].to_string(),
+                name,
                 children: Vec::new(),
             });
         } else if c == '{' {

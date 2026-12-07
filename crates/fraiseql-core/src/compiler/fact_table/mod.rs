@@ -501,7 +501,7 @@ fn quoted_literal(text: &str) -> Option<(String, &str)> {
         return None;
     }
     let mut value = String::new();
-    while let Some((i, c)) = chars.next() {
+    while let Some((_, c)) = chars.next() {
         if c != '\'' {
             value.push(c);
             continue;
@@ -511,7 +511,7 @@ fn quoted_literal(text: &str) -> Option<(String, &str)> {
                 value.push('\'');
                 chars.next();
             },
-            _ => return (!value.is_empty()).then(|| (value, &text[i + 1..])),
+            _ => return (!value.is_empty()).then_some((value, chars.as_str())),
         }
     }
     None

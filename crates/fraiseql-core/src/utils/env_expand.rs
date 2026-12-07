@@ -83,6 +83,8 @@ impl Expanded {
         };
         match error.span() {
             Some(span) => {
+                #[allow(clippy::string_slice)]
+                // Reason: the TOML parser's spans are character boundaries of `text`
                 let line = self.text[..span.start.min(self.text.len())].matches('\n').count() + 1;
                 format!("{label} at line {line}: {reason}")
             },
@@ -131,6 +133,7 @@ fn expand_looked_up(
         let (Some(whole), Some(name)) = (cap.get(0), cap.get(1)) else {
             continue;
         };
+        #[allow(clippy::string_slice)] // Reason: both are bounds of regex matches on `content`
         result.push_str(&content[last_end..whole.start()]);
         let name = name.as_str();
         match (lookup(name), unset) {
@@ -159,6 +162,8 @@ fn expand_looked_up(
         }
         last_end = whole.end();
     }
+    #[allow(clippy::string_slice)]
+    // Reason: `last_end` is 0 or the end of a regex match on `content`
     result.push_str(&content[last_end..]);
     Ok(Expanded {
         text: result,

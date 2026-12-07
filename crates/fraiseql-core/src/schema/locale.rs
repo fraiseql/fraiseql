@@ -348,13 +348,11 @@ impl LocaleConfig {
 /// `tag` with its last subtag removed, and a singleton left dangling by that removed too
 /// (RFC 4647 §3.4). `None` for a single subtag.
 fn truncate(tag: &str) -> Option<&str> {
-    let mut shorter = &tag[..tag.rfind('-')?];
-    if let Some(i) = shorter.rfind('-') {
-        if shorter.len() - i == 2 {
-            shorter = &shorter[..i];
-        }
+    let (shorter, _) = tag.rsplit_once('-')?;
+    match shorter.rsplit_once('-') {
+        Some((head, singleton)) if singleton.len() == 1 => Some(head),
+        _ => Some(shorter),
     }
-    Some(shorter)
 }
 
 /// The tags an `Accept-Language` value asks for, best first: `q=0` and `*` dropped,

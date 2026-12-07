@@ -20,8 +20,7 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
     pub(super) fn extract_fact_table_from_sql(sql: &str) -> Option<String> {
         // Look for FROM tf_xxx pattern (case insensitive)
         let sql_lower = sql.to_lowercase();
-        let from_idx = sql_lower.find("from ")?;
-        let after_from = &sql_lower[from_idx + 5..];
+        let (_, after_from) = sql_lower.split_once("from ")?;
 
         // Skip whitespace
         let trimmed = after_from.trim_start();
@@ -32,11 +31,10 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
         }
 
         // Extract table name (until whitespace, comma, or end)
-        let end_idx = trimmed
-            .find(|c: char| c.is_whitespace() || c == ',' || c == ')')
-            .unwrap_or(trimmed.len());
-
-        Some(trimmed[..end_idx].to_string())
+        trimmed
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ')')
+            .next()
+            .map(str::to_string)
     }
 
     /// Generate cache key for aggregation query.

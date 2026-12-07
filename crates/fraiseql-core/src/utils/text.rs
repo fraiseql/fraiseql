@@ -14,6 +14,7 @@
 /// shortened to the preceding boundary (so the result may be a few bytes
 /// shorter than `max_bytes`).
 #[must_use]
+#[allow(clippy::string_slice)] // Reason: the loop stops `end` at a char boundary before the slice
 pub fn truncate_at_char_boundary(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;

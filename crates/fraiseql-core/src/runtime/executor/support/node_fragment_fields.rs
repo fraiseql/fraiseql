@@ -34,7 +34,10 @@ pub(in super::super) fn check_node_fragment_fields(
     for selection in &root.nested_fields {
         let (condition, selections) = match selection.name.strip_prefix("...") {
             Some(inline) if inline.starts_with("on ") => {
-                (&inline[3..], selection.nested_fields.as_slice())
+                #[allow(clippy::string_slice)]
+                // Reason: the guard matched the ASCII `on `, so byte 3 is a boundary
+                let condition = &inline[3..];
+                (condition, selection.nested_fields.as_slice())
             },
             Some(spread) => match fragments.iter().find(|f| f.name == spread) {
                 Some(fragment) => {

@@ -259,6 +259,7 @@ pub fn derive(schema: &CompiledSchema) -> FactTableSurface {
         {
             continue;
         }
+        #[allow(clippy::string_slice)] // Reason: `type_stem` matched the ASCII `tf_` prefix above
         let root = &table.table_name["tf_".len()..];
         let fields = row_fields(table);
         let where_input = where_input(table, &stem);

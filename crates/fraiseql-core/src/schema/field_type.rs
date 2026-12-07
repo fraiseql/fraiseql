@@ -1416,8 +1416,8 @@ impl FieldType {
         let s = s.trim_end_matches('!');
 
         // Handle list types: [Type] or [Type!], each level with its items' nullability
-        if s.starts_with('[') && s.ends_with(']') {
-            let inner = s[1..s.len() - 1].trim();
+        if let Some(inner) = s.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            let inner = inner.trim();
             let item = Self::parse_type_string(inner);
             return if inner.ends_with('!') {
                 Self::list(item)

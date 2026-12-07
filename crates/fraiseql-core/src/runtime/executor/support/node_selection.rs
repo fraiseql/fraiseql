@@ -51,6 +51,8 @@ fn first_undeclared<'a>(
     for selection in selections {
         let found = match selection.name.strip_prefix("...") {
             Some(inline) if inline.starts_with("on ") => {
+                #[allow(clippy::string_slice)]
+                // Reason: the guard matched the ASCII `on `, so byte 3 is a boundary
                 let condition = &inline[3..];
                 if condition.is_empty() || condition == "Node" {
                     first_undeclared(&selection.nested_fields, fragments, expanded)

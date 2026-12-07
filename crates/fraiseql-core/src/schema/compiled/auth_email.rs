@@ -86,9 +86,7 @@ impl EmailKind {
 /// Other braces, such as `HTML` styles (`a {color: red}`), are text.
 fn placeholders_in(template: &str) -> impl Iterator<Item = (usize, &str)> {
     template.match_indices('{').filter_map(move |(at, _)| {
-        let rest = &template[at + 1..];
-        let end = rest.find('}')?;
-        let name = &rest[..end];
+        let (name, _) = template.get(at + 1..)?.split_once('}')?;
         let mut chars = name.chars();
         let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         (starts && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((at, name))
@@ -108,6 +106,8 @@ pub fn render_email_template(template: &str, values: &[(&str, &str)], html: bool
         let Some((_, value)) = values.iter().find(|(key, _)| *key == name) else {
             continue;
         };
+        #[allow(clippy::string_slice)]
+        // Reason: `at` is the offset of an ASCII `{` and `copied` is just past an ASCII `}`
         out.push_str(&template[copied..at]);
         if html {
             escape_html_into(value, &mut out);
@@ -116,6 +116,7 @@ pub fn render_email_template(template: &str, values: &[(&str, &str)], html: bool
         }
         copied = at + name.len() + 2;
     }
+    #[allow(clippy::string_slice)] // Reason: `copied` is 0 or just past an ASCII `}`
     out.push_str(&template[copied..]);
     out
 }

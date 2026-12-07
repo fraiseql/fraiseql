@@ -275,7 +275,10 @@ fn trigger_name(suffix: &str, schema_part: Option<&str>, table_part: &str) -> St
     };
     let hash = format!("{:08x}", djb2(&full));
     let keep = budget.saturating_sub(hash.len() + 1);
-    format!("{prefix}{}_{hash}", &sanitized[..keep])
+    format!(
+        "{prefix}{}_{hash}",
+        crate::utils::text::truncate_at_char_boundary(&sanitized, keep)
+    )
 }
 
 /// Replace any non-`[A-Za-z0-9_]` byte with `_` so the result is a legal

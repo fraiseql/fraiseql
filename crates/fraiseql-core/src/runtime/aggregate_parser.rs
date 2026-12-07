@@ -938,7 +938,7 @@ pub(super) fn split_where_key<'k>(
     let candidates: Vec<(&str, &str, WhereOperator)> = key
         .match_indices('_')
         .filter_map(|(i, _)| {
-            let (field, suffix) = (&key[..i], &key[i + 1..]);
+            let (field, suffix) = (key.get(..i)?, key.get(i + 1..)?);
             let operator = WhereOperator::from_str(suffix).ok()?;
             (!field.is_empty()).then_some((field, suffix, operator))
         })
