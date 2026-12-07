@@ -186,8 +186,9 @@ impl StorageMetadataRepo {
         Ok(row.map(Into::into))
     }
 
-    /// The tenant other than `tenant` holding `key` in `bucket`, if one does, `Some(None)`
-    /// is the default tenant. Answered from the `(bucket, key)` index.
+    /// The tenant other than `tenant` holding `key` in `bucket`, if one does. A named
+    /// tenant is preferred over the default tenant when both hold it. Answered from the
+    /// `(bucket, key)` index.
     ///
     /// # Errors
     ///
@@ -201,7 +202,7 @@ impl StorageMetadataRepo {
         let held = sqlx::query_scalar::<_, Option<String>>(
             "SELECT tenant_key FROM _fraiseql_storage_objects \
              WHERE bucket = $1 AND key = $2 AND tenant_key IS DISTINCT FROM $3 \
-             LIMIT 1",
+             ORDER BY tenant_key NULLS LAST LIMIT 1",
         )
         .bind(bucket)
         .bind(key)

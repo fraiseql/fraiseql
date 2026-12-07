@@ -364,13 +364,15 @@ impl Tenant {
     /// Record that a resource of tenant `owner` was asked for as this tenant at `step`, and
     /// answered as absent: a transport's own tenant check, which refuses without a
     /// [`Refusal`]. The answer stays the absent one; only the record names the owner.
+    /// `owner` is `None` for the default tenant, which the record names
+    /// [`audit::DEFAULT_TENANT_NAME`].
     pub fn record_another_tenants(&self, owner: Option<&str>, step: &'static str) {
         audit::record(
             audit::Kind::AdmissionRefused,
             "another tenant's resource",
             &self.origin,
             step,
-            owner,
+            Some(owner.unwrap_or(audit::DEFAULT_TENANT_NAME)),
         );
     }
 

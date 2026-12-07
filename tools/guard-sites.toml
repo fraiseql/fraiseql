@@ -378,6 +378,16 @@ name = "core-cache"
 crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib cache::"
 
+[[shard]]
+name = "storage-lib-holder"
+crate = "crates/fraiseql-storage"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-storage --lib -- metadata::tests uploads::tests --test-threads=1"
+
+[[shard]]
+name = "server-lib-admission"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- admission:: --test-threads=1"
+
 # ── Held: not inventoried until their hold lifts ─────────────────────────────────────
 
 [[held]]
@@ -4469,3 +4479,39 @@ anchor = "if self.issuers.iter().any(|trusted| trusted.config.issuer == config.i
 mutant = "if false && self.issuers.iter().any(|trusted| trusted.config.issuer == config.issuer) {"
 killers = ["and_issuer_keys_refuses_an_issuer_it_already_holds_keys_for"]
 shard = "core-lib-oidc"
+
+[[site]]
+id = "another-tenants.object-holder-order"
+file = "crates/fraiseql-storage/src/metadata/mod.rs"
+function = "StorageMetadataRepo::held_elsewhere"
+anchor = "ORDER BY tenant_key NULLS LAST LIMIT 1"
+mutant = "LIMIT 1"
+killers = ["a_named_holder_is_preferred_over_the_default_tenant"]
+shard = "storage-lib-holder"
+
+[[site]]
+id = "another-tenants.object-default-holder"
+file = "crates/fraiseql-storage/src/metadata/mod.rs"
+function = "StorageMetadataRepo::held_elsewhere"
+anchor = "WHERE bucket = $1 AND key = $2 AND tenant_key IS DISTINCT FROM $3"
+mutant = "WHERE bucket = $1 AND key = $2 AND tenant_key IS DISTINCT FROM $3 AND tenant_key IS NOT NULL"
+killers = ["a_key_only_the_default_tenant_holds_is_held_by_the_default_tenant"]
+shard = "storage-lib-holder"
+
+[[site]]
+id = "another-tenants.upload-default-holder"
+file = "crates/fraiseql-storage/src/uploads/mod.rs"
+function = "UploadSessionRepo::held_elsewhere"
+anchor = "WHERE upload_id = $1 AND tenant_key IS DISTINCT FROM $2"
+mutant = "WHERE upload_id = $1 AND tenant_key IS DISTINCT FROM $2 AND tenant_key IS NOT NULL"
+killers = ["an_upload_the_default_tenant_started_is_held_by_the_default_tenant"]
+shard = "storage-lib-holder"
+
+[[site]]
+id = "another-tenants.default-name"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "Tenant::record_another_tenants"
+anchor = "Some(owner.unwrap_or(audit::DEFAULT_TENANT_NAME)),"
+mutant = "owner,"
+killers = ["a_record_of_another_tenants_resource_names_its_holder"]
+shard = "server-lib-admission"

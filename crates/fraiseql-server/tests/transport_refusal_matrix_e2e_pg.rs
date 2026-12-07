@@ -1995,6 +1995,49 @@ async fn an_async_run_reads_the_session_variables_its_tenants_schema_maps() {
     exec(&admin, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
 }
 
+/// An async operation of the default tenant, looked up as another tenant, is answered as
+/// absent and recorded naming its holder: the default tenant, by its record name.
+#[tokio::test]
+async fn a_default_tenant_operation_looked_up_as_another_tenant_names_the_default_tenant() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
+    let (status, body) = rig
+        .send(
+            rig.http
+                .post(rig.url("/operations/v1/items"))
+                .bearer_auth(&default)
+                .json(&json!({ "query": ITEMS })),
+        )
+        .await;
+    assert!(status < 300, "the default tenant's submission: {status} {body}");
+    let operation = serde_json::from_str::<Value>(&body).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    drain();
+    let (status, body) = rig
+        .send(
+            rig.http
+                .get(rig.url(&format!("/operations/v1/{operation}")))
+                .bearer_auth(rig.token("u-other", OTHER)),
+        )
+        .await;
+    assert_eq!(status, 404, "another tenant: {body}");
+    let records = refusals();
+    let contexts: Vec<&str> = records
+        .iter()
+        .map(|record| record.context.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(contexts.len(), 1, "one record: {contexts:?}");
+    assert!(
+        contexts[0].contains(r#"requested_tenant="(default)""#),
+        "the record names the default tenant: {contexts:?}"
+    );
+}
+
 /// The admin plane, under tenant administrator tokens: a token with no credential, a
 /// tenant admin token that was withdrawn, the limiter on wrong tokens, and another tenant's roles.
 #[tokio::test]

@@ -298,3 +298,33 @@ async fn each_tenant_sees_only_its_own_rows() {
     assert!(repo.delete(&a, "docs", "x.txt").await.unwrap());
     assert!(repo.get(&b, "docs", "x.txt").await.unwrap().is_some(), "A's delete removed B's");
 }
+
+/// The tenant holding a key another tenant asked for is named the same way on every run:
+/// when the default tenant and a named tenant both hold it, the named tenant.
+#[tokio::test]
+async fn a_named_holder_is_preferred_over_the_default_tenant() {
+    let (pool, _container) = setup_pg().await;
+    let repo = StorageMetadataRepo::new(pool);
+    let default = crate::ObjectTenant::default_tenant();
+    let acme = crate::ObjectTenant::new(Some("acme")).unwrap();
+    let other = crate::ObjectTenant::new(Some("other")).unwrap();
+    repo.insert(&default, &sample_object("docs", "x.txt")).await.unwrap();
+    repo.insert(&acme, &sample_object("docs", "x.txt")).await.unwrap();
+
+    let held = repo.held_elsewhere(&other, "docs", "x.txt").await.unwrap();
+    assert_eq!(held, Some(acme), "the named tenant is the holder named");
+}
+
+/// A key only the default tenant holds is held by the default tenant, not by no one.
+#[tokio::test]
+async fn a_key_only_the_default_tenant_holds_is_held_by_the_default_tenant() {
+    let (pool, _container) = setup_pg().await;
+    let repo = StorageMetadataRepo::new(pool);
+    let default = crate::ObjectTenant::default_tenant();
+    let other = crate::ObjectTenant::new(Some("other")).unwrap();
+    repo.insert(&default, &sample_object("docs", "x.txt")).await.unwrap();
+
+    let held = repo.held_elsewhere(&other, "docs", "x.txt").await.unwrap();
+    assert_eq!(held, Some(default));
+    assert_eq!(repo.held_elsewhere(&other, "docs", "y.txt").await.unwrap(), None, "unheld");
+}

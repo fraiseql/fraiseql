@@ -179,3 +179,29 @@ async fn an_api_key_is_read_only_when_no_principal_was_resolved() {
         assert_eq!(super::audit::captured::take(), ["auth_failure@identify/api_key"], "{policy:?}");
     }
 }
+
+/// A record of another tenant's resource names the tenant holding it: a named tenant by
+/// its key, the default tenant by [`super::audit::DEFAULT_TENANT_NAME`], never no tenant.
+#[cfg(feature = "auth")]
+#[test]
+fn a_record_of_another_tenants_resource_names_its_holder() {
+    let tenant = super::Tenant {
+        key:    Some("p1844b".to_string()),
+        origin: super::audit::Origin::default(),
+    };
+    tenant.record_another_tenants(Some("acme"), "read");
+    tenant.record_another_tenants(None, "read");
+    let contexts = super::audit::captured::take_contexts();
+    assert_eq!(contexts.len(), 2, "{contexts:?}");
+    assert!(contexts[0].contains(r#"requested_tenant="acme""#), "{contexts:?}");
+    assert!(contexts[1].contains(r#"requested_tenant="(default)""#), "{contexts:?}");
+}
+
+/// The default tenant's name in a record is no tenant key: both the key rule admission
+/// applies and the one storage scopes objects by refuse it.
+#[test]
+fn the_default_tenants_name_is_no_tenant_key() {
+    let name = super::audit::DEFAULT_TENANT_NAME;
+    assert!(crate::routes::graphql::tenant_key::validate_tenant_key(name).is_err());
+    assert!(fraiseql_storage::ObjectTenant::new(Some(name)).is_err());
+}

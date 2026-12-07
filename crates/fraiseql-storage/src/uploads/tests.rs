@@ -133,3 +133,24 @@ async fn a_session_is_found_and_holds_its_key_in_its_own_tenant_only() {
     );
     assert!(repo.create(&a, &new_session("b", "k.bin")).await.unwrap().is_none());
 }
+
+/// An upload the default tenant started is held by the default tenant, not by no one.
+#[tokio::test]
+async fn an_upload_the_default_tenant_started_is_held_by_the_default_tenant() {
+    let Some((repo, _pool, _svc)) = repo().await else {
+        eprintln!(
+            "SKIP an_upload_the_default_tenant_started_is_held_by_the_default_tenant: no postgres"
+        );
+        return;
+    };
+    let default = crate::ObjectTenant::default_tenant();
+    let other = crate::ObjectTenant::new(Some("other")).unwrap();
+    let id = repo
+        .create(&default, &new_session("b", "k.bin"))
+        .await
+        .unwrap()
+        .expect("created");
+
+    assert_eq!(repo.held_elsewhere(&other, id).await.unwrap(), Some(default));
+    assert_eq!(repo.held_elsewhere(&other, uuid::Uuid::nil()).await.unwrap(), None, "unheld");
+}

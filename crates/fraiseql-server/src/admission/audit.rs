@@ -65,6 +65,13 @@ impl Origin {
     }
 }
 
+/// How a record names the default tenant, where it names a tenant that holds a resource.
+///
+/// The default tenant has no key, so a record would otherwise leave the field out, and
+/// read as naming no tenant at all. The name sits outside the tenant key alphabet
+/// (`[a-zA-Z0-9_]`), so no tenant key can equal it.
+pub const DEFAULT_TENANT_NAME: &str = "(default)";
+
 /// The tenant a request's headers name, if any: `X-Tenant-ID`, else `Host`.
 #[must_use]
 pub fn requested_tenant(headers: &HeaderMap) -> Option<String> {
