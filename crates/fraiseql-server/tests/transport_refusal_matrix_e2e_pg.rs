@@ -760,6 +760,8 @@ const BUCKET: &str = "p1844";
 const ACTIVE: &str = "p1844a";
 const OTHER: &str = "p1844b";
 const SUSPENDED: &str = "p1844c";
+/// A tenant registered by one cell, under a schema that maps `app.region` from `x-region`.
+const REGIONAL: &str = "p1844r";
 
 const TOML: &str = r#"
 [project]
@@ -800,6 +802,11 @@ enabled = true
 transport = "http"
 path = "/mcp"
 require_auth = true
+
+[[session_variables.variables]]
+name = "app.region"
+source = "header"
+header = "x-default-region"
 
 [tenancy]
 mode = "schema"
@@ -1903,6 +1910,89 @@ async fn another_subject_reads_an_owners_resource_as_absent() {
         assert_eq!(status, 404, "{door:?}: another subject: {body}");
         assert!(!body.contains("kept") && !body.contains("ROW-"), "{door:?}: {body}");
     }
+}
+
+/// Submits `ITEMS` as an async operation of `token`, with `header` set to `value`, and
+/// returns its state once it has finished.
+async fn run_async_items(rig: &Rig, token: &str, header: &str, value: &str) -> Value {
+    let (status, body) = rig
+        .send(
+            rig.http
+                .post(rig.url("/operations/v1/items"))
+                .bearer_auth(token)
+                .header(header, value)
+                .json(&json!({ "query": ITEMS })),
+        )
+        .await;
+    assert!(status < 300, "submission with {header}: {status} {body}");
+    let operation = serde_json::from_str::<Value>(&body).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for _ in 0..100 {
+        let (_, body) = rig
+            .send(rig.http.get(rig.url(&format!("/operations/v1/{operation}"))).bearer_auth(token))
+            .await;
+        let state = serde_json::from_str::<Value>(&body).unwrap();
+        if state["status"] != json!("queued") && state["status"] != json!("running") {
+            return state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the operation submitted with {header} did not finish");
+}
+
+/// An async operation runs later, on a worker, with the session variables resolved when it
+/// was submitted. They are resolved under the submitting tenant's schema: a tenant whose
+/// schema maps `app.region` from `x-region` runs with that header's value, and not with the
+/// `x-default-region` header the default schema maps.
+#[tokio::test]
+async fn an_async_run_reads_the_session_variables_its_tenants_schema_maps() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let url = try_database_url().unwrap();
+    let admin = PostgresAdapter::new(&url).await.unwrap();
+    let schema = format!("tenant_{REGIONAL}");
+    exec(&admin, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
+    exec(&admin, &format!("CREATE SCHEMA {schema}")).await;
+    exec(
+        &admin,
+        &format!(
+            "CREATE VIEW {schema}.v_p1844_item AS SELECT 1 AS id, jsonb_build_object('id', 1, \
+             'marker', coalesce(nullif(current_setting('app.region', true), ''), 'unset')) AS data"
+        ),
+    )
+    .await;
+    let (_, regional) = compiled(&TOML.replace("x-default-region", "x-region")).await;
+    let (status, body) = rig
+        .send(
+            rig.http
+                .put(rig.url(&format!("/api/v1/admin/tenants/{REGIONAL}")))
+                .bearer_auth(ADMIN)
+                .json(&json!({ "schema": regional, "connection": { "connection_string": url } })),
+        )
+        .await;
+    assert!(status < 300, "register {REGIONAL}: {status} {body}");
+    let token = rig.token("u-regional", REGIONAL);
+    let marker = |state: &Value| {
+        assert_eq!(state["status"], json!("succeeded"), "the run finished: {state}");
+        state["result"]["data"]["items"][0]["marker"].clone()
+    };
+
+    let state = run_async_items(&rig, &token, "x-region", "region-of-the-tenant").await;
+    assert_eq!(
+        marker(&state),
+        json!("region-of-the-tenant"),
+        "the tenant's schema maps x-region: {state}"
+    );
+    let state = run_async_items(&rig, &token, "x-default-region", "region-of-the-default").await;
+    assert_eq!(
+        marker(&state),
+        json!("unset"),
+        "only the default schema maps x-default-region: {state}"
+    );
+    exec(&admin, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
 }
 
 /// The admin plane, under tenant administrator tokens: a token with no credential, a

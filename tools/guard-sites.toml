@@ -608,7 +608,10 @@ file = "crates/fraiseql-server/src/routes/async_operations.rs"
 function = "submit"
 anchor = "let scope = match tenant.executor(&state.app) {"
 mutant = "let scope = match state.app.executor_for_tenant({ let _ = tenant.key(); None }).map_err(Refusal::Dispatch) {"
-killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
+killers = [
+  "cases_1_2_3_and_5a_refuse_on_every_transport",
+  "an_async_run_reads_the_session_variables_its_tenants_schema_maps",
+]
 shard = "matrix"
 
 [[site]]
