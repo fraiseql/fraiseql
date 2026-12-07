@@ -18,7 +18,7 @@ use rmcp::transport::{
 
 use super::handler::{FraiseQLMcpService, McpTokenValidator, extract_bearer, identify_caller};
 use crate::{
-    admission::{AdmissionPolicy, Refusal},
+    admission::{self, AdmissionPolicy, Refusal},
     routes::graphql::AppState,
 };
 
@@ -128,7 +128,16 @@ async fn require_credential(
     .await;
     match identified {
         Ok(identified) if identified.security_context().is_some() => next.run(request).await,
-        Ok(_) => unauthorized(CREDENTIAL_REQUIRED),
+        Ok(identified) => {
+            admission::audit::record(
+                admission::audit::Kind::AuthFailure,
+                CREDENTIAL_REQUIRED,
+                identified.origin(),
+                "authenticate",
+                None,
+            );
+            unauthorized(CREDENTIAL_REQUIRED)
+        },
         Err(refusal) => refused(&refusal),
     }
 }

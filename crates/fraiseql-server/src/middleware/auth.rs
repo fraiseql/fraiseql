@@ -17,6 +17,8 @@ use axum::{
 use dashmap::DashMap;
 use subtle::ConstantTimeEq as _;
 
+use crate::admission::audit;
+
 /// Window length (in seconds) for the admin brute-force rate limiter.
 const ADMIN_AUTH_WINDOW_SECS: u64 = 60;
 
@@ -252,6 +254,7 @@ pub async fn bearer_auth_middleware(
 
     match auth_header {
         None => {
+            record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
             return (
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -261,6 +264,7 @@ pub async fn bearer_auth_middleware(
         },
         Some(header_value) => {
             let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
+                record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
                 return (
                     StatusCode::UNAUTHORIZED,
                     [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -271,6 +275,7 @@ pub async fn bearer_auth_middleware(
 
             // Constant-time comparison to prevent timing attacks
             if !constant_time_compare(token, &auth_state.token) {
+                record_admin(audit::Kind::AuthFailure, INVALID, &peer_key);
                 // Record failure; return 429 once the limit is crossed.
                 if auth_state.failure_limiter.record_failure(&peer_key) {
                     return (StatusCode::TOO_MANY_REQUESTS, "Too many failed auth attempts")
@@ -355,6 +360,7 @@ pub async fn admin_principal_middleware(
     let Some(header_value) =
         request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
     else {
+        record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -363,6 +369,7 @@ pub async fn admin_principal_middleware(
             .into_response();
     };
     let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
+        record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -378,6 +385,7 @@ pub async fn admin_principal_middleware(
             Ok(tenant) => tenant.map(AdminPrincipal::Tenant),
             Err(e) => {
                 tracing::error!(error = %e, "tenant admin credential lookup failed");
+                record_admin(audit::Kind::AdmissionRefused, STORE_UNAVAILABLE, &peer_key);
                 // The token is not the platform's and could not be checked: a failure, so
                 // an unavailable store does not suspend the budget.
                 let spent = state.failure_limiter.record_failure(&peer_key);
@@ -394,6 +402,7 @@ pub async fn admin_principal_middleware(
     };
 
     let Some(principal) = principal else {
+        record_admin(audit::Kind::AuthFailure, INVALID, &peer_key);
         if state.failure_limiter.record_failure(&peer_key) {
             return (StatusCode::TOO_MANY_REQUESTS, "Too many failed auth attempts")
                 .into_response();
@@ -403,6 +412,27 @@ pub async fn admin_principal_middleware(
     request.extensions_mut().insert(principal);
     next.run(request).await
 }
+
+/// The record of an admin request with no `Authorization` header.
+const MISSING: &str = "Missing Authorization header";
+/// The record of an admin `Authorization` header that is not a bearer credential.
+const MALFORMED: &str = "Invalid Authorization header format";
+/// The record of an admin bearer token that authenticates no one.
+const INVALID: &str = "Invalid token";
+/// The record of an admin token that could not be checked: the credential store did not
+/// answer.
+const STORE_UNAVAILABLE: &str = "identity unavailable";
+
+/// Record a refusal of an admin credential, classed `kind` and `reason`, from `peer_key`:
+/// the transport peer the admin failure budget keys, never a forwarded address. Every
+/// refused credential is recorded, also the one whose failure spends the budget and is
+/// answered `429`.
+fn record_admin(kind: audit::Kind, reason: &'static str, peer_key: &str) {
+    audit::record(kind, reason, &audit::Origin::new(peer_key.to_string(), None), STEP, None);
+}
+
+/// The step an admin credential refusal is recorded at.
+const STEP: &str = "admin_authenticate";
 
 /// Constant-time string comparison to prevent timing attacks.
 ///
@@ -543,6 +573,7 @@ pub async fn admin_dual_auth_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
     else {
+        record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -552,6 +583,7 @@ pub async fn admin_dual_auth_middleware(
     };
 
     let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
+        record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -561,6 +593,7 @@ pub async fn admin_dual_auth_middleware(
     };
 
     let Some(privilege) = auth_state.classify(token) else {
+        record_admin(audit::Kind::AuthFailure, INVALID, &peer_key);
         if auth_state.failure_limiter.record_failure(&peer_key) {
             return (StatusCode::TOO_MANY_REQUESTS, "Too many failed auth attempts")
                 .into_response();
@@ -586,3 +619,7 @@ mod shared_limiter_tests;
 #[cfg(test)]
 #[path = "auth_failure_budget_tests.rs"]
 mod failure_budget_tests;
+
+#[cfg(all(test, feature = "auth"))]
+#[path = "auth_audit_tests.rs"]
+mod audit_tests;

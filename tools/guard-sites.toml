@@ -707,8 +707,8 @@ shard = "matrix"
 id = "authz.mcp.credential"
 file = "crates/fraiseql-server/src/mcp/http.rs"
 function = "require_credential"
-anchor = "        Ok(_) => unauthorized(CREDENTIAL_REQUIRED),"
-mutant = "        Ok(_) => { let _ = CREDENTIAL_REQUIRED; next.run(request).await },"
+anchor = "            unauthorized(CREDENTIAL_REQUIRED)\n        },"
+mutant = "            { let _ = CREDENTIAL_REQUIRED; next.run(request).await }\n        },"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 

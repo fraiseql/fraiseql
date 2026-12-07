@@ -317,7 +317,7 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
         ],
         audit:     [
-            Audit::Held,
+            AUTH_FAILURE,
             AUTH_FAILURE,
             Audit::None(HANDSHAKE),
             RATE_LIMITED,
@@ -340,7 +340,7 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
         ],
         audit:     [
-            Audit::Held,
+            AUTH_FAILURE,
             AUTH_FAILURE,
             Audit::None(HANDSHAKE),
             RATE_LIMITED,
@@ -363,7 +363,7 @@ const ROWS: &[Row] = &[
             OmittedField,
         ],
         audit:     [
-            Audit::Held,
+            AUTH_FAILURE,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
             RATE_LIMITED,
@@ -409,8 +409,8 @@ const ROWS: &[Row] = &[
             NotApplicable(NO_FIELDS),
         ],
         audit:     [
-            Audit::Held,
-            Audit::Held,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
             Audit::None(TENANT_NAMESPACES),
             Audit::None(
                 "the admin failure budget's refusal is counted in \
