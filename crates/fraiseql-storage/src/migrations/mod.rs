@@ -6,8 +6,12 @@
 //! one row per in-flight upload session carrying the declared length, the
 //! current offset, the owner, the reserved metadata row it will confirm on
 //! completion, and opaque per-backend continuation state (the S3 multipart
-//! upload id and part etags, or the local temp-file marker). `UNIQUE (bucket,
-//! key)` allows at most one in-flight resumable upload per object key.
+//! upload id and part etags, or the local temp-file marker). A unique index on
+//! `(tenant_key, bucket, key)` allows at most one in-flight resumable upload per
+//! object key in each tenant.
+//!
+//! Both tables are scoped to the tenant (see [`crate::tenant`]): `(tenant_key,
+//! bucket, key)` is unique, with the default tenant's `NULL` key not distinct.
 //!
 //! `_fraiseql_storage_policies` (#974) holds per-bucket access policies pushed
 //! over the admin API — one row per bucket, replacing that bucket's configured
@@ -68,6 +72,7 @@ mod tests;
 /// | Column | Type | Notes |
 /// |--------|------|-------|
 /// | `pk_storage_object` | `BIGINT GENERATED ALWAYS AS IDENTITY` | Trinity-style PK |
+/// | `tenant_key` | `TEXT` | The object's tenant; `NULL` is the default tenant |
 /// | `bucket` | `TEXT NOT NULL` | Bucket name |
 /// | `key` | `TEXT NOT NULL` | Object key (path) |
 /// | `content_type` | `TEXT NOT NULL` | MIME type |
@@ -97,6 +102,7 @@ pub const fn storage_migration_sql() -> &'static str {
     "\
 CREATE TABLE IF NOT EXISTS _fraiseql_storage_objects (
     pk_storage_object BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant_key        TEXT,
     bucket            TEXT        NOT NULL,
     key               TEXT        NOT NULL,
     content_type      TEXT        NOT NULL,
@@ -105,8 +111,7 @@ CREATE TABLE IF NOT EXISTS _fraiseql_storage_objects (
     owner_id          TEXT,
     pending           BOOLEAN     NOT NULL DEFAULT FALSE,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (bucket, key)
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_storage_objects_bucket_key
@@ -158,11 +163,29 @@ CREATE TABLE IF NOT EXISTS _fraiseql_storage_uploads (
     backend_state       JSONB       NOT NULL DEFAULT '{}'::jsonb,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at          TIMESTAMPTZ NOT NULL,
-    UNIQUE (bucket, key)
+    tenant_key          TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_storage_uploads_expires
     ON _fraiseql_storage_uploads (expires_at);
+
+-- Objects are scoped to their tenant: the same (bucket, key) in two tenants is two
+-- objects, and an in-flight resumable upload holds its key in its own tenant only.
+-- tenant_key is the admitted tenant's key, and NULL is the default tenant, which every
+-- row written before this column existed belongs to. The default tenant's objects keep
+-- their backend key, so no stored object moves. NULLS NOT DISTINCT keeps the default
+-- tenant's keys unique as they were. A table created by an earlier version carries the
+-- (bucket, key) constraint, which is replaced (a table created here has none).
+ALTER TABLE _fraiseql_storage_objects ADD COLUMN IF NOT EXISTS tenant_key TEXT;
+ALTER TABLE _fraiseql_storage_uploads ADD COLUMN IF NOT EXISTS tenant_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_storage_objects_tenant_bucket_key
+    ON _fraiseql_storage_objects (tenant_key, bucket, key) NULLS NOT DISTINCT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_storage_uploads_tenant_bucket_key
+    ON _fraiseql_storage_uploads (tenant_key, bucket, key) NULLS NOT DISTINCT;
+ALTER TABLE _fraiseql_storage_objects
+    DROP CONSTRAINT IF EXISTS _fraiseql_storage_objects_bucket_key_key;
+ALTER TABLE _fraiseql_storage_uploads
+    DROP CONSTRAINT IF EXISTS _fraiseql_storage_uploads_bucket_key_key;
 
 -- #974: per-bucket policies written over the admin API. The rules are held as
 -- the operator wrote them (a JSON list of policy rule specs) rather than in

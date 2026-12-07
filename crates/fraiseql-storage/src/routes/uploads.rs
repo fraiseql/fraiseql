@@ -23,11 +23,8 @@ use axum::{
 };
 use fraiseql_time::Timestamp;
 
-use super::{
-    StorageState, StorageUser, backend_object_key, error_response, reject_unsafe_key,
-    storage_error_response,
-};
-use crate::{metadata::NewStorageObject, uploads::NewUploadSession};
+use super::{StorageState, StorageUser, error_response, reject_unsafe_key, storage_error_response};
+use crate::{metadata::NewStorageObject, tenant::ObjectTenant, uploads::NewUploadSession};
 
 /// The Tus protocol version advertised on every response.
 const TUS_RESUMABLE: &str = "1.0.0";
@@ -88,6 +85,7 @@ fn header_i64(headers: &HeaderMap, name: &str) -> Option<i64> {
 #[tracing::instrument(skip(state, user, headers), fields(bucket = %bucket_name, key = %key))]
 pub(super) async fn create_upload_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
     headers: HeaderMap,
@@ -138,7 +136,7 @@ pub(super) async fn create_upload_handler(
 
     // H9/B4 overwrite gate, identical to put_handler / presign_handler:
     // creating needs bucket write permission, overwriting needs owner-or-admin.
-    let existing = match state.metadata.get(&bucket_name, &key).await {
+    let existing = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(existing) => existing,
         Err(e) => return with_tus(storage_error_response(&e)),
     };
@@ -185,7 +183,7 @@ pub(super) async fn create_upload_handler(
         etag:         None,
         owner_id:     user.user_id.clone(),
     };
-    let pk = match state.metadata.reserve(&claim, authorised_against).await {
+    let pk = match state.metadata.reserve(&tenant, &claim, authorised_against).await {
         Ok(Some(pk)) => pk,
         Ok(None) => {
             return with_tus(error_response(
@@ -203,14 +201,14 @@ pub(super) async fn create_upload_handler(
     // correctly for the whole (possibly days-long) upload rather than only
     // after the last chunk.
     if let Some(metadata) = supplied_metadata {
-        if let Err(e) = state.metadata.set_metadata(&bucket_name, &key, &metadata).await {
+        if let Err(e) = state.metadata.set_metadata(&tenant, &bucket_name, &key, &metadata).await {
             release_if_created(&state, pk, created_reservation).await;
             return with_tus(storage_error_response(&e));
         }
     }
 
     // Begin backend staging. On failure, release a claim this request created.
-    let object_key = backend_object_key(&bucket_name, &key);
+    let object_key = tenant.backend_key(&bucket_name, &key);
     // Reason: `declared` is a positive i64 (checked above); the cast cannot wrap.
     #[allow(clippy::cast_sign_loss)]
     let declared_total = declared as u64;
@@ -236,7 +234,7 @@ pub(super) async fn create_upload_handler(
         backend_state: backend_state.clone(),
         expires_at,
     };
-    let upload_id = match state.uploads.create(&session).await {
+    let upload_id = match state.uploads.create(&tenant, &session).await {
         Ok(Some(id)) => id,
         Ok(None) => {
             // Another in-flight resumable upload holds this key. Do not
@@ -276,15 +274,18 @@ pub(super) async fn create_upload_handler(
 #[tracing::instrument(skip(state, user, headers, body), fields(upload = %id))]
 pub(super) async fn patch_upload_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some((session, bucket_name)) = load_owned_session(&state, user.as_ref(), &id).await else {
+    let Some((session, bucket_name)) =
+        load_owned_session(&state, &tenant, user.as_ref(), &id).await
+    else {
         return with_tus(session_not_visible(user.as_ref()));
     };
-    if let Some(response) = reap_if_expired(&state, &session).await {
+    if let Some(response) = reap_if_expired(&state, &tenant, &session).await {
         return with_tus(response);
     }
 
@@ -315,7 +316,7 @@ pub(super) async fn patch_upload_handler(
         ));
     }
 
-    let object_key = backend_object_key(&bucket_name, &session.key);
+    let object_key = tenant.backend_key(&bucket_name, &session.key);
 
     // A zero-length PATCH is only meaningful as a completion retry: all bytes
     // are staged (a previous final PATCH advanced the offset) but completion
@@ -323,7 +324,8 @@ pub(super) async fn patch_upload_handler(
     if body.is_empty() {
         if session.received_bytes == session.declared_bytes {
             return with_tus(
-                complete_upload(&state, &session, &object_key, session.received_bytes).await,
+                complete_upload(&state, &tenant, &session, &object_key, session.received_bytes)
+                    .await,
             );
         }
         return with_tus(error_response(
@@ -397,7 +399,7 @@ pub(super) async fn patch_upload_handler(
     }
 
     if new_offset == session.declared_bytes {
-        return with_tus(complete_upload(&state, &session, &object_key, new_offset).await);
+        return with_tus(complete_upload(&state, &tenant, &session, &object_key, new_offset).await);
     }
 
     let mut response_headers = HeaderMap::new();
@@ -411,13 +413,14 @@ pub(super) async fn patch_upload_handler(
 #[tracing::instrument(skip(state, user), fields(upload = %id))]
 pub(super) async fn head_upload_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path(id): Path<String>,
 ) -> Response {
-    let Some((session, _)) = load_owned_session(&state, user.as_ref(), &id).await else {
+    let Some((session, _)) = load_owned_session(&state, &tenant, user.as_ref(), &id).await else {
         return with_tus(session_not_visible(user.as_ref()));
     };
-    if let Some(response) = reap_if_expired(&state, &session).await {
+    if let Some(response) = reap_if_expired(&state, &tenant, &session).await {
         return with_tus(response);
     }
     let mut headers = HeaderMap::new();
@@ -435,13 +438,16 @@ pub(super) async fn head_upload_handler(
 #[tracing::instrument(skip(state, user), fields(upload = %id))]
 pub(super) async fn delete_upload_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path(id): Path<String>,
 ) -> Response {
-    let Some((session, bucket_name)) = load_owned_session(&state, user.as_ref(), &id).await else {
+    let Some((session, bucket_name)) =
+        load_owned_session(&state, &tenant, user.as_ref(), &id).await
+    else {
         return with_tus(session_not_visible(user.as_ref()));
     };
-    let object_key = backend_object_key(&bucket_name, &session.key);
+    let object_key = tenant.backend_key(&bucket_name, &session.key);
     with_tus(teardown_session(&state, &session, &object_key, StatusCode::NO_CONTENT).await)
 }
 
@@ -455,11 +461,12 @@ pub(super) async fn delete_upload_handler(
 /// because teardown needs it after the session moves.
 async fn load_owned_session(
     state: &StorageState,
+    tenant: &ObjectTenant,
     user: Option<&Extension<StorageUser>>,
     id: &str,
 ) -> Option<(crate::uploads::UploadSession, String)> {
     let upload_id = uuid::Uuid::parse_str(id).ok()?;
-    let session = match state.uploads.get(upload_id).await {
+    let session = match state.uploads.get(tenant, upload_id).await {
         Ok(session) => session?,
         Err(e) => {
             tracing::error!(upload = %id, error = %e, "Failed to load upload session");
@@ -493,12 +500,13 @@ fn session_not_visible(user: Option<&Extension<StorageUser>>) -> Response {
 /// a created reservation, drop the row) and answer `410 Gone`.
 async fn reap_if_expired(
     state: &StorageState,
+    tenant: &ObjectTenant,
     session: &crate::uploads::UploadSession,
 ) -> Option<Response> {
     if !session.is_expired(Timestamp::now()) {
         return None;
     }
-    let object_key = backend_object_key(&session.bucket, &session.key);
+    let object_key = tenant.backend_key(&session.bucket, &session.key);
     let _teardown = teardown_session(state, session, &object_key, StatusCode::GONE).await;
     Some(error_response(
         StatusCode::GONE,
@@ -544,13 +552,14 @@ async fn teardown_session(
 /// metadata row can never be skipped (#866's lesson applied to #369).
 async fn complete_upload(
     state: &StorageState,
+    tenant: &ObjectTenant,
     session: &crate::uploads::UploadSession,
     object_key: &str,
     total_bytes: i64,
 ) -> Response {
     // Re-read the authoritative backend state: `session` may carry the
     // pre-advance snapshot when completion happens on the final PATCH.
-    let current = match state.uploads.get(session.upload_id).await {
+    let current = match state.uploads.get(tenant, session.upload_id).await {
         Ok(Some(current)) => current,
         Ok(None) => {
             // A concurrent completion won; the object exists. Report success

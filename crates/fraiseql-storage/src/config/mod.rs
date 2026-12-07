@@ -60,9 +60,14 @@ pub struct TransformPreset {
 /// (`{bucket}/{key}`), so a bucket carrying one of these names would put caller
 /// objects inside the resumable-upload staging area (#369) or the render cache
 /// (#973) — where they would be read back as staged chunks or served as
-/// somebody else's rendering. The server refuses such a bucket at boot; there
-/// is no runtime path that could produce one.
-pub const RESERVED_BUCKET_NAMES: [&str; 2] = [".fraiseql-uploads", ".fraiseql-transforms"];
+/// somebody else's rendering — or among a tenant's objects (see
+/// [`crate::tenant`]). The server refuses such a bucket at boot; there is no
+/// runtime path that could produce one.
+pub const RESERVED_BUCKET_NAMES: [&str; 3] = [
+    ".fraiseql-uploads",
+    ".fraiseql-transforms",
+    crate::tenant::TENANT_PREFIX,
+];
 
 /// Bucket configuration.
 ///

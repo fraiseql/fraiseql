@@ -41,6 +41,7 @@ use crate::{
     metadata::{NewStorageObject, StorageMetadataRepo, StorageMetadataRow},
     policy::{BucketPolicy, MetadataValues, StoragePolicyStore, validate_metadata},
     rls::StorageRlsEvaluator,
+    tenant::ObjectTenant,
     uploads::UploadSessionRepo,
 };
 
@@ -546,6 +547,7 @@ fn authorise_upload_metadata(
 #[tracing::instrument(skip(state, user, headers, body), fields(bucket = %bucket_name, key = %key))]
 async fn put_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
     headers: HeaderMap,
@@ -566,7 +568,7 @@ async fn put_handler(
 
     // Load any existing object so an overwrite is gated on ownership, not just on the
     // bucket-level write permission (H9 overwrite IDOR). Done before any backend work.
-    let existing = match state.metadata.get(&bucket_name, &key).await {
+    let existing = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(existing) => existing,
         Err(e) => return storage_error_response(&e),
     };
@@ -642,7 +644,7 @@ async fn put_handler(
 
     // Upload to backend. #336: scope the backend key by bucket so two buckets
     // cannot collide on the same object key.
-    let object_key = backend_object_key(&bucket_name, &key);
+    let object_key = tenant.backend_key(&bucket_name, &key);
     if let Err(e) = state.backend.upload(&object_key, &body, content_type).await {
         return storage_error_response(&e);
     }
@@ -662,14 +664,17 @@ async fn put_handler(
         etag: Some(etag.clone()),
         owner_id: user.user_id,
     };
-    if let Err(e) = state.metadata.upsert(&new_obj).await {
+    if let Err(e) = state.metadata.upsert(&tenant, &new_obj).await {
         return storage_error_response(&e);
     }
     // Applied after the row exists, and only when supplied: an upload that
     // sends no metadata headers leaves whatever the object already carried,
     // rather than silently clearing it on every overwrite.
     if let Some(metadata) = supplied_metadata {
-        if let Err(e) = state.metadata.set_metadata(&new_obj.bucket, &new_obj.key, &metadata).await
+        if let Err(e) = state
+            .metadata
+            .set_metadata(&tenant, &new_obj.bucket, &new_obj.key, &metadata)
+            .await
         {
             return storage_error_response(&e);
         }
@@ -686,6 +691,7 @@ async fn put_handler(
 #[tracing::instrument(skip(state, user), fields(bucket = %bucket_name, key = %key))]
 async fn get_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
 ) -> Response {
@@ -704,7 +710,7 @@ async fn get_handler(
 
     // Look up metadata for RLS check. Missing and not-yours are the same
     // answer (#876), so neither reveals which one it was.
-    let row = match state.metadata.get(&bucket_name, &key).await {
+    let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
         Ok(None) => return object_not_visible(bucket, &user),
         Err(e) => return storage_error_response(&e),
@@ -721,7 +727,7 @@ async fn get_handler(
     }
 
     // Download from backend (#336: bucket-scoped key).
-    match state.backend.download(&backend_object_key(&bucket_name, &key)).await {
+    match state.backend.download(&tenant.backend_key(&bucket_name, &key)).await {
         Ok(data) => {
             // #866: a presigned upload wrote these bytes straight to the
             // backend, so the reservation made at signing time carries
@@ -795,6 +801,7 @@ async fn get_handler(
 #[tracing::instrument(skip(state, user), fields(bucket = %bucket_name, key = %key))]
 async fn delete_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
 ) -> Response {
@@ -810,7 +817,7 @@ async fn delete_handler(
     };
 
     // Look up metadata for RLS check
-    let row = match state.metadata.get(&bucket_name, &key).await {
+    let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
         Ok(None) => return error_response(StatusCode::NOT_FOUND, "not_found", "Object not found"),
         Err(e) => return storage_error_response(&e),
@@ -837,7 +844,7 @@ async fn delete_handler(
     // this object; the outcome it asks for is "gone", which is satisfied. Every
     // other backend error still refuses, so a genuine failure cannot silently
     // orphan the bytes by dropping their metadata.
-    if let Err(e) = state.backend.delete(&backend_object_key(&bucket_name, &key)).await {
+    if let Err(e) = state.backend.delete(&tenant.backend_key(&bucket_name, &key)).await {
         if matches!(e, FraiseQLError::File(FileError::NotFound { .. })) {
             tracing::debug!(
                 bucket = %bucket_name,
@@ -851,7 +858,7 @@ async fn delete_handler(
     }
 
     // Remove metadata
-    if let Err(e) = state.metadata.delete(&bucket_name, &key).await {
+    if let Err(e) = state.metadata.delete(&tenant, &bucket_name, &key).await {
         return storage_error_response(&e);
     }
 
@@ -862,6 +869,7 @@ async fn delete_handler(
 #[tracing::instrument(skip(state, user, query), fields(bucket = %bucket_name))]
 async fn list_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path(bucket_name): Path<String>,
     Query(query): Query<ListQuery>,
@@ -892,7 +900,10 @@ async fn list_handler(
     let limit = query.limit.unwrap_or(100).min(1000);
     let offset = query.offset.unwrap_or(0);
 
-    let rows = match state.metadata.list(&bucket_name, query.prefix.as_deref(), limit, offset).await
+    let rows = match state
+        .metadata
+        .list(&tenant, &bucket_name, query.prefix.as_deref(), limit, offset)
+        .await
     {
         Ok(rows) => rows,
         Err(e) => return storage_error_response(&e),
@@ -935,6 +946,7 @@ async fn list_handler(
 #[tracing::instrument(skip(state, user, request), fields(bucket = %bucket_name, key = %key))]
 async fn presign_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
     headers: HeaderMap,
@@ -993,7 +1005,7 @@ async fn presign_handler(
         // B4: a presign(upload) that would overwrite an existing object must be gated
         // on ownership, exactly like put_handler — otherwise a leaked/guessed key lets
         // any authenticated user presign-overwrite another user's object.
-        let existing = match state.metadata.get(&bucket_name, &key).await {
+        let existing = match state.metadata.get(&tenant, &bucket_name, &key).await {
             Ok(existing) => existing,
             Err(e) => return storage_error_response(&e),
         };
@@ -1042,7 +1054,7 @@ async fn presign_handler(
     } else {
         // download: look up metadata so can_read can apply per-row policy.
         // Missing and not-yours give the same answer (#876).
-        let row = match state.metadata.get(&bucket_name, &key).await {
+        let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
             Ok(Some(row)) => row,
             Ok(None) => return object_not_visible(bucket, &user),
             Err(e) => return storage_error_response(&e),
@@ -1068,7 +1080,7 @@ async fn presign_handler(
         let expires_in = Duration::from_secs(request.expires_in_secs);
         // #336: scope the presigned key by bucket so the signed URL targets the
         // same backend object the PUT/GET handlers use.
-        let object_key = backend_object_key(&bucket_name, &key);
+        let object_key = tenant.backend_key(&bucket_name, &key);
 
         // The row claimed for this upload, and whether this request created it —
         // a signing failure must release a claim it made, but leave one that was
@@ -1100,7 +1112,7 @@ async fn presign_handler(
                 etag:         None,
                 owner_id:     user.user_id.clone(),
             };
-            match state.metadata.reserve(&claim, authorised_against).await {
+            match state.metadata.reserve(&tenant, &claim, authorised_against).await {
                 Ok(Some(pk)) => reservation = Some((pk, authorised_against.is_none())),
                 Ok(None) => {
                     // Another writer changed the row between the gate and the
@@ -1125,7 +1137,9 @@ async fn presign_handler(
             // server and this request is the last one that can record anything
             // about the object.
             if let Some(metadata) = supplied_metadata.as_ref() {
-                if let Err(e) = state.metadata.set_metadata(&bucket_name, &key, metadata).await {
+                if let Err(e) =
+                    state.metadata.set_metadata(&tenant, &bucket_name, &key, metadata).await
+                {
                     if let Some((pk, true)) = reservation {
                         let _ = state.metadata.release_reservation(pk).await;
                     }
@@ -1330,6 +1344,7 @@ pub struct ObjectMetadataBody {
 #[tracing::instrument(skip(state, user), fields(bucket = %bucket_name, key = %key))]
 async fn get_metadata_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
 ) -> Response {
@@ -1342,7 +1357,7 @@ async fn get_metadata_handler(
     };
     let user = user.map_or_default(|Extension(u)| u);
 
-    let row = match state.metadata.get(&bucket_name, &key).await {
+    let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
         Ok(None) => return object_not_visible(bucket, &user),
         Err(e) => return storage_error_response(&e),
@@ -1370,6 +1385,7 @@ async fn get_metadata_handler(
 #[tracing::instrument(skip(state, user, body), fields(bucket = %bucket_name, key = %key))]
 async fn put_metadata_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
     axum::Json(body): axum::Json<ObjectMetadataBody>,
@@ -1393,7 +1409,7 @@ async fn put_metadata_handler(
     // The object is loaded before the decision because a `key_prefix`-scoped or
     // owner-scoped `set_metadata` rule is decided against the row, exactly as
     // the overwrite gate is.
-    let existing = match state.metadata.get(&bucket_name, &key).await {
+    let existing = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(existing) => existing,
         Err(e) => return storage_error_response(&e),
     };
@@ -1424,7 +1440,7 @@ async fn put_metadata_handler(
         return error_response(StatusCode::NOT_FOUND, "not_found", "Object not found");
     }
 
-    match state.metadata.set_metadata(&bucket_name, &key, &metadata).await {
+    match state.metadata.set_metadata(&tenant, &bucket_name, &key, &metadata).await {
         Ok(true) => axum::Json(ObjectMetadataBody { metadata }).into_response(),
         Ok(false) => error_response(StatusCode::NOT_FOUND, "not_found", "Object not found"),
         Err(e) => storage_error_response(&e),
@@ -1458,17 +1474,6 @@ fn reject_unsafe_key(key: &str) -> Option<Response> {
             Some(storage_error_response(&e))
         },
     }
-}
-
-/// Compose the backend object key from the bucket name and the object key.
-///
-/// Buckets are an isolation boundary (#336): two objects with the same key in
-/// different buckets must map to distinct backend keys. The metadata table
-/// keys on `(bucket, key)`, but the object store is a single shared backing
-/// store — prefixing the bucket name scopes the backend key so a key in one
-/// bucket cannot overwrite or shadow the same key in another.
-fn backend_object_key(bucket: &str, key: &str) -> String {
-    format!("{bucket}/{key}")
 }
 
 /// The etag of an object: a hash of its content, quoted as an entity-tag.

@@ -24,12 +24,15 @@ use fraiseql_time::Timestamp;
 use serde::Deserialize;
 
 use super::{
-    StorageState, StorageUser, backend_object_key, error_response, object_not_visible,
-    reject_unsafe_key, storage_error_response,
+    StorageState, StorageUser, error_response, object_not_visible, reject_unsafe_key,
+    storage_error_response,
 };
-use crate::transforms::{
-    CropSpec, Gravity, ImageTransformer, OutputFormat, ResizeMode, TransformCache, TransformParams,
-    Watermark, parse_colour,
+use crate::{
+    tenant::ObjectTenant,
+    transforms::{
+        CropSpec, Gravity, ImageTransformer, OutputFormat, ResizeMode, TransformCache,
+        TransformParams, Watermark, parse_colour,
+    },
 };
 
 /// Query parameters for the render endpoint.
@@ -162,6 +165,7 @@ fn validation_response(error: &fraiseql_error::FraiseQLError) -> Response {
 #[allow(clippy::result_large_err)]
 async fn resolve_watermark(
     state: &StorageState,
+    tenant: &ObjectTenant,
     bucket: &crate::config::BucketConfig,
     bucket_name: &str,
     user: &StorageUser,
@@ -180,7 +184,7 @@ async fn resolve_watermark(
         if let Some(rejection) = reject_unsafe_key(mark_key) {
             return Err(rejection);
         }
-        let row = match state.metadata.get(bucket_name, mark_key).await {
+        let row = match state.metadata.get(tenant, bucket_name, mark_key).await {
             Ok(Some(row)) => row,
             Ok(None) => return Err(object_not_visible(bucket, user)),
             Err(e) => return Err(storage_error_response(&e)),
@@ -194,7 +198,7 @@ async fn resolve_watermark(
             );
             return Err(object_not_visible(bucket, user));
         }
-        let bytes = match state.backend.download(&backend_object_key(bucket_name, mark_key)).await {
+        let bytes = match state.backend.download(&tenant.backend_key(bucket_name, mark_key)).await {
             Ok(bytes) => bytes,
             Err(e) => return Err(storage_error_response(&e)),
         };
@@ -243,6 +247,7 @@ async fn resolve_watermark(
 #[tracing::instrument(skip(state, user, headers, query), fields(bucket = %bucket_name, key = %key))]
 pub(super) async fn render_handler(
     State(state): State<StorageState>,
+    Extension(tenant): Extension<ObjectTenant>,
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
     Query(query): Query<RenderQuery>,
@@ -380,7 +385,7 @@ pub(super) async fn render_handler(
 
     // The same read gate as the download route (#876: missing and not-yours
     // answer identically).
-    let row = match state.metadata.get(&bucket_name, &key).await {
+    let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
         Ok(Some(row)) => row,
         Ok(None) => return object_not_visible(bucket, &user),
         Err(e) => return storage_error_response(&e),
@@ -395,13 +400,13 @@ pub(super) async fn render_handler(
         return object_not_visible(bucket, &user);
     }
 
-    let source = match state.backend.download(&backend_object_key(&bucket_name, &key)).await {
+    let source = match state.backend.download(&tenant.backend_key(&bucket_name, &key)).await {
         Ok(source) => source,
         Err(e) => return storage_error_response(&e),
     };
 
     if wants_watermark {
-        match resolve_watermark(&state, bucket, &bucket_name, &user, &query).await {
+        match resolve_watermark(&state, &tenant, bucket, &bucket_name, &user, &query).await {
             Ok(mark) => params.watermark = Some(mark),
             Err(response) => return response,
         }
@@ -411,7 +416,7 @@ pub(super) async fn render_handler(
     // transform, so the cache is keyed on a digest of both (#973): a
     // re-uploaded source hashes differently and reads a different key, which is
     // the whole invalidation story.
-    let cache_key = TransformCache::build_cache_key(&bucket_name, &key, &source, &params);
+    let cache_key = TransformCache::build_cache_key(&tenant, &bucket_name, &key, &source, &params);
     let cache = TransformCache::new(Arc::clone(&state.backend));
     let cached = cache.get(&cache_key).await;
     let hit = cached.is_some();

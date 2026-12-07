@@ -77,17 +77,31 @@ fn authenticated_router(state: StorageState) -> axum::Router {
         roles:   vec!["user".to_string()],
         claims:  crate::policy::ClaimValues::new(),
     };
-    storage_router(state).layer(Extension(user))
+    storage_router(state)
+        .layer(axum::Extension(crate::ObjectTenant::default_tenant()))
+        .layer(Extension(user))
 }
 
 /// Build a router that injects a specific authenticated user (id + roles).
 fn router_for(state: StorageState, user_id: &str, roles: &[&str]) -> axum::Router {
+    router_in(state, &crate::ObjectTenant::default_tenant(), user_id, roles)
+}
+
+/// [`router_for`] with the requests admitted to `tenant`.
+fn router_in(
+    state: StorageState,
+    tenant: &crate::ObjectTenant,
+    user_id: &str,
+    roles: &[&str],
+) -> axum::Router {
     let user = StorageUser {
         user_id: Some(user_id.to_string()),
         roles:   roles.iter().map(|r| (*r).to_string()).collect(),
         claims:  crate::policy::ClaimValues::new(),
     };
-    storage_router(state).layer(Extension(user))
+    storage_router(state)
+        .layer(axum::Extension(tenant.clone()))
+        .layer(Extension(user))
 }
 
 fn put_req(bucket: &str, key: &str, body: &[u8]) -> Request<Body> {
@@ -761,7 +775,7 @@ async fn test_mime_type_rejection_returns_415() {
 
 /// Anonymous router: no `StorageUser` extension injected.
 fn anonymous_router(state: StorageState) -> axum::Router {
-    storage_router(state)
+    storage_router(state).layer(axum::Extension(crate::ObjectTenant::default_tenant()))
 }
 
 #[tokio::test]
@@ -916,7 +930,7 @@ async fn test_different_user_denied_on_private_bucket() {
 #[tokio::test]
 async fn test_presign_download_anonymous_on_private_bucket_returns_unauthorized_or_forbidden() {
     let (state, _keep) = test_state("private-files", BucketAccess::Private).await;
-    let app = storage_router(state); // no Extension(StorageUser) — anonymous
+    let app = storage_router(state).layer(axum::Extension(crate::ObjectTenant::default_tenant())); // no Extension(StorageUser) — anonymous
 
     let body = serde_json::json!({
         "operation": "download",
@@ -945,7 +959,7 @@ async fn test_presign_download_anonymous_on_private_bucket_returns_unauthorized_
 #[tokio::test]
 async fn test_presign_upload_anonymous_on_private_bucket_returns_unauthorized() {
     let (state, _keep) = test_state("private-files", BucketAccess::Private).await;
-    let app = storage_router(state); // no Extension(StorageUser) — anonymous
+    let app = storage_router(state).layer(axum::Extension(crate::ObjectTenant::default_tenant())); // no Extension(StorageUser) — anonymous
 
     let body = serde_json::json!({
         "operation": "upload",
@@ -986,7 +1000,9 @@ async fn test_presign_download_other_users_object_is_forbidden_on_private_bucket
         roles:   vec!["user".to_string()],
         claims:  crate::policy::ClaimValues::new(),
     };
-    let app = storage_router(state.clone()).layer(Extension(other_user));
+    let app = storage_router(state.clone())
+        .layer(axum::Extension(crate::ObjectTenant::default_tenant()))
+        .layer(Extension(other_user));
     let body = serde_json::json!({
         "operation": "download",
         "expires_in_secs": 3600,
@@ -1043,7 +1059,12 @@ async fn put_rejects_aliasing_keys_before_touching_metadata_or_backend() {
 
         // Nothing was recorded: the refusal happens before any metadata write.
         assert!(
-            state.metadata.get("docs", alias).await.unwrap().is_none(),
+            state
+                .metadata
+                .get(&crate::ObjectTenant::default_tenant(), "docs", alias)
+                .await
+                .unwrap()
+                .is_none(),
             "aliasing key {alias:?} must not create a metadata row"
         );
     }
@@ -1120,7 +1141,7 @@ async fn an_alias_cannot_take_ownership_of_another_users_object() {
     // A's row still names A, and A's bytes are intact.
     let row = state
         .metadata
-        .get("docs", "secret.txt")
+        .get(&crate::ObjectTenant::default_tenant(), "docs", "secret.txt")
         .await
         .unwrap()
         .expect("A's row survives");
@@ -1156,6 +1177,7 @@ async fn plant_presigned_upload(
     state
         .metadata
         .reserve(
+            &crate::ObjectTenant::default_tenant(),
             &NewStorageObject {
                 bucket:       bucket.to_string(),
                 key:          key.to_string(),
@@ -1202,7 +1224,12 @@ async fn a_presigned_upload_is_readable_by_its_owner() {
     assert_eq!(&body[..], b"REPORT");
 
     // Reading it reconciles the placeholder metadata against the real object.
-    let row = state.metadata.get("docs", "report.pdf").await.unwrap().unwrap();
+    let row = state
+        .metadata
+        .get(&crate::ObjectTenant::default_tenant(), "docs", "report.pdf")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.size_bytes, 6, "size must be reconciled from the stored object");
     assert!(row.etag.is_some(), "etag must be reconciled from the stored object");
     assert!(!row.pending, "a successfully read object is no longer an in-flight upload");
@@ -1231,7 +1258,12 @@ async fn a_presigned_upload_cannot_be_overwritten_by_another_user() {
     );
 
     // A's bytes and ownership survive.
-    let row = state.metadata.get("docs", "report.pdf").await.unwrap().unwrap();
+    let row = state
+        .metadata
+        .get(&crate::ObjectTenant::default_tenant(), "docs", "report.pdf")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.owner_id.as_deref(), Some("user-a"));
     assert_eq!(
         state.backend.download("docs/report.pdf").await.unwrap(),
@@ -1247,6 +1279,7 @@ async fn a_reservation_cannot_be_stolen_by_a_concurrent_creator() {
     let first = state
         .metadata
         .reserve(
+            &crate::ObjectTenant::default_tenant(),
             &NewStorageObject {
                 bucket:       "docs".to_string(),
                 key:          "race.txt".to_string(),
@@ -1264,6 +1297,7 @@ async fn a_reservation_cannot_be_stolen_by_a_concurrent_creator() {
     let second = state
         .metadata
         .reserve(
+            &crate::ObjectTenant::default_tenant(),
             &NewStorageObject {
                 bucket:       "docs".to_string(),
                 key:          "race.txt".to_string(),
@@ -1281,7 +1315,12 @@ async fn a_reservation_cannot_be_stolen_by_a_concurrent_creator() {
         "a create-shaped reservation must not overwrite a row that appeared in the meantime"
     );
 
-    let row = state.metadata.get("docs", "race.txt").await.unwrap().unwrap();
+    let row = state
+        .metadata
+        .get(&crate::ObjectTenant::default_tenant(), "docs", "race.txt")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.owner_id.as_deref(), Some("user-a"));
 }
 
@@ -1328,7 +1367,12 @@ async fn an_unsignable_presign_leaves_no_claim() {
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "presign needs the aws-s3 backend");
 
     assert!(
-        state.metadata.get("docs", "never.txt").await.unwrap().is_none(),
+        state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), "docs", "never.txt")
+            .await
+            .unwrap()
+            .is_none(),
         "a presign that could not be signed must not claim the key"
     );
 }
@@ -1353,7 +1397,12 @@ async fn a_presign_rejected_for_a_missing_content_type_leaves_no_claim() {
     );
 
     assert!(
-        state.metadata.get("docs", "never.txt").await.unwrap().is_none(),
+        state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), "docs", "never.txt")
+            .await
+            .unwrap()
+            .is_none(),
         "a presign that could not be signed must not claim the key"
     );
 }
@@ -1371,6 +1420,7 @@ async fn an_owner_can_delete_an_abandoned_reservation() {
     state
         .metadata
         .reserve(
+            &crate::ObjectTenant::default_tenant(),
             &NewStorageObject {
                 bucket:       "docs".to_string(),
                 key:          "abandoned.txt".to_string(),
@@ -1399,7 +1449,12 @@ async fn an_owner_can_delete_an_abandoned_reservation() {
     );
 
     assert!(
-        state.metadata.get("docs", "abandoned.txt").await.unwrap().is_none(),
+        state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), "docs", "abandoned.txt")
+            .await
+            .unwrap()
+            .is_none(),
         "the claim must be released, or the key stays squatted against its owner"
     );
 }
@@ -1457,7 +1512,12 @@ async fn resumable_upload_completes_through_the_shared_metadata_row() {
 
     // The key is claimed (pending) from creation time: the owner is recorded
     // before any bytes exist, exactly like a presigned upload (#866).
-    let row = state.metadata.get("docs", "video.bin").await.unwrap().expect("claimed");
+    let row = state
+        .metadata
+        .get(&crate::ObjectTenant::default_tenant(), "docs", "video.bin")
+        .await
+        .unwrap()
+        .expect("claimed");
     assert!(row.pending, "the claim is pending until completion");
     assert_eq!(row.owner_id.as_deref(), Some("user-a"));
 
@@ -1478,7 +1538,12 @@ async fn resumable_upload_completes_through_the_shared_metadata_row() {
     assert_eq!(resp.headers().get("Upload-Offset").unwrap(), "10");
 
     // The metadata row settled: not pending, real size, an etag.
-    let row = state.metadata.get("docs", "video.bin").await.unwrap().expect("settled");
+    let row = state
+        .metadata
+        .get(&crate::ObjectTenant::default_tenant(), "docs", "video.bin")
+        .await
+        .unwrap()
+        .expect("settled");
     assert!(!row.pending, "completion must confirm the metadata row");
     assert_eq!(row.size_bytes, 10);
     assert!(row.etag.is_some(), "completion records the content etag");
@@ -1527,7 +1592,8 @@ async fn foreign_upload_sessions_are_invisible() {
     }
 
     // Unauthenticated: 401, uniformly.
-    let anon = storage_router(state.clone());
+    let anon =
+        storage_router(state.clone()).layer(axum::Extension(crate::ObjectTenant::default_tenant()));
     let resp = anon.clone().oneshot(tus_head_req(&location)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
@@ -1561,7 +1627,8 @@ async fn resumable_create_respects_the_overwrite_gate() {
     assert_eq!(resp.status(), StatusCode::CREATED);
 
     // Anonymous creation is refused outright.
-    let anon = storage_router(state.clone());
+    let anon =
+        storage_router(state.clone()).layer(axum::Extension(crate::ObjectTenant::default_tenant()));
     let resp = anon.oneshot(tus_create_req("docs", "fresh.bin", 10)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
@@ -1602,7 +1669,12 @@ async fn cancel_releases_the_key() {
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
     assert!(
-        state.metadata.get("docs", "cancel.bin").await.unwrap().is_none(),
+        state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), "docs", "cancel.bin")
+            .await
+            .unwrap()
+            .is_none(),
         "cancelling must release the reservation, or the key stays squatted"
     );
     // The key is free again.
@@ -1634,7 +1706,12 @@ async fn expired_session_is_gone_and_reaped() {
     assert_eq!(resp.status(), StatusCode::GONE);
 
     assert!(
-        state.metadata.get("docs", "stale.bin").await.unwrap().is_none(),
+        state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), "docs", "stale.bin")
+            .await
+            .unwrap()
+            .is_none(),
         "reaping must release the reservation"
     );
     // The key is free again.
@@ -1862,6 +1939,47 @@ mod render_tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
+    /// Objects are scoped to their tenant, and a watermark is an object: a render reads
+    /// its mark in the request's tenant, so the same subject's mark in another tenant
+    /// is a missing object, and its own tenant's mark is used.
+    #[tokio::test]
+    async fn render_watermark_asset_is_read_in_the_requests_tenant() {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let acme = crate::ObjectTenant::new(Some("acme")).unwrap();
+        let other = crate::ObjectTenant::new(Some("other")).unwrap();
+        let in_acme = router_in(state.clone(), &acme, "user-a", &["user"]);
+        let in_other = router_in(state.clone(), &other, "user-a", &["user"]);
+
+        in_other
+            .clone()
+            .oneshot(png_put_req("docs", "mark.png", &small_png()))
+            .await
+            .unwrap();
+        in_acme
+            .clone()
+            .oneshot(png_put_req("docs", "pic.png", &small_png()))
+            .await
+            .unwrap();
+        let resp = in_acme
+            .clone()
+            .oneshot(render_req("docs", "pic.png", "?w=32&watermark=mark.png"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "another tenant's mark was used");
+
+        in_acme
+            .clone()
+            .oneshot(png_put_req("docs", "mark.png", &small_png()))
+            .await
+            .unwrap();
+        let resp = in_acme
+            .clone()
+            .oneshot(render_req("docs", "pic.png", "?w=32&watermark=mark.png"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "the tenant's own mark");
+    }
+
     /// #973: text watermarks need the bucket's font. A bucket without one
     /// refuses by name rather than rendering in some substitute typeface.
     #[tokio::test]
@@ -1926,7 +2044,13 @@ mod render_tests {
             format: Some(crate::transforms::OutputFormat::Webp),
             ..TransformParams::default()
         };
-        let cache_key = TransformCache::build_cache_key("docs", "pic.png", &source, &params);
+        let cache_key = TransformCache::build_cache_key(
+            &crate::tenant::ObjectTenant::default_tenant(),
+            "docs",
+            "pic.png",
+            &source,
+            &params,
+        );
         assert!(
             state.backend.download(&cache_key).await.is_err(),
             "nothing is cached before the first render"
@@ -1978,7 +2102,8 @@ mod render_tests {
         let resp = b.oneshot(render_req("docs", "private.png", "?w=10")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-        let anon = storage_router(state.clone());
+        let anon = storage_router(state.clone())
+            .layer(axum::Extension(crate::ObjectTenant::default_tenant()));
         let resp = anon.oneshot(render_req("docs", "private.png", "?w=10")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
@@ -2302,7 +2427,8 @@ async fn policies_govern_reads_writes_and_deletes_end_to_end() {
     );
 
     // The policy REPLACED PublicRead: anonymous access is gone.
-    let anon = storage_router(state.clone());
+    let anon =
+        storage_router(state.clone()).layer(axum::Extension(crate::ObjectTenant::default_tenant()));
     assert_eq!(
         anon.clone()
             .oneshot(get_req("docs", "private/notes.txt"))
@@ -2802,6 +2928,7 @@ mod hot_reload {
         // tells the two apart.
         assert_eq!(
             crate::storage_router(state.clone())
+                .layer(axum::Extension(crate::ObjectTenant::default_tenant()))
                 .oneshot(get_req("docs", "a/f.txt"))
                 .await
                 .unwrap()
@@ -2824,7 +2951,8 @@ mod hot_reload {
             StatusCode::OK
         );
 
-        let anonymous = crate::storage_router(state.clone());
+        let anonymous = crate::storage_router(state.clone())
+            .layer(axum::Extension(crate::ObjectTenant::default_tenant()));
         assert_eq!(
             anonymous.clone().oneshot(get_req("docs", "a/f.txt")).await.unwrap().status(),
             StatusCode::UNAUTHORIZED,
@@ -2991,7 +3119,12 @@ mod prefixed_write {
             "H9: a `write` grant under the prefix must not permit REPLACING another user's object"
         );
 
-        let row = state.metadata.get("docs", "uploads/owned.txt").await.unwrap().unwrap();
+        let row = state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), "docs", "uploads/owned.txt")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.owner_id.as_deref(), Some("user-a"), "user-a's ownership survives");
         assert_eq!(row.size_bytes, 1, "user-a's bytes survive");
     }
@@ -3008,7 +3141,7 @@ mod object_metadata {
 
     use super::{
         Body, BucketAccess, HashMap, Request, StatusCode, StorageState, header, policy_state,
-        presign_upload_req, put_req, router_for, test_state, tus_create_req,
+        presign_upload_req, put_req, router_for, router_in, test_state, tus_create_req,
     };
     use crate::policy::{
         BucketPolicy, ClaimValues, MetadataValues, PolicyMethod, PolicyPrincipal, PolicyRule,
@@ -3075,7 +3208,13 @@ mod object_metadata {
     }
 
     async fn metadata_of(state: &StorageState, bucket: &str, key: &str) -> MetadataValues {
-        state.metadata.get(bucket, key).await.unwrap().expect("object exists").metadata
+        state
+            .metadata
+            .get(&crate::ObjectTenant::default_tenant(), bucket, key)
+            .await
+            .unwrap()
+            .expect("object exists")
+            .metadata
     }
 
     // ── the upload headers are a convenience path, not a second authority ──
@@ -3120,7 +3259,12 @@ mod object_metadata {
             StatusCode::FORBIDDEN
         );
         assert!(
-            state.metadata.get("docs", "tagged.txt").await.unwrap().is_none(),
+            state
+                .metadata
+                .get(&crate::ObjectTenant::default_tenant(), "docs", "tagged.txt")
+                .await
+                .unwrap()
+                .is_none(),
             "the refusal must happen before the object is written, not after"
         );
     }
@@ -3249,6 +3393,46 @@ mod object_metadata {
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["metadata"]["tier"], "gold");
+    }
+
+    /// Objects are scoped to their tenant, and so is their metadata: an upload's
+    /// headers, a resumable creation's headers and the endpoint all write the row of
+    /// the request's tenant, and the endpoint reads it back there.
+    #[tokio::test]
+    async fn metadata_is_written_and_read_in_the_requests_tenant() {
+        let (state, _keep) = policy_state("docs", BucketAccess::Private, also_set_metadata()).await;
+        let acme = crate::ObjectTenant::new(Some("acme")).unwrap();
+        let other = crate::ObjectTenant::new(Some("other")).unwrap();
+        let app = router_in(state.clone(), &acme, "user-a", &["user"]);
+        let of = |key: &'static str| {
+            let state = state.clone();
+            let acme = acme.clone();
+            async move {
+                state.metadata.get(&acme, "docs", key).await.unwrap().expect("in acme").metadata
+            }
+        };
+
+        let put = app.clone().oneshot(put_with_meta("docs", "f.txt", &[("tier", "gold")]));
+        assert_eq!(put.await.unwrap().status(), StatusCode::OK);
+        assert_eq!(of("f.txt").await.get("tier").map(String::as_str), Some("gold"));
+
+        let mut create = tus_create_req("docs", "t.bin", 10);
+        create.headers_mut().insert("x-fraiseql-meta-k", "v".parse().unwrap());
+        assert_eq!(app.clone().oneshot(create).await.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(of("t.bin").await.get("k").map(String::as_str), Some("v"));
+
+        let replace = put_meta_req("docs", "f.txt", r#"{"metadata":{"tier":"silver"}}"#);
+        assert_eq!(app.clone().oneshot(replace).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(of("f.txt").await.get("tier").map(String::as_str), Some("silver"));
+        let response = app.oneshot(get_meta_req("docs", "f.txt")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["metadata"]["tier"], "silver");
+
+        let elsewhere = router_in(state.clone(), &other, "user-a", &["user"]);
+        let read = elsewhere.oneshot(get_meta_req("docs", "f.txt")).await.unwrap();
+        assert_eq!(read.status(), StatusCode::NOT_FOUND, "another tenant read the metadata");
     }
 
     /// Wholesale, like a policy push. A `PUT` carrying one key leaves exactly
@@ -3506,4 +3690,140 @@ fn a_session_ttl_past_the_range_expires_at_its_end() {
         Timestamp::from_second(1_763_726_400).expect("in range"),
         "a TTL past i64 seconds keeps the one-day fallback"
     );
+}
+
+/// Objects are scoped to their tenant. Within a named tenant, ownership decides
+/// overwrites exactly as in the default one; a delete or an ended upload session in one
+/// tenant leaves the same key of another tenant alone.
+mod object_tenant {
+    use tower::ServiceExt;
+
+    use super::*;
+
+    fn acme() -> crate::ObjectTenant {
+        crate::ObjectTenant::new(Some("acme")).unwrap()
+    }
+
+    fn get_req(bucket: &str, key: &str) -> Request<Body> {
+        Request::builder()
+            .method("GET")
+            .uri(format!("/storage/v1/object/{bucket}/{key}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn delete_req(bucket: &str, key: &str) -> Request<Body> {
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/storage/v1/object/{bucket}/{key}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn body_of(router: &axum::Router, bucket: &str, key: &str) -> (StatusCode, Vec<u8>) {
+        let resp = router.clone().oneshot(get_req(bucket, key)).await.unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        (status, body.to_vec())
+    }
+
+    #[tokio::test]
+    async fn ownership_is_decided_within_the_requests_tenant() {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let x = router_in(state.clone(), &acme(), "user-x", &["user"]);
+        let y = router_in(state.clone(), &acme(), "user-y", &["user"]);
+
+        assert_eq!(
+            x.clone().oneshot(put_req("docs", "f.txt", b"X")).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            y.clone().oneshot(put_req("docs", "f.txt", b"Y")).await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+            "another user of the tenant overwrote the object"
+        );
+        assert_eq!(
+            y.oneshot(tus_create_req("docs", "f.txt", 4)).await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+            "another user of the tenant began an upload over the object"
+        );
+        assert_eq!(
+            x.clone().oneshot(tus_create_req("docs", "f.txt", 4)).await.unwrap().status(),
+            StatusCode::CREATED,
+            "the owner may begin an upload over its own object"
+        );
+        assert_eq!(body_of(&x, "docs", "f.txt").await, (StatusCode::OK, b"X".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn a_delete_leaves_another_tenants_object() {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let default = router_for(state.clone(), "user-x", &["user"]);
+        let named = router_in(state.clone(), &acme(), "user-x", &["user"]);
+        default.clone().oneshot(put_req("docs", "f.txt", b"DEFAULT")).await.unwrap();
+        named.clone().oneshot(put_req("docs", "f.txt", b"NAMED")).await.unwrap();
+
+        let deleted = named.clone().oneshot(delete_req("docs", "f.txt")).await.unwrap();
+        assert!(deleted.status().is_success(), "{}", deleted.status());
+        assert_eq!(body_of(&named, "docs", "f.txt").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_of(&default, "docs", "f.txt").await,
+            (StatusCode::OK, b"DEFAULT".to_vec()),
+            "a delete in one tenant removed another tenant's object"
+        );
+    }
+
+    /// Begin the same key's upload in the default tenant and in `acme`, end `acme`'s
+    /// with `end`, then finish the default tenant's: its staged bytes must be intact.
+    async fn ending_one_upload_keeps_the_others_staging<F, Fut>(end: F)
+    where
+        F: FnOnce(axum::Router, String) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let (state, _keep) = test_state("docs", BucketAccess::Private).await;
+        let default = router_for(state.clone(), "user-x", &["user"]);
+        let named = router_in(state.clone(), &acme(), "user-x", &["user"]);
+        let kept = tus_create(&default, "docs", "k.bin", 8).await;
+        let ended = tus_create(&named, "docs", "k.bin", 8).await;
+        for (router, location) in [(&default, &kept), (&named, &ended)] {
+            let patch = router.clone().oneshot(tus_patch_req(location, 0, b"ABCD")).await.unwrap();
+            assert_eq!(patch.status(), StatusCode::NO_CONTENT);
+        }
+
+        end(named.clone(), ended).await;
+
+        let finish = default.clone().oneshot(tus_patch_req(&kept, 4, b"EFGH")).await.unwrap();
+        assert_eq!(finish.status(), StatusCode::NO_CONTENT, "the other tenant's upload broke");
+        assert_eq!(
+            body_of(&default, "docs", "k.bin").await,
+            (StatusCode::OK, b"ABCDEFGH".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_upload_leaves_another_tenants_staging() {
+        ending_one_upload_keeps_the_others_staging(|named, location| async move {
+            let cancel = named.oneshot(tus_delete_req(&location)).await.unwrap();
+            assert_eq!(cancel.status(), StatusCode::NO_CONTENT);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_expired_upload_leaves_another_tenants_staging() {
+        ending_one_upload_keeps_the_others_staging(|named, location| async move {
+            let svc = fraiseql_test_support::postgres().await.unwrap();
+            let pool = sqlx::PgPool::connect(svc.url()).await.unwrap();
+            sqlx::query(
+                "UPDATE _fraiseql_storage_uploads SET expires_at = now() - interval '1 minute' \
+                 WHERE tenant_key = 'acme'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let head = named.oneshot(tus_head_req(&location)).await.unwrap();
+            assert_eq!(head.status(), StatusCode::GONE);
+        })
+        .await;
+    }
 }

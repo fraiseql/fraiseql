@@ -27,6 +27,7 @@ pub mod migrations;
 pub mod policy;
 pub mod rls;
 pub mod routes;
+pub mod tenant;
 pub mod transforms;
 pub mod uploads;
 
@@ -72,6 +73,7 @@ pub use routes::{
 pub use serde_json;
 /// The `sqlx` this crate's public API is built against (#1198).
 pub use sqlx;
+pub use tenant::ObjectTenant;
 #[cfg(feature = "transforms")]
 pub use transforms::{
     CropSpec, Gravity, ImageTransformer, OutputFormat, ResizeMode, TransformCache, TransformOutput,

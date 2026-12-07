@@ -46,16 +46,26 @@ impl TransformCache {
     ///
     /// The digest covers the source bytes and the canonical description of the
     /// resolved transform, so two renders share a key exactly when they would
-    /// produce the same bytes. `bucket` and `key` are carried in the path only
-    /// to keep the namespace browsable — they are inside the digest too.
+    /// produce the same bytes, for the same object of the same tenant: a tenant's
+    /// renderings are its own.
     #[must_use]
     pub fn build_cache_key(
+        tenant: &crate::tenant::ObjectTenant,
         bucket: &str,
         key: &str,
         source: &[u8],
         params: &TransformParams,
     ) -> String {
         let mut hasher = Sha256::new();
+        // Tagged, so the default tenant is never a named one.
+        match tenant.key() {
+            None => hasher.update([0]),
+            Some(tenant) => {
+                hasher.update([1]);
+                hasher.update(tenant.as_bytes());
+            },
+        }
+        hasher.update([0]);
         hasher.update(bucket.as_bytes());
         hasher.update([0]);
         hasher.update(key.as_bytes());

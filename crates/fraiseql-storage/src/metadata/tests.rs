@@ -54,7 +54,10 @@ async fn test_insert_metadata_returns_id() {
     let (pool, _container) = setup_pg().await;
     let repo = StorageMetadataRepo::new(pool);
 
-    let id = repo.insert(&sample_object("avatars", "photo.png")).await.unwrap();
+    let id = repo
+        .insert(&crate::ObjectTenant::default_tenant(), &sample_object("avatars", "photo.png"))
+        .await
+        .unwrap();
     assert!(id > 0, "insert should return a positive primary key");
 }
 
@@ -64,9 +67,12 @@ async fn test_get_metadata_by_bucket_and_key() {
     let repo = StorageMetadataRepo::new(pool);
 
     let obj = sample_object("avatars", "photo.png");
-    repo.insert(&obj).await.unwrap();
+    repo.insert(&crate::ObjectTenant::default_tenant(), &obj).await.unwrap();
 
-    let row = repo.get("avatars", "photo.png").await.unwrap();
+    let row = repo
+        .get(&crate::ObjectTenant::default_tenant(), "avatars", "photo.png")
+        .await
+        .unwrap();
     let row = row.expect("should find the inserted row");
     assert_eq!(row.bucket, "avatars");
     assert_eq!(row.key, "photo.png");
@@ -81,15 +87,26 @@ async fn test_delete_metadata_removes_row() {
     let (pool, _container) = setup_pg().await;
     let repo = StorageMetadataRepo::new(pool);
 
-    repo.insert(&sample_object("avatars", "photo.png")).await.unwrap();
+    repo.insert(&crate::ObjectTenant::default_tenant(), &sample_object("avatars", "photo.png"))
+        .await
+        .unwrap();
 
-    let deleted = repo.delete("avatars", "photo.png").await.unwrap();
+    let deleted = repo
+        .delete(&crate::ObjectTenant::default_tenant(), "avatars", "photo.png")
+        .await
+        .unwrap();
     assert!(deleted, "delete should return true for existing row");
 
-    let row = repo.get("avatars", "photo.png").await.unwrap();
+    let row = repo
+        .get(&crate::ObjectTenant::default_tenant(), "avatars", "photo.png")
+        .await
+        .unwrap();
     assert!(row.is_none(), "row should be gone after delete");
 
-    let deleted_again = repo.delete("avatars", "photo.png").await.unwrap();
+    let deleted_again = repo
+        .delete(&crate::ObjectTenant::default_tenant(), "avatars", "photo.png")
+        .await
+        .unwrap();
     assert!(!deleted_again, "second delete should return false");
 }
 
@@ -106,10 +123,15 @@ async fn test_list_metadata_with_prefix() {
         "images/b.png",
         "root.txt",
     ] {
-        repo.insert(&sample_object("bucket", key)).await.unwrap();
+        repo.insert(&crate::ObjectTenant::default_tenant(), &sample_object("bucket", key))
+            .await
+            .unwrap();
     }
 
-    let rows = repo.list("bucket", Some("docs/"), 100, 0).await.unwrap();
+    let rows = repo
+        .list(&crate::ObjectTenant::default_tenant(), "bucket", Some("docs/"), 100, 0)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 2, "only docs/ prefix objects should match");
     assert!(rows.iter().all(|r| r.key.starts_with("docs/")));
 }
@@ -124,10 +146,15 @@ async fn test_list_prefix_treats_percent_literally() {
     let repo = StorageMetadataRepo::new(pool);
 
     for key in ["a%b", "axb", "acb"] {
-        repo.insert(&sample_object("bucket", key)).await.unwrap();
+        repo.insert(&crate::ObjectTenant::default_tenant(), &sample_object("bucket", key))
+            .await
+            .unwrap();
     }
 
-    let rows = repo.list("bucket", Some("a%"), 100, 0).await.unwrap();
+    let rows = repo
+        .list(&crate::ObjectTenant::default_tenant(), "bucket", Some("a%"), 100, 0)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1, "prefix 'a%' must match only the literal 'a%' prefix");
     assert_eq!(rows[0].key, "a%b");
 }
@@ -141,10 +168,15 @@ async fn test_list_prefix_treats_underscore_literally() {
     let repo = StorageMetadataRepo::new(pool);
 
     for key in ["a_b", "axb"] {
-        repo.insert(&sample_object("bucket", key)).await.unwrap();
+        repo.insert(&crate::ObjectTenant::default_tenant(), &sample_object("bucket", key))
+            .await
+            .unwrap();
     }
 
-    let rows = repo.list("bucket", Some("a_"), 100, 0).await.unwrap();
+    let rows = repo
+        .list(&crate::ObjectTenant::default_tenant(), "bucket", Some("a_"), 100, 0)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1, "prefix 'a_' must match only the literal 'a_' prefix");
     assert_eq!(rows[0].key, "a_b");
 }
@@ -158,10 +190,15 @@ async fn test_list_prefix_treats_backslash_literally() {
     let repo = StorageMetadataRepo::new(pool);
 
     for key in ["a\\b", "axb"] {
-        repo.insert(&sample_object("bucket", key)).await.unwrap();
+        repo.insert(&crate::ObjectTenant::default_tenant(), &sample_object("bucket", key))
+            .await
+            .unwrap();
     }
 
-    let rows = repo.list("bucket", Some("a\\"), 100, 0).await.unwrap();
+    let rows = repo
+        .list(&crate::ObjectTenant::default_tenant(), "bucket", Some("a\\"), 100, 0)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1, "prefix 'a\\' must match only the literal 'a\\' prefix");
     assert_eq!(rows[0].key, "a\\b");
 }
@@ -173,12 +210,18 @@ async fn test_list_metadata_pagination() {
 
     // Insert 10 objects
     for i in 0..10 {
-        repo.insert(&sample_object("bucket", &format!("file-{i:02}.dat")))
-            .await
-            .unwrap();
+        repo.insert(
+            &crate::ObjectTenant::default_tenant(),
+            &sample_object("bucket", &format!("file-{i:02}.dat")),
+        )
+        .await
+        .unwrap();
     }
 
-    let page = repo.list("bucket", None, 3, 3).await.unwrap();
+    let page = repo
+        .list(&crate::ObjectTenant::default_tenant(), "bucket", None, 3, 3)
+        .await
+        .unwrap();
     assert_eq!(page.len(), 3, "limit=3 should return 3 rows");
     // With key ordering, offset=3 should skip the first 3
     assert_eq!(page[0].key, "file-03.dat");
@@ -191,7 +234,7 @@ async fn test_upsert_metadata_on_reupload() {
     let repo = StorageMetadataRepo::new(pool);
 
     let obj = sample_object("avatars", "photo.png");
-    let id1 = repo.upsert(&obj).await.unwrap();
+    let id1 = repo.upsert(&crate::ObjectTenant::default_tenant(), &obj).await.unwrap();
 
     // Re-upload with different size and etag
     let updated = NewStorageObject {
@@ -199,12 +242,59 @@ async fn test_upsert_metadata_on_reupload() {
         etag: Some("def456".to_string()),
         ..obj
     };
-    let id2 = repo.upsert(&updated).await.unwrap();
+    let id2 = repo.upsert(&crate::ObjectTenant::default_tenant(), &updated).await.unwrap();
 
     assert_eq!(id1, id2, "upsert should return the same pk");
 
-    let row = repo.get("avatars", "photo.png").await.unwrap().unwrap();
+    let row = repo
+        .get(&crate::ObjectTenant::default_tenant(), "avatars", "photo.png")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.size_bytes, 2048, "size should be updated");
     assert_eq!(row.etag.as_deref(), Some("def456"), "etag should be updated");
     assert!(row.updated_at >= row.created_at, "updated_at should be >= created_at");
+}
+
+/// Objects are scoped to their tenant: the same bucket and key in two tenants are two
+/// rows, each found, listed, replaced, given metadata, reserved and removed only in its
+/// own tenant.
+#[tokio::test]
+async fn each_tenant_sees_only_its_own_rows() {
+    let (pool, _container) = setup_pg().await;
+    let repo = StorageMetadataRepo::new(pool);
+    let a = crate::ObjectTenant::new(Some("acme")).unwrap();
+    let b = crate::ObjectTenant::new(Some("other")).unwrap();
+    let default = crate::ObjectTenant::default_tenant();
+
+    let pk_a = repo.insert(&a, &sample_object("docs", "x.txt")).await.unwrap();
+    assert!(repo.get(&b, "docs", "x.txt").await.unwrap().is_none(), "B reads A's row");
+    assert!(
+        repo.get(&default, "docs", "x.txt").await.unwrap().is_none(),
+        "default reads A's"
+    );
+    assert!(repo.list(&b, "docs", None, 10, 0).await.unwrap().is_empty(), "B lists A's row");
+    assert!(repo.list(&b, "docs", Some("x"), 10, 0).await.unwrap().is_empty(), "by prefix");
+    let tagged = crate::policy::MetadataValues::new();
+    assert!(
+        !repo.set_metadata(&b, "docs", "x.txt", &tagged).await.unwrap(),
+        "B tags A's row"
+    );
+    assert!(
+        repo.reserve(&b, &sample_object("docs", "x.txt"), Some(pk_a))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!repo.delete(&b, "docs", "x.txt").await.unwrap(), "B removes A's row");
+
+    let mut own = sample_object("docs", "x.txt");
+    own.owner_id = Some("user-b".to_string());
+    let pk_b = repo.upsert(&b, &own).await.unwrap();
+    assert_ne!(pk_a, pk_b, "B's upsert replaced A's row");
+    let row_a = repo.get(&a, "docs", "x.txt").await.unwrap().unwrap();
+    assert_eq!((row_a.pk_storage_object, row_a.owner_id.as_deref()), (pk_a, Some("user-1")));
+    assert_eq!(repo.list(&a, "docs", None, 10, 0).await.unwrap().len(), 1);
+    assert!(repo.delete(&a, "docs", "x.txt").await.unwrap());
+    assert!(repo.get(&b, "docs", "x.txt").await.unwrap().is_some(), "A's delete removed B's");
 }

@@ -10,6 +10,10 @@
 //! Every state change is a conditional `UPDATE` pinned to the offset the caller
 //! proved knowledge of, so two concurrent `PATCH`es cannot both append at the
 //! same offset — one wins, the other gets the Tus `409 Conflict`.
+//!
+//! A session belongs to the tenant that created it (see [`crate::tenant`]): it is found
+//! by id only in that tenant, and it holds its key against other uploads in that tenant
+//! only.
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +21,8 @@ mod tests;
 use fraiseql_error::{FileError, FraiseQLError};
 use fraiseql_time::Timestamp;
 use sqlx::PgPool;
+
+use crate::tenant::ObjectTenant;
 
 fn db_err(e: sqlx::Error) -> FraiseQLError {
     FraiseQLError::File(FileError::Backend {
@@ -54,6 +60,8 @@ pub struct UploadSession {
     pub created_at:          Timestamp,
     /// After this instant the session is refused and reaped.
     pub expires_at:          Timestamp,
+    /// The tenant that created the session; `None` is the default tenant.
+    pub tenant_key:          Option<String>,
 }
 
 impl UploadSession {
@@ -99,23 +107,24 @@ impl UploadSessionRepo {
         Self { pool }
     }
 
-    /// Create a session. Returns `Ok(None)` when an in-flight session already
-    /// holds this `(bucket, key)` — the caller answers Tus' `409`, it does not
-    /// clobber the existing upload.
+    /// Create a session in `tenant`. Returns `Ok(None)` when an in-flight session
+    /// already holds this `(bucket, key)` in `tenant` — the caller answers Tus' `409`,
+    /// it does not clobber the existing upload.
     ///
     /// # Errors
     ///
     /// Returns `FraiseQLError::File` on database failure.
     pub async fn create(
         &self,
+        tenant: &ObjectTenant,
         row: &NewUploadSession,
     ) -> Result<Option<uuid::Uuid>, FraiseQLError> {
         let created: Option<(uuid::Uuid,)> = sqlx::query_as(
             "INSERT INTO _fraiseql_storage_uploads \
                  (bucket, key, content_type, declared_bytes, owner_id, pk_storage_object, \
-                  created_reservation, backend_state, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-             ON CONFLICT (bucket, key) DO NOTHING \
+                  created_reservation, backend_state, expires_at, tenant_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             ON CONFLICT (tenant_key, bucket, key) DO NOTHING \
              RETURNING upload_id",
         )
         .bind(&row.bucket)
@@ -127,23 +136,32 @@ impl UploadSessionRepo {
         .bind(row.created_reservation)
         .bind(&row.backend_state)
         .bind(row.expires_at)
+        .bind(tenant.key())
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
         Ok(created.map(|(id,)| id))
     }
 
-    /// Load a session by id.
+    /// Load a session by id, in `tenant`: another tenant's session is `None`.
     ///
     /// # Errors
     ///
     /// Returns `FraiseQLError::File` on database failure.
-    pub async fn get(&self, upload_id: uuid::Uuid) -> Result<Option<UploadSession>, FraiseQLError> {
-        sqlx::query_as("SELECT * FROM _fraiseql_storage_uploads WHERE upload_id = $1")
-            .bind(upload_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_err)
+    pub async fn get(
+        &self,
+        tenant: &ObjectTenant,
+        upload_id: uuid::Uuid,
+    ) -> Result<Option<UploadSession>, FraiseQLError> {
+        sqlx::query_as(
+            "SELECT * FROM _fraiseql_storage_uploads \
+             WHERE upload_id = $1 AND tenant_key IS NOT DISTINCT FROM $2",
+        )
+        .bind(upload_id)
+        .bind(tenant.key())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)
     }
 
     /// Advance a session past an accepted chunk, pinned to the offset the

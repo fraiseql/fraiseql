@@ -2,6 +2,10 @@
 //!
 //! Tracks uploaded objects in a PostgreSQL table (`_fraiseql_storage_objects`)
 //! for RLS enforcement, listing, and lifecycle management.
+//!
+//! Every lookup by bucket and key is scoped to an [`ObjectTenant`]: a row is found,
+//! listed, replaced or removed only in the tenant that stored it. The methods that take
+//! a primary key instead act on a row such a lookup already returned.
 
 #[cfg(test)]
 mod tests;
@@ -10,7 +14,7 @@ use fraiseql_error::{FileError, FraiseQLError};
 use fraiseql_time::Timestamp;
 use sqlx::PgPool;
 
-use crate::backend::types::ObjectInfo;
+use crate::{backend::types::ObjectInfo, tenant::ObjectTenant};
 
 /// Escape the PostgreSQL `LIKE` metacharacters (`%`, `_`) and the escape
 /// character (`\`) in a client-supplied key prefix so it is matched as a
@@ -119,11 +123,15 @@ impl StorageMetadataRepo {
     ///
     /// Returns `FraiseQLError::File` if the database query fails
     /// (e.g. duplicate `(bucket, key)` pair).
-    pub async fn insert(&self, row: &NewStorageObject) -> Result<i64, FraiseQLError> {
+    pub async fn insert(
+        &self,
+        tenant: &ObjectTenant,
+        row: &NewStorageObject,
+    ) -> Result<i64, FraiseQLError> {
         let (pk,): (i64,) = sqlx::query_as(
             "INSERT INTO _fraiseql_storage_objects \
-                 (bucket, key, content_type, size_bytes, etag, owner_id) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+                 (bucket, key, content_type, size_bytes, etag, owner_id, tenant_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
              RETURNING pk_storage_object",
         )
         .bind(&row.bucket)
@@ -132,6 +140,7 @@ impl StorageMetadataRepo {
         .bind(row.size_bytes)
         .bind(&row.etag)
         .bind(&row.owner_id)
+        .bind(tenant.key())
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
@@ -144,13 +153,14 @@ impl StorageMetadataRepo {
         Ok(pk)
     }
 
-    /// Look up an object by bucket and key.
+    /// Look up an object by bucket and key, in `tenant`.
     ///
     /// # Errors
     ///
     /// Returns `FraiseQLError::File` if the database query fails.
     pub async fn get(
         &self,
+        tenant: &ObjectTenant,
         bucket: &str,
         key: &str,
     ) -> Result<Option<StorageMetadataRow>, FraiseQLError> {
@@ -159,10 +169,11 @@ impl StorageMetadataRepo {
                     size_bytes, etag, owner_id, pending, created_at, updated_at, expires_at, \
                     metadata \
              FROM _fraiseql_storage_objects \
-             WHERE bucket = $1 AND key = $2",
+             WHERE bucket = $1 AND key = $2 AND tenant_key IS NOT DISTINCT FROM $3",
         )
         .bind(bucket)
         .bind(key)
+        .bind(tenant.key())
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| {
@@ -175,31 +186,39 @@ impl StorageMetadataRepo {
         Ok(row.map(Into::into))
     }
 
-    /// Delete an object metadata row by bucket and key.
+    /// Delete an object metadata row by bucket and key, in `tenant`.
     ///
     /// Returns `true` if a row was actually deleted, `false` if no matching row existed.
     ///
     /// # Errors
     ///
     /// Returns `FraiseQLError::File` if the database query fails.
-    pub async fn delete(&self, bucket: &str, key: &str) -> Result<bool, FraiseQLError> {
-        let result =
-            sqlx::query("DELETE FROM _fraiseql_storage_objects WHERE bucket = $1 AND key = $2")
-                .bind(bucket)
-                .bind(key)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| {
-                    FraiseQLError::File(FileError::Backend {
-                        message: e.to_string(),
-                        source:  Some(Box::new(e)),
-                    })
-                })?;
+    pub async fn delete(
+        &self,
+        tenant: &ObjectTenant,
+        bucket: &str,
+        key: &str,
+    ) -> Result<bool, FraiseQLError> {
+        let result = sqlx::query(
+            "DELETE FROM _fraiseql_storage_objects \
+             WHERE bucket = $1 AND key = $2 AND tenant_key IS NOT DISTINCT FROM $3",
+        )
+        .bind(bucket)
+        .bind(key)
+        .bind(tenant.key())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            FraiseQLError::File(FileError::Backend {
+                message: e.to_string(),
+                source:  Some(Box::new(e)),
+            })
+        })?;
 
         Ok(result.rows_affected() > 0)
     }
 
-    /// List objects in a bucket, optionally filtered by key prefix.
+    /// List `tenant`'s objects in a bucket, optionally filtered by key prefix.
     ///
     /// Results are ordered by key ascending. Use `limit` and `offset` for pagination.
     ///
@@ -208,6 +227,7 @@ impl StorageMetadataRepo {
     /// Returns `FraiseQLError::File` if the database query fails.
     pub async fn list(
         &self,
+        tenant: &ObjectTenant,
         bucket: &str,
         prefix: Option<&str>,
         limit: u32,
@@ -225,6 +245,7 @@ impl StorageMetadataRepo {
                     metadata \
                      FROM _fraiseql_storage_objects \
                      WHERE bucket = $1 AND key LIKE $2 ESCAPE '\\' \
+                       AND tenant_key IS NOT DISTINCT FROM $5 \
                      ORDER BY key ASC \
                      LIMIT $3 OFFSET $4",
                 )
@@ -232,6 +253,7 @@ impl StorageMetadataRepo {
                 .bind(format!("{}%", escape_like_prefix(pfx)))
                 .bind(i64::from(limit))
                 .bind(i64::from(offset))
+                .bind(tenant.key())
                 .fetch_all(&self.pool)
                 .await
             },
@@ -241,13 +263,14 @@ impl StorageMetadataRepo {
                             size_bytes, etag, owner_id, pending, created_at, updated_at, expires_at, \
                     metadata \
                      FROM _fraiseql_storage_objects \
-                     WHERE bucket = $1 \
+                     WHERE bucket = $1 AND tenant_key IS NOT DISTINCT FROM $4 \
                      ORDER BY key ASC \
                      LIMIT $2 OFFSET $3",
                 )
                 .bind(bucket)
                 .bind(i64::from(limit))
                 .bind(i64::from(offset))
+                .bind(tenant.key())
                 .fetch_all(&self.pool)
                 .await
             },
@@ -262,19 +285,23 @@ impl StorageMetadataRepo {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// Insert or update an object metadata row (upsert on `(bucket, key)`).
+    /// Insert or update an object metadata row (upsert on `(bucket, key)` in `tenant`).
     ///
     /// On conflict, updates `content_type`, `size_bytes`, `etag`, and `updated_at`.
     ///
     /// # Errors
     ///
     /// Returns `FraiseQLError::File` if the database query fails.
-    pub async fn upsert(&self, row: &NewStorageObject) -> Result<i64, FraiseQLError> {
+    pub async fn upsert(
+        &self,
+        tenant: &ObjectTenant,
+        row: &NewStorageObject,
+    ) -> Result<i64, FraiseQLError> {
         let (pk,): (i64,) = sqlx::query_as(
             "INSERT INTO _fraiseql_storage_objects \
-                 (bucket, key, content_type, size_bytes, etag, owner_id) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (bucket, key) DO UPDATE SET \
+                 (bucket, key, content_type, size_bytes, etag, owner_id, tenant_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (tenant_key, bucket, key) DO UPDATE SET \
                  content_type = EXCLUDED.content_type, \
                  size_bytes   = EXCLUDED.size_bytes, \
                  etag         = EXCLUDED.etag, \
@@ -288,6 +315,7 @@ impl StorageMetadataRepo {
         .bind(row.size_bytes)
         .bind(&row.etag)
         .bind(&row.owner_id)
+        .bind(tenant.key())
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
@@ -300,7 +328,7 @@ impl StorageMetadataRepo {
         Ok(pk)
     }
 
-    /// Claim `(bucket, key)` for an upload that will bypass the server.
+    /// Claim `(bucket, key)` in `tenant` for an upload that does not pass through the server.
     ///
     /// A presigned PUT sends the bytes straight to the object store, so the
     /// server's only chance to record who owns the resulting object is *before*
@@ -324,6 +352,7 @@ impl StorageMetadataRepo {
     /// Returns `FraiseQLError::File` if the database query fails.
     pub async fn reserve(
         &self,
+        tenant: &ObjectTenant,
         row: &NewStorageObject,
         expected_pk: Option<i64>,
     ) -> Result<Option<i64>, FraiseQLError> {
@@ -331,15 +360,17 @@ impl StorageMetadataRepo {
             // Create: lose the race rather than clobber the winner.
             None => sqlx::query_as::<_, (i64,)>(
                 "INSERT INTO _fraiseql_storage_objects \
-                     (bucket, key, content_type, size_bytes, etag, owner_id, pending) \
-                 VALUES ($1, $2, $3, 0, NULL, $4, TRUE) \
-                 ON CONFLICT (bucket, key) DO NOTHING \
+                     (bucket, key, content_type, size_bytes, etag, owner_id, pending, \
+                      tenant_key) \
+                 VALUES ($1, $2, $3, 0, NULL, $4, TRUE, $5) \
+                 ON CONFLICT (tenant_key, bucket, key) DO NOTHING \
                  RETURNING pk_storage_object",
             )
             .bind(&row.bucket)
             .bind(&row.key)
             .bind(&row.content_type)
-            .bind(&row.owner_id),
+            .bind(&row.owner_id)
+            .bind(tenant.key()),
             // Overwrite: the caller proved owner-or-admin against exactly this
             // row, so pin the update to it. `owner_id` is deliberately left
             // alone — an admin re-signing does not become the owner.
@@ -349,12 +380,14 @@ impl StorageMetadataRepo {
                      pending      = TRUE, \
                      updated_at   = now() \
                  WHERE bucket = $1 AND key = $2 AND pk_storage_object = $4 \
+                   AND tenant_key IS NOT DISTINCT FROM $5 \
                  RETURNING pk_storage_object",
             )
             .bind(&row.bucket)
             .bind(&row.key)
             .bind(&row.content_type)
-            .bind(pk),
+            .bind(pk)
+            .bind(tenant.key()),
         };
 
         let claimed = query.fetch_optional(&self.pool).await.map_err(|e| {
@@ -426,6 +459,7 @@ impl StorageMetadataRepo {
     /// Returns `FraiseQLError::File` if the database query fails.
     pub async fn set_metadata(
         &self,
+        tenant: &ObjectTenant,
         bucket: &str,
         key: &str,
         metadata: &crate::policy::MetadataValues,
@@ -434,11 +468,12 @@ impl StorageMetadataRepo {
             "UPDATE _fraiseql_storage_objects SET \
                  metadata   = $3, \
                  updated_at = now() \
-             WHERE bucket = $1 AND key = $2",
+             WHERE bucket = $1 AND key = $2 AND tenant_key IS NOT DISTINCT FROM $4",
         )
         .bind(bucket)
         .bind(key)
         .bind(sqlx::types::Json(metadata))
+        .bind(tenant.key())
         .execute(&self.pool)
         .await
         .map_err(|e| {

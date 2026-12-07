@@ -435,7 +435,13 @@ async fn render_cache_round_trips_a_rendering() {
         width: Some(500),
         ..TransformParams::default()
     };
-    let cache_key = TransformCache::build_cache_key("docs", "test.jpg", &source, &params);
+    let cache_key = TransformCache::build_cache_key(
+        &crate::tenant::ObjectTenant::default_tenant(),
+        "docs",
+        "test.jpg",
+        &source,
+        &params,
+    );
 
     assert!(cache.get(&cache_key).await.is_none(), "an unwritten key must miss");
 
@@ -462,8 +468,20 @@ async fn render_cache_keys_change_with_the_source() {
     let first = create_test_image_1000x800();
     let second = create_test_png_with_alpha();
 
-    let key_1 = TransformCache::build_cache_key("docs", "test.jpg", &first, &params);
-    let key_2 = TransformCache::build_cache_key("docs", "test.jpg", &second, &params);
+    let key_1 = TransformCache::build_cache_key(
+        &crate::tenant::ObjectTenant::default_tenant(),
+        "docs",
+        "test.jpg",
+        &first,
+        &params,
+    );
+    let key_2 = TransformCache::build_cache_key(
+        &crate::tenant::ObjectTenant::default_tenant(),
+        "docs",
+        "test.jpg",
+        &second,
+        &params,
+    );
     assert_ne!(key_1, key_2, "a changed source must not read the previous rendering's key");
 }
 
@@ -480,7 +498,15 @@ fn render_cache_keys_change_with_every_parameter() {
         height: Some(400),
         ..TransformParams::default()
     };
-    let key_of = |p: &TransformParams| TransformCache::build_cache_key("docs", "k.jpg", &source, p);
+    let key_of = |p: &TransformParams| {
+        TransformCache::build_cache_key(
+            &crate::tenant::ObjectTenant::default_tenant(),
+            "docs",
+            "k.jpg",
+            &source,
+            p,
+        )
+    };
     let baseline = key_of(&base);
 
     let variants: Vec<(&str, TransformParams)> = vec![
@@ -540,8 +566,20 @@ fn render_cache_keys_change_with_every_parameter() {
     }
     assert_ne!(
         baseline,
-        TransformCache::build_cache_key("other", "k.jpg", &source, &base),
+        TransformCache::build_cache_key(
+            &crate::tenant::ObjectTenant::default_tenant(),
+            "other",
+            "k.jpg",
+            &source,
+            &base
+        ),
         "the bucket must be part of the key: two buckets can hold the same key"
+    );
+    let tenant = crate::tenant::ObjectTenant::new(Some("acme")).unwrap();
+    assert_ne!(
+        baseline,
+        TransformCache::build_cache_key(&tenant, "docs", "k.jpg", &source, &base),
+        "the tenant must be part of the key: a tenant's renderings are its own"
     );
 }
 
@@ -561,7 +599,13 @@ fn render_cache_namespace_is_unreachable_from_a_client_key() {
         width: Some(10),
         ..TransformParams::default()
     };
-    let key = TransformCache::build_cache_key("docs", "k.jpg", &source, &params);
+    let key = TransformCache::build_cache_key(
+        &crate::tenant::ObjectTenant::default_tenant(),
+        "docs",
+        "k.jpg",
+        &source,
+        &params,
+    );
     assert!(key.starts_with(CACHE_PREFIX), "entries must live under the reserved prefix");
     assert!(
         RESERVED_BUCKET_NAMES.contains(&CACHE_PREFIX),
@@ -618,7 +662,13 @@ async fn render_cache_with_preset_lookup() {
     assert_eq!(output.height, 120);
     assert_eq!(output.content_type, "image/webp");
 
-    let cache_key = TransformCache::build_cache_key("docs", "test.jpg", &source, &params);
+    let cache_key = TransformCache::build_cache_key(
+        &crate::tenant::ObjectTenant::default_tenant(),
+        "docs",
+        "test.jpg",
+        &source,
+        &params,
+    );
     cache.put(&cache_key, &output).await.unwrap();
     assert_eq!(cache.get(&cache_key).await.unwrap().body, output.body);
 }

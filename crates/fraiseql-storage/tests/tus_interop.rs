@@ -109,11 +109,13 @@ async fn harness() -> Option<Harness> {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
-    let app = storage_router(state.clone()).layer(Extension(StorageUser {
-        user_id: Some("interop-user".to_string()),
-        roles:   vec!["user".to_string()],
-        claims:  fraiseql_storage::ClaimValues::new(),
-    }));
+    let app = storage_router(state.clone())
+        .layer(axum::Extension(fraiseql_storage::ObjectTenant::default_tenant()))
+        .layer(Extension(StorageUser {
+            user_id: Some("interop-user".to_string()),
+            roles:   vec!["user".to_string()],
+            claims:  fraiseql_storage::ClaimValues::new(),
+        }));
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -178,7 +180,7 @@ async fn tus_js_client_uploads_in_chunks() {
     let row = h
         .state
         .metadata
-        .get(LOGICAL_BUCKET, "chunked.bin")
+        .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, "chunked.bin")
         .await
         .unwrap()
         .expect("the reference client's upload must leave a metadata row");
@@ -237,7 +239,12 @@ async fn tus_js_client_reports_the_bucket_size_cap() {
     );
 
     assert!(
-        h.state.metadata.get(LOGICAL_BUCKET, "too-big.bin").await.unwrap().is_none(),
+        h.state
+            .metadata
+            .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, "too-big.bin")
+            .await
+            .unwrap()
+            .is_none(),
         "a refused creation must not leave a metadata row behind"
     );
 }

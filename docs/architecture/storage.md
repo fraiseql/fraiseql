@@ -18,8 +18,8 @@ Two things are worth understanding up front, because most of the behaviour
 follows from them:
 
 - **The metadata table is the system of record for ownership.** Every object has a row in
-  `_fraiseql_storage_objects`, keyed on `(bucket, key)`, carrying `owner_id`. Access decisions are
-  made against that row, not against the object store. Bytes in the backing store with no row are
+  `_fraiseql_storage_objects`, keyed on `(tenant_key, bucket, key)`, carrying `owner_id`. Access
+  decisions are made against that row, not against the object store. Bytes in the backing store with no row are
   not reachable through the API.
 - **Object keys are validated, never normalised.** Two keys that differ as strings must never name
   one stored object, or ownership recorded against one spelling would not apply to the other.
@@ -142,7 +142,8 @@ reaped, releasing the key.
 ## Access control
 
 Access is evaluated by `StorageRlsEvaluator` against the object's metadata row.
-**It is scoped by object owner, not by tenant** — the model is:
+Objects are scoped to their tenant (see [Tenants](#tenants) below), and within a
+tenant access is scoped by object owner — the model is:
 
 | Operation | `private` bucket | `public_read` bucket |
 |---|---|---|
@@ -153,21 +154,47 @@ Access is evaluated by `StorageRlsEvaluator` against the object's metadata row.
 | List | filtered to owned objects (all, for an admin) | all objects in the bucket |
 | Set metadata | `fraiseql:storage:admin` only | `fraiseql:storage:admin` only |
 
-The owner is the `sub` claim of the token that created the object. There is no
-tenant column and no tenant scoping: two users of the same tenant do not see
-each other's objects in a `private` bucket, and a `public_read` bucket is
-readable by unauthenticated callers regardless of tenant. If you need
-tenant-level rather than user-level sharing, put it in the key space and treat
-this document's model as the floor, not the ceiling.
+The owner is the `sub` claim of the token that created the object. Two users of
+the same tenant do not see each other's objects in a `private` bucket, and a
+`public_read` bucket's objects are readable by unauthenticated callers of the
+tenant that stored them. If you need tenant-level rather than user-level
+sharing, put it in the key space and treat this document's model as the floor,
+not the ceiling.
 
-Objects are not tenant-scoped, but requests are. Before any of the rules above
-runs, a storage request is dispatched to its tenant exactly as a `/graphql`
-request is: the tenant claim of the caller's token, else the tenant the request
-names (`X-Tenant-ID`, or its domain). A suspended tenant is refused with `503`
-and an unregistered one with `403`, on every storage route, and a dispatched
-request counts against the tenant's request-rate and concurrency quotas. The
-`storage_token` admin is no tenant's principal, so it goes to the tenant its
-request names, or to the default one when it names none.
+### Tenants
+
+Before any of the rules above runs, a storage request is dispatched to its tenant
+exactly as a `/graphql` request is: the tenant claim of the caller's token, else
+the tenant the request names (`X-Tenant-ID`, or its domain). A suspended tenant
+is refused with `503` and an unregistered one with `403`, on every storage route,
+and a dispatched request counts against the tenant's request-rate and concurrency
+quotas. The `storage_token` admin is no tenant's principal, so it goes to the
+tenant its request names, or to the default one when it names none.
+
+Objects are scoped to that tenant. The same `{bucket}/{key}` in two tenants is
+two objects: each tenant reads, lists, overwrites, deletes, signs and sets
+metadata on its own, and a request in one tenant finds no object of another, so
+it answers as for a missing object. A resumable upload session is found only in
+the tenant that created it, and holds its key against other uploads in that
+tenant only. A render reads its source and its watermark in the request's tenant,
+and its cache entry is keyed by the tenant too.
+
+In the metadata tables (`_fraiseql_storage_objects`, `_fraiseql_storage_uploads`)
+the tenant is the `tenant_key` column, unique together with `(bucket, key)`;
+`NULL` is the default tenant, the one a request resolves to when it names none.
+In the backend, the default tenant's objects keep the key `{bucket}/{key}`, and a
+named tenant's objects live under `.fraiseql-tenants/{tenant}/{bucket}/{key}`.
+`.fraiseql-tenants` is a reserved bucket name, so no bucket's keys can reach
+another tenant's.
+
+**Upgrading.** The migration adds `tenant_key` to both tables under the
+workspace DDL lock, and every existing row becomes the default tenant's: its
+backend key is unchanged, so nothing moves. A deployment that stored objects for
+several tenants before this release has them all in the default tenant, where a
+request naming a tenant no longer finds them. To give such objects to their
+tenant, for each one set `tenant_key` on its row and move its bytes from
+`{bucket}/{key}` to `.fraiseql-tenants/{tenant}/{bucket}/{key}` in the backend,
+with storage traffic stopped; the owner on the row says whose object it was.
 
 The admin role is the explicit `fraiseql:storage:admin`, never a generic
 `admin` scope, so an unrelated application scope of that name cannot
@@ -440,7 +467,7 @@ searched on a fixed 128 px grid so it costs the same for any source size.
 - `crop=x,y,w,h` takes an exact rectangle; `crop=w:h` takes the largest rectangle of that aspect
   ratio, positioned by `gravity`. A rectangle outside the source is refused, never clamped.
 - `blur=` and `sharpen=` are Gaussian radii.
-- `watermark=<key>` composites another object **from the same bucket**, through the same read gate
+- `watermark=<key>` composites another object **from the same bucket and tenant**, through the same read gate
   — a watermark the caller cannot read answers exactly like a missing object.
 - `watermark_text=` rasterises text using the bucket's `watermark_font`. FraiseQL vendors no
   typeface: point `watermark_font` at a font file and it is read and parsed at boot, so a missing

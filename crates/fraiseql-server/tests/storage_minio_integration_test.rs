@@ -162,11 +162,13 @@ mod minio_tests {
     }
 
     fn router_for(state: StorageState, user_id: &str) -> Router {
-        storage_router(state).layer(Extension(StorageUser {
-            claims:  fraiseql_storage::ClaimValues::new(),
-            user_id: Some(user_id.to_string()),
-            roles:   vec!["user".to_string()],
-        }))
+        storage_router(state)
+            .layer(axum::Extension(fraiseql_storage::ObjectTenant::default_tenant()))
+            .layer(Extension(StorageUser {
+                claims:  fraiseql_storage::ClaimValues::new(),
+                user_id: Some(user_id.to_string()),
+                roles:   vec!["user".to_string()],
+            }))
     }
 
     fn get_req(key: &str) -> Request<Body> {
@@ -235,7 +237,7 @@ mod minio_tests {
         // Signing recorded ownership — the server never saw the bytes.
         let row = state
             .metadata
-            .get(LOGICAL_BUCKET, key)
+            .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, key)
             .await
             .unwrap()
             .expect("presigning must create the metadata row");
@@ -268,7 +270,12 @@ mod minio_tests {
         let body = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
         assert_eq!(&body[..], payload);
 
-        let row = state.metadata.get(LOGICAL_BUCKET, key).await.unwrap().unwrap();
+        let row = state
+            .metadata
+            .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, key)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!row.pending, "a read settles the claim");
         assert_eq!(row.size_bytes, i64::try_from(payload.len()).unwrap());
         assert!(row.etag.is_some());
@@ -336,7 +343,12 @@ mod minio_tests {
             );
         }
 
-        let row = state.metadata.get(LOGICAL_BUCKET, "secret.txt").await.unwrap().unwrap();
+        let row = state
+            .metadata
+            .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, "secret.txt")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.owner_id.as_deref(), Some("user-a"), "ownership must be intact");
     }
 
@@ -385,7 +397,91 @@ mod minio_tests {
             StatusCode::NOT_FOUND,
             "a deleted object must be gone from both the store and the metadata"
         );
-        assert!(state.metadata.get(LOGICAL_BUCKET, key).await.unwrap().is_none());
+        assert!(
+            state
+                .metadata
+                .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// Objects are scoped to their tenant, through the presign door too. A named tenant's
+    /// signed upload targets that tenant's backend key and claims the key (with its
+    /// metadata) in that tenant; another user of the tenant is refused as an overwrite,
+    /// the owner can sign a read of it, and another tenant finds no object to sign.
+    #[tokio::test]
+    async fn presigning_is_scoped_to_the_requests_tenant() {
+        let Some((state, _keep)) = storage_state().await else {
+            return;
+        };
+        let acme = fraiseql_storage::ObjectTenant::new(Some("acme")).unwrap();
+        let in_acme = |user: &str, roles: &[&str]| {
+            storage_router(state.clone())
+                .layer(axum::Extension(acme.clone()))
+                .layer(Extension(StorageUser {
+                    claims:  fraiseql_storage::ClaimValues::new(),
+                    user_id: Some(user.to_string()),
+                    roles:   roles.iter().map(|r| (*r).to_string()).collect(),
+                }))
+        };
+        let key = "tenant/signed.txt";
+        let payload = b"SIGNED IN ACME";
+
+        let mut sign = presign_upload_req(key);
+        sign.headers_mut().insert("x-fraiseql-meta-k", "v".parse().unwrap());
+        let url = url_from_presign(in_acme("user-a", &["fraiseql:storage:admin"]), sign).await;
+        assert!(
+            url.contains(&format!("/.fraiseql-tenants/acme/{LOGICAL_BUCKET}/{key}")),
+            "the signed upload must target the tenant's backend key: {url}"
+        );
+        let put = reqwest::Client::new()
+            .put(&url)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(payload.to_vec())
+            .send()
+            .await
+            .expect("direct PUT to the presigned URL");
+        assert!(put.status().is_success(), "direct upload failed: {}", put.status());
+
+        let row = state
+            .metadata
+            .get(&acme, LOGICAL_BUCKET, key)
+            .await
+            .unwrap()
+            .expect("presigning must claim the key in the tenant");
+        assert_eq!(row.owner_id.as_deref(), Some("user-a"));
+        assert_eq!(row.metadata.get("k").map(String::as_str), Some("v"));
+
+        assert_eq!(
+            in_acme("user-b", &["user"])
+                .oneshot(presign_upload_req(key))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "another user of the tenant signed an overwrite"
+        );
+
+        let download = || {
+            Request::builder()
+                .method("POST")
+                .uri(format!("/storage/v1/presign/{LOGICAL_BUCKET}/{key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"operation":"download","expires_in_secs":300}"#))
+                .unwrap()
+        };
+        let url = url_from_presign(in_acme("user-a", &["user"]), download()).await;
+        let fetched = reqwest::get(&url).await.expect("fetch the presigned URL");
+        assert_eq!(fetched.status(), 200);
+        assert_eq!(fetched.bytes().await.unwrap().as_ref(), payload);
+
+        assert_eq!(
+            router_for(state.clone(), "user-a").oneshot(download()).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "the default tenant signed a read of a named tenant's object"
+        );
     }
 
     /// A presigned *download* URL must actually fetch the bytes from S3.
@@ -474,7 +570,7 @@ mod minio_tests {
         // The shared metadata row settled with the real size.
         let row = state
             .metadata
-            .get(LOGICAL_BUCKET, "big.bin")
+            .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, "big.bin")
             .await
             .unwrap()
             .expect("metadata row exists");

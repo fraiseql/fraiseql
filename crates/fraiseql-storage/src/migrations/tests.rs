@@ -322,3 +322,121 @@ async fn the_migration_clears_key_shaped_etags_once_and_only_those() {
         .await
         .unwrap();
 }
+
+/// Objects are scoped to their tenant. A table an earlier version created, holding rows,
+/// is migrated in place: every existing row is the default tenant's (`tenant_key` NULL)
+/// and keeps its key, the `(bucket, key)` constraints give way to per-tenant uniqueness
+/// (the default tenant's keys still unique among themselves), and a second run changes
+/// nothing.
+#[tokio::test]
+async fn an_earlier_table_is_scoped_to_the_default_tenant_in_place() {
+    /// Fixed rather than random: this test owns the name, drops it first, and drops it after.
+    const SCRATCH_DB: &str = "fraiseql_storage_tenant_scope_test";
+    /// The two tables as the previous version created them.
+    const EARLIER: &str = "\
+CREATE TABLE _fraiseql_storage_objects (
+    pk_storage_object BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    bucket TEXT NOT NULL, key TEXT NOT NULL, content_type TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL, etag TEXT, owner_id TEXT,
+    pending BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (bucket, key));
+CREATE TABLE _fraiseql_storage_uploads (
+    upload_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    bucket TEXT NOT NULL, key TEXT NOT NULL, content_type TEXT NOT NULL,
+    declared_bytes BIGINT NOT NULL, received_bytes BIGINT NOT NULL DEFAULT 0, owner_id TEXT,
+    pk_storage_object BIGINT NOT NULL, created_reservation BOOLEAN NOT NULL,
+    backend_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (bucket, key));
+INSERT INTO _fraiseql_storage_objects (bucket, key, content_type, size_bytes, owner_id)
+    VALUES ('docs', 'kept.txt', 'text/plain', 4, 'u-1');
+INSERT INTO _fraiseql_storage_uploads
+    (bucket, key, content_type, declared_bytes, pk_storage_object, created_reservation, expires_at)
+    VALUES ('docs', 'held.txt', 'text/plain', 4, 1, TRUE, now() + interval '1 hour')";
+
+    let Some(svc) = fraiseql_test_support::postgres().await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let base = svc.url();
+    let (prefix, tail) = base.rsplit_once('/').expect("a PostgreSQL URL carries a database path");
+    let query = tail.find('?').map_or("", |i| &tail[i..]);
+    let admin = PgPool::connect(base).await.unwrap();
+    // Reason: `SCRATCH_DB` is a compile-time constant.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {SCRATCH_DB} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    // Reason: `SCRATCH_DB` is a compile-time constant.
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {SCRATCH_DB}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pool = PgPool::connect(&format!("{prefix}/{SCRATCH_DB}{query}")).await.unwrap();
+    execute_ddl(&pool, EARLIER).await;
+
+    super::run_storage_migration(&pool).await.unwrap();
+
+    let objects: Vec<(Option<String>, String, String)> =
+        sqlx::query_as("SELECT tenant_key, bucket, key FROM _fraiseql_storage_objects")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(objects, [(None, "docs".to_string(), "kept.txt".to_string())]);
+    let uploads: Vec<(Option<String>, String)> =
+        sqlx::query_as("SELECT tenant_key, key FROM _fraiseql_storage_uploads")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(uploads, [(None, "held.txt".to_string())]);
+    let (earlier_constraints,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM pg_constraint WHERE conname IN \
+         ('_fraiseql_storage_objects_bucket_key_key', '_fraiseql_storage_uploads_bucket_key_key')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(earlier_constraints, 0, "the (bucket, key) constraints remain");
+
+    let insert = |tenant: Option<&'static str>| {
+        sqlx::query(
+            "INSERT INTO _fraiseql_storage_objects \
+             (tenant_key, bucket, key, content_type, size_bytes) \
+             VALUES ($1, 'docs', 'kept.txt', 'text/plain', 1)",
+        )
+        .bind(tenant)
+        .execute(&pool)
+    };
+    insert(Some("acme")).await.expect("the same key in a tenant is its own object");
+    let twice = insert(Some("acme")).await.expect_err("a tenant's keys are unique");
+    let default_twice = insert(None).await.expect_err("the default tenant's keys are unique");
+    for refused in [twice, default_twice] {
+        let code = refused.as_database_error().and_then(|e| e.code()).map(|c| c.into_owned());
+        assert_eq!(code.as_deref(), Some("23505"), "{refused}");
+    }
+
+    let before: Vec<(String,)> =
+        sqlx::query_as("SELECT xmin::text FROM _fraiseql_storage_objects ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    super::run_storage_migration(&pool).await.unwrap();
+    let after: Vec<(String,)> =
+        sqlx::query_as("SELECT xmin::text FROM _fraiseql_storage_objects ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after, "a second run rewrote a row");
+
+    pool.close().await;
+    // Reason: `SCRATCH_DB` is a compile-time constant.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {SCRATCH_DB} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+}

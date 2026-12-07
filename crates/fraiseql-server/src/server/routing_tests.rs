@@ -76,9 +76,10 @@ fn lazy_pool() -> PgPool {
 #[tokio::test]
 async fn test_storage_routes_mounted_when_enabled() {
     let state = storage_state("public-test").await;
-    let router = Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .merge(fraiseql_storage::storage_router(state));
+    let router = Router::new().route("/health", get(|| async { "ok" })).merge(
+        fraiseql_storage::storage_router(state)
+            .layer(axum::Extension(fraiseql_storage::ObjectTenant::default_tenant())),
+    );
 
     let addr = spawn(router).await;
     let status = reqwest::get(format!("http://{addr}/storage/v1/list/public-test"))
@@ -112,9 +113,10 @@ async fn test_storage_routes_not_mounted_when_disabled() {
 async fn test_existing_routes_unaffected_when_subsystems_added() {
     let st_state = storage_state("coexist-test").await;
 
-    let router = Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .merge(fraiseql_storage::storage_router(st_state));
+    let router = Router::new().route("/health", get(|| async { "ok" })).merge(
+        fraiseql_storage::storage_router(st_state)
+            .layer(axum::Extension(fraiseql_storage::ObjectTenant::default_tenant())),
+    );
 
     let addr = spawn(router).await;
 

@@ -284,7 +284,7 @@ async fn resumable_upload_assembles_through_azure_block_list() {
 
     let row = state
         .metadata
-        .get(LOGICAL_BUCKET, "big.bin")
+        .get(&fraiseql_storage::ObjectTenant::default_tenant(), LOGICAL_BUCKET, "big.bin")
         .await
         .unwrap()
         .expect("metadata row exists");
@@ -379,9 +379,11 @@ async fn storage_state(endpoint: &str, container: &str, db_url: &str) -> Storage
 }
 
 fn router_for(state: StorageState, user_id: &str) -> Router {
-    storage_router(state).layer(Extension(StorageUser {
-        user_id: Some(user_id.to_string()),
-        roles:   vec!["user".to_string()],
-        claims:  fraiseql_storage::ClaimValues::new(),
-    }))
+    storage_router(state)
+        .layer(axum::Extension(fraiseql_storage::ObjectTenant::default_tenant()))
+        .layer(Extension(StorageUser {
+            user_id: Some(user_id.to_string()),
+            roles:   vec!["user".to_string()],
+            claims:  fraiseql_storage::ClaimValues::new(),
+        }))
 }

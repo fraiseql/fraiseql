@@ -2287,6 +2287,9 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// #1844: every transport refuses the same five requests the same way, and every
 		// transport the server mounts has a row. Owns tenant_p1844* and p1844rls → serial.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test transport_refusal_matrix_e2e_pg -- --test-threads=1",
+		// Stored objects, upload sessions and signed reads are scoped to the admitted
+		// tenant. Owns tenant_pota/potb and its own tables' rows → serial.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test storage_object_tenant_e2e_pg -- --test-threads=1",
 		// #633: a schema-mode tenant over its storage quota is refused writes until it is back under.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test tenant_storage_quota_e2e_pg -- --test-threads=1",
 		// #1391: a cascade derived from pg_tviews' affected set, against a real pg_tviews

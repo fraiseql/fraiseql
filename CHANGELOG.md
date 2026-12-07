@@ -879,7 +879,25 @@ disagreed, and the promise was the part that was wrong.
   concurrency quotas. Before, the storage API resolved no tenant, so a suspended or
   unregistered tenant's users kept reading and writing objects. The `storage_token`
   admin goes to the tenant its request names, or the default one when it names none.
-  Object access rules are unchanged: objects are still scoped by owner, not tenant.
+  Object access rules within a tenant are unchanged.
+
+- **Stored objects are scoped to their tenant.** The same bucket and key in two tenants
+  are two objects: a storage request finds, lists, overwrites, deletes, signs, sets
+  metadata on and renders only its own tenant's objects, a render's watermark included,
+  and a resumable upload session is found only in the tenant that created it. Before,
+  every tenant shared one object namespace. The migration adds a `tenant_key` column to
+  `_fraiseql_storage_objects` and `_fraiseql_storage_uploads`, under the workspace DDL
+  lock, and replaces their `UNIQUE (bucket, key)` with a unique index on
+  `(tenant_key, bucket, key)`. Every existing row becomes the default tenant's, with its
+  backend key unchanged, so nothing moves. A named tenant's objects are stored under
+  `.fraiseql-tenants/{tenant}/{bucket}/{key}`, and `.fraiseql-tenants` is a reserved
+  bucket name. **A deployment that stored objects for several tenants** finds them all
+  in the default tenant after upgrading, where a request naming a tenant no longer
+  reaches them: to give each to its tenant, set `tenant_key` on its row and move its
+  bytes to the tenant's backend key, with storage traffic stopped (see
+  `docs/architecture/storage.md`, Tenants). An embedder mounting `storage_router`
+  itself adds an `ObjectTenant` request extension; without one every route answers
+  `500`.
 
 - **`fraiseql_secrets::chrono` is removed, and `fraiseql-secrets` no longer depends on
   chrono (#2026).** The crate's public API names no chrono type any more. A caller that
