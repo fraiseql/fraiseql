@@ -13,6 +13,7 @@
 //! → run `--test-threads=1`.
 #![cfg(feature = "metrics")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::sync::Arc;
 

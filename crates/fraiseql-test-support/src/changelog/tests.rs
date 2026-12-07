@@ -1,3 +1,4 @@
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 use super::{
     ENTITY_CHANGE_LOG_CONTRACT_SQL, entity_change_log_provision_sql,
     entity_change_log_provision_statements,

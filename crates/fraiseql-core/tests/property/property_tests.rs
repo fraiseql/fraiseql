@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 #![allow(clippy::default_trait_access)] // Reason: test setup uses Default::default() for brevity
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 use fraiseql_core::schema::{
     CompiledSchema, QueryDefinition, RoleDefinition, SecurityConfig, TypeDefinition,
 };

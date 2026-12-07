@@ -42,6 +42,7 @@
 //!
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** creates and drops `tenant_p1844*` and `p1844rls` → run `--test-threads=1`.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 #![cfg(all(
     feature = "rest",
     feature = "mcp",

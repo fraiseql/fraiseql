@@ -18,6 +18,7 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 #![allow(clippy::missing_panics_doc)] // Reason: test functions, panics are expected
 #![allow(missing_docs)] // Reason: test code does not require documentation
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 mod observer_test_helpers;
 

@@ -25,6 +25,7 @@
 //! **Execution engine:** in-memory (no database required)
 //! **Infrastructure:** none
 //! **Parallelism:** safe (ephemeral port per test)
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::{
     collections::HashMap,

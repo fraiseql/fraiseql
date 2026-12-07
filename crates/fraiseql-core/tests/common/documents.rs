@@ -1,6 +1,7 @@
 //! Request documents written the way the engine binds them.
 
 #![allow(dead_code)] // Reason: each integration test binary uses only a subset of helpers
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use fraiseql_core::{runtime::published_argument_type, schema::CompiledSchema};
 use serde_json::Value;

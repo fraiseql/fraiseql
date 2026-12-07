@@ -26,6 +26,7 @@
 //! export SCRAM_DB_URL="postgres://testuser:testpass@localhost:5432/postgres"
 //! cargo run --example scram_auth
 //! ```
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use fraiseql_wire::client::FraiseClient;
 use futures::StreamExt;

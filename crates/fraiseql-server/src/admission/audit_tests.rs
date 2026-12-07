@@ -1,5 +1,6 @@
 //! The audit record's context: quoted values, so a value cannot add a field.
 #![allow(clippy::unwrap_used)] // Reason: test code
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use super::context;
 

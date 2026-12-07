@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used)] // Reason: test code
 #![allow(clippy::print_stderr)] // Reason: skip message when no backing Postgres is available.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::{sync::Arc, time::Duration};
 

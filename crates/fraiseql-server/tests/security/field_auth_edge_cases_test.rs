@@ -34,6 +34,7 @@
 #![allow(clippy::items_after_statements)] // Reason: test helpers defined near use site
 #![allow(clippy::used_underscore_binding)] // Reason: test variables prefixed with _ by convention
 #![allow(clippy::needless_pass_by_value)] // Reason: test helper signatures follow test patterns
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::collections::HashSet;
 

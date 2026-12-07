@@ -11,6 +11,7 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 #![allow(clippy::items_after_statements)] // Reason: test helpers declared near their use
 #![allow(clippy::panic)] // Reason: test code, panics acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use fraiseql_db::{
     WhereClause, WhereOperator, Writer as _,

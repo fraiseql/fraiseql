@@ -5,6 +5,7 @@
 //!
 //! These tests verify error handling against a real PostgreSQL instance,
 //! ensuring our error types correctly capture real driver behavior.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 mod common;
 

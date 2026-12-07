@@ -19,6 +19,7 @@
 //! - #598 metrics pin        → phase 07 (dispatch metrics)
 //! - #597 predicate pin      → phase 04 (trigger predicates)
 
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

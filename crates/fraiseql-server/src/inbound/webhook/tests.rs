@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::collections::{BTreeMap, HashMap};
 

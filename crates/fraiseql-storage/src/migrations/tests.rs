@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code; panics are acceptable and the skip diagnostic goes to stderr
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use sqlx::PgPool;
 

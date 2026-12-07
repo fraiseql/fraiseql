@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code
 #![allow(clippy::print_stderr)] // Reason: skip message when no backing Postgres is available.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use super::{Strandable, move_into_core};
 

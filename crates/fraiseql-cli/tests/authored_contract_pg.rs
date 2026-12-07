@@ -15,6 +15,7 @@
 //! `--test-threads=1`.
 #![cfg(feature = "test-postgres")]
 #![allow(clippy::unwrap_used, clippy::print_stderr, clippy::panic)] // Reason: test code
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::{path::Path, process::Command};
 

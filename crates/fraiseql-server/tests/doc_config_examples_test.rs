@@ -25,6 +25,7 @@
 #![cfg(all(feature = "auth", feature = "observers", feature = "rest"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Reason: test code
 #![allow(missing_docs)] // Reason: test code
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::path::{Path, PathBuf};
 

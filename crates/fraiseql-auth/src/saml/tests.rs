@@ -5,6 +5,7 @@
 //! unsigned tests run against the **full** `verify_saml_response` extraction path (the seam),
 //! not against the crypto backend in isolation.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Reason: test code, panics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::sync::Arc;
 

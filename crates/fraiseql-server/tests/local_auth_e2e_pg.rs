@@ -29,6 +29,8 @@
 #![cfg(feature = "auth")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)]
 // Reason: test code — panics and skip diagnostics are acceptable
+#![allow(clippy::string_slice)]
+// Reason: test code, a panic fails the test
 // Reason: `{token}` / `{code}` in the URL templates are FraiseQL's own placeholders, which
 // the server substitutes — not Rust format arguments.
 #![allow(clippy::literal_string_with_formatting_args)]

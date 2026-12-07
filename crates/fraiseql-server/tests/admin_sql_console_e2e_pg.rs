@@ -44,6 +44,7 @@
 //! a file-level `#![cfg]` — the latter compiles to an empty binary that reports
 //! zero tests and reads green wherever the feature is off (#1082).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::sync::{Arc, LazyLock, Mutex};
 

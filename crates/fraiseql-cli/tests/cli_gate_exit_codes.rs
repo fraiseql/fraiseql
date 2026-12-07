@@ -10,6 +10,7 @@
 //! **Execution engine:** none (CLI binary only)
 //! **Infrastructure:** none
 //! **Parallelism:** safe
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::process::Command;
 

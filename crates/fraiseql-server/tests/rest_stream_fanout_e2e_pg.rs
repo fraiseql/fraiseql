@@ -33,6 +33,7 @@
 #![allow(missing_docs)] // Reason: test code
 #![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: test diagnostics
 #![allow(clippy::doc_markdown)] // Reason: test comments reference identifiers
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 mod observer_test_helpers;
 

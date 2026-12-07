@@ -29,6 +29,7 @@
 //! **Parallelism:** creates and drops its own `fraiseql_p05_studio*` databases → run
 //! `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::{collections::BTreeSet, sync::Arc};
 

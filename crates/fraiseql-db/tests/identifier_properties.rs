@@ -12,6 +12,7 @@
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
 #![allow(clippy::wildcard_imports)] // Reason: test helpers imported via glob
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use fraiseql_db::{
     identifier::quote_postgres_identifier,

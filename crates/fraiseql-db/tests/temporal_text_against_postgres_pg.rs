@@ -9,6 +9,7 @@
 //! rewritten to the response's rules: an astronomical year (1 BC is year 0), signed with at
 //! least four digits outside 0 to 9999, and the fraction in 3 or 6 digits, none at a whole
 //! second.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use fraiseql_db::{postgres::PostgresAdapter, traits::DatabaseAdapter};
 

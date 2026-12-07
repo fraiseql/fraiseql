@@ -5,6 +5,7 @@
 //! e2e suites' question (`rest_embedding_*_e2e_pg`).
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use serde_json::json;
 

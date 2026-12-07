@@ -3,6 +3,7 @@
 #![allow(clippy::cast_possible_wrap)] // Reason: test protocol encoding casts
 
 //! Property-based tests for wire protocol message decoding
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use bytes::{BufMut, BytesMut};
 use fraiseql_wire::protocol::decode::decode_message;

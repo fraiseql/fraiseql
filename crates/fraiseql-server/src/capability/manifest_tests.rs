@@ -8,6 +8,7 @@
 //! tree but no repository.
 
 #![allow(clippy::panic)] // Reason: test module — a scan that cannot read the source must fail loudly
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::{
     collections::{BTreeMap, BTreeSet},

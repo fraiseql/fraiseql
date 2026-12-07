@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code — panics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use super::*;
 

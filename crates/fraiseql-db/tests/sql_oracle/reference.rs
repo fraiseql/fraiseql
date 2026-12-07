@@ -5,6 +5,7 @@
 //! it reads: declared types, operand admission, comparison, case folding, `LIKE` matching
 //! and array containment are all its own. A generator that answers differently from it is
 //! wrong, unless the table is.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::cmp::Ordering;
 

@@ -16,6 +16,7 @@
 //!   `CREATE OR REPLACE`; safe to repeat.
 #![cfg(feature = "test-postgres")]
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::process::Command;
 

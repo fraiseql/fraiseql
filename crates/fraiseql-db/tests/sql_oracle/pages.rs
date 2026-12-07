@@ -15,6 +15,7 @@
 //! A key is read from the document, or from a native column of the table: a nullable one
 //! with or without its declared PostgreSQL type, or one proven `NOT NULL`, which is the only
 //! kind an all-ascending relay page seeks with a row comparison.
+#![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
