@@ -15,9 +15,23 @@ use axum::{
 use fraiseql_core::security::{AuthenticatedUser, OidcValidator};
 
 use crate::{
-    middleware::admin_scope::ADMIN_SCOPE,
+    admission::{
+        Refusal,
+        audit::{self, Origin},
+    },
+    middleware::{ClientAddress, admin_scope::ADMIN_SCOPE},
     token_revocation::{TokenRejection, TokenRevocationManager},
 };
+
+/// The step a refusal made here is recorded at.
+const STEP: &str = "authenticate";
+
+/// The record of a request with an `Authorization` header that is not a bearer credential.
+const MALFORMED: &str = "Invalid Authorization header format";
+/// The record of a request that carries no credential where one is required.
+const ABSENT: &str = "Authentication required";
+/// The record of a token the access cookie may not carry on this mount.
+const REFUSED_IN_COOKIE: &str = "token refused in the access cookie";
 
 /// Build the `WWW-Authenticate: Bearer` challenge value.
 ///
@@ -73,6 +87,9 @@ pub struct OidcAuthState {
     /// reads the cookie for an external provider's sign-in, and the issuer named here
     /// never sets it. `None` refuses nothing.
     pub cookie_refuses:   Option<Arc<OidcValidator>>,
+    /// How a refused request's client address is read for its audit record: the rate
+    /// limiter's proxy rule.
+    pub client_address:   ClientAddress,
 }
 
 impl OidcAuthState {
@@ -82,7 +99,7 @@ impl OidcAuthState {
     /// when `[security.token_revocation]` is configured; constructing without one (e.g. in
     /// tests) simply performs no revocation check.
     #[must_use]
-    pub const fn new(validator: Arc<OidcValidator>, tenant_claim: TenantClaim) -> Self {
+    pub fn new(validator: Arc<OidcValidator>, tenant_claim: TenantClaim) -> Self {
         Self {
             validator,
             tenant_claim,
@@ -90,7 +107,32 @@ impl OidcAuthState {
             service_accounts: None,
             access_cookie: false,
             cookie_refuses: None,
+            client_address: ClientAddress::default(),
         }
+    }
+
+    /// Read a refused request's client address by `client_address`, the rate limiter's
+    /// proxy rule.
+    #[must_use]
+    pub fn with_client_address(mut self, client_address: ClientAddress) -> Self {
+        self.client_address = client_address;
+        self
+    }
+
+    /// Who sent `request`, as the record of its refusal here names them: its client
+    /// address, and no principal, since none authenticated.
+    fn origin(&self, request: &Request<Body>) -> Origin {
+        let peer = request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0.ip());
+        Origin::new(self.client_address.of(request.headers(), peer), None)
+    }
+
+    /// Record a refusal of `request` for its credential, classed as `reason`, that no
+    /// [`Refusal`] names: an absent or malformed one, or one the cookie may not carry.
+    fn record(&self, request: &Request<Body>, reason: &'static str) {
+        audit::record(audit::Kind::AuthFailure, reason, &self.origin(request), STEP, None);
     }
 
     /// Refuse, in the cookie, the tokens `validator` admits. See
@@ -304,6 +346,7 @@ pub async fn oidc_auth_middleware(
             Some(header_value) => {
                 let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
                     tracing::debug!("Invalid Authorization header format");
+                    auth_state.record(&request, MALFORMED);
                     return (
                         StatusCode::UNAUTHORIZED,
                         [(
@@ -330,13 +373,22 @@ pub async fn oidc_auth_middleware(
     ) {
         Ok(true) => return next.run(request).await,
         Ok(false) => {},
-        Err(response) => return response,
+        Err(response) => {
+            audit::refused(
+                &Refusal::AmbiguousCredentials,
+                &auth_state.origin(&request),
+                STEP,
+                None,
+            );
+            return response;
+        },
     }
 
     match token_string {
         None => {
             if auth_state.validator.is_required() {
                 tracing::debug!("Authentication required but no token found (header or cookie)");
+                auth_state.record(&request, ABSENT);
                 return (
                     StatusCode::UNAUTHORIZED,
                     [(header::WWW_AUTHENTICATE, bearer_challenge(auth_state.validator.issuer()))],
@@ -349,6 +401,7 @@ pub async fn oidc_auth_middleware(
         },
         Some(token) => {
             if from_cookie(&request) && refused_in_cookie(&auth_state, &token).await {
+                auth_state.record(&request, REFUSED_IN_COOKIE);
                 return cookie_refusal(&auth_state);
             }
             // Validate token
@@ -367,7 +420,15 @@ pub async fn oidc_auth_middleware(
                         match check_revocation(auth_state.revocation.as_ref(), &user, &token).await
                         {
                             Ok(claims) => claims,
-                            Err(response) => return response,
+                            Err(response) => {
+                                audit::refused(
+                                    &Refusal::TokenRevoked,
+                                    &auth_state.origin(&request),
+                                    STEP,
+                                    None,
+                                );
+                                return response;
+                            },
                         };
                     request.extensions_mut().insert(AuthUser(user));
                     request.extensions_mut().insert(auth_state.tenant_claim.clone());
@@ -378,6 +439,12 @@ pub async fn oidc_auth_middleware(
                 },
                 Err(e) => {
                     tracing::debug!(error = %e, "Token validation failed");
+                    audit::refused(
+                        &Refusal::from_token_error(&e),
+                        &auth_state.origin(&request),
+                        STEP,
+                        None,
+                    );
                     let (www_authenticate, body) = match &e {
                         fraiseql_core::security::SecurityError::TokenExpired { .. } => (
                             "Bearer error=\"invalid_token\", error_description=\"Token has expired\"",
@@ -481,6 +548,7 @@ async fn authenticate_required(
         TokenExtraction::Found(token) => token,
         TokenExtraction::Malformed => {
             tracing::debug!("Admin/required auth: malformed Authorization header");
+            auth_state.record(request, MALFORMED);
             return Err((
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"".to_string())],
@@ -490,6 +558,7 @@ async fn authenticate_required(
         },
         TokenExtraction::Absent => {
             tracing::debug!("Admin/required auth: no token (header or cookie)");
+            auth_state.record(request, ABSENT);
             return Err((
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, bearer_challenge(auth_state.validator.issuer()))],
@@ -500,6 +569,7 @@ async fn authenticate_required(
     };
 
     if from_cookie(request) && refused_in_cookie(auth_state, &token).await {
+        auth_state.record(request, REFUSED_IN_COOKIE);
         return Err(cookie_refusal(auth_state));
     }
     match auth_state.validator.validate_token(&token).await {
@@ -509,7 +579,10 @@ async fn authenticate_required(
             let claims = match check_revocation(auth_state.revocation.as_ref(), &user, &token).await
             {
                 Ok(claims) => claims,
-                Err(response) => return Err(response),
+                Err(response) => {
+                    audit::refused(&Refusal::TokenRevoked, &auth_state.origin(request), STEP, None);
+                    return Err(response);
+                },
             };
             request.extensions_mut().insert(AuthUser(user.clone()));
             request.extensions_mut().insert(auth_state.tenant_claim.clone());
@@ -520,6 +593,7 @@ async fn authenticate_required(
         },
         Err(e) => {
             tracing::debug!(error = %e, "Admin/required auth: token validation failed");
+            audit::refused(&Refusal::from_token_error(&e), &auth_state.origin(request), STEP, None);
             let (www_authenticate, body) = match &e {
                 fraiseql_core::security::SecurityError::TokenExpired { .. } => (
                     "Bearer error=\"invalid_token\", error_description=\"Token has expired\"",
@@ -590,3 +664,7 @@ pub async fn required_auth_middleware(
 #[cfg(test)]
 #[path = "oidc_auth_revocation_tests.rs"]
 mod revocation_tests;
+
+#[cfg(all(test, feature = "auth"))]
+#[path = "oidc_auth_audit_tests.rs"]
+mod audit_tests;

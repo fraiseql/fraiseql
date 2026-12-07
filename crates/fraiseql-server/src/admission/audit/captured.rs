@@ -13,6 +13,11 @@ pub(super) fn push(entry: &AuditEntry) {
     ENTRIES.with(|entries| entries.borrow_mut().push(entry.clone()));
 }
 
+/// The records written on this thread since the last call, whole.
+pub fn take_entries() -> Vec<AuditEntry> {
+    ENTRIES.with(|entries| entries.borrow_mut().drain(..).collect())
+}
+
 /// The contexts of the records written on this thread since the last call.
 pub fn take_contexts() -> Vec<String> {
     ENTRIES

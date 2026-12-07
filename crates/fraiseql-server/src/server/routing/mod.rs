@@ -206,6 +206,7 @@ impl Server {
     pub(super) fn oidc_auth_state(&self, validator: Arc<OidcValidator>) -> OidcAuthState {
         OidcAuthState::new(validator, TenantClaim::of(self.executor.schema()))
             .with_revocation(self.revocation_manager.clone())
+            .with_client_address(self.client_address.clone())
     }
 
     /// Build the application router over the shared `AppState`.

@@ -1,0 +1,231 @@
+//! Each credential refusal the OIDC layer makes writes one `auth_failure` record, naming
+//! the client address and no principal: on the data plane ([`oidc_auth_middleware`]) and on
+//! the required plane ([`required_auth_middleware`]), one cell per place it refuses.
+#![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
+
+use std::{net::SocketAddr, sync::Arc};
+
+use axum::{
+    Router,
+    body::Body,
+    extract::ConnectInfo,
+    http::{Request, StatusCode},
+    middleware::from_fn_with_state,
+    routing::get,
+};
+use tower::ServiceExt as _;
+
+use super::{OidcAuthState, TenantClaim, oidc_auth_middleware, required_auth_middleware};
+use crate::{
+    admission::audit::captured,
+    middleware::ClientAddress,
+    service_account::one_account_authenticator,
+    testing::idp::TestIdp,
+    token_revocation::{InMemoryRevocationStore, RevocationStore as _, TokenRevocationManager},
+};
+
+/// The client most requests here come from: a peer that is not a trusted proxy.
+const PEER: &str = "203.0.113.7";
+
+/// A trusted proxy: `X-Forwarded-For` from it is believed.
+const PROXY: &str = "10.0.0.1";
+
+/// Which layer a request is sent through.
+#[derive(Clone, Copy, Debug)]
+enum Plane {
+    /// [`oidc_auth_middleware`], authentication required.
+    Data,
+    /// [`required_auth_middleware`].
+    Required,
+}
+
+const PLANES: [Plane; 2] = [Plane::Data, Plane::Required];
+
+/// The OIDC state under `idp`: its revocation store holds the ended session `j-ended`, it
+/// reads the access cookie and refuses there the tokens `idp` signs, and it knows the
+/// service account whose secret is `s3cret`.
+async fn auth_state(idp: &TestIdp) -> OidcAuthState {
+    let store = Arc::new(InMemoryRevocationStore::new());
+    store.revoke("j-ended", 3600).await.unwrap();
+    OidcAuthState::new(idp.validator(true), TenantClaim(Arc::from("tenant_id")))
+        .with_revocation(Some(Arc::new(TokenRevocationManager::new(store, false, false, 3600))))
+        .with_access_cookie(true)
+        .with_cookie_refusing(Some(idp.validator(true)))
+        .with_service_accounts(Some(one_account_authenticator("s3cret")))
+        .with_client_address(ClientAddress::new(true, &["10.0.0.0/8".parse().unwrap()]))
+}
+
+/// What a request was answered and recorded.
+struct Answer {
+    status:   StatusCode,
+    /// Each record as `event@step/secret`.
+    records:  Vec<String>,
+    /// Each record's context.
+    contexts: Vec<String>,
+    /// Each record, whole, as its `Debug` form prints it.
+    printed:  Vec<String>,
+}
+
+/// Send a request carrying `headers` through `plane` from [`PEER`]. Every record it writes
+/// names the client address and nothing else.
+async fn send(idp: &TestIdp, plane: Plane, headers: &[(&str, String)]) -> Answer {
+    let answer = send_from(idp, plane, PEER, headers).await;
+    for context in &answer.contexts {
+        assert_eq!(context, &format!("peer_ip=\"{PEER}\""), "{plane:?}");
+    }
+    answer
+}
+
+/// Send a request carrying `headers` through `plane` from `peer`.
+async fn send_from(idp: &TestIdp, plane: Plane, peer: &str, headers: &[(&str, String)]) -> Answer {
+    let route = Router::new().route("/", get(|| async { "served" }));
+    let state = auth_state(idp).await;
+    let app = match plane {
+        Plane::Data => route.layer(from_fn_with_state(state, oidc_auth_middleware)),
+        Plane::Required => route.layer(from_fn_with_state(state, required_auth_middleware)),
+    };
+    let mut request = Request::builder().uri("/");
+    for (name, value) in headers {
+        request = request.header(*name, value);
+    }
+    let mut request = request.body(Body::empty()).unwrap();
+    let peer: SocketAddr = format!("{peer}:443").parse().unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    captured::take_entries();
+    let status = app.oneshot(request).await.unwrap().status();
+    let entries = captured::take_entries();
+    for entry in &entries {
+        assert_eq!(entry.subject, None, "{plane:?}: no principal authenticated");
+    }
+    Answer {
+        status,
+        records: entries
+            .iter()
+            .map(|e| {
+                format!("{}@{}/{}", e.event_type.as_str(), e.operation, e.secret_type.as_str())
+            })
+            .collect(),
+        contexts: entries.iter().filter_map(|e| e.context.clone()).collect(),
+        printed: entries.iter().map(|e| format!("{e:?}")).collect(),
+    }
+}
+
+/// `headers`, sent through each plane in `planes`, are refused `401` with `record` alone.
+async fn refused_with(planes: &[Plane], headers: &[(&str, String)], record: &str) {
+    let idp = TestIdp::start().await;
+    for &plane in planes {
+        let answer = send(&idp, plane, headers).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?}");
+        assert_eq!(answer.records, [record], "{plane:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_no_credential_is_recorded() {
+    refused_with(&PLANES, &[], "auth_failure@authenticate/jwt_token").await;
+}
+
+#[tokio::test]
+async fn an_authorization_header_that_is_not_a_bearer_credential_is_recorded() {
+    let basic = [("authorization", "Basic dXNlcjpwYXNz".to_string())];
+    refused_with(&PLANES, &basic, "auth_failure@authenticate/jwt_token").await;
+}
+
+#[tokio::test]
+async fn a_token_that_does_not_validate_is_recorded() {
+    let invalid = [("authorization", "Bearer not-a-token".to_string())];
+    refused_with(&PLANES, &invalid, "auth_failure@authenticate/jwt_token").await;
+}
+
+/// The ended session is recorded; the same subject's live one is served, with no record.
+#[tokio::test]
+async fn a_token_whose_session_was_ended_is_recorded() {
+    let idp = TestIdp::start().await;
+    for plane in PLANES {
+        let ended = [("authorization", format!("Bearer {}", idp.token("alice", "j-ended")))];
+        let answer = send(&idp, plane, &ended).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?}");
+        assert_eq!(answer.records, ["auth_failure@authenticate/jwt_token"], "{plane:?}");
+
+        let live = [("authorization", format!("Bearer {}", idp.token("alice", "j-live")))];
+        let answer = send(&idp, plane, &live).await;
+        assert_eq!(answer.status, StatusCode::OK, "{plane:?}");
+        assert!(answer.records.is_empty(), "{plane:?}: {:?}", answer.records);
+    }
+}
+
+#[tokio::test]
+async fn a_token_the_access_cookie_may_not_carry_is_recorded() {
+    let idp = TestIdp::start().await;
+    for plane in PLANES {
+        let cookie = [("cookie", format!("__Host-access_token={}", idp.token("alice", "j-live")))];
+        let answer = send(&idp, plane, &cookie).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?}");
+        assert_eq!(answer.records, ["auth_failure@authenticate/jwt_token"], "{plane:?}");
+    }
+}
+
+/// A service-account secret beside a bearer token is refused as ambiguous. Only the data
+/// plane admits service accounts.
+#[tokio::test]
+async fn a_service_account_secret_beside_a_bearer_token_is_recorded() {
+    let both = [
+        ("x-api-key", "s3cret".to_string()),
+        ("authorization", "Bearer not-a-token".to_string()),
+    ];
+    refused_with(&[Plane::Data], &both, "auth_failure@authenticate/service_account").await;
+}
+
+/// The record names the client as the rate limiter keys it. A peer that is not a trusted
+/// proxy is named itself, whatever `X-Forwarded-For` it sends; a trusted proxy's forwarded
+/// client is named instead of the proxy.
+#[tokio::test]
+async fn the_record_names_the_client_as_the_rate_limiter_resolves_it() {
+    let idp = TestIdp::start().await;
+    for plane in PLANES {
+        for forwarded in ["198.51.100.1", "198.51.100.2", "198.51.100.3"] {
+            let xff = [("x-forwarded-for", forwarded.to_string())];
+            let answer = send_from(&idp, plane, PEER, &xff).await;
+            assert_eq!(answer.contexts, [format!("peer_ip=\"{PEER}\"")], "{plane:?}");
+
+            let answer = send_from(&idp, plane, PROXY, &xff).await;
+            assert_eq!(answer.contexts, [format!("peer_ip=\"{forwarded}\"")], "{plane:?}");
+        }
+    }
+}
+
+/// No record carries a byte of the credential presented: an unsigned bearer, a signed one
+/// whose session was ended, the same token in the access cookie, and a service-account
+/// secret beside a bearer, each holding a unique marker.
+#[tokio::test]
+async fn no_record_carries_the_credential_presented() {
+    const MARKER: &str = "qz7Marker4vX";
+    let idp = TestIdp::start().await;
+    let signed = idp.token("alice", "j-ended");
+    let signature = signed.rsplit('.').next().unwrap().to_string();
+    let ended = idp.mint(&idp.claims(MARKER).set("jti", "j-ended"));
+    let cases: [(&[Plane], Vec<(&str, String)>, &str); 5] = [
+        (&PLANES, vec![("authorization", format!("Bearer {MARKER}"))], MARKER),
+        (&PLANES, vec![("authorization", format!("Bearer {signed}"))], &signature),
+        (&PLANES, vec![("authorization", format!("Bearer {ended}"))], MARKER),
+        (&PLANES, vec![("cookie", format!("__Host-access_token={signed}"))], &signature),
+        (
+            &[Plane::Data],
+            vec![
+                ("x-api-key", format!("s3cret{MARKER}")),
+                ("authorization", format!("Bearer {MARKER}")),
+            ],
+            MARKER,
+        ),
+    ];
+    for (planes, headers, secret) in &cases {
+        for &plane in *planes {
+            let answer = send(&idp, plane, headers).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?} {headers:?}");
+            assert!(!answer.printed.is_empty(), "{plane:?}: the refusal is recorded");
+            for printed in &answer.printed {
+                assert!(!printed.contains(secret), "{plane:?}: {printed}");
+            }
+        }
+    }
+}
