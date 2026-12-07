@@ -133,6 +133,7 @@ fn decode_numeric_text(
             let group = group_at(d);
             let rendered = format!("{group:04}");
             let take = (dscale - written).min(4);
+            #[allow(clippy::string_slice)] // Reason: `rendered` is four ASCII digits
             out.push_str(&rendered[..take]);
             written += take;
             d += 1;

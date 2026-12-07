@@ -549,7 +549,9 @@ pub fn localized_index(
         while !full.is_char_boundary(cut) {
             cut -= 1;
         }
-        format!("{}_{:08x}", &full[..cut], hash & 0xffff_ffff)
+        #[allow(clippy::string_slice)] // Reason: the loop above stops `cut` at a char boundary
+        let kept = &full[..cut];
+        format!("{kept}_{:08x}", hash & 0xffff_ffff)
     };
     let quoted_table = crate::identifier::quote_postgres_identifier(table);
     let ddl = format!(

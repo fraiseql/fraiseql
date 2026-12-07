@@ -1739,9 +1739,12 @@ fn push_float_digits(out: &mut String, mantissa: &str, exponent: i32) {
                 out.push('0');
             }
         } else {
-            out.push_str(&rest[..whole]);
+            #[allow(clippy::string_slice)]
+            // Reason: `rest` is the ASCII digits of a `{:e}` mantissa
+            let (int_digits, frac_digits) = (&rest[..whole], &rest[whole..]);
+            out.push_str(int_digits);
             out.push('.');
-            out.push_str(&rest[whole..]);
+            out.push_str(frac_digits);
         }
     }
 }

@@ -22,7 +22,8 @@ pub fn allows(host: &str, patterns: &[String]) -> bool {
                 .len()
                 .checked_sub(domain.len() + 1)
                 .filter(|&dot| host.as_bytes()[dot] == b'.')
-                .is_some_and(|dot| host[dot + 1..].eq_ignore_ascii_case(domain)),
+                .and_then(|dot| host.get(dot + 1..))
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(domain)),
             None => host.eq_ignore_ascii_case(pattern),
         }
     })

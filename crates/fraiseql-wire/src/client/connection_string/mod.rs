@@ -31,13 +31,12 @@ use zeroize::Zeroizing;
 ///
 /// Returns `WireError::Config` if a port string is present but not a valid `u16`.
 fn split_host_port(host_port: &str) -> Result<(String, u16)> {
-    if host_port.starts_with('[') {
+    if let Some(bracketed) = host_port.strip_prefix('[') {
         // IPv6 bracket notation
-        let close = host_port
-            .find(']')
+        let (host, rest) = bracketed
+            .split_once(']')
             .ok_or_else(|| WireError::Config("unclosed '[' in IPv6 address".into()))?;
-        let host = host_port[1..close].to_string();
-        let rest = &host_port[close + 1..];
+        let host = host.to_string();
         let port = if let Some(port_str) = rest.strip_prefix(':') {
             port_str
                 .parse()
@@ -46,9 +45,8 @@ fn split_host_port(host_port: &str) -> Result<(String, u16)> {
             5432
         };
         Ok((host, port))
-    } else if let Some(pos) = host_port.find(':') {
-        let (host, port_str) = host_port.split_at(pos);
-        let port = port_str[1..]
+    } else if let Some((host, port_str)) = host_port.split_once(':') {
+        let port = port_str
             .parse()
             .map_err(|_| WireError::Config("invalid port".into()))?;
         Ok((host.to_string(), port))
@@ -350,9 +348,8 @@ impl ConnectionInfo {
         // percent-encoded '@' in the password decodes to a literal later, but
         // the host component itself can never contain '@', so the final '@' is
         // always the delimiter (audit L-wire-connstr).
-        let (auth, rest) = if let Some(pos) = rest.rfind('@') {
-            let (auth, rest) = rest.split_at(pos);
-            (Some(auth), &rest[1..])
+        let (auth, rest) = if let Some((auth, rest)) = rest.rsplit_once('@') {
+            (Some(auth), rest)
         } else {
             (None, rest)
         };
@@ -360,11 +357,10 @@ impl ConnectionInfo {
         // Credentials are percent-encoded in the URL (a password may legitimately
         // contain '@', ':', '%', …); decode them before use.
         let (user, password) = if let Some(auth) = auth {
-            if let Some(pos) = auth.find(':') {
-                let (user, pass) = auth.split_at(pos);
+            if let Some((user, pass)) = auth.split_once(':') {
                 (
                     Some(percent_decode(user)?),
-                    Some(Zeroizing::new(percent_decode(&pass[1..])?)),
+                    Some(Zeroizing::new(percent_decode(pass)?)),
                 )
             } else {
                 (Some(percent_decode(auth)?), None)
@@ -373,9 +369,7 @@ impl ConnectionInfo {
             (None, None)
         };
 
-        let (host_port, database) = if let Some(pos) = rest.find('/') {
-            let (hp, db) = rest.split_at(pos);
-            let db = &db[1..];
+        let (host_port, database) = if let Some((hp, db)) = rest.split_once('/') {
             let database = if db.is_empty() {
                 None
             } else {

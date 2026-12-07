@@ -18,8 +18,8 @@ pub struct PostgresIntrospector {
 /// the schema, which the catalog queries resolve against the search path.
 fn split_relation(relation: &str) -> (Option<&str>, &str) {
     relation
-        .find('.')
-        .map_or((None, relation), |dot| (Some(&relation[..dot]), &relation[dot + 1..]))
+        .split_once('.')
+        .map_or((None, relation), |(schema, name)| (Some(schema), name))
 }
 
 /// One index on a relation, with its key list in **declared order** (#1307).
@@ -95,8 +95,7 @@ impl DatabaseIntrospector for PostgresIntrospector {
         // Support schema-qualified names like "benchmark.tv_post".
         // When no schema prefix is present, search across all schemas in the current
         // search path so that non-public schemas work without explicit qualification.
-        let rows: Vec<Row> = if let Some(dot) = table_name.find('.') {
-            let (schema, name) = (&table_name[..dot], &table_name[dot + 1..]);
+        let rows: Vec<Row> = if let Some((schema, name)) = table_name.split_once('.') {
             client
                 .query(
                     r"SELECT column_name,
@@ -154,8 +153,7 @@ impl DatabaseIntrospector for PostgresIntrospector {
         // Support schema-qualified names like "benchmark.tv_post".
         // When no schema prefix is present, search across all schemas in the current
         // search path so that non-public schemas work without explicit qualification.
-        let rows: Vec<Row> = if let Some(dot) = table_name.find('.') {
-            let (schema, name) = (&table_name[..dot], &table_name[dot + 1..]);
+        let rows: Vec<Row> = if let Some((schema, name)) = table_name.split_once('.') {
             client
                 .query(
                     r"SELECT DISTINCT a.attname AS column_name

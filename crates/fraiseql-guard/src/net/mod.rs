@@ -200,7 +200,9 @@ const fn is_v4_compatible(ip: Ipv6Addr) -> bool {
 pub fn host_of_authority(entry: &str) -> &str {
     if entry.starts_with('[') {
         if let Some(end) = entry.find(']') {
-            return &entry[..=end];
+            #[allow(clippy::string_slice)] // Reason: `end` is the offset of an ASCII `]`
+            let host = &entry[..=end];
+            return host;
         }
     }
     entry.split(':').next().unwrap_or(entry)

@@ -206,8 +206,11 @@ impl Cursor<'_> {
 
     /// Exactly `width` ASCII digits.
     fn exact(&mut self, width: usize) -> Option<i64> {
-        let digits = self.0.get(..width).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
-        self.0 = &self.0[width..];
+        let (digits, rest) = self
+            .0
+            .split_at_checked(width)
+            .filter(|(d, _)| d.bytes().all(|b| b.is_ascii_digit()))?;
+        self.0 = rest;
         digits.parse().ok()
     }
 
@@ -255,8 +258,10 @@ impl Cursor<'_> {
     /// The offset in seconds east of UTC; minutes may be left out when
     /// `hours_only` is set.
     fn offset(&mut self, hours_only: bool) -> Option<i32> {
-        if self.0.get(..3).is_some_and(|utc| utc.eq_ignore_ascii_case("UTC")) {
-            self.0 = &self.0[3..];
+        if let Some((_, rest)) =
+            self.0.split_at_checked(3).filter(|(utc, _)| utc.eq_ignore_ascii_case("UTC"))
+        {
+            self.0 = rest;
             return Some(0);
         }
         if let Some(rest) = self.0.strip_prefix(['Z', 'z']) {
@@ -311,7 +316,9 @@ impl Cursor<'_> {
     fn two_digits(&mut self, first_max: u8) -> Option<i32> {
         match self.0.as_bytes() {
             [a @ b'0'..=b'9', b @ b'0'..=b'9', ..] if *a <= first_max => {
-                self.0 = &self.0[2..];
+                #[allow(clippy::string_slice)] // Reason: the pattern matched two ASCII digits
+                let rest = &self.0[2..];
+                self.0 = rest;
                 Some(i32::from(a - b'0') * 10 + i32::from(b - b'0'))
             },
             _ => None,
