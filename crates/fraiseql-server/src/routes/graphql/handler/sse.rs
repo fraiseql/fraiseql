@@ -93,6 +93,23 @@ pub(in super::super) async fn handle_sse(
     let admitted =
         Box::pin(stages::admit(&state, &headers, security_context, &mut request, method)).await?;
 
+    // The delivery is planned against the executor its batches run on: the tenant's own,
+    // with its schema, its depth limit and its `max_offset`. The buffered pipeline's order
+    // holds: the introspection policy, then the tenant, then the document. A header naming
+    // a tenant the token is not bound to is FORBIDDEN, a malformed one a validation error.
+    stages::enforce_introspection_policy(
+        &state,
+        &admitted.query,
+        admitted.identified.security_context(),
+    )?;
+    let tenant = admitted
+        .identified
+        .tenant(&state, &headers)
+        .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
+    let planner = tenant
+        .executor(&state)
+        .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
+
     // § 6.1 — the streaming surface must plan the same operation the buffered
     // one would execute. Planning the document's first operation while the
     // executor runs the named one is how two surfaces disagree about the same
@@ -100,13 +117,13 @@ pub(in super::super) async fn handle_sse(
     let operation_name = request.operation_name.clone();
     let op = operation_name.as_deref();
     let plan = plan_stream(
-        &state,
+        &planner,
         &admitted.query,
         request.variables.as_ref(),
         op,
         admitted.identified.security_context(),
     )?;
-    let max_depth = state.executor.load().max_query_depth();
+    let max_depth = planner.max_query_depth();
     let defer_plan = plan_defer(&admitted.query, request.variables.as_ref(), op, max_depth);
     let nested_stream_plan =
         plan_nested_stream(&admitted.query, request.variables.as_ref(), op, max_depth);
@@ -138,6 +155,7 @@ pub(in super::super) async fn handle_sse(
     }
 
     let Some(plan) = plan else {
+        drop(planner);
         // Single-result mode: the rest of the buffered pipeline runs once, on the
         // request admitted above, and the response becomes one `next` event plus
         // `complete`.
@@ -167,19 +185,9 @@ pub(in super::super) async fn handle_sse(
     // mutations (idempotency, before-mutation hooks) are structurally inapplicable:
     // @stream is queries-only by construction.
     let stages::Admitted { identified, query } = admitted;
-    stages::enforce_introspection_policy(&state, &query, identified.security_context())?;
-
-    // Refused as the buffered pipeline refuses: a header naming a tenant the token is not
-    // bound to is FORBIDDEN, a malformed one a validation error. Resolved before the
-    // structural limits, which score the document against the tenant's schema.
-    let tenant = identified
-        .tenant(&state, &headers)
-        .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
-    let scored_by = tenant
-        .executor(&state)
-        .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
-    stages::validate_request(&state, &scored_by, &query, &request, &peer_ip)?;
-    drop(scored_by);
+    // The structural limits score the document against the tenant's schema.
+    stages::validate_request(&state, &planner, &query, &request, &peer_ip)?;
+    drop(planner);
     let security_context = identified.into_security_context();
 
     state.metrics.queries_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -822,14 +830,15 @@ const fn resumable_chunk(payload: Value, next_offset: u64) -> Chunk {
     }
 }
 
-/// Inspect the operation for a root-level `@stream`.
+/// Inspect the operation for a root-level `@stream`, against `executor`: the one its
+/// batches run on, whose schema, `max_offset` and variable rules the plan reads.
 ///
 /// Returns `Ok(None)` for single-result mode (no `@stream`, or `if: false`),
 /// `Ok(Some(plan))` for a valid streamed delivery, and a loud error for every
 /// unsupported placement — an ignored `@stream` on a negotiated SSE request
 /// would read as "streaming worked" while silently buffering.
 fn plan_stream(
-    state: &AppState,
+    executor: &fraiseql_core::runtime::Executor,
     query: &str,
     variables: Option<&Value>,
     operation_name: Option<&str>,
@@ -878,7 +887,6 @@ fn plan_stream(
     // The plan reads the request's values (`limit`, `initialCount`) before any batch runs:
     // hold them to their declarations first (§ 6.1.2), as the executor would, so the plan
     // never reads a value the batches would be refused for.
-    let executor = state.executor.load();
     executor
         .check_document_variables(query, operation_name, variables, caller)
         .map_err(|e| bad_request(&format!("@stream planning failed: {e}")))?;

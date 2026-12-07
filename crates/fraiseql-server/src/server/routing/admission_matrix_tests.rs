@@ -1013,6 +1013,21 @@ fn each_surface_looks_the_tenant_up_before_the_structural_limits() {
     assert!(wrong.is_empty(), "the tenant is not looked up first: {wrong:#?}");
 }
 
+/// An incremental delivery is planned against the tenant's executor: `handle_sse` looks it
+/// up before it plans a `@stream` or a `@defer`, so a request refused both for its tenant
+/// and for its placement gets the tenant refusal (pinned by
+/// `a_request_refused_for_its_tenant_and_its_stream_gets_the_tenant_refusal`).
+#[test]
+fn an_incremental_delivery_is_planned_after_the_tenant_is_looked_up() {
+    let calls = calls_in("fraiseql-server/src/routes/graphql/handler/sse.rs", "handle_sse");
+    let lookup = first_call(&calls, ".executor").expect("the lookup is made");
+    for planner in ["plan_stream", "plan_defer", "plan_nested_stream"] {
+        let planned =
+            first_call(&calls, planner).unwrap_or_else(|| panic!("{planner} is called: {calls:?}"));
+        assert!(lookup < planned, "{planner} before the lookup: {calls:?}");
+    }
+}
+
 #[test]
 fn the_order_scan_tells_first_from_second() {
     let calls = calls_in("fraiseql-server/src/routes/async_operations.rs", "submit");

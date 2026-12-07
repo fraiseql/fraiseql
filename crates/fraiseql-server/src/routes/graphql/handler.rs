@@ -1007,3 +1007,6 @@ mod stream_cost_tests;
 
 #[cfg(test)]
 mod shapes_follow_executor_tests;
+
+#[cfg(test)]
+mod stream_plans_follow_tenant_tests;

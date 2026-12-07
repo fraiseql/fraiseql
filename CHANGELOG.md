@@ -2559,6 +2559,11 @@ disagreed, and the promise was the part that was wrong.
   score against the schema of the executor the request runs on: the tenant's own, or the
   default as the last hot reload left it.
 
+- **SSE requests look the tenant up before planning `@stream` and `@defer`, as buffered
+  requests do.** A request refused both for its tenant and for its `@stream` or `@defer`
+  placement gets the tenant refusal; the introspection policy is checked first, as on the
+  buffered path.
+
 - **`Server::serve`, `serve_with_shutdown` and `serve_on_listener` return a boxed future.**
   Each held the whole `Server` by value, so in a release build every future that awaited
   one passed clippy's `large_futures` threshold; they are now plain `fn`s returning
