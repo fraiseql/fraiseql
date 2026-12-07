@@ -73,11 +73,10 @@ pub(super) fn validate_vault_addr(addr: &str) -> Result<(), SecretsError> {
     let host_raw = parsed.host_str().unwrap_or("");
     // The `url` crate wraps IPv6 literals in brackets in `host_str()`.
     // Strip them so the IP address can be parsed by `IpAddr::from_str`.
-    let host = if host_raw.starts_with('[') && host_raw.ends_with(']') {
-        &host_raw[1..host_raw.len() - 1]
-    } else {
-        host_raw
-    };
+    let host = host_raw
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.strip_suffix(']'))
+        .unwrap_or(host_raw);
 
     // #727: an exact-host allowlist bypasses only the private-range block — the
     // scheme and URL checks above have already run. This is what lets a production

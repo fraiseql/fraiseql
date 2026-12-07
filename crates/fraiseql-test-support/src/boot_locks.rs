@@ -74,6 +74,7 @@ impl FreshDatabase {
     ///
     /// If the harness's URL has no `scheme://authority` part.
     #[must_use]
+    #[allow(clippy::string_slice)] // Reason: every offset is that of an ASCII `://`, `/` or `?` found in `url`
     pub fn url(&self) -> String {
         let url = self.service.url();
         let authority = url.find("://").unwrap() + 3;
@@ -161,7 +162,9 @@ fn database_name(tag: &str, pid: u32, n: u32, nanos: u32) -> String {
     );
     let numbers = format!("_{pid}_{n}_{nanos}");
     let room = MAX_IDENTIFIER - PREFIX.len() - numbers.len();
-    format!("{PREFIX}{}{numbers}", &tag[..tag.len().min(room)])
+    #[allow(clippy::string_slice)] // Reason: the assert above makes `tag` ASCII
+    let kept = &tag[..tag.len().min(room)];
+    format!("{PREFIX}{kept}{numbers}")
 }
 
 /// [`fresh_database`] on the server `service` reaches.

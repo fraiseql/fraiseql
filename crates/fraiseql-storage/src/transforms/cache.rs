@@ -76,7 +76,9 @@ impl TransformCache {
         let digest = hex::encode(hasher.finalize());
         // Two levels of fan-out keep any one directory small on the local
         // backend, which is a real filesystem.
-        format!("{CACHE_PREFIX}/{}/{}/{digest}", &digest[0..2], &digest[2..4])
+        #[allow(clippy::string_slice)] // Reason: a hex digest is ASCII
+        let (first, second) = (&digest[0..2], &digest[2..4]);
+        format!("{CACHE_PREFIX}/{first}/{second}/{digest}")
     }
 
     /// Read a cached rendering, if one is stored.

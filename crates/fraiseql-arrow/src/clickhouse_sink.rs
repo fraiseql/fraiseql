@@ -130,11 +130,10 @@ fn validate_clickhouse_url(url: &str) -> Result<()> {
 
     // The `url` crate wraps IPv6 literals in brackets in `host_str()` (e.g. "[::1]").
     // Strip them before parsing to `IpAddr` so IPv6 SSRF checks work correctly.
-    let host = if host_raw.starts_with('[') && host_raw.ends_with(']') {
-        &host_raw[1..host_raw.len() - 1]
-    } else {
-        host_raw
-    };
+    let host = host_raw
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.strip_suffix(']'))
+        .unwrap_or(host_raw);
 
     if is_ssrf_blocked_host_ch(host) {
         return Err(ArrowFlightError::Configuration(format!(

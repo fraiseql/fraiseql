@@ -249,7 +249,10 @@ impl QueryCache {
                 }
             } else {
                 // Middle parts must be found after current position
-                match query[pos..].find(part) {
+                #[allow(clippy::string_slice)]
+                // Reason: `pos` is 0 or the end of a matched part of `query`
+                let rest = &query[pos..];
+                match rest.find(part) {
                     Some(idx) => pos += idx + part.len(),
                     None => return false,
                 }

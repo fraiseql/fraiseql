@@ -165,8 +165,13 @@ fn extract_field_name(trimmed: &str) -> Option<String> {
 /// `code_end` is where the line's code ends ([`Code::end`]): a `#` inside a string
 /// literal is text, and no directive is inserted there.
 fn append_directives_to_line(line: &str, code_end: usize, suffix: &str) -> String {
+    #[allow(clippy::string_slice)]
+    // Reason: `code_end` is the offset of an ASCII `#` or the line's end
     let at = line[..code_end].trim_end().len();
-    format!("{}{suffix}{}", &line[..at], &line[at..])
+    #[allow(clippy::string_slice)]
+    // Reason: `at` ends a prefix with its trailing whitespace trimmed
+    let (code, rest) = (&line[..at], &line[at..]);
+    format!("{code}{suffix}{rest}")
 }
 
 /// What a line of SDL holds outside its string literals and its comment.
@@ -202,7 +207,9 @@ fn code_of(line: &str, in_block: &mut bool) -> Code {
             }
         } else if in_string {
             if c == '\\' {
-                taken += rest[1..].chars().next().map_or(0, char::len_utf8);
+                #[allow(clippy::string_slice)] // Reason: `c` is an ASCII backslash
+                let escaped = rest[1..].chars().next();
+                taken += escaped.map_or(0, char::len_utf8);
             } else if c == '"' {
                 in_string = false;
             }
@@ -223,7 +230,9 @@ fn code_of(line: &str, in_block: &mut bool) -> Code {
         } else {
             text.extend(std::iter::repeat_n(' ', taken));
         }
-        rest = &rest[taken..];
+        #[allow(clippy::string_slice)] // Reason: `taken` spans whole characters
+        let after = &rest[taken..];
+        rest = after;
     }
     Code { text, end }
 }
@@ -232,11 +241,13 @@ fn code_of(line: &str, in_block: &mut bool) -> Code {
 fn insert_after_name(line: &str, header: &TypeHeader, suffix: &str) -> String {
     let mut word_ends = line.char_indices().filter_map(|(at, c)| {
         let end = at + c.len_utf8();
+        #[allow(clippy::string_slice)] // Reason: `end` is just past a character from `char_indices`
         let ends_word =
             !c.is_whitespace() && line[end..].chars().next().is_none_or(char::is_whitespace);
         ends_word.then_some(end)
     });
     match word_ends.nth(header.name_word) {
+        #[allow(clippy::string_slice)] // Reason: `end` is just past a character from `char_indices`
         Some(end) => format!("{}{suffix}{}", &line[..end], &line[end..]),
         None => line.to_string(),
     }
@@ -284,7 +295,7 @@ pub fn generate_service_sdl(
         // A line inside a block string is description: it is no header and no field. (A
         // line that starts with a string is neither as well: neither parser below reads one.)
         let trimmed = if starts_in_block { "" } else { line.trim() };
-        let indent = &line[..line.len() - line.trim_start().len()];
+        let indent = line.strip_suffix(line.trim_start()).unwrap_or_default();
 
         if brace_depth == 0 {
             if let Some(type_info) = parse_type_header(trimmed) {

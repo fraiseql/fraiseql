@@ -112,6 +112,7 @@ pub fn clear(state: &str, returns_by: ReturnsBy) -> HeaderValue {
 }
 
 /// The cookie's name: a fixed prefix and the first 16 hex digits of the state's SHA-256.
+#[allow(clippy::string_slice)] // Reason: a hex digest is ASCII
 fn cookie_name(state: &str) -> String {
     let digest = hex::encode(Sha256::digest(state.as_bytes()));
     format!("__Host-fraiseql_login_{}", &digest[..16])

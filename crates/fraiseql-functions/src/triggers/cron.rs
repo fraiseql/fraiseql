@@ -72,10 +72,7 @@ impl CronField {
             return Ok(CronField::Any);
         }
 
-        if let Some(step_idx) = field.find('/') {
-            let (base_part, step_part) = field.split_at(step_idx);
-            let step_str = &step_part[1..]; // Skip the '/'
-
+        if let Some((base_part, step_str)) = field.split_once('/') {
             let step = step_str
                 .parse::<u32>()
                 .map_err(|_| format!("Invalid step value: {}", step_str))?;
@@ -93,10 +90,7 @@ impl CronField {
             return Ok(CronField::Step { base, step });
         }
 
-        if let Some(dash_idx) = field.find('-') {
-            let (start_str, end_str) = field.split_at(dash_idx);
-            let end_str = &end_str[1..]; // Skip the '-'
-
+        if let Some((start_str, end_str)) = field.split_once('-') {
             let start = start_str
                 .parse::<u32>()
                 .map_err(|_| format!("Invalid range start: {}", start_str))?;

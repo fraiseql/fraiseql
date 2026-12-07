@@ -172,12 +172,16 @@ fn guard_nats_url(url: &str) -> Result<()> {
 /// path or query. `IPv6` literals keep their brackets, which
 /// [`fraiseql_guard::net::blocked_host_reason`] handles.
 fn nats_host(lower_url: &str) -> &str {
+    #[allow(clippy::string_slice)]
+    // Reason: the only caller checked that `lower_url` starts with the ASCII `nats://`
     let after_scheme = &lower_url["nats://".len()..];
     let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     if let Some(end) = host_port.find(']') {
         // IPv6 literal: the port sits after the closing bracket.
-        return &host_port[..=end];
+        #[allow(clippy::string_slice)] // Reason: `end` is the offset of an ASCII `]`
+        let host = &host_port[..=end];
+        return host;
     }
     host_port.split(':').next().unwrap_or(host_port)
 }

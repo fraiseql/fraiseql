@@ -121,6 +121,8 @@ pub(crate) fn validate_outbound_url(url: &str) -> Result<()> {
     // / ? #), and drop any `user:password@` userinfo, so the host after the last `@` is
     // what is judged. IPv6 literals use bracket notation [addr]:port — handle separately
     // so we don't split on the `:` inside the brackets and miss the closing `]`.
+    #[allow(clippy::string_slice)] // Reason: `lower` is `url` ASCII-lowercased, so its ASCII scheme
+    // prefix has the same byte length in `url`
     let after_scheme = if lower.starts_with("https://") {
         &url[8..]
     } else {
@@ -132,6 +134,7 @@ pub(crate) fn validate_outbound_url(url: &str) -> Result<()> {
         // IPv6 bracket notation: extract everything up to and including the `]`.
         after_scheme.find(']').map_or_else(
             || after_scheme.split(['/', '?', '#']).next().unwrap_or(""),
+            #[allow(clippy::string_slice)] // Reason: `end` is the offset of an ASCII `]`
             |end| &after_scheme[..=end],
         )
     } else {
@@ -562,9 +565,9 @@ fn unmatched(path: &str) -> ObserverError {
 /// The first `{{ path }}` in `text`: the text before it, the trimmed path, and the text
 /// after it. `None` when `text` holds no complete placeholder.
 fn next_placeholder(text: &str) -> Option<(&str, &str, &str)> {
-    let open = text.find("{{")?;
-    let close = text[open..].find("}}")?;
-    Some((&text[..open], text[open + 2..open + close].trim(), &text[open + close + 2..]))
+    let (before, rest) = text.split_once("{{")?;
+    let (path, after) = rest.split_once("}}")?;
+    Some((before, path.trim(), after))
 }
 
 /// Replace every `{{ path }}` in `text` by `render(value at path)`.
