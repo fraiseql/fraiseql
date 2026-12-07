@@ -221,6 +221,11 @@ async fn the_policy_seam_attaches_to_a_flight_service() {
 /// A server over one `users` query whose adapter fails with a database error naming an
 /// internal relation, with `[security.error_sanitization]` enabled or not.
 async fn failing_server(sanitised: bool) -> Server {
+    failing_server_naming(sanitised, "internal_audit_shadow").await
+}
+
+/// As [`failing_server`], its adapter's error naming `relation`.
+async fn failing_server_naming(sanitised: bool, relation: &str) -> Server {
     let mut schema = fraiseql_test_utils::schema_builder::TestSchemaBuilder::new()
         .with_simple_query("users", "User", true)
         .build();
@@ -233,7 +238,7 @@ async fn failing_server(sanitised: bool) -> Server {
     });
     let adapter = FailingAdapter::new().fail_with_error(
         fraiseql_test_utils::failing_adapter::FailError::Database {
-            message:   "relation \"internal_audit_shadow\" does not exist".to_string(),
+            message:   format!("relation \"{relation}\" does not exist"),
             sql_state: Some("42P01".to_string()),
         },
     );
@@ -299,6 +304,41 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
     assert!(
         matches!(refused, fraiseql_core::error::FraiseQLError::Authorization { .. }),
         "refused at dispatch, not run on the default executor: {refused:?}"
+    );
+
+    let unbound = seam
+        .execute_with_security("{ users { id } }", None, &flight_session_context())
+        .await
+        .expect_err("the default executor's adapter fails");
+    assert!(unbound.to_string().contains("internal_audit_shadow"), "{unbound}");
+}
+
+/// A Flight session bound to a tenant runs on that tenant's executor: under a tenant
+/// registry holding that tenant, its session reaches the tenant's adapter and never the
+/// default executor's, while a session with no tenant reaches the default's.
+#[tokio::test]
+async fn a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor() {
+    let state = failing_server(false).await.build_app_state();
+    let registry = Arc::new(crate::routes::graphql::tenant_registry::TenantExecutorRegistry::new(
+        state.executor.clone(),
+    ));
+    let tenant = failing_server_naming(false, "tenant_registered_shadow").await.build_app_state();
+    registry.upsert("tenant-registered", tenant.executor.load_full());
+    let seam = PolicyGatedExecutor::new(state.with_tenant_registry(registry));
+
+    let mut bound = flight_session_context();
+    bound.tenant_id = Some(fraiseql_core::prelude::TenantId::from("tenant-registered"));
+    let served = seam
+        .execute_with_security("{ users { id } }", None, &bound)
+        .await
+        .expect_err("the tenant's adapter fails");
+    assert!(
+        served.to_string().contains("tenant_registered_shadow"),
+        "ran on the tenant's executor: {served}"
+    );
+    assert!(
+        !served.to_string().contains("internal_audit_shadow"),
+        "ran on the default executor: {served}"
     );
 
     let unbound = seam

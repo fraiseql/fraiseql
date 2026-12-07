@@ -2428,6 +2428,7 @@ anchor = "dispatch_to_tenant(&self.state, tenant_key.as_deref())"
 mutant = "dispatch_to_tenant(&self.state, { let _ = tenant_key.as_deref(); None })"
 killers = [
   "a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_default",
+  "a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor",
 ]
 shard = "server-lib-flight-seam"
 
