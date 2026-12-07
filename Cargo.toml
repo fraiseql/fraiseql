@@ -388,6 +388,13 @@ undocumented_unsafe_blocks = "deny"
 # output alone. Test files where the assertion expression IS the message
 # (e.g. `assert_eq!(types[0]["name"], "Author")`) get a module-level allow.
 missing_assert_message = "deny"
+# Reason: a byte-range index into a `str` panics when a bound falls inside a
+# multi-byte character, and a check on the byte length does not prevent that.
+# Prefer `str::get`, `strip_prefix`, `split_once` or `split_at_checked`. A slice
+# whose bounds are proven character boundaries carries a per-site
+# `#[allow(clippy::string_slice)]` + `// Reason:` naming the guarantee. Tests,
+# benches and examples get a module-level allow alongside `unwrap_used`.
+string_slice = "deny"
 # ── Security ─────────────────────────────────────────────────────────────────
 # Reason: production code must use .expect("reason") to document assumptions;
 # .unwrap() is only permitted in tests/examples with an explicit allow + Reason.
