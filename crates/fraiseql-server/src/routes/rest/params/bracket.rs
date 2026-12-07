@@ -10,7 +10,9 @@ pub fn parse_bracket_key(key: &str) -> Option<(String, String)> {
     if close <= open + 1 || close != key.len() - 1 {
         return None;
     }
+    #[allow(clippy::string_slice)] // Reason: `open` is the offset of an ASCII `[`
     let field = &key[..open];
+    #[allow(clippy::string_slice)] // Reason: `open` and `close` are offsets of an ASCII `[` and `]`
     let op = &key[open + 1..close];
     if field.is_empty() || op.is_empty() {
         return None;

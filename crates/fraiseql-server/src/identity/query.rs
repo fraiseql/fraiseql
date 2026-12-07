@@ -59,6 +59,9 @@ pub(super) fn prepare_enrichment_query(
             while end < bytes.len() && is_name_char(bytes[end]) {
                 end += 1;
             }
+            #[allow(clippy::string_slice)]
+            // Reason: `start` follows an ASCII `$`, and `end` stops at the first
+            // byte that is not an ASCII name character
             let name = &query[start..end];
 
             // Reuse an existing position or assign a new one.

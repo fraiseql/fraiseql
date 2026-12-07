@@ -74,8 +74,8 @@ pub fn validate_period(period: &str) -> bool {
     if bytes.len() != 7 || bytes[4] != b'-' {
         return false;
     }
-    let year_str = &period[..4];
-    let month_str = &period[5..];
+    #[allow(clippy::string_slice)] // Reason: byte 4 is the ASCII `-` checked above
+    let (year_str, month_str) = (&period[..4], &period[5..]);
     if !year_str.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }

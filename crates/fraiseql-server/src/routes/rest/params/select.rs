@@ -70,6 +70,8 @@ fn parse_select_entries_inner(
         while i < len && chars[i] != '(' && chars[i] != ',' && chars[i] != '.' && chars[i] != ' ' {
             i += 1;
         }
+        #[allow(clippy::string_slice)]
+        // Reason: `byte_offsets` holds the `char_indices` offsets of `input` and its length
         let name = &input[byte_offsets[name_start]..byte_offsets[i]];
         let name = name.trim();
 
@@ -89,6 +91,8 @@ fn parse_select_entries_inner(
             while i < len && chars[i] != ',' && chars[i] != ' ' {
                 i += 1;
             }
+            #[allow(clippy::string_slice)]
+            // Reason: `byte_offsets` holds the `char_indices` offsets of `input` and its length
             let suffix = &input[byte_offsets[suffix_start]..byte_offsets[i]];
             if suffix == "count" {
                 entries.push(SelectEntry::Count(name.to_string()));
@@ -99,8 +103,9 @@ fn parse_select_entries_inner(
             }
         } else if i < len && chars[i] == '(' {
             // Embedded resource: posts(id,title) or author:rel_name(id,name)
-            let (rename, relationship) = if let Some(colon_pos) = name.find(':') {
-                (Some(name[..colon_pos].to_string()), name[colon_pos + 1..].to_string())
+            let (rename, relationship) = if let Some((rename, relationship)) = name.split_once(':')
+            {
+                (Some(rename.to_string()), relationship.to_string())
             } else {
                 (None, name.to_string())
             };
@@ -130,6 +135,8 @@ fn parse_select_entries_inner(
                     "Unbalanced parentheses in `select` for '{relationship}'"
                 )));
             }
+            #[allow(clippy::string_slice)]
+            // Reason: `byte_offsets` holds the `char_indices` offsets of `input` and its length
             let inner = &input[byte_offsets[inner_start]..byte_offsets[i]];
             i += 1; // skip ')'
 

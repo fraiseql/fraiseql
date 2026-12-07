@@ -164,6 +164,7 @@ impl ApiKeyAuthenticator {
         // panics when byte 7 lands inside a multi-byte UTF-8 char in the
         // attacker-controlled header value (audit H20 class). A matched prefix
         // is ASCII, so the `[7..]` slice that follows is on a char boundary.
+        #[allow(clippy::string_slice)] // Reason: the matched 7-byte prefix is ASCII
         let key = if raw_key.len() > 7 && raw_key.as_bytes()[..7].eq_ignore_ascii_case(b"apikey ") {
             &raw_key[7..]
         } else {

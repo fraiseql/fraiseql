@@ -90,8 +90,7 @@ pub(super) fn match_route_path(
 
     let mut path_params = Vec::new();
     for (pattern, actual) in pattern_segments.iter().zip(segments.iter()) {
-        if pattern.starts_with('{') && pattern.ends_with('}') {
-            let param_name = &pattern[1..pattern.len() - 1];
+        if let Some(param_name) = pattern.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
             path_params.push((param_name.to_string(), (*actual).to_string()));
         } else if *pattern != *actual {
             return None;

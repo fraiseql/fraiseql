@@ -74,7 +74,9 @@ pub(super) fn simple_pluralize(word: &str) -> String {
         && !word.ends_with("ay")
         && !word.ends_with("oy")
     {
-        format!("{}ies", &word[..word.len() - 1])
+        #[allow(clippy::string_slice)] // Reason: `word` ends with the ASCII `y` this drops
+        let stem = &word[..word.len() - 1];
+        format!("{stem}ies")
     } else {
         format!("{word}s")
     }
@@ -89,8 +91,10 @@ pub(super) fn derive_action_name(mutation_name: &str, type_name: &str) -> String
     let lower_type = type_name.to_ascii_lowercase();
 
     let without_type = if let Some(pos) = lower_mutation.find(&lower_type) {
-        let before = &mutation_name[..pos];
-        let after = &mutation_name[pos + type_name.len()..];
+        #[allow(clippy::string_slice)]
+        // Reason: ASCII lowercasing keeps every byte offset, so the match
+        // found in `lower_mutation` is bounded by char boundaries of `mutation_name` too
+        let (before, after) = (&mutation_name[..pos], &mutation_name[pos + type_name.len()..]);
         format!("{before}{after}")
     } else {
         mutation_name.to_string()

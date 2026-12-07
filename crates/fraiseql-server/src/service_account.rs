@@ -263,6 +263,7 @@ fn enriched(principal: &SecurityContext) -> Vec<(&String, &serde_json::Value)> {
 
 /// Strip a leading `ApiKey ` / `Bearer ` scheme (case-insensitive) from a header value.
 /// The prefix is ASCII, so the byte slice that follows is on a char boundary.
+#[allow(clippy::string_slice)] // Reason: the matched 7-byte prefix is ASCII
 fn strip_scheme_prefix(raw: &str) -> &str {
     let bytes = raw.as_bytes();
     if bytes.len() > 7

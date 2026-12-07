@@ -33,14 +33,12 @@ pub fn parse_logical_group(
     }
 
     let trimmed = input.trim();
-    if !trimmed.starts_with('(') || !trimmed.ends_with(')') {
+    let Some(inner) = trimmed.strip_prefix('(').and_then(|t| t.strip_suffix(')')) else {
         return Err(validation_error(format!(
             "Logical operator value must be enclosed in parentheses: `{dsl_key}=(...)`. \
              Got: `{trimmed}`"
         )));
-    }
-
-    let inner = &trimmed[1..trimmed.len() - 1];
+    };
     let parts = split_logical_parts(inner);
 
     let mut conditions = Vec::with_capacity(parts.len());

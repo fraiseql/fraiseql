@@ -811,9 +811,7 @@ impl<'a> RestParamExtractor<'a> {
         for &(key, value) in query_pairs {
             // Check for dot-prefixed bracket: posts.status[eq]=value
             if let Some((full_field, op)) = parse_bracket_key(key) {
-                if let Some(dot_pos) = full_field.find('.') {
-                    let rel_name = &full_field[..dot_pos];
-                    let field_name = &full_field[dot_pos + 1..];
+                if let Some((rel_name, field_name)) = full_field.split_once('.') {
                     if !self.embedding_relationship_is_known(key, rel_name)? {
                         continue;
                     }
@@ -833,10 +831,8 @@ impl<'a> RestParamExtractor<'a> {
             }
 
             // Check for dot-prefixed simple: posts.status=published
-            if let Some(dot_pos) = key.find('.') {
+            if let Some((rel_name, field_name)) = key.split_once('.') {
                 if !RESERVED_PARAMS.contains(&key) {
-                    let rel_name = &key[..dot_pos];
-                    let field_name = &key[dot_pos + 1..];
                     if !self.embedding_relationship_is_known(key, rel_name)? {
                         continue;
                     }

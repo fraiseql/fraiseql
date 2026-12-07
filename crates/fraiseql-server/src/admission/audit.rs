@@ -11,7 +11,10 @@
 //! requested_tenant="…"`, each value quoted and escaped, so a value cannot add a field.
 
 use axum::http::HeaderMap;
-use fraiseql_core::security::{Provenance, SecurityContext};
+use fraiseql_core::{
+    security::{Provenance, SecurityContext},
+    utils::text::truncate_at_char_boundary,
+};
 
 use super::Refusal;
 
@@ -179,12 +182,8 @@ pub fn context_bounded(fields: &[(&str, Option<&str>)], max_value_len: usize) ->
     fields
         .iter()
         .filter_map(|(name, value)| {
-            let value = (*value)?;
-            let mut end = value.len().min(max_value_len);
-            while !value.is_char_boundary(end) {
-                end -= 1;
-            }
-            let quoted = serde_json::to_string(&value[..end]).unwrap_or_default();
+            let value = truncate_at_char_boundary((*value)?, max_value_len);
+            let quoted = serde_json::to_string(value).unwrap_or_default();
             Some(format!("{name}={quoted}"))
         })
         .collect::<Vec<_>>()
