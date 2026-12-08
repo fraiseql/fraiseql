@@ -256,3 +256,59 @@ fn a_refusal_after_resolution_names_the_tenant_the_request_runs_as() {
         );
     }
 }
+
+/// A denial of what a request selects names the tenant it runs as, as a refusal at
+/// admission does: the principal's tenant as its own (none with no principal), and the
+/// tenant the request ran as as the one requested, the default tenant by its record name.
+#[cfg(feature = "auth")]
+#[test]
+fn a_denial_names_the_tenant_the_request_runs_as() {
+    let mut bound = principal();
+    bound.tenant_id = Some(fraiseql_core::prelude::TenantId::from("acme"));
+    let unbound = principal();
+    let cases = [
+        (
+            Some(&bound),
+            Some("acme"),
+            r#"peer_ip="198.51.100.7"; tenant="acme"; requested_tenant="acme""#,
+        ),
+        (
+            Some(&unbound),
+            None,
+            r#"peer_ip="198.51.100.7"; tenant="(default)"; requested_tenant="(default)""#,
+        ),
+        (None, Some("acme"), r#"peer_ip="198.51.100.7"; requested_tenant="acme""#),
+        (None, None, r#"peer_ip="198.51.100.7"; requested_tenant="(default)""#),
+    ];
+    for (principal, key, context) in cases {
+        let tenant = super::Tenant {
+            key:    key.map(str::to_string),
+            origin: super::audit::Origin::new("198.51.100.7".to_string(), principal),
+        };
+        tenant.record_denied("Secret.secret", "readSecrets");
+        let entries = super::audit::captured::take_entries();
+        let recorded: Vec<_> = entries
+            .iter()
+            .map(|e| {
+                (
+                    e.event_type.as_str(),
+                    e.subject.as_deref(),
+                    e.operation.as_str(),
+                    e.error_message.as_deref(),
+                    e.context.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            recorded,
+            [(
+                "authorization_denied",
+                principal.map(|_| "u-1"),
+                "readSecrets",
+                Some("Secret.secret"),
+                Some(context),
+            )],
+            "{key:?}"
+        );
+    }
+}

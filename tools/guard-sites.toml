@@ -4582,3 +4582,42 @@ anchor = '("requested_tenant", requested),'
 mutant = '("requested_tenant", requested.or(Some(DEFAULT_TENANT_NAME))),'
 killers = ["a_record_before_resolution_names_no_requested_tenant"]
 shard = "matrix"
+
+[[site]]
+id = "denied.graphql"
+file = "crates/fraiseql-server/src/routes/graphql/handler.rs"
+function = "execute_admitted"
+anchor = "tenant.record_denied(resource.as_deref().unwrap_or(op_name), op_name);"
+mutant = "let _ = (&tenant, resource);"
+killers = [
+  "a_field_denial_names_the_tenant_the_request_runs_as",
+  "case_6_a_field_the_scope_does_not_grant_is_refused",
+]
+shard = "matrix"
+
+[[site]]
+id = "denied.requested-default"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "Tenant::record_denied"
+anchor = "Some(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME)),"
+mutant = "self.key(),"
+killers = ["a_denial_names_the_tenant_the_request_runs_as"]
+shard = "server-lib-admission"
+
+[[site]]
+id = "denied.requested-default.e2e"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "Tenant::record_denied"
+anchor = "Some(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME)),"
+mutant = "self.key(),"
+killers = ["a_field_denial_names_the_tenant_the_request_runs_as"]
+shard = "matrix"
+
+[[site]]
+id = "denied.own-tenant"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "Tenant::record_denied"
+anchor = "&self.origin,"
+mutant = "&self.origin.clone().bound_to(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME).to_string()),"
+killers = ["a_denial_names_the_tenant_the_request_runs_as"]
+shard = "server-lib-admission"

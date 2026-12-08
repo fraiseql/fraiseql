@@ -2613,9 +2613,11 @@ disagreed, and the promise was the part that was wrong.
 - **The admin SQL console's and `/graphql`'s authorization records write their context as
   quoted fields.** Each field is `name="value"`, the value a JSON string, joined by `; `:
   `peer_ip="…"; sha256="…"; commit_requested="…"; committed="…"; impersonate="…";
-  sql="…"` for the console, `peer_ip="…"` for `authorization_denied`. A value is
-  escaped, so a statement or a header cannot add a field. A reader that split the old
-  space-separated `name=value` form needs updating to parse the quoted one.
+  sql="…"` for the console, `peer_ip="…"; tenant="…"; requested_tenant="…"` for
+  `authorization_denied`, its tenant fields named as an admission record's are and its
+  subject the principal admission identified. A value is escaped, so a statement or a
+  header cannot add a field. A reader that split the old space-separated `name=value`
+  form needs updating to parse the quoted one.
 
 - **`Server::serve`, `serve_with_shutdown` and `serve_on_listener` return a boxed future.**
   Each held the whole `Server` by value, so in a release build every future that awaited

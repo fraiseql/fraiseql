@@ -617,9 +617,6 @@ async fn execute_admitted(
         request.variables.as_ref(),
     )?;
 
-    // The client address a refusal's record names, as admission resolved it.
-    #[cfg(feature = "auth")]
-    let audit_address = identified.origin().address().to_string();
     let security_context = identified.into_security_context();
 
     // ── Idempotency (#747) ───────────────────────────────────────────────────
@@ -707,9 +704,6 @@ async fn execute_admitted(
     // #1564: whether the response was produced for a principal, read before
     // `security_context` is consumed.
     let principal = security_context.is_some();
-    // Preserve subject for audit logging before security_context is consumed.
-    #[cfg(feature = "auth")]
-    let audit_subject = security_context.as_ref().map(|ctx| ctx.user_id.to_string());
     // Error propagation is deferred so the circuit-breaker outcome is recorded first.
     // GraphQL § 6.1 — the request's `operationName` selects which operation runs.
     // Before this was threaded, a document carrying two operations always ran the
@@ -802,30 +796,8 @@ async fn execute_admitted(
 
         // S46: emit AuthorizationDenied audit event for compliance (SOC 2).
         // Must be emitted before error sanitization so we log the real reason.
-        #[cfg(feature = "auth")]
-        if matches!(e, fraiseql_core::FraiseQLError::Authorization { .. }) {
-            use fraiseql_auth::audit::logger::{
-                AuditEntry, AuditEventType, SecretType, get_audit_logger,
-            };
-            let resource =
-                if let fraiseql_core::FraiseQLError::Authorization { ref resource, .. } = e {
-                    resource.clone().unwrap_or_else(|| op_name.to_string())
-                } else {
-                    op_name.to_string()
-                };
-            get_audit_logger().log_entry(AuditEntry {
-                event_type:    AuditEventType::AuthorizationDenied,
-                secret_type:   SecretType::JwtToken,
-                subject:       audit_subject.clone(),
-                operation:     op_name.to_string(),
-                success:       false,
-                error_message: Some(resource),
-                context:       Some(crate::admission::audit::context(&[(
-                    "peer_ip",
-                    Some(audit_address.as_str()),
-                )])),
-                chain_hash:    None,
-            });
+        if let fraiseql_core::FraiseQLError::Authorization { ref resource, .. } = e {
+            tenant.record_denied(resource.as_deref().unwrap_or(op_name), op_name);
         }
 
         let err = state.error_sanitizer.sanitize(GraphQLError::from_fraiseql_error(&e));

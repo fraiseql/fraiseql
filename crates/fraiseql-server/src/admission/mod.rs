@@ -383,6 +383,19 @@ impl Tenant {
         );
     }
 
+    /// Record that the principal was denied `resource` by the operation named `operation`:
+    /// a selection its scope does not grant. The record names the principal's tenant as its
+    /// own and this tenant, the default one by [`audit::DEFAULT_TENANT_NAME`], as the one
+    /// requested.
+    pub fn record_denied(&self, resource: &str, operation: &str) {
+        audit::denied(
+            &self.origin,
+            resource,
+            operation,
+            Some(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME)),
+        );
+    }
+
     /// The tenant's key, or `None` for the default executor.
     #[must_use]
     pub fn key(&self) -> Option<&str> {

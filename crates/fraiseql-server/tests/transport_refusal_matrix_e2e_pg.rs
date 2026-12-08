@@ -1766,7 +1766,7 @@ async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
             let context = records.first().and_then(|record| record.context.as_deref());
             let fields = context_fields(context.unwrap_or_default());
             let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(names, ["peer_ip"], "{records:?}");
+            assert_eq!(names, ["peer_ip", "tenant", "requested_tenant"], "{records:?}");
         }
         check_audit(row, 6, &[], &mut failures);
         checked += 1;
@@ -2160,6 +2160,63 @@ async fn a_record_before_resolution_names_no_requested_tenant() {
     let (kind, step, fields) = one_record();
     assert_eq!((kind.as_str(), step.as_str()), ("auth_failure", "check_revocation"));
     assert_eq!(named(&fields), ["tenant=(default)"], "{fields:?}");
+}
+
+/// The `/graphql` denial of a field `caller`'s scope does not grant: its record's subject
+/// and context fields after `peer_ip`.
+async fn denied(rig: &Rig, caller: Caller<'_>) -> (Option<String>, Vec<String>) {
+    drain();
+    let (_, body) = answer_reading(rig, Door::GraphqlPost, caller, "", Root::Secrets).await;
+    assert!(!body.contains("SECRET-"), "the field was served: {body}");
+    let records = refusals();
+    let [record] = records.as_slice() else {
+        panic!("one record for one denial: {records:?}");
+    };
+    assert_eq!(record.event_type.as_str(), "authorization_denied", "{records:?}");
+    (
+        record.subject.clone(),
+        named(&context_fields(record.context.as_deref().unwrap())),
+    )
+}
+
+/// A field denial names the tenant the request runs as, as a refusal at admission does:
+/// the principal's tenant as its own and the tenant it ran as as the one requested, the
+/// default tenant by its record name, and the principal admission identified as subject.
+#[tokio::test]
+async fn a_field_denial_names_the_tenant_the_request_runs_as() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let own = rig.token("u-active", ACTIVE);
+    let bound = Caller {
+        token: Some(&own),
+        hint:  None,
+    };
+    assert_eq!(
+        denied(&rig, bound).await,
+        (
+            Some("u-active".to_string()),
+            vec![
+                format!("tenant={ACTIVE}"),
+                format!("requested_tenant={ACTIVE}")
+            ]
+        )
+    );
+    let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
+    let unbound = Caller {
+        token: Some(&default),
+        hint:  None,
+    };
+    assert_eq!(
+        denied(&rig, unbound).await,
+        (
+            Some("u-default".to_string()),
+            vec![
+                "tenant=(default)".to_string(),
+                "requested_tenant=(default)".to_string()
+            ]
+        )
+    );
 }
 
 /// The admin plane, under tenant administrator tokens: a token with no credential, a

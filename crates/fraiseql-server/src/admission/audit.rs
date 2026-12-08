@@ -102,6 +102,8 @@ pub enum Kind {
     AuthFailure,
     /// The request was refused for its tenant: `admission_refused`.
     AdmissionRefused,
+    /// The principal may not read what the request selects: `authorization_denied`.
+    AuthorizationDenied,
 }
 
 /// Record `refusal` of a request from `origin` at admission `step`, which named
@@ -126,6 +128,14 @@ pub fn record(
     write(kind, reason, origin.provenance, origin, step, requested);
 }
 
+/// Record that `origin`'s principal was denied `resource` by the operation named
+/// `operation`, in a request that runs as `requested`.
+///
+/// The denial is recorded with no credential named: a bearer token, as it always was.
+pub(crate) fn denied(origin: &Origin, resource: &str, operation: &str, requested: Option<&str>) {
+    write(Kind::AuthorizationDenied, resource, None, origin, operation, requested);
+}
+
 /// The record's secret type: the credential `presented`, a bearer token when none is
 /// known.
 #[cfg(feature = "auth")]
@@ -144,10 +154,10 @@ const fn secret_type(presented: Option<Provenance>) -> fraiseql_auth::audit::log
 #[cfg_attr(not(feature = "auth"), allow(clippy::missing_const_for_fn))] // Reason: without `auth` the body only discards its arguments
 fn write(
     kind: Kind,
-    reason: &'static str,
+    reason: &str,
     presented: Option<Provenance>,
     origin: &Origin,
-    step: &'static str,
+    step: &str,
     requested: Option<&str>,
 ) {
     #[cfg(feature = "auth")]
@@ -157,6 +167,7 @@ fn write(
             event_type:    match kind {
                 Kind::AuthFailure => AuditEventType::AuthFailure,
                 Kind::AdmissionRefused => AuditEventType::AdmissionRefused,
+                Kind::AuthorizationDenied => AuditEventType::AuthorizationDenied,
             },
             secret_type:   secret_type(presented),
             subject:       origin.subject.clone(),
