@@ -4515,3 +4515,70 @@ anchor = "Some(owner.unwrap_or(audit::DEFAULT_TENANT_NAME)),"
 mutant = "owner,"
 killers = ["a_record_of_another_tenants_resource_names_its_holder"]
 shard = "server-lib-admission"
+
+[[site]]
+id = "default-name.principal"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "Origin::new"
+anchor = "principal.map(|ctx| {\n                ctx.tenant_id.as_ref().map_or(DEFAULT_TENANT_NAME, |t| t.0.as_str()).to_string()\n            })"
+mutant = "principal.and_then(|ctx| ctx.tenant_id.as_ref()).map(|t| t.0.clone())"
+killers = ["a_record_names_the_tenant_its_principal_runs_as"]
+shard = "server-lib-admission"
+
+[[site]]
+id = "default-name.principal.e2e"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "Origin::new"
+anchor = "principal.map(|ctx| {\n                ctx.tenant_id.as_ref().map_or(DEFAULT_TENANT_NAME, |t| t.0.as_str()).to_string()\n            })"
+mutant = "principal.and_then(|ctx| ctx.tenant_id.as_ref()).map(|t| t.0.clone())"
+killers = [
+  "a_caller_bound_to_no_tenant_is_recorded_as_the_default_tenant",
+  "a_default_tenant_read_of_another_tenants_object_names_both_tenants",
+  "a_record_before_resolution_names_no_requested_tenant",
+]
+shard = "matrix"
+
+[[site]]
+id = "default-name.resolved"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "Tenant::refused"
+anchor = "Some(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME)),"
+mutant = "self.key(),"
+killers = ["a_refusal_after_resolution_names_the_tenant_the_request_runs_as"]
+shard = "server-lib-admission"
+
+[[site]]
+id = "default-name.no-tenant-known.tenant"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "write"
+anchor = '("tenant", origin.tenant.as_deref()),'
+mutant = '("tenant", origin.tenant.as_deref().or(Some(DEFAULT_TENANT_NAME))),'
+killers = ["a_record_names_the_tenant_its_principal_runs_as"]
+shard = "server-lib-admission"
+
+[[site]]
+id = "default-name.no-tenant-known.tenant.e2e"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "write"
+anchor = '("tenant", origin.tenant.as_deref()),'
+mutant = '("tenant", origin.tenant.as_deref().or(Some(DEFAULT_TENANT_NAME))),'
+killers = ["a_request_with_no_credential_is_recorded_naming_no_tenant"]
+shard = "matrix"
+
+[[site]]
+id = "default-name.no-tenant-known.requested"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "write"
+anchor = '("requested_tenant", requested),'
+mutant = '("requested_tenant", requested.or(Some(DEFAULT_TENANT_NAME))),'
+killers = ["a_record_names_the_tenant_its_principal_runs_as"]
+shard = "server-lib-admission"
+
+[[site]]
+id = "default-name.no-tenant-known.requested.e2e"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "write"
+anchor = '("requested_tenant", requested),'
+mutant = '("requested_tenant", requested.or(Some(DEFAULT_TENANT_NAME))),'
+killers = ["a_record_before_resolution_names_no_requested_tenant"]
+shard = "matrix"

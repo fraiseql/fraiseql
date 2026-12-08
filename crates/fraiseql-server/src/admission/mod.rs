@@ -355,9 +355,16 @@ impl Tenant {
         }
     }
 
-    /// Record `refusal` at `step`, as a request for this tenant.
+    /// Record `refusal` at `step`, as a request for this tenant: the default tenant by
+    /// [`audit::DEFAULT_TENANT_NAME`]. No step refuses the default tenant today (it has no
+    /// quota or cost budget); its name here keeps such a refusal's record the same shape.
     fn refused(&self, refusal: Refusal, step: &'static str) -> Refusal {
-        audit::refused(&refusal, &self.origin, step, self.key());
+        audit::refused(
+            &refusal,
+            &self.origin,
+            step,
+            Some(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME)),
+        );
         refusal
     }
 

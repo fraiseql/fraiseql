@@ -2591,6 +2591,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **An admission record names the default tenant `(default)`.** The `tenant` field names
+  the tenant the principal runs as: its key, or `(default)` for a principal bound to no
+  tenant. `requested_tenant` names `(default)` for a request resolved to the default
+  tenant, as it already did for a resource the default tenant holds. A field is left out
+  only where no tenant is known: a request with no principal, or one that names no
+  tenant. On a deployment without tenancy, the record of an authenticated request now
+  carries `tenant="(default)"`.
+
 - **A request refused both for its tenant and for its document now gets the tenant
   refusal.** `/graphql` (with its `@stream` deliveries), `/operations/v1`, `/ws` and
   Flight resolve the tenant before they score the document's complexity, which they now

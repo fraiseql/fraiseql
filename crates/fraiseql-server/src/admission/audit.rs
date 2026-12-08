@@ -23,13 +23,15 @@ use super::Refusal;
 const MAX_VALUE_LEN: usize = 256;
 
 /// Who sent a request, as its refusal's record names them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Origin {
     /// The client address, as the rate limiter resolves it.
     address:    String,
     /// The principal's subject, `None` before authentication.
     subject:    Option<String>,
-    /// The tenant the principal is bound to.
+    /// The tenant the principal is bound to, [`DEFAULT_TENANT_NAME`] for a principal
+    /// bound to none, `None` before authentication.
     tenant:     Option<String>,
     /// How the principal authenticated, `None` before authentication.
     provenance: Option<Provenance>,
@@ -42,7 +44,10 @@ impl Origin {
         Self {
             address,
             subject: principal.map(|ctx| ctx.user_id.0.clone()),
-            tenant: principal.and_then(|ctx| ctx.tenant_id.as_ref()).map(|t| t.0.clone()),
+            // A principal bound to no tenant runs as the default tenant.
+            tenant: principal.map(|ctx| {
+                ctx.tenant_id.as_ref().map_or(DEFAULT_TENANT_NAME, |t| t.0.as_str()).to_string()
+            }),
             provenance: principal.and_then(SecurityContext::provenance),
         }
     }
@@ -68,11 +73,16 @@ impl Origin {
     }
 }
 
-/// How a record names the default tenant, where it names a tenant that holds a resource.
+/// How a record names the default tenant.
+///
+/// A record names it wherever a request is known to run as it or a resource is known to be
+/// its: a principal bound to no tenant, a request resolved to the default executor, an
+/// object the default tenant holds.
 ///
 /// The default tenant has no key, so a record would otherwise leave the field out, and
-/// read as naming no tenant at all. The name sits outside the tenant key alphabet
-/// (`[a-zA-Z0-9_]`), so no tenant key can equal it.
+/// read as naming no tenant at all. A field is left out only where no tenant is known: a
+/// request with no principal, or a request that names none. The name sits outside the tenant key
+/// alphabet (`[a-zA-Z0-9_]`), so no tenant key can equal it.
 pub const DEFAULT_TENANT_NAME: &str = "(default)";
 
 /// The tenant a request's headers name, if any: `X-Tenant-ID`, else `Host`.

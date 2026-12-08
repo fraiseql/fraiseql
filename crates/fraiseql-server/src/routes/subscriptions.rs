@@ -612,7 +612,7 @@ pub async fn subscription_handler(
     // again, so a subject the resolver no longer admits stops being served.
     let authenticated = security_context.clone();
     let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip());
-    let mut origin = crate::admission::Origin::default();
+    let mut origin = crate::admission::Origin::new(String::new(), security_context.as_ref());
     let security_context = match state.app.as_ref() {
         Some(app) => match crate::admission::identify(
             app,

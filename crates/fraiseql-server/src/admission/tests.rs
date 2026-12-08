@@ -205,3 +205,54 @@ fn the_default_tenants_name_is_no_tenant_key() {
     assert!(crate::routes::graphql::tenant_key::validate_tenant_key(name).is_err());
     assert!(fraiseql_storage::ObjectTenant::new(Some(name)).is_err());
 }
+
+/// A record names the tenant the principal is bound to: its key, or
+/// [`super::audit::DEFAULT_TENANT_NAME`] for a principal bound to no tenant, which runs as
+/// the default tenant. A request with no principal is bound to no tenant, and its record
+/// names none.
+#[cfg(feature = "auth")]
+#[test]
+fn a_record_names_the_tenant_its_principal_runs_as() {
+    let mut bound = principal();
+    bound.tenant_id = Some(fraiseql_core::prelude::TenantId::from("acme"));
+    let unbound = principal();
+    for principal in [Some(&bound), Some(&unbound), None] {
+        let origin = super::audit::Origin::new("198.51.100.7".to_string(), principal);
+        super::audit::refused(&super::Refusal::InvalidApiKey, &origin, "identify", None);
+    }
+    let contexts = super::audit::captured::take_contexts();
+    assert_eq!(
+        contexts,
+        [
+            r#"peer_ip="198.51.100.7"; tenant="acme""#,
+            r#"peer_ip="198.51.100.7"; tenant="(default)""#,
+            r#"peer_ip="198.51.100.7""#,
+        ],
+        "a principal's tenant, the default tenant's name, and no tenant for no principal"
+    );
+}
+
+/// A refusal after the tenant is resolved names the tenant the request runs as, the
+/// default tenant by its record name.
+#[cfg(feature = "auth")]
+#[test]
+fn a_refusal_after_resolution_names_the_tenant_the_request_runs_as() {
+    for (key, named) in [
+        (Some("acme"), r#"requested_tenant="acme""#),
+        (None, r#"requested_tenant="(default)""#),
+    ] {
+        let tenant = super::Tenant {
+            key:    key.map(str::to_string),
+            origin: super::audit::Origin::new("198.51.100.7".to_string(), None),
+        };
+        let _ = tenant.refused(
+            super::Refusal::Dispatch(fraiseql_error::FraiseQLError::unauthorized("refused")),
+            "dispatch",
+        );
+        let contexts = super::audit::captured::take_contexts();
+        assert!(
+            matches!(contexts.as_slice(), [context] if context.contains(named)),
+            "{key:?}: {contexts:?}"
+        );
+    }
+}

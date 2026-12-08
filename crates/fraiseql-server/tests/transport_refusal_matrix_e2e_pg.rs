@@ -2039,6 +2039,129 @@ async fn a_default_tenant_operation_looked_up_as_another_tenant_names_the_defaul
     );
 }
 
+/// The one refusal record `drain` left, as its kind, step and context fields.
+fn one_record() -> (String, String, Vec<(String, String)>) {
+    let records = refusals();
+    let [record] = records.as_slice() else {
+        panic!("one record for one refusal: {records:?}");
+    };
+    (
+        record.event_type.as_str().to_string(),
+        record.operation.clone(),
+        context_fields(record.context.as_deref().unwrap()),
+    )
+}
+
+/// The context `fields` after `peer_ip` as `name=value` strings, for one assertion over
+/// all of them.
+fn named(fields: &[(String, String)]) -> Vec<String> {
+    fields.iter().skip(1).map(|(name, value)| format!("{name}={value}")).collect()
+}
+
+/// A caller whose token binds no tenant runs as the default tenant, and a refusal of its
+/// request names the default tenant as its own: one naming another tenant by its hint is
+/// refused at step `tenant`, recorded with both.
+#[tokio::test]
+async fn a_caller_bound_to_no_tenant_is_recorded_as_the_default_tenant() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
+    drain();
+    let caller = Caller {
+        token: Some(&default),
+        hint:  Some(OTHER),
+    };
+    let (_, body) = answer(&rig, Door::GraphqlPost, caller, "").await;
+    assert!(!body.contains("\"marker\""), "the request is not served: {body}");
+    let (kind, step, fields) = one_record();
+    assert_eq!((kind.as_str(), step.as_str()), ("admission_refused", "tenant"));
+    assert_eq!(
+        named(&fields),
+        [
+            "tenant=(default)".to_string(),
+            format!("requested_tenant={OTHER}")
+        ]
+    );
+}
+
+/// A caller bound to no tenant reading a stored object another tenant holds reads it as
+/// absent, recorded with the default tenant as its own and the holder as the one named.
+#[tokio::test]
+async fn a_default_tenant_read_of_another_tenants_object_names_both_tenants() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let (status, body) = rig
+        .send(
+            rig.http
+                .put(rig.url(&format!("/storage/v1/object/{BUCKET}/held.txt")))
+                .bearer_auth(rig.token("u-active", ACTIVE))
+                .header("content-type", "text/plain")
+                .body("held"),
+        )
+        .await;
+    assert!(status < 300, "the holder's upload: {status} {body}");
+    let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
+    drain();
+    let caller = Caller {
+        token: Some(&default),
+        hint:  None,
+    };
+    let (status, body) = answer(&rig, Door::StorageObject, caller, "held.txt").await;
+    assert_eq!(status, 404, "{body}");
+    let (kind, _, fields) = one_record();
+    assert_eq!(kind, "admission_refused");
+    assert_eq!(
+        named(&fields),
+        [
+            "tenant=(default)".to_string(),
+            format!("requested_tenant={ACTIVE}")
+        ]
+    );
+}
+
+/// A request with no credential is bound to no tenant: its record names none.
+#[tokio::test]
+async fn a_request_with_no_credential_is_recorded_naming_no_tenant() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    drain();
+    let caller = Caller {
+        token: None,
+        hint:  None,
+    };
+    let (status, body) = answer(&rig, Door::McpInitialize, caller, "").await;
+    assert_eq!(status, 401, "{body}");
+    let (kind, _, fields) = one_record();
+    assert_eq!(kind, "auth_failure");
+    let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["peer_ip"], "{fields:?}");
+}
+
+/// A record written before the tenant is resolved, for a request that names no tenant,
+/// names none as requested: an ended session of a caller bound to no tenant is recorded
+/// with the default tenant as its own and nothing else.
+#[tokio::test]
+async fn a_record_before_resolution_names_no_requested_tenant() {
+    let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
+        return;
+    };
+    let ended = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-ended-default"));
+    rig.sessions.revoke_all_for_user("u-ended-default").await.unwrap();
+    drain();
+    let caller = Caller {
+        token: Some(&ended),
+        hint:  None,
+    };
+    let (status, body) = answer(&rig, Door::StorageObject, caller, "held.txt").await;
+    assert_eq!(status, 401, "{body}");
+    let (kind, step, fields) = one_record();
+    assert_eq!((kind.as_str(), step.as_str()), ("auth_failure", "check_revocation"));
+    assert_eq!(named(&fields), ["tenant=(default)"], "{fields:?}");
+}
+
 /// The admin plane, under tenant administrator tokens: a token with no credential, a
 /// tenant admin token that was withdrawn, the limiter on wrong tokens, and another tenant's roles.
 #[tokio::test]
