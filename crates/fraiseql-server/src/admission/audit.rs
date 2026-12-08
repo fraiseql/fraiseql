@@ -129,11 +129,17 @@ pub fn record(
 }
 
 /// Record that `origin`'s principal was denied `resource` by the operation named
-/// `operation`, in a request that runs as `requested`.
-///
-/// The denial is recorded with no credential named: a bearer token, as it always was.
+/// `operation`, in a request that runs as `requested`, naming the credential the
+/// principal authenticated with.
 pub(crate) fn denied(origin: &Origin, resource: &str, operation: &str, requested: Option<&str>) {
-    write(Kind::AuthorizationDenied, resource, None, origin, operation, requested);
+    write(
+        Kind::AuthorizationDenied,
+        resource,
+        origin.provenance,
+        origin,
+        operation,
+        requested,
+    );
 }
 
 /// The record's secret type: the credential `presented`, a bearer token when none is

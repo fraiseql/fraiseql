@@ -2599,6 +2599,10 @@ disagreed, and the promise was the part that was wrong.
   tenant. On a deployment without tenancy, the record of an authenticated request now
   carries `tenant="(default)"`.
 
+- **An `authorization_denied` record names the credential its principal authenticated
+  with.** Its secret type is the principal's, as an admission record's is: `api_key`,
+  `service_account` or a bearer token. It was a bearer token for every caller.
+
 - **A request refused both for its tenant and for its document now gets the tenant
   refusal.** `/graphql` (with its `@stream` deliveries), `/operations/v1`, `/ws` and
   Flight resolve the tenant before they score the document's complexity, which they now

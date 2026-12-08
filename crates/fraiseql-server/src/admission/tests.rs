@@ -119,15 +119,20 @@ async fn a_streamed_delivery_runs_on_its_tenants_executor() {
 }
 
 fn principal() -> SecurityContext {
+    principal_by(fraiseql_core::security::Provenance::BearerToken)
+}
+
+/// A principal who authenticated by `provenance`.
+fn principal_by(provenance: fraiseql_core::security::Provenance) -> SecurityContext {
     let user = AuthenticatedUser {
-        user_id:      UserId::new("u-1"),
-        scopes:       Vec::new(),
-        expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+        user_id: UserId::new("u-1"),
+        scopes: Vec::new(),
+        expires_at: fraiseql_core::fraiseql_time::Timestamp::now()
             + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
-        email:        None,
+        email: None,
         display_name: None,
         extra_claims: HashMap::new(),
-        provenance:   fraiseql_core::security::Provenance::BearerToken,
+        provenance,
     };
     SecurityContext::from_user(&user, "req-1".to_string())
 }
@@ -310,5 +315,32 @@ fn a_denial_names_the_tenant_the_request_runs_as() {
             )],
             "{key:?}"
         );
+    }
+}
+
+/// A denial names the credential its principal authenticated with, as a refusal at
+/// admission does: an API key, a service-account secret or a bearer token.
+#[cfg(feature = "auth")]
+#[test]
+fn a_denial_names_the_credential_its_principal_presented() {
+    use fraiseql_auth::audit::logger::SecretType;
+    use fraiseql_core::security::Provenance;
+    let cases = [
+        (Provenance::ApiKey, SecretType::ApiKey),
+        (Provenance::ServiceAccount, SecretType::ServiceAccount),
+        (Provenance::BearerToken, SecretType::JwtToken),
+    ];
+    for (provenance, presented) in cases {
+        let caller = principal_by(provenance);
+        let tenant = super::Tenant {
+            key:    None,
+            origin: super::audit::Origin::new("198.51.100.7".to_string(), Some(&caller)),
+        };
+        tenant.record_denied("Secret.secret", "readSecrets");
+        let types: Vec<SecretType> = super::audit::captured::take_entries()
+            .iter()
+            .map(|entry| entry.secret_type)
+            .collect();
+        assert_eq!(types, [presented], "{provenance:?}");
     }
 }

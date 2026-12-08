@@ -4621,3 +4621,12 @@ anchor = "&self.origin,"
 mutant = "&self.origin.clone().bound_to(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME).to_string()),"
 killers = ["a_denial_names_the_tenant_the_request_runs_as"]
 shard = "server-lib-admission"
+
+[[site]]
+id = "denied.credential"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "denied"
+anchor = "origin.provenance,"
+mutant = "None,"
+killers = ["a_denial_names_the_credential_its_principal_presented"]
+shard = "server-lib-admission"
