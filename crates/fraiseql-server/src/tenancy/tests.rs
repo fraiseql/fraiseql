@@ -167,9 +167,26 @@ mod pool_factory_tests {
 
     use super::super::pool_factory::*;
 
-    /// Stub adapter that implements `FromPoolConfig` for testing.
+    /// Stub adapter that implements `FromPoolConfig` for testing. It answers every raw
+    /// query with no rows, so the search-path check finds nothing and refuses, and it
+    /// records each statement under its pool's connection string.
     #[derive(Debug, Clone)]
-    struct StubPoolAdapter;
+    struct StubPoolAdapter {
+        connection: String,
+    }
+
+    /// Statements the stub pools were sent, as `(connection string, SQL)`.
+    static STUB_SENT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+    fn stub_sent(connection: &str) -> Vec<String> {
+        STUB_SENT
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(sent_to, _)| sent_to == connection)
+            .map(|(_, sql)| sql.clone())
+            .collect()
+    }
 
     // The tenant executor is built write-capable; this double refuses every write, as its missing
     // override used to.
@@ -230,8 +247,9 @@ mod pool_factory_tests {
 
         async fn execute_raw_query(
             &self,
-            _sql: &str,
+            sql: &str,
         ) -> FraiseQLResult<Vec<std::collections::HashMap<String, serde_json::Value>>> {
+            STUB_SENT.lock().unwrap().push((self.connection.clone(), sql.to_string()));
             Ok(vec![])
         }
 
@@ -252,8 +270,10 @@ mod pool_factory_tests {
 
     #[async_trait]
     impl FromPoolConfig for StubPoolAdapter {
-        async fn from_pool_config(_config: &TenantPoolConfig) -> FraiseQLResult<Self> {
-            Ok(Self)
+        async fn from_pool_config(config: &TenantPoolConfig) -> FraiseQLResult<Self> {
+            Ok(Self {
+                connection: config.connection_string.clone(),
+            })
         }
     }
 
@@ -287,6 +307,35 @@ mod pool_factory_tests {
         .await
         .unwrap();
         assert_eq!(executor.schema().types.len(), 0);
+    }
+
+    /// A schema-mode registration whose pool does not carry the tenant's search path is
+    /// refused before the tenant's schema is provisioned: no DDL reaches the database.
+    #[tokio::test]
+    async fn a_schema_mode_pool_without_the_tenant_path_is_refused_before_any_ddl() {
+        let mut schema = CompiledSchema::default();
+        let mut security = fraiseql_core::schema::SecurityConfig::default();
+        security.tenancy.mode = fraiseql_core::schema::TenancyMode::Schema;
+        schema.security = Some(security);
+        let config = TenantPoolConfig {
+            connection_string: "stub://localhost/schema-mode-unverified".to_string(),
+            ..test_pool_config()
+        };
+
+        let Err(err) = create_tenant_executor::<StubPoolAdapter>(
+            "acme",
+            &serde_json::to_string(&schema).unwrap(),
+            &config,
+            &fraiseql_core::runtime::RuntimeConfig::default(),
+        )
+        .await
+        else {
+            panic!("a pool whose search path is not the tenant's must be refused");
+        };
+        assert!(err.to_string().contains("Schema isolation"), "{err}");
+        let sent = stub_sent(&config.connection_string);
+        assert!(sent.iter().any(|sql| sql.contains("reset_val")), "{sent:?}");
+        assert!(!sent.iter().any(|sql| sql.contains("CREATE SCHEMA")), "{sent:?}");
     }
 
     #[tokio::test]

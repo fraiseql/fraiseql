@@ -2969,6 +2969,9 @@ disagreed, and the promise was the part that was wrong.
   checks a compiled schema must pass before it is served; it now runs every one boot
   runs, under the running server's cache and against its database.
 
+- **A refused tenant registration in schema mode leaves no schema behind.** The tenant's
+  schema is created once every check has passed.
+
 - **Tenant registration applies the schema checks boot and reload apply.** A registration
   refused by a check answers `400`; one the database cannot be read for answers `503`.
 

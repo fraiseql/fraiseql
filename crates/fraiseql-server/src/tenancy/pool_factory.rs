@@ -250,8 +250,9 @@ impl<A: FromPoolConfig> FromPoolConfig for CachedDatabaseAdapter<A> {
 ///
 /// When the compiled schema specifies `tenancy.mode = "schema"`, the tenant's
 /// search path is baked into the pool **before** it is built, so every connection
-/// the pool ever opens carries it, and the tenant's PostgreSQL schema is then
-/// provisioned (`CREATE SCHEMA IF NOT EXISTS tenant_{key}`).
+/// the pool ever opens carries it. The tenant's PostgreSQL schema is provisioned
+/// (`CREATE SCHEMA IF NOT EXISTS tenant_{key}`) last, once every check that can refuse
+/// the registration has passed, so a refused registration leaves no schema behind.
 ///
 /// The ordering matters and is the fix for #809: isolation is a property of the
 /// pool, established at construction, not a statement issued afterwards against
@@ -339,10 +340,9 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
     // 3. Create database adapter/pool — isolation applies from the first connection
     let adapter = A::from_pool_config(&pool_config).await?;
 
-    // 4. Schema isolation: provision the schema, then prove the isolation is live
+    // 4. Schema isolation: prove the pool's connections carry the tenant's search path. The
+    //    tenant's schema is provisioned last (step 9), once nothing can refuse the registration.
     if tenancy_mode == TenancyMode::Schema {
-        info!(tenant_key, "provisioning schema for tenant (schema isolation mode)");
-        schema_isolation::provision_tenant_schema(tenant_key, &adapter).await?;
         schema_isolation::verify_search_path(tenant_key, &adapter).await?;
     }
 
@@ -388,6 +388,15 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
     crate::server::schema_gates::check_live(executor.schema(), &*executor)
         .await
         .map_err(live_gate_refusal)?;
+
+    // 9. Provision the tenant's schema, after every check that can refuse the registration: a
+    //    refused registration creates nothing. Nothing before this keeps a name resolved while the
+    //    schema was absent: every statement above is a single unnamed query, and an empty schema
+    //    holds nothing a name could resolve to.
+    if tenancy_mode == TenancyMode::Schema {
+        info!(tenant_key, "provisioning schema for tenant (schema isolation mode)");
+        schema_isolation::provision_tenant_schema(tenant_key, &*adapter).await?;
+    }
     Ok((executor, adapter))
 }
 

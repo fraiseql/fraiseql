@@ -1388,7 +1388,7 @@ mod tenant_admin_tests {
             runtime::Executor,
             schema::{
                 CompiledSchema, DebugConfig, FieldDefinition, FieldEncryptionConfig, FieldType,
-                LocaleConfig, LocaleSource, TypeDefinition,
+                LocaleConfig, LocaleSource, TenancyConfig, TenancyMode, TypeDefinition,
             },
         };
 
@@ -1582,6 +1582,194 @@ mod tenant_admin_tests {
             rig.register("tg_reg_dbg", &schema, "tg_reg_dbg").await.unwrap();
             assert!(rig.executor("tg_reg_dbg").is_some());
             assert!(rig.state.debug_config.is_none(), "the server's debug settings are its own");
+        }
+
+        /// `schema`, in schema-per-tenant mode.
+        fn in_schema_mode(mut schema: CompiledSchema) -> CompiledSchema {
+            let mut security = schema.security.take().unwrap_or_default();
+            security.tenancy = TenancyConfig {
+                mode:         TenancyMode::Schema,
+                tenant_claim: "tenant_id".to_string(),
+                shared_types: Vec::new(),
+            };
+            schema.security = Some(security);
+            schema
+        }
+
+        impl Rig {
+            async fn sql(&self, statement: &str) {
+                // Reason: test SQL: the cell's own fixture DDL, from literals in this module.
+                sqlx::raw_sql(sqlx::AssertSqlSafe(statement.to_string()))
+                    .execute(&self.pool)
+                    .await
+                    .unwrap();
+            }
+
+            /// A test database outlives a run: the tenant's schema is dropped first, so
+            /// what the cell sees is what this run's registration left.
+            async fn fresh_tenant_schema(&self, key: &str) {
+                self.sql(&format!("DROP SCHEMA IF EXISTS tenant_{key} CASCADE")).await;
+            }
+
+            async fn tenant_schema_exists(&self, key: &str) -> bool {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+                )
+                .bind(format!("tenant_{key}"))
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+            }
+
+            /// The backends open under `application`.
+            async fn backends(&self, application: &str) -> Vec<i32> {
+                sqlx::query_scalar(
+                    "SELECT pid FROM pg_catalog.pg_stat_activity WHERE application_name = $1 \
+                     ORDER BY pid",
+                )
+                .bind(application)
+                .fetch_all(&self.pool)
+                .await
+                .unwrap()
+            }
+        }
+
+        /// A schema-mode registration a gate refuses provisions nothing: the tenant's
+        /// schema is created only once every gate has passed.
+        #[tokio::test]
+        async fn a_refused_schema_mode_registration_leaves_no_tenant_schema() {
+            let rig = rig().await;
+            rig.fresh_tenant_schema("tg_reg_sch_new").await;
+            let refused = rig
+                .register(
+                    "tg_reg_sch_new",
+                    &in_schema_mode(without_its_collation()),
+                    "tg_reg_sch_new",
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, "VALIDATION_ERROR", "{refused:?}");
+            assert!(refused.error.contains("tlh-Latn"), "{refused:?}");
+            assert!(rig.executor("tg_reg_sch_new").is_none());
+            assert!(
+                !rig.tenant_schema_exists("tg_reg_sch_new").await,
+                "a refused registration must not leave its schema behind"
+            );
+        }
+
+        /// A refused update of a schema-mode tenant leaves the schema it serves, and what
+        /// the schema holds, as they were.
+        #[tokio::test]
+        async fn a_refused_schema_mode_update_keeps_the_tenants_schema() {
+            let rig = rig().await;
+            rig.fresh_tenant_schema("tg_reg_sch_upd").await;
+            rig.register(
+                "tg_reg_sch_upd",
+                &in_schema_mode(CompiledSchema::new()),
+                "tg_reg_sch_upd",
+            )
+            .await
+            .unwrap();
+            let before = rig.executor("tg_reg_sch_upd").unwrap();
+            rig.sql("CREATE TABLE tenant_tg_reg_sch_upd.t_kept (id int)").await;
+            rig.sql("INSERT INTO tenant_tg_reg_sch_upd.t_kept VALUES (1)").await;
+
+            let refused = rig
+                .register(
+                    "tg_reg_sch_upd",
+                    &in_schema_mode(without_its_collation()),
+                    "tg_reg_sch_upd_refused",
+                )
+                .await
+                .unwrap_err();
+            assert!(refused.error.contains("tlh-Latn"), "{refused:?}");
+
+            assert!(Arc::ptr_eq(&before, &rig.executor("tg_reg_sch_upd").unwrap()));
+            let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM tenant_tg_reg_sch_upd.t_kept")
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+            assert_eq!(kept, 1, "the tenant's schema and its rows must survive the refusal");
+        }
+
+        /// A new schema-mode tenant's schema is created after its pool's connections are
+        /// open. A view of the same name in `public` already exists then; once the tenant's
+        /// own view is created, a read on the pool's one connection (opened before the
+        /// schema existed) resolves the tenant's.
+        #[tokio::test]
+        async fn a_new_schema_mode_tenant_reads_its_own_schema_on_its_first_connection() {
+            let rig = rig().await;
+            rig.fresh_tenant_schema("tg_reg_sch_ok").await;
+            rig.sql("DROP VIEW IF EXISTS public.v_tg_reg_marker").await;
+            rig.sql(
+                "CREATE VIEW public.v_tg_reg_marker AS \
+                 SELECT jsonb_build_object('marker', 'public') AS data",
+            )
+            .await;
+            let schema = CompiledSchema::from_json(
+                &serde_json::json!({
+                    "fraiseql_version": fraiseql_core::schema::CURRENT_FRAISEQL_VERSION,
+                    "types": [{
+                        "name": "Marker",
+                        "sql_source": "v_tg_reg_marker",
+                        "fields": [{ "name": "marker", "field_type": "String" }],
+                    }],
+                    "queries": [{
+                        "name": "markers",
+                        "return_type": "Marker",
+                        "returns_list": true,
+                        "sql_source": "v_tg_reg_marker",
+                    }],
+                    "mutations": [],
+                    "security": { "tenancy": { "mode": "schema", "tenant_claim": "tenant_id" } },
+                })
+                .to_string(),
+                false,
+            )
+            .unwrap();
+
+            let separator = if rig.url.contains('?') { '&' } else { '?' };
+            let body = serde_json::from_value(serde_json::json!({
+                "schema": serde_json::to_value(&schema).unwrap(),
+                "connection": {
+                    "connection_string":
+                        format!("{}{separator}application_name=tg_reg_sch_ok", rig.url),
+                    "max_connections": 1,
+                },
+            }))
+            .unwrap();
+            upsert_tenant_handler(
+                State(rig.state.clone()),
+                Path("tg_reg_sch_ok".to_string()),
+                OptionalSecurityContext(None),
+                Json(body),
+            )
+            .await
+            .map(|_| ())
+            .unwrap();
+            assert!(rig.tenant_schema_exists("tg_reg_sch_ok").await);
+            let first = rig.backends("tg_reg_sch_ok").await;
+            assert_eq!(first.len(), 1, "the pool holds the one connection it opened: {first:?}");
+
+            rig.sql(
+                "CREATE VIEW tenant_tg_reg_sch_ok.v_tg_reg_marker AS \
+                 SELECT jsonb_build_object('marker', 'tenant') AS data",
+            )
+            .await;
+            let read = rig
+                .executor("tg_reg_sch_ok")
+                .unwrap()
+                .execute("{ markers { marker } }", None)
+                .await
+                .unwrap();
+            rig.sql("DROP VIEW public.v_tg_reg_marker").await;
+
+            assert_eq!(
+                read["data"]["markers"],
+                serde_json::json!([{ "marker": "tenant" }]),
+                "{read}"
+            );
+            assert_eq!(rig.backends("tg_reg_sch_ok").await, first, "the same connection served it");
         }
     }
 }

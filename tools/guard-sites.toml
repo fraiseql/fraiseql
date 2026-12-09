@@ -4845,6 +4845,15 @@ killers = ["a_refused_update_keeps_the_previous_executor_and_leaves_no_pool"]
 shard = "server-lib-tenant-admin"
 
 [[site]]
+id = "schema-isolation.registration.provision-last"
+file = "crates/fraiseql-server/src/tenancy/pool_factory.rs"
+function = "create_tenant_executor_with_adapter"
+anchor = "schema_isolation::verify_search_path(tenant_key, &adapter).await?;"
+mutant = "schema_isolation::provision_tenant_schema(tenant_key, &adapter).await?;\n        schema_isolation::verify_search_path(tenant_key, &adapter).await?;"
+killers = ["a_refused_schema_mode_registration_leaves_no_tenant_schema"]
+shard = "server-lib-tenant-admin"
+
+[[site]]
 id = "schema-gates.registration.cache"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
 function = "registration_gates"
