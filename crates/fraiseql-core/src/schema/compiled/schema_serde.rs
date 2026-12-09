@@ -114,7 +114,9 @@ impl CompiledSchema {
     ///
     /// For the function runtime, and for the tools that work on the whole schema
     /// (compiling, generating views and triggers, diagnosing a deployment). A schema loaded
-    /// this way is never served to a client as it is.
+    /// this way is never served to a client as it is: an executor built on it serves the
+    /// public view. `whole_schema_readers_tests::every_read_of_the_whole_schema_is_listed` in
+    /// `fraiseql-server` lists every production caller with its reason.
     ///
     /// # Errors
     ///

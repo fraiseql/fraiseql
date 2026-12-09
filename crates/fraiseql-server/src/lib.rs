@@ -325,6 +325,10 @@ pub(crate) mod log_capture;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "whole_schema_readers_tests.rs"]
+mod whole_schema_readers_tests;
+
 #[cfg(feature = "cli")]
 pub use cli::{Cli, ServerArgs};
 pub use metrics_server::{MetricsCollector, PrometheusMetrics};

@@ -493,9 +493,10 @@ impl Executor {
     /// schema has none.
     ///
     /// Only the function query bridge (`RunAsQueryExecutor::execute_query` in
-    /// `fraiseql-server`) calls it, under the function's `run_as` identity; a guard test
-    /// there refuses any other caller. A request path that called it would serve a client
-    /// the operations it is told do not exist.
+    /// `fraiseql-server`) calls it, under the function's `run_as` identity;
+    /// `whole_schema_readers_tests::every_read_of_the_whole_schema_is_listed` in
+    /// `fraiseql-server` refuses any other caller. A request path that called it would
+    /// serve a client the operations it is told do not exist.
     ///
     /// Each view keeps its own parse, document and introspection caches, so a client is
     /// never answered from what the functions view classified. A request-path function
@@ -560,8 +561,10 @@ impl Executor {
     /// The whole compiled schema, with the operations only functions may call and what only
     /// they reach. Never served: for the internal readers that compare or administer the
     /// deployment as a whole (a reload's checks, the observer and cache admin endpoints, the
-    /// functions boot checks). A guard test in this crate lists the production callers it
-    /// admits; a new one is a decision, not an accident.
+    /// functions boot checks).
+    /// `whole_schema_readers_tests::every_read_of_the_whole_schema_is_listed`
+    /// in `fraiseql-server` lists every production caller with its reason; a new one is a
+    /// decision, not an accident.
     #[must_use]
     pub fn whole_schema(&self) -> &CompiledSchema {
         self.functions.as_ref().map_or(&self.ctx.schema, |whole| &whole.schema)
