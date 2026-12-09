@@ -893,6 +893,97 @@ async fn hot_reload_runs_the_boot_safety_gates() {
     );
 }
 
+/// A reload under the result cache is refused a mutation the cache cannot attribute, as
+/// boot is: its writes would evict nothing, and every cached read of what it changes
+/// would be served stale.
+#[tokio::test]
+async fn hot_reload_refuses_an_unattributable_mutation_under_the_cache() {
+    use fraiseql_core::schema::{
+        FieldDefinition, FieldType, MutationDefinition, QueryDefinition, TypeDefinition,
+    };
+
+    // A cached read the reload keeps, so only the mutation changes.
+    let mut cached = CompiledSchema::new();
+    let mut users = QueryDefinition::new("users", "User").returning_list();
+    users.sql_source = Some("v_user".to_string());
+    users.cache_ttl_seconds = Some(60);
+    cached.queries.push(users);
+
+    let config = ServerConfig {
+        cache_enabled: true,
+        cors_enabled: false,
+        ..ServerConfig::default()
+    };
+    let server = Server::new(config, cached.clone(), Arc::new(NoopRelayAdapter::default()), None)
+        .await
+        .expect("Server::new must boot a cached read with the cache on");
+    let state = server.build_app_state();
+
+    let mut next = cached;
+    let mut result = TypeDefinition::new("RebuildResult", "");
+    result.fields.push(FieldDefinition::new("rows", FieldType::Int));
+    next.types.push(result);
+    next.mutations.push(MutationDefinition::new("rebuildPricing", "RebuildResult"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_schema(dir.path(), &next).await;
+
+    let err = state
+        .reload_schema(&path)
+        .await
+        .expect_err("a reload must run the gates boot runs");
+    assert!(err.contains("rebuildPricing"), "the refusal must name the mutation: {err}");
+}
+
+/// A reload is refused a header-sourced session variable a row-level security policy
+/// reads, as boot is: the live half of the gates runs on reload too.
+#[tokio::test]
+async fn hot_reload_refuses_a_header_variable_a_policy_reads() {
+    use fraiseql_core::schema::{SessionVariableMapping, SessionVariableSource};
+
+    let policy = [
+        ("schema_name", "public"),
+        ("table_name", "tb_order"),
+        ("policy_name", "by_region"),
+        ("setting", "app.region"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), serde_json::Value::from(v)))
+    .collect();
+    let server = Server::new(
+        fully_configured_server_config(),
+        fully_configured_schema(),
+        Arc::new(NoopRelayAdapter {
+            policies: vec![policy],
+            ..NoopRelayAdapter::default()
+        }),
+        None,
+    )
+    .await
+    .expect("no header-sourced variable is declared, so no policy reads one");
+    let state = server.build_app_state();
+
+    let mut next = fully_configured_schema();
+    next.session_variables.variables.push(SessionVariableMapping {
+        name:   "app.region".to_string(),
+        source: SessionVariableSource::Header {
+            header: "x-region".to_string(),
+        },
+    });
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_schema(dir.path(), &next).await;
+
+    let err = state
+        .reload_schema(&path)
+        .await
+        .expect_err("a reload must run the live gates boot runs");
+    assert!(
+        err.contains("policy by_region on public.tb_order reads app.region"),
+        "the refusal must name the policy, as boot does: {err}"
+    );
+}
+
 /// #874: `ServerConfig::validate()` must run on the library construction path,
 /// not only in `main.rs`. A downstream embedder following the documented
 /// `from_file` + `Server::new` flow used to skip every production safety gate —

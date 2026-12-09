@@ -151,6 +151,10 @@ pub struct AppState {
     /// This reflects the adapter-level `CachedDatabaseAdapter` state, NOT the
     /// Arrow flight cache (`AppState::cache`).
     pub adapter_cache_enabled: bool,
+    /// What a reloaded schema's gates are run under: boot's context, from the server's
+    /// configuration. The default, for a directly assembled state, has no enrichment
+    /// resolver; the cache is read from [`Self::adapter_cache_enabled`] at each reload.
+    pub(crate) schema_gates: crate::server::schema_gates::GateContext,
     /// Multi-tenant executor registry (optional).
     ///
     /// When `Some`, the server operates in multi-tenant mode: each request's
@@ -289,6 +293,7 @@ impl AppState {
             schema_path: None,
             reload_lock: Arc::new(tokio::sync::Mutex::new(())),
             adapter_cache_enabled: false,
+            schema_gates: crate::server::schema_gates::GateContext::default(),
             tenant_registry: None,
             tenant_executor_factory: None,
             domain_registry: Arc::new(DomainRegistry::new()),
@@ -575,10 +580,8 @@ impl AppState {
     /// # Errors
     ///
     /// Returns the operator-facing message for every refusal: an incompatible
-    /// format version, a field marked for at-rest encryption (H12), a
-    /// multi-tenant schema that cannot isolate its tenants under caching (#758),
-    /// a reader of the enriched identity with nothing to resolve it, a
-    /// `static_enriched` field no reader is left to read (#2005), or boot-frozen
+    /// format version, a schema the gates boot runs refuse
+    /// ([`schema_gates`](crate::server::schema_gates)), or boot-frozen
     /// configuration drift that requires a restart.
     // Reason: one step of the awaited hot-reload sequence — `begin_reload` and the
     // validation either side of it do I/O. The swap itself is a pointer store.
@@ -600,54 +603,21 @@ impl AppState {
             return Ok(()); // Same schema, no-op
         }
 
-        // The boot-time safety gates, run again. A reload that skips them is a
-        // way to reach, at runtime, a configuration the server refused to start
-        // in — which for the encryption gate means writing plaintext into a field
-        // declared encrypted, and for the tenancy gate means serving one tenant's
-        // cached rows to another (#782).
-        crate::server::initialization::field_encryption_unsupported_check(&schema)
-            .map_err(|e| e.to_string())?;
-        crate::server::initialization::tenant_isolation_declaration_check(
-            &schema,
-            self.adapter_cache_enabled,
-        )
-        .map_err(|e| e.to_string())?;
-        // A reader of the enriched identity needs it resolved, and a `static_enriched`
-        // field must stay read: `security` is frozen across a reload, its readers are not.
+        // The schema gates boot runs, under the running server's cache and enrichment
+        // resolver. A reload that skips them reaches, at runtime, a configuration the
+        // server refused to start in: for the encryption gate, plaintext written into a
+        // field declared encrypted; for the tenancy gate, one tenant's cached rows served
+        // to another.
+        let gates = self.schema_gates.clone().with_cache_enabled(self.adapter_cache_enabled);
         #[cfg(feature = "auth")]
-        crate::server::initialization::enrichment_readers_resolved_check(
-            &schema,
-            self.identity.resolves_enrichment(),
-        )
-        .map_err(|e| e.to_string())?;
-        #[cfg(not(feature = "auth"))]
-        crate::server::enrichment_without_auth::enrichment_readers_need_auth_check(&schema)
-            .map_err(|e| e.to_string())?;
-        crate::server::initialization::static_enriched_fields_check(&schema)
-            .map_err(|e| e.to_string())?;
-        // `[session_variables]` is not frozen across a reload, and the adapter is: a reload
-        // must not bring in variables the adapter would refuse on every read.
-        crate::server::initialization::session_variables_applied_check(
-            &schema,
-            current.applies_session_variables(),
-        )
-        .map_err(|e| e.to_string())?;
+        let gates = gates.with_resolves_enrichment(self.identity.resolves_enrichment());
+        crate::server::schema_gates::check_static(&schema, &gates).map_err(|e| e.to_string())?;
 
         // Refuse rather than half-apply: everything a boot-time subsystem read
         // once cannot be changed by swapping the executor.
         super::reload_gate::check_reloadable(current.schema(), &schema)?;
-        // #1390: a reloaded source must be readable on the replicas reads go to.
-        current
-            .refuse_standby_unreadable_sources(&schema)
-            .await
-            .map_err(|e| e.to_string())?;
-        // Declared RLS must bind the roles a reloaded source is read as.
-        crate::server::initialization::refuse_unbound_declared_rls(&schema, &current)
-            .await
-            .map_err(|e| e.to_string())?;
-        // A reload can re-source the setting a relation-scoped fact table filters on.
-        current
-            .refuse_unfiltered_relation_scopes(&schema)
+        // The live half, through the running executor: it reads as the roles of its pools.
+        crate::server::schema_gates::check_live(&schema, &**current)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -913,6 +883,20 @@ impl AppState {
     #[must_use]
     pub const fn with_adapter_cache_enabled(mut self, enabled: bool) -> Self {
         self.adapter_cache_enabled = enabled;
+        self
+    }
+
+    /// Set the context a reloaded schema's gates are run under.
+    ///
+    /// Called from `build_router` with boot's context, so a reload checks a schema as
+    /// boot did.
+    #[must_use]
+    #[cfg_attr(not(feature = "auth"), allow(clippy::missing_const_for_fn))] // Reason: with `auth` the context owns a `Vec`, whose drop is not const
+    pub(crate) fn with_schema_gates(
+        mut self,
+        gates: crate::server::schema_gates::GateContext,
+    ) -> Self {
+        self.schema_gates = gates;
         self
     }
 

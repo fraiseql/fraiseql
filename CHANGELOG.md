@@ -2965,6 +2965,10 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A schema reload applies the checks boot applies.** A hot reload ran some of the
+  checks a compiled schema must pass before it is served; it now runs every one boot
+  runs, under the running server's cache and against its database.
+
 - **A nested list's `limit` and `offset` are honoured.**
   `{ customers { orders(limit: 2, offset: 3) { id } } }` returned every stored order; it
   now returns the fourth and fifth. They are held to the root's bounds: a negative value,

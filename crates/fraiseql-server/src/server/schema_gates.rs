@@ -19,7 +19,9 @@ use super::initialization;
 use crate::server_config::{CacheCrossInstance, ServerConfig};
 
 /// What a schema is served under, as far as its gates need to know.
-#[derive(Debug, Clone)]
+///
+/// The default is a server with no cache and no enrichment resolver.
+#[derive(Debug, Clone, Default)]
 pub struct GateContext {
     /// Whether the query result cache in front of the schema's reads is on.
     cache_enabled:       bool,
@@ -50,6 +52,23 @@ impl GateContext {
                 .and_then(|identity| identity.enrichment.as_ref())
                 .map_or_default(|enrichment| enrichment.map.values().cloned().collect()),
         }
+    }
+
+    /// This context with the query result cache on or off, as the server that serves the
+    /// schema has it.
+    #[must_use]
+    pub const fn with_cache_enabled(mut self, cache_enabled: bool) -> Self {
+        self.cache_enabled = cache_enabled;
+        self
+    }
+
+    /// This context with something resolving the enriched identity, or not, as the server
+    /// that serves the schema has it: after boot, the configured resolver or an embedder's.
+    #[cfg(feature = "auth")]
+    #[must_use]
+    pub const fn with_resolves_enrichment(mut self, resolves_enrichment: bool) -> Self {
+        self.resolves_enrichment = resolves_enrichment;
+        self
     }
 }
 

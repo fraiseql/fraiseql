@@ -1817,26 +1817,6 @@ pub fn declares_rls_isolation(schema: &CompiledSchema) -> bool {
     schema.is_multi_tenant() && schema.has_rls_configured()
 }
 
-/// The declared-RLS gate boot runs ([`check_live`](super::schema_gates::check_live)), for a
-/// schema reached after boot — a hot reload, or a tenant registration — through an executor
-/// that reads as the roles of its pools.
-///
-/// # Errors
-///
-/// `ServerError::ConfigError` naming every source the declared RLS does not bind.
-pub async fn refuse_unbound_declared_rls(
-    schema: &CompiledSchema,
-    executor: &fraiseql_core::runtime::Executor,
-) -> crate::Result<()> {
-    if !declares_rls_isolation(schema) {
-        return Ok(());
-    }
-    executor
-        .refuse_unbound_rls_sources(schema)
-        .await
-        .map_err(|e| crate::ServerError::ConfigError(e.to_string()))
-}
-
 /// Warn when the compiled schema declares per-query cache TTLs but the server's
 /// result cache is off (#623): every `cache_ttl_seconds` — SDK-authored or
 /// lowered from `[[caching.rules]]` — is silently inert then, and an operator

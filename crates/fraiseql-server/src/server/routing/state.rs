@@ -152,6 +152,9 @@ impl Server {
 
         // Thread adapter-level cache state through to admin handlers.
         state = state.with_adapter_cache_enabled(self.adapter_cache_enabled);
+        // A reload runs the schema gates under boot's context.
+        state = state
+            .with_schema_gates(super::super::schema_gates::GateContext::for_boot(&self.config));
 
         // Wire usage aggregator (shared with MutationAuditLayer tracing subscriber).
         state = state.with_usage(self.usage.clone());
