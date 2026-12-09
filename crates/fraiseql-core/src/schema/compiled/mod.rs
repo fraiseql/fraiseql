@@ -17,6 +17,7 @@ mod localized_indexes;
 pub mod mutation;
 mod name_violations;
 mod otp_allowed_query;
+mod public_view;
 pub mod query;
 pub mod schema;
 mod schema_domain;
@@ -46,6 +47,8 @@ mod fact_table_inject_tests;
 mod federation_keys_tests;
 #[cfg(test)]
 mod name_violations_tests;
+#[cfg(test)]
+mod public_view_tests;
 #[cfg(test)]
 mod role_names_read_tests;
 #[cfg(test)]

@@ -19,7 +19,7 @@
 
 use crate::{
     error::{FraiseQLError, Result},
-    schema::CompiledSchema,
+    schema::{CompiledSchema, MutationDefinition, QueryDefinition, TypeDefinition},
     security::SecurityContext,
 };
 
@@ -60,16 +60,43 @@ pub(crate) fn visible_schema_where(
     schema: &CompiledSchema,
     holds: impl Fn(Option<&str>) -> bool,
 ) -> CompiledSchema {
+    schema_without(
+        schema,
+        |q| holds(q.requires_role.as_deref()),
+        |m| holds(m.requires_role.as_deref()),
+        |t| !holds(t.requires_role.as_deref()),
+        |_| false,
+    )
+}
+
+/// `schema` keeping the queries and mutations `keep_query` and `keep_mutation` keep, and
+/// dropping each type `drop_type` drops and each enum, input type, interface or union
+/// whose name `drop_named` drops.
+///
+/// A dropped type leaves the unions it is a member of, and takes the fact tables read as it,
+/// with their roots and row types. A stored SDL names every declaration, so it is cleared
+/// when anything is dropped.
+pub(crate) fn schema_without(
+    schema: &CompiledSchema,
+    keep_query: impl Fn(&QueryDefinition) -> bool,
+    keep_mutation: impl Fn(&MutationDefinition) -> bool,
+    drop_type: impl Fn(&TypeDefinition) -> bool,
+    drop_named: impl Fn(&str) -> bool,
+) -> CompiledSchema {
     let mut visible = schema.clone();
-    visible.queries.retain(|q| holds(q.requires_role.as_deref()));
-    visible.mutations.retain(|m| holds(m.requires_role.as_deref()));
-    visible.types.retain(|t| holds(t.requires_role.as_deref()));
-    let hidden: Vec<&str> = schema
-        .types
-        .iter()
-        .filter(|t| !holds(t.requires_role.as_deref()))
-        .map(|t| t.name.as_str())
-        .collect();
+    visible.queries.retain(|q| keep_query(q));
+    visible.mutations.retain(|m| keep_mutation(m));
+    visible.types.retain(|t| !drop_type(t));
+    visible.enums.retain(|e| !drop_named(&e.name));
+    visible.input_types.retain(|i| !drop_named(&i.name));
+    visible.interfaces.retain(|i| !drop_named(&i.name));
+    visible.unions.retain(|u| !drop_named(&u.name));
+    let dropped_named = visible.enums.len() < schema.enums.len()
+        || visible.input_types.len() < schema.input_types.len()
+        || visible.interfaces.len() < schema.interfaces.len()
+        || visible.unions.len() < schema.unions.len();
+    let hidden: Vec<&str> =
+        schema.types.iter().filter(|t| drop_type(t)).map(|t| t.name.as_str()).collect();
     for union in &mut visible.unions {
         union.member_types.retain(|member| !hidden.contains(&member.as_str()));
     }
@@ -101,6 +128,7 @@ pub(crate) fn visible_schema_where(
     if visible.queries.len() < schema.queries.len()
         || visible.mutations.len() < schema.mutations.len()
         || !hidden.is_empty()
+        || dropped_named
     {
         visible.schema_sdl = None;
     }

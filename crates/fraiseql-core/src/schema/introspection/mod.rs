@@ -36,7 +36,7 @@ mod type_resolver;
 mod types;
 
 // Re-export the complete public API (unchanged from the old flat module).
-pub use caller_view::CallerIntrospection;
+pub use caller_view::{CallerIntrospection, reachable_types_from};
 pub use default_literal::{argument_default, input_field_default};
 pub use field_resolver::arg_type_ref;
 pub use schema_builder::{IntrospectionBuilder, IntrospectionResponses};

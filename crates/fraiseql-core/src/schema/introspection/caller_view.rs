@@ -223,6 +223,11 @@ pub(super) fn schema_of(responses: &IntrospectionResponses) -> &Value {
 /// its directives' arguments, by fields, arguments, input fields, interfaces and
 /// possible types.
 pub(super) fn reachable_types(schema: &Value) -> HashSet<String> {
+    reachable_types_from(schema, &[])
+}
+
+/// [`reachable_types`], also reaching from each type `roots` names that `schema` lists.
+pub fn reachable_types_from(schema: &Value, roots: &[&str]) -> HashSet<String> {
     let by_name: HashMap<&str, &Value> = schema["types"]
         .as_array()
         .into_iter()
@@ -234,6 +239,7 @@ pub(super) fn reachable_types(schema: &Value) -> HashSet<String> {
         .iter()
         .filter_map(|root| schema[root]["name"].as_str())
         .collect();
+    pending.extend(roots.iter().filter_map(|root| by_name.get_key_value(root).map(|(k, _)| *k)));
     for directive in schema["directives"].as_array().into_iter().flatten() {
         pending.extend(input_types(&directive["args"]));
     }
