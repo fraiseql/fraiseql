@@ -47,6 +47,7 @@ mod notify_session;
 pub mod pools;
 pub(crate) mod provision;
 mod routing;
+pub(crate) mod schema_gates;
 mod start;
 pub(crate) mod tviews_feed;
 

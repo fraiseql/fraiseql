@@ -261,49 +261,20 @@ impl Server {
                     ServerError::ConfigError(format!("Incompatible compiled schema: {msg}"))
                 })?;
 
-        // Refuse to boot if any field is marked for at-rest encryption: the write path does
-        // not encrypt (H12), so those fields would be stored in plaintext. Fail loud rather
-        // than silently storing sensitive data unencrypted.
-        crate::server::initialization::field_encryption_unsupported_check(&schema)?;
-
-        // Refuse a schema that reads enriched identity with no resolver configured
-        // (#1336) — the misconfiguration whose only previous symptom was a 100%
-        // failure rate on enriched reads, found in production.
-        #[cfg(feature = "auth")]
-        crate::server::initialization::enrichment_consumer_without_resolver_check(
-            &schema, &config,
-        )?;
-        #[cfg(not(feature = "auth"))]
-        crate::server::enrichment_without_auth::enrichment_readers_need_auth_check(&schema)?;
-        #[cfg(feature = "auth")]
-        crate::server::initialization::locale_enrichment_fields_check(&schema, &config)?;
-        // A `static_enriched` field the schema never reads answers nothing.
-        crate::server::initialization::static_enriched_fields_check(&schema)?;
-
-        // #1115: a schema whose reads carry session variables needs an adapter that applies
-        // them.
-        crate::server::initialization::session_variables_supported_check(
+        // The schema gates' static half: every refusal that reads only the schema and what
+        // it is served under. The live half runs where the cache is built, against the
+        // database it reads from.
+        super::schema_gates::check_static(
             &schema,
-            adapter.as_ref(),
+            &super::schema_gates::GateContext::for_boot(&config),
         )?;
-
-        // #1512: every allowed locale's collation must exist, or the first sorted query in
-        // that locale would fail at runtime.
-        crate::server::initialization::locale_collations_check(&schema, adapter.as_ref()).await?;
-
-        // A row-level security policy must never read a session variable a client sets.
-        crate::server::initialization::header_session_variables_in_rls_check(
-            &schema,
-            adapter.as_ref(),
-        )
-        .await?;
 
         // Read every schema-derived subsystem through the one shared seam.
         let subsystems = Self::schema_subsystems(&schema, &config, deployment).await?;
 
         // Build the result cache and wrap the adapter — the one seam every
         // constructor shares, so `cache_enabled` cannot mean three different
-        // things by constructor (#889). Runs the cache+RLS gates.
+        // things by constructor. Runs the schema gates' live half.
         let (cached, cache_config, cache_feed, tviews_feed) =
             crate::server::initialization::build_cached_adapter(
                 &schema,

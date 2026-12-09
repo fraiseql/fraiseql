@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used)] // Reason: test code
 
-use fraiseql_core::schema::{CompiledSchema, LocaleConfig, LocaleSource};
+use fraiseql_core::{
+    db::DatabaseAdapter,
+    schema::{CompiledSchema, LocaleConfig, LocaleSource},
+};
 
-use super::session_variables_supported_check;
+use super::session_variables_applied_check;
 
 fn with_locale() -> CompiledSchema {
     let mut schema = CompiledSchema::new();
@@ -28,13 +31,14 @@ fn with_locale() -> CompiledSchema {
 #[test]
 fn a_schema_needing_session_variables_is_refused_on_the_wire_adapter() {
     let wire = fraiseql_core::db::FraiseWireAdapter::new("postgres://localhost/unused");
-    let err = session_variables_supported_check(&with_locale(), &wire).unwrap_err();
+    let err = session_variables_applied_check(&with_locale(), wire.applies_session_variables())
+        .unwrap_err();
     assert!(err.to_string().contains("[locale]"), "{err}");
-    session_variables_supported_check(&CompiledSchema::new(), &wire)
+    session_variables_applied_check(&CompiledSchema::new(), wire.applies_session_variables())
         .expect("nothing to apply: the wire adapter boots");
 
     let double = fraiseql_test_utils::failing_adapter::FailingAdapter::new();
-    session_variables_supported_check(&with_locale(), &double)
+    session_variables_applied_check(&with_locale(), double.applies_session_variables())
         .expect("an adapter that applies them boots");
 }
 
@@ -508,7 +512,18 @@ mod enrichment_consumer {
     };
     use serde_json::json;
 
-    use super::super::enrichment_consumer_without_resolver_check;
+    use super::super::enrichment_readers_resolved_check;
+
+    /// The enrichment gate as boot runs it: its input read from `config`.
+    fn enrichment_consumer_without_resolver_check(
+        schema: &CompiledSchema,
+        config: &crate::ServerConfig,
+    ) -> crate::Result<()> {
+        enrichment_readers_resolved_check(
+            schema,
+            crate::server::schema_gates::enrichment_enabled(config),
+        )
+    }
 
     fn enrichment(field: &str) -> InjectedParamSource {
         InjectedParamSource::Enrichment(field.to_string())

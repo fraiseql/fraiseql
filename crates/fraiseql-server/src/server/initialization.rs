@@ -1578,9 +1578,9 @@ pub fn tenant_isolation_declaration_check(
 /// shape: a decision duplicated per constructor drifts, and the constructor nobody
 /// reads is the one that loses a step.
 ///
-/// Runs, in order, every gate that depends on the effective cache state:
-/// [`tenant_isolation_declaration_check`], [`warn_on_inert_cache_ttls`], and
-/// [`verify_declared_rls`] against the live catalog.
+/// Runs the live half of the schema gates
+/// ([`check_live`](super::schema_gates::check_live)) against the database the cache reads
+/// from; the static half, the cache's own gates among them, ran before.
 ///
 /// The adapter is unwrapped from its `Arc` when this is its only handle and cloned
 /// otherwise. A `DatabaseAdapter + Clone` is a pool handle — `PostgresAdapter` clones
@@ -1591,9 +1591,9 @@ pub fn tenant_isolation_declaration_check(
 ///
 /// # Errors
 ///
-/// Returns `ServerError::ConfigError` when the schema is multi-tenant and caching
-/// cannot be made safe for it, or when a declared RLS posture is not true of the
-/// live database.
+/// Returns the live gates' refusal: `ServerError::ConfigError` when the database does
+/// not provide what the schema declares (a declared RLS posture among it), or
+/// `ServerError::Database` when a catalog cannot be read.
 pub(super) async fn build_cached_adapter<A: DatabaseAdapter + Clone + Send + Sync + 'static>(
     schema: &CompiledSchema,
     cache_enabled: bool,
@@ -1606,18 +1606,6 @@ pub(super) async fn build_cached_adapter<A: DatabaseAdapter + Clone + Send + Syn
     Option<fraiseql_core::cache::tviews_feed::TviewsListener>,
 )> {
     use fraiseql_core::cache::{CacheConfig, CachedDatabaseAdapter, QueryResultCache};
-
-    // Validate cache + RLS safety at startup — the static, declarations-only half.
-    tenant_isolation_declaration_check(schema, cache_enabled)?;
-    // #910's boot-time backstop. The compiler refuses this shape, so a schema that
-    // reaches here carrying it was hand-authored or compiled by an older CLI.
-    unattributable_mutation_check(schema, cache_enabled)?;
-    // #623: declared cache TTLs with the cache off are silently inert — say so.
-    warn_on_inert_cache_ttls(schema, cache_enabled);
-    // #1555: and the converse: the cache is on and no query opted into it.
-    warn_when_nothing_is_cacheable(schema, cache_enabled);
-    // #1577: the cache is per process, so an entry without expiry is stale on every other.
-    warn_on_entries_no_other_server_evicts(schema, cache_enabled, cross_instance);
 
     let cache_config = CacheConfig::from(cache_enabled);
     if cache_config.enabled {
@@ -1640,20 +1628,8 @@ pub(super) async fn build_cached_adapter<A: DatabaseAdapter + Clone + Send + Syn
     .with_cache_metadata_from_schema(schema)
     .with_rls(schema.has_rls_configured());
 
-    // Turn the RLS *declaration* into a checked claim against the live catalog.
-    verify_declared_rls(schema, &cached, cache_config.rls_enforcement).await?;
-    // A relation-scoped fact table gets no tenant predicate: its relation must filter.
-    fraiseql_core::schema::refuse_unfiltered_relation_scopes(&cached, schema)
-        .await
-        .map_err(|e| crate::ServerError::ConfigError(e.to_string()))?;
-    // #1390: with read replicas, every source must be readable on a hot standby.
-    fraiseql_core::schema::refuse_standby_unreadable_sources(&cached, schema)
-        .await
-        .map_err(|e| crate::ServerError::ConfigError(e.to_string()))?;
-    // #1587: the native joins `compile --database` proved must exist in this database.
-    fraiseql_core::schema::refuse_unproven_native_joins(&cached, schema)
-        .await
-        .map_err(|e| crate::ServerError::ConfigError(e.to_string()))?;
+    // The live half of the schema gates, against the database the cache reads from.
+    super::schema_gates::check_live(schema, &cached).await?;
 
     // #1575: a write also evicts the cached reads of views that embed what it wrote.
     // #1576: a read of one TVIEW row by id is evicted by that row, as the write reports it.
@@ -1835,47 +1811,15 @@ pub(super) fn unattributable_mutation_check(
     )))
 }
 
-/// Verify a declared RLS posture against the live database, and refuse to boot when
-/// the declaration is not true.
-///
-/// A declaration in the compiled schema is only an operator's claim — FraiseQL does
-/// not author RLS policies. This turns the claim into something checkable:
-/// [`CachedDatabaseAdapter::validate_rls_active`] reads the catalog and reports every
-/// source relation that is not actually protected.
-///
-/// Only runs when the schema is multi-tenant *and* declares RLS; a schema that
-/// declares nothing has already been handled by
-/// [`tenant_isolation_declaration_check`].
-///
-/// # Errors
-///
-/// Returns `ServerError::ConfigError` when `enforcement` is
-/// [`RlsEnforcement::Error`] and any source relation is unprotected.
-pub(super) async fn verify_declared_rls<A: DatabaseAdapter>(
-    schema: &CompiledSchema,
-    cached: &fraiseql_core::cache::CachedDatabaseAdapter<A>,
-    enforcement: fraiseql_core::cache::RlsEnforcement,
-) -> crate::Result<()> {
-    if !declares_rls_isolation(schema) {
-        return Ok(());
-    }
-    cached
-        .enforce_rls(schema, enforcement)
-        .await
-        .map_err(|e| crate::ServerError::ConfigError(e.to_string()))
-}
-
 /// Whether `schema` rests its tenant isolation on database Row-Level Security: it is
 /// multi-tenant and declares `[security.rls]`.
 pub fn declares_rls_isolation(schema: &CompiledSchema) -> bool {
     schema.is_multi_tenant() && schema.has_rls_configured()
 }
 
-/// [`verify_declared_rls`] for a schema reached after boot — a hot reload, or a tenant
-/// registration — through an executor that reads as the roles of its pools.
-///
-/// Boot always enforces with [`RlsEnforcement::Error`](fraiseql_core::cache::RlsEnforcement),
-/// so this refuses as boot would.
+/// The declared-RLS gate boot runs ([`check_live`](super::schema_gates::check_live)), for a
+/// schema reached after boot — a hot reload, or a tenant registration — through an executor
+/// that reads as the roles of its pools.
 ///
 /// # Errors
 ///
@@ -2155,26 +2099,14 @@ pub fn field_encryption_unsupported_check(schema: &CompiledSchema) -> crate::Res
     )))
 }
 
-/// Refuse a schema whose reads carry session variables on an adapter that cannot apply them
-/// (#1115).
+/// Refuse a schema whose reads carry session variables on an adapter that cannot apply
+/// them: `applies_session_variables` is the adapter's answer, or the executor's it serves
+/// through.
 ///
 /// `[locale]` puts `fraiseql.locale` on every read, and declared session variables put
 /// theirs; the adapter would refuse each such read (its session defaults do), so the server
 /// would answer nothing. Refused here instead, naming both. Today that is the
 /// `fraiseql-wire` backend.
-///
-/// # Errors
-///
-/// `ServerError::ConfigError` naming what needs session variables.
-pub fn session_variables_supported_check<A: fraiseql_core::db::DatabaseAdapter + ?Sized>(
-    schema: &CompiledSchema,
-    adapter: &A,
-) -> crate::Result<()> {
-    session_variables_applied_check(schema, adapter.applies_session_variables())
-}
-
-/// [`session_variables_supported_check`]'s rule, given whether the adapter applies session
-/// variables: boot asks the adapter it was handed, a reload the running executor's.
 ///
 /// # Errors
 ///
@@ -2203,8 +2135,9 @@ pub fn session_variables_applied_check(
     )))
 }
 
-/// Refuse to boot when a row-level security policy reads a session variable the schema takes
-/// from a request header.
+/// Refuse a schema when a row-level security policy reads a session variable it takes from
+/// a request header: `reads`, the policies that do, as
+/// [`check_live`](super::schema_gates::check_live) reads them.
 ///
 /// A header is client-controlled: any caller sends any value, so such a policy scopes rows
 /// by what the client claims. Every policy in the database is checked, whatever the tenancy
@@ -2217,17 +2150,10 @@ pub fn session_variables_applied_check(
 ///
 /// # Errors
 ///
-/// `ServerError::ConfigError` naming each policy, its table and the setting it reads;
-/// `ServerError::Database` when the catalog cannot be read.
-pub async fn header_session_variables_in_rls_check<
-    A: fraiseql_core::db::DatabaseAdapter + ?Sized,
->(
-    schema: &CompiledSchema,
-    adapter: &A,
+/// `ServerError::ConfigError` naming each policy, its table and the setting it reads.
+pub fn header_session_variables_refusal(
+    reads: &[fraiseql_core::schema::PolicySettingRead],
 ) -> crate::Result<()> {
-    let reads = fraiseql_core::schema::header_variables_read_by_policies(schema, adapter)
-        .await
-        .map_err(|e| crate::ServerError::Database(format!("reading pg_policies: {e}")))?;
     if reads.is_empty() {
         return Ok(());
     }
@@ -2243,44 +2169,18 @@ pub async fn header_session_variables_in_rls_check<
     )))
 }
 
-/// Refuse to boot when an allowed locale has no ICU collation in the database (#1512).
+/// Refuse a schema when an allowed locale has no ICU collation in the database:
+/// `missing`, the collations that do not exist, as
+/// [`check_live`](super::schema_gates::check_live) reads them.
 ///
 /// A text sort in a locale runs `… COLLATE "<tag>-x-icu"`; PostgreSQL creates those
 /// collations for the ICU locales it was built with, and a tag it has none for (`tlh-Latn`)
-/// would fail the first sorted query in that locale with `collation does not exist`. Checked
-/// once, here, against `pg_collation`.
+/// would fail the first sorted query in that locale with `collation does not exist`.
 ///
 /// # Errors
 ///
-/// `ServerError::ConfigError` naming each missing collation and the tag that needs it;
-/// `ServerError::Database` when the catalog cannot be read.
-pub async fn locale_collations_check<A: fraiseql_core::db::DatabaseAdapter + ?Sized>(
-    schema: &CompiledSchema,
-    adapter: &A,
-) -> crate::Result<()> {
-    let Some(locale) = schema.locale.as_ref() else {
-        return Ok(());
-    };
-    let wanted: Vec<(&str, String)> = locale.collations().collect();
-    // Tags are validated BCP 47 (letters, digits, hyphens) at compile and at load, so the
-    // names are safe literals; doubled quotes regardless.
-    let literals: Vec<String> = wanted
-        .iter()
-        .map(|(_, name)| format!("'{}'", name.replace('\'', "''")))
-        .collect();
-    let rows = adapter
-        .execute_raw_query(&format!(
-            "SELECT collname FROM pg_catalog.pg_collation WHERE collname IN ({})",
-            literals.join(", ")
-        ))
-        .await
-        .map_err(|e| crate::ServerError::Database(format!("reading pg_collation: {e}")))?;
-    let present: Vec<&str> = rows.iter().filter_map(|r| r.get("collname")?.as_str()).collect();
-    let missing: Vec<String> = wanted
-        .iter()
-        .filter(|(_, name)| !present.contains(&name.as_str()))
-        .map(|(tag, name)| format!("`{name}` (for `{tag}`)"))
-        .collect();
+/// `ServerError::ConfigError` naming each missing collation and the tag that needs it.
+pub fn locale_collations_refusal(missing: &[String]) -> crate::Result<()> {
     if missing.is_empty() {
         return Ok(());
     }
@@ -2298,22 +2198,20 @@ pub async fn locale_collations_check<A: fraiseql_core::db::DatabaseAdapter + ?Si
 /// The source would never match, so every request would silently skip it: a deployment
 /// that resolves the locale from the user's profile would serve every user the default.
 ///
+/// `produces` is the fields `[identity.enrichment]` `map` produces.
+///
 /// # Errors
 ///
 /// Returns `ServerError::ConfigError` naming each such field and the fields `map` produces.
 #[cfg(feature = "auth")]
 pub fn locale_enrichment_fields_check(
     schema: &CompiledSchema,
-    config: &crate::ServerConfig,
+    produces: &[String],
 ) -> crate::Result<()> {
     let Some(locale) = schema.locale.as_ref() else {
         return Ok(());
     };
-    let produced: Vec<&str> = config
-        .identity
-        .as_ref()
-        .and_then(|identity| identity.enrichment.as_ref())
-        .map_or_default(|enrichment| enrichment.map.values().map(String::as_str).collect());
+    let produced: Vec<&str> = produces.iter().map(String::as_str).collect();
     let missing: Vec<&str> =
         locale.enrichment_fields().filter(|field| !produced.contains(field)).collect();
     if missing.is_empty() {
@@ -2418,42 +2316,21 @@ fn refuse_unread_static_enriched<'a>(
     )))
 }
 
-/// Refuse to boot when the compiled schema reads enriched identity but the deployment
-/// never configured a resolver (#1336).
+/// Refuse a schema that reads enriched identity when nothing resolves it: `enabled`
+/// is whether the deployment resolves the enriched identity. Boot reads it from
+/// `[identity.enrichment].enabled`, a reload from the running server.
 ///
 /// A schema that reads the enriched identity, through any reader
 /// [`CompiledSchema::enriched_fields_read`] lists, is saying reads are scoped by a
-/// DB-derived identity. Without `[identity.enrichment].enabled` nothing resolves one,
-/// and the outcome before this check was a 100% failure rate discovered in production:
-/// every request touching an enriched field answered "enrichment did not run", while
-/// requests that touched none were served to subjects the actor table would have
-/// refused.
+/// DB-derived identity. Without a resolver, the outcome before this check was a 100% failure
+/// rate discovered in production: every request touching an enriched field answered
+/// "enrichment did not run", while requests that touched none were served to subjects the
+/// actor table would have refused.
 ///
-/// Refusing at boot also makes the engine's backstop sound. That guard treats an
-/// unresolved principal as a transport that skipped the seam — a diagnosis that only
-/// holds if a resolver exists whenever the schema declares a consumer, which is exactly
-/// what this check establishes.
-///
-/// # Errors
-///
-/// Returns `ServerError::ConfigError` naming the fields read when the schema reads the
-/// enriched identity and `[identity.enrichment].enabled` is not set.
-#[cfg(feature = "auth")]
-pub fn enrichment_consumer_without_resolver_check(
-    schema: &CompiledSchema,
-    config: &crate::ServerConfig,
-) -> crate::Result<()> {
-    let enabled = config
-        .identity
-        .as_ref()
-        .and_then(|identity| identity.enrichment.as_ref())
-        .is_some_and(|enrichment| enrichment.enabled);
-    enrichment_readers_resolved_check(schema, enabled)
-}
-
-/// [`enrichment_consumer_without_resolver_check`]'s rule, given whether the deployment
-/// resolves the enriched identity: boot reads it from `[identity.enrichment].enabled`,
-/// a reload from the running server (#2005).
+/// Refusing also makes the engine's backstop sound. That guard treats an unresolved
+/// principal as a transport that skipped the seam — a diagnosis that only holds if a
+/// resolver exists whenever the schema declares a consumer, which is exactly what this check
+/// establishes.
 ///
 /// # Errors
 ///

@@ -827,7 +827,7 @@ const HEADER_VARIABLE_POLICY_NAME: &str = "Header variable in RLS";
 ///
 /// A header is client-controlled: any caller sends any value, so a policy keyed on one
 /// scopes rows by what the client claims. The server refuses to boot on the same policies
-/// (`header_session_variables_in_rls_check`), with the same query and the same words. No
+/// (`header_session_variables_refusal`), with the same query and the same words. No
 /// check when the schema declares no header source.
 ///
 /// Matches the policy's stored expression (see

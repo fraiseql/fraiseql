@@ -60,6 +60,7 @@ mod header_policy;
 mod hierarchy;
 mod introspection;
 pub mod locale;
+mod locale_collations;
 pub mod nats_url;
 mod observer_types;
 pub mod redis_url;
@@ -126,6 +127,7 @@ pub use locale::{
     LOCALE_SESSION_VAR, LOCALIZED_INPUT_TYPE, LOCALIZED_STRING_INPUT_TYPE, LOCALIZED_STRING_TYPE,
     LocaleConfig, LocaleInputs, LocaleSource, TRANSLATIONS_SUFFIX,
 };
+pub use locale_collations::missing_locale_collations;
 pub use observer_types::{ObserverDefinition, RetryConfig};
 pub use relation_scope_gate::refuse_unfiltered_relation_scopes;
 pub use rls_gate::refuse_unbound_rls_sources;

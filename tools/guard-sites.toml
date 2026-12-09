@@ -2626,9 +2626,9 @@ shard = "server-lib-no-auth"
 
 [[site]]
 id = "enrichment.no-auth.boot"
-file = "crates/fraiseql-server/src/server/builder.rs"
-function = "new_inner"
-anchor = "enrichment_readers_need_auth_check(&schema)?;"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = "enrichment_readers_need_auth_check(schema)?;"
 mutant = "enrichment_readers_need_auth_check(&fraiseql_core::schema::CompiledSchema::default())?;"
 killers = ["every_constructor_refuses_a_schema_reading_the_enriched_identity"]
 shard = "server-lib-no-auth"
@@ -4361,10 +4361,10 @@ shard = "server-it-constructor-drift"
 
 [[site]]
 id = "boot.declared-rls-present"
-file = "crates/fraiseql-server/src/server/initialization.rs"
-function = "verify_declared_rls"
-anchor = "if !declares_rls_isolation(schema) {"
-mutant = "if true || !declares_rls_isolation(schema) {"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = "if initialization::declares_rls_isolation(schema) {"
+mutant = "if false && initialization::declares_rls_isolation(schema) {"
 killers = ["declared_rls_is_checked_against_each_source_the_schema_reads"]
 shard = "server-it-constructor-drift"
 
@@ -4630,3 +4630,174 @@ anchor = "origin.provenance,"
 mutant = "None,"
 killers = ["a_denial_names_the_credential_its_principal_presented"]
 shard = "server-lib-admission"
+
+# ── The schema gates: one set, run wherever a schema comes into service ─────────────
+
+[[shard]]
+name = "server-lib-schema-gates"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- server::schema_gates::"
+
+[[site]]
+id = "schema-gates.encryption"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::field_encryption_unsupported_check(schema)?;'
+mutant = 'let _ = schema;'
+killers = ["a_field_marked_for_encryption_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.enrichment"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::enrichment_readers_resolved_check(schema, ctx.resolves_enrichment)?;'
+mutant = 'let _ = ctx.resolves_enrichment;'
+killers = ["an_enriched_field_nothing_resolves_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.locale-enrichment"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::locale_enrichment_fields_check(schema, &ctx.enrichment_produces)?;'
+mutant = 'let _ = (initialization::locale_enrichment_fields_check, &ctx.enrichment_produces);'
+killers = [
+  "a_locale_source_reading_a_field_enrichment_does_not_produce_is_refused",
+]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.static-enriched"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::static_enriched_fields_check(schema)?;'
+mutant = 'let _ = schema;'
+killers = ["a_static_enriched_field_nothing_reads_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.tenant-isolation"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::tenant_isolation_declaration_check(schema, ctx.cache_enabled)?;'
+mutant = 'let _ = ctx.cache_enabled;'
+killers = ["a_cached_multi_tenant_schema_without_rls_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.unattributable"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::unattributable_mutation_check(schema, ctx.cache_enabled)?;'
+mutant = 'let _ = (initialization::unattributable_mutation_check, ctx.cache_enabled);'
+killers = ["a_cached_schema_with_an_unattributable_mutation_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.warn-inert-ttls"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::warn_on_inert_cache_ttls(schema, ctx.cache_enabled);'
+mutant = 'let _ = ctx.cache_enabled;'
+killers = ["declared_cache_ttls_with_the_cache_off_are_reported"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.warn-nothing-cacheable"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = 'initialization::warn_when_nothing_is_cacheable(schema, ctx.cache_enabled);'
+mutant = 'let _ = ctx.cache_enabled;'
+killers = ["a_cache_no_query_opts_into_is_reported"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.warn-no-other-evicts"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = "initialization::warn_on_entries_no_other_server_evicts(\n        schema,\n        ctx.cache_enabled,\n        ctx.cross_instance,\n    );"
+mutant = "let _ = ctx.cross_instance;"
+killers = ["a_cached_entry_no_other_server_evicts_is_reported"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.session-variables"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'initialization::session_variables_applied_check(schema, live.applies_session_variables())?;'
+mutant = 'let _ = live.applies_session_variables();'
+killers = ["session_variables_the_adapter_cannot_apply_are_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.collations"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'initialization::locale_collations_refusal(&missing)?;'
+mutant = 'let _ = (initialization::locale_collations_refusal, &missing);'
+killers = ["a_locale_without_its_collation_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.header-policies"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'initialization::header_session_variables_refusal(&reads)?;'
+mutant = 'let _ = (initialization::header_session_variables_refusal, &reads);'
+killers = ["a_policy_reading_a_header_variable_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.declared-rls"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'live.refuse_unbound_rls_sources(schema).await.map_err(config)?;'
+mutant = 'let _ = (G::refuse_unbound_rls_sources, &config);'
+killers = ["a_declared_rls_posture_the_database_does_not_bind_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.relation-scopes"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'live.refuse_unfiltered_relation_scopes(schema).await.map_err(config)?;'
+mutant = 'let _ = (G::refuse_unfiltered_relation_scopes, &config);'
+killers = ["an_unfiltered_relation_scope_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.standby"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'live.refuse_standby_unreadable_sources(schema).await.map_err(config)?;'
+mutant = 'let _ = (G::refuse_standby_unreadable_sources, &config);'
+killers = ["a_source_a_standby_cannot_read_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.native-joins"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_live"
+anchor = 'live.refuse_unproven_native_joins(schema).await.map_err(config)?;'
+mutant = 'let _ = (G::refuse_unproven_native_joins, &config);'
+killers = ["an_unproven_native_join_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "schema-gates.boot.static"
+file = "crates/fraiseql-server/src/server/builder.rs"
+function = "new_inner"
+anchor = "super::schema_gates::check_static(\n            &schema,\n            &super::schema_gates::GateContext::for_boot(&config),\n        )?;"
+mutant = "let _ = super::schema_gates::GateContext::for_boot(&config);"
+killers = ["static_enriched_fields_check_refuses_through_every_constructor"]
+shard = "server-lib-boot"
+
+[[site]]
+id = "schema-gates.boot.live"
+file = "crates/fraiseql-server/src/server/initialization.rs"
+function = "build_cached_adapter"
+anchor = "super::schema_gates::check_live(schema, &cached).await?;"
+mutant = "drop(super::schema_gates::check_live(schema, &cached));"
+killers = ["locale_collations_check_refuses_through_every_constructor"]
+shard = "server-lib-boot"

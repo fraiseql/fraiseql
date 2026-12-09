@@ -721,6 +721,51 @@ impl Executor {
         self.ctx.refuse_unfiltered_relation_scopes(schema).await
     }
 
+    /// Refuse `schema` when a relationship it joins natively names a column this executor's
+    /// database does not have.
+    ///
+    /// The boot-time check, for a schema reached after boot through an executor. Internal:
+    /// for the server's schema gates.
+    ///
+    /// # Errors
+    ///
+    /// See [`crate::schema::refuse_unproven_native_joins`].
+    #[doc(hidden)]
+    pub async fn refuse_unproven_native_joins(&self, schema: &CompiledSchema) -> Result<()> {
+        self.ctx.refuse_unproven_native_joins(schema).await
+    }
+
+    /// The row-level security policies in this executor's database that read a session
+    /// variable `schema` takes from a request header.
+    ///
+    /// The boot-time check's read, for a schema reached after boot through an executor.
+    /// Internal: for the server's schema gates.
+    ///
+    /// # Errors
+    ///
+    /// See [`crate::schema::header_variables_read_by_policies`].
+    #[doc(hidden)]
+    pub async fn header_variables_read_by_policies(
+        &self,
+        schema: &CompiledSchema,
+    ) -> Result<Vec<crate::schema::PolicySettingRead>> {
+        self.ctx.header_variables_read_by_policies(schema).await
+    }
+
+    /// The ICU collations `schema`'s `[locale]` allows that this executor's database does
+    /// not have.
+    ///
+    /// The boot-time check's read, for a schema reached after boot through an executor.
+    /// Internal: for the server's schema gates.
+    ///
+    /// # Errors
+    ///
+    /// See [`crate::schema::missing_locale_collations`].
+    #[doc(hidden)]
+    pub async fn missing_locale_collations(&self, schema: &CompiledSchema) -> Result<Vec<String>> {
+        self.ctx.missing_locale_collations(schema).await
+    }
+
     /// Drop a tenant's PostgreSQL schema and everything in it.
     ///
     /// Takes the schema *name*, not a statement: the engine composes the DDL, so no

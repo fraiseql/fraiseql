@@ -235,6 +235,27 @@ impl ExecutorContext {
         crate::schema::refuse_unfiltered_relation_scopes(&*self.adapter, schema).await
     }
 
+    /// See [`Executor::refuse_unproven_native_joins`](super::Executor).
+    pub(super) async fn refuse_unproven_native_joins(&self, schema: &CompiledSchema) -> Result<()> {
+        crate::schema::refuse_unproven_native_joins(&*self.adapter, schema).await
+    }
+
+    /// See [`Executor::header_variables_read_by_policies`](super::Executor).
+    pub(super) async fn header_variables_read_by_policies(
+        &self,
+        schema: &CompiledSchema,
+    ) -> Result<Vec<crate::schema::PolicySettingRead>> {
+        crate::schema::header_variables_read_by_policies(schema, &*self.adapter).await
+    }
+
+    /// See [`Executor::missing_locale_collations`](super::Executor).
+    pub(super) async fn missing_locale_collations(
+        &self,
+        schema: &CompiledSchema,
+    ) -> Result<Vec<String>> {
+        crate::schema::missing_locale_collations(&*self.adapter, schema).await
+    }
+
     /// Execute one server-composed DDL statement.
     ///
     /// Private to this module: the only public door onto it is
