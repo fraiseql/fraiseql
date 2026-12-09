@@ -4870,3 +4870,28 @@ anchor = "enabled: TENANT_CACHE_ENABLED,"
 mutant = "enabled: !TENANT_CACHE_ENABLED,"
 killers = ["registration_gates_and_tenant_caches_read_one_cache_flag"]
 shard = "server-lib-tenant-admin"
+
+# A write's selection check reads the executing view's schema, so a function-only write
+# reached through the functions view is checked against its own return type. The executor
+# checks it before conversion and the mutation runner again: either alone still refuses
+# the cell, so the two are mutated together.
+
+[[site]]
+id = "audience.write.selection-check.executor"
+file = "crates/fraiseql-core/src/runtime/executor/mutation.rs"
+function = "execute_mutation_query"
+anchor = "if let Some(def) = self.ctx.schema.find_mutation(mutation_name) {"
+mutant = "if let Some(def) = self.public_schema().find_mutation(mutation_name) {"
+killers = ["the_functions_view_validates_a_function_only_writes_selections"]
+shard = "core-lib-gates"
+joint = "audience-write-selection-check"
+
+[[site]]
+id = "audience.write.selection-check.runner"
+file = "crates/fraiseql-core/src/runtime/executor/runners/mutation/mod.rs"
+function = "prepare_write"
+anchor = "    crate::graphql::validate_leaf_field_selections(\n        &ctx.schema,\n        &mutation_def.return_type,\n        selections,\n    )?;"
+mutant = "    let _ = (&ctx.schema, &mutation_def.return_type, selections);"
+killers = ["the_functions_view_validates_a_function_only_writes_selections"]
+shard = "core-lib-gates"
+joint = "audience-write-selection-check"
