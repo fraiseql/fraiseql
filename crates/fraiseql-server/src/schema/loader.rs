@@ -127,7 +127,7 @@ impl CompiledSchemaLoader {
         serde_json::from_str::<serde_json::Value>(&contents)?;
 
         // Create CompiledSchema from JSON string
-        let schema = CompiledSchema::from_json(&contents, false)
+        let schema = CompiledSchema::from_json_with_function_operations(&contents, false)
             .map_err(|e| SchemaLoadError::ValidationError(e.to_string()))?;
 
         info!(path = %self.path.display(), "Schema loaded successfully");
@@ -173,7 +173,7 @@ impl CompiledSchemaLoader {
         let raw: serde_json::Value = serde_json::from_str(&contents)?;
 
         // Core schema (always required).
-        let schema = CompiledSchema::from_json(&contents, false)
+        let schema = CompiledSchema::from_json_with_function_operations(&contents, false)
             .map_err(|e| SchemaLoadError::ValidationError(e.to_string()))?;
 
         // The compiled-schema `storage` section is refused rather than parsed (#1008).

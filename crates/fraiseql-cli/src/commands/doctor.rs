@@ -1348,7 +1348,7 @@ pub async fn runtime_probe_checks(
 fn load_compiled_schema(path: &Path) -> Result<CompiledSchema, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    CompiledSchema::from_json(&text, false)
+    CompiledSchema::from_json_with_function_operations(&text, false)
         .map_err(|e| format!("cannot parse {}: {e}", path.display()))
 }
 

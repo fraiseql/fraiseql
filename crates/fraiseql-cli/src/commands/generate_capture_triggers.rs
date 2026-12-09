@@ -68,7 +68,7 @@ pub fn build_ddl(schema: &CompiledSchema, include_function: bool) -> String {
 pub fn run(config: GenerateCaptureTriggersConfig, formatter: &OutputFormatter) -> Result<()> {
     let schema_json = fs::read_to_string(&config.schema_path)
         .with_context(|| format!("Failed to read schema '{}'", config.schema_path))?;
-    let schema = CompiledSchema::from_json(&schema_json, false)
+    let schema = CompiledSchema::from_json_with_function_operations(&schema_json, false)
         .context("Failed to parse compiled schema")?;
 
     let ddl = build_ddl(&schema, config.include_function);

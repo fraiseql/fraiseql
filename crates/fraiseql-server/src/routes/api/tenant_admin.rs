@@ -285,8 +285,11 @@ pub async fn upsert_tenant_handler(
     // limiter, the client address, inbound webhooks, revocation, trusted documents) are not
     // run: each builds a server subsystem once, from the server's own schema, and a
     // registration builds none.
-    let schema = fraiseql_core::schema::CompiledSchema::from_json(&schema_json, false)
-        .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
+    let schema = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(
+        &schema_json,
+        false,
+    )
+    .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
     crate::server::schema_gates::check_static(&schema, &registration_gates(&state))
         .map_err(ApiError::validation_error)?;
 
@@ -311,9 +314,12 @@ pub async fn upsert_tenant_handler(
     // schema-mode tenancy. A row-mode tenant shares its tables, so nothing could be
     // measured and the quota would never bind: refused, not stored.
     if quota.max_storage_bytes.is_some() {
-        let mode = fraiseql_core::schema::CompiledSchema::from_json(&schema_json, false)
-            .map(|schema| schema.tenancy_mode())
-            .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
+        let mode = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(
+            &schema_json,
+            false,
+        )
+        .map(|schema| schema.tenancy_mode())
+        .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
         if mode != fraiseql_core::schema::TenancyMode::Schema {
             return Err(ApiError::validation_error(
                 "`max_storage_bytes` needs schema-mode tenancy (`[tenancy] mode = \

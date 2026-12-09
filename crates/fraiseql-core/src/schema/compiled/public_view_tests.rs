@@ -158,3 +158,24 @@ fn a_schema_says_whether_it_has_function_only_operations() {
     assert!(full().has_function_only_operations());
     assert!(!full().public_view().has_function_only_operations());
 }
+
+/// Loading a compiled schema answers its public view, so a caller that does not ask for
+/// the function-only operations never holds them.
+#[test]
+fn loading_a_schema_answers_its_public_view() {
+    let loaded = CompiledSchema::from_json(&schema_document().to_string(), false).unwrap();
+    assert!(loaded.find_query("hiddenReport").is_none());
+    assert!(loaded.find_mutation("hideItem").is_none());
+    assert!(!type_names(&loaded).contains(&"HiddenResult".to_string()));
+}
+
+/// The loader the function runtime is built from keeps the function-only operations.
+#[test]
+fn loading_with_function_operations_keeps_them() {
+    let loaded =
+        CompiledSchema::from_json_with_function_operations(&schema_document().to_string(), false)
+            .unwrap();
+    assert!(loaded.find_query("hiddenReport").is_some());
+    assert!(loaded.find_mutation("hideItem").is_some());
+    assert!(type_names(&loaded).contains(&"HiddenResult".to_string()));
+}

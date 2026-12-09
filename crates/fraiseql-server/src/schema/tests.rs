@@ -701,3 +701,36 @@ async fn test_schema_unknown_sections_ignored() {
     let result = loader.load_extended().await;
     assert!(result.is_ok(), "unknown sections should be ignored: {result:?}");
 }
+
+// ── Function-only operations ─────────────────────────────────────────────────
+
+/// A schema with a public query `items` and a query `hiddenReport` only functions call.
+const FUNCTION_ONLY_SCHEMA: &str = r#"{
+    "types": [
+        {"name": "Item", "sql_source": "v_item", "fields": [{"name": "id", "field_type": "ID"}]},
+        {"name": "HiddenResult", "sql_source": "v_hidden",
+         "fields": [{"name": "id", "field_type": "ID"}]}
+    ],
+    "queries": [
+        {"name": "items", "return_type": "Item", "returns_list": true, "sql_source": "v_item"},
+        {"name": "hiddenReport", "return_type": "HiddenResult", "sql_source": "v_hidden",
+         "expose": "functions"}
+    ]
+}"#;
+
+/// The server loads the whole schema: the function runtime is built from it, and the
+/// executor serves clients its public view.
+#[tokio::test]
+async fn the_loader_keeps_the_function_only_operations() {
+    let file = write_schema(FUNCTION_ONLY_SCHEMA);
+    let schema = CompiledSchemaLoader::new(file.path()).load().await.unwrap();
+    assert!(schema.find_query("hiddenReport").is_some());
+}
+
+/// The extended load keeps them too.
+#[tokio::test]
+async fn the_extended_loader_keeps_the_function_only_operations() {
+    let file = write_schema(FUNCTION_ONLY_SCHEMA);
+    let extended = CompiledSchemaLoader::new(file.path()).load_extended().await.unwrap();
+    assert!(extended.schema.find_query("hiddenReport").is_some());
+}

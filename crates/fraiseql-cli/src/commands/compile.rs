@@ -763,9 +763,10 @@ fn refuse_what_a_server_would_not_load(schema: &CompiledSchema) -> Result<()> {
         .as_object_mut()
         .context("schema must serialise as JSON object")?
         .insert("_content_hash".to_string(), serde_json::Value::String(hash));
-    CompiledSchema::from_json(&serde_json::to_string(&value)?, true).map_err(|e| {
-        anyhow::anyhow!("the compiled schema would be refused when a server loads it: {e}")
-    })?;
+    CompiledSchema::from_json_with_function_operations(&serde_json::to_string(&value)?, true)
+        .map_err(|e| {
+            anyhow::anyhow!("the compiled schema would be refused when a server loads it: {e}")
+        })?;
     Ok(())
 }
 

@@ -234,7 +234,7 @@ pub async fn reload_schema_handler(
         .map_err(|e| ApiError::parse_error(format!("Failed to read schema file: {}", e)))?;
 
     // Step 2: Validate schema structure
-    let _validated_schema = CompiledSchema::from_json(&schema_json, false)
+    let _validated_schema = CompiledSchema::from_json_with_function_operations(&schema_json, false)
         .map_err(|e| ApiError::parse_error(format!("Invalid schema JSON: {}", e)))?;
 
     if req.validate_only {

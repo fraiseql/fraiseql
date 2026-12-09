@@ -95,7 +95,31 @@ impl CompiledSchema {
     /// let json = r#"{"types": [], "queries": [], "mutations": [], "subscriptions": []}"#;
     /// let schema = CompiledSchema::from_json(json, false).unwrap();
     /// ```
+    ///
+    /// # The public view
+    ///
+    /// The schema answered is the [public view](Self::public_view): without the operations
+    /// only functions may call, nor what only they reach. Every client transport is served
+    /// from it. The function runtime and the tools that work on the whole schema load it
+    /// with [`from_json_with_function_operations`](Self::from_json_with_function_operations).
     pub fn from_json(
+        json: &str,
+        strict_integrity: bool,
+    ) -> std::result::Result<Self, FraiseQLError> {
+        Ok(Self::from_json_with_function_operations(json, strict_integrity)?.public_view())
+    }
+
+    /// [`from_json`](Self::from_json), keeping the operations only functions may call
+    /// and what only they reach.
+    ///
+    /// For the function runtime, and for the tools that work on the whole schema
+    /// (compiling, generating views and triggers, diagnosing a deployment). A schema loaded
+    /// this way is never served to a client as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_json`](Self::from_json).
+    pub fn from_json_with_function_operations(
         json: &str,
         strict_integrity: bool,
     ) -> std::result::Result<Self, FraiseQLError> {

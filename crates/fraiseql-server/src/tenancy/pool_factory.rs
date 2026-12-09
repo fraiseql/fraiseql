@@ -314,9 +314,11 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
 ) -> Result<(Arc<Executor>, Arc<A>)> {
     // 1. Parse and validate schema
     let schema =
-        CompiledSchema::from_json(schema_json, false).map_err(|e| FraiseQLError::Parse {
-            message:  format!("Invalid compiled schema JSON: {e}"),
-            location: String::new(),
+        CompiledSchema::from_json_with_function_operations(schema_json, false).map_err(|e| {
+            FraiseQLError::Parse {
+                message:  format!("Invalid compiled schema JSON: {e}"),
+                location: String::new(),
+            }
         })?;
 
     schema

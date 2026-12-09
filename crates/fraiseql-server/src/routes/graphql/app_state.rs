@@ -528,7 +528,7 @@ impl AppState {
         let json = tokio::fs::read_to_string(path)
             .await
             .map_err(|e| format!("Failed to read schema file {}: {e}", path.display()))?;
-        let schema = CompiledSchema::from_json(&json, false)
+        let schema = CompiledSchema::from_json_with_function_operations(&json, false)
             .map_err(|e| format!("Invalid schema JSON: {e}"))?;
         Box::pin(self.swap_in_schema(schema, &guard)).await
     }
@@ -547,7 +547,7 @@ impl AppState {
     /// progress. On error, the current executor is unchanged.
     pub async fn reload_schema_from_json(&self, json: &str) -> Result<(), String> {
         let guard = self.begin_reload()?;
-        let schema = CompiledSchema::from_json(json, false)
+        let schema = CompiledSchema::from_json_with_function_operations(json, false)
             .map_err(|e| format!("Invalid schema JSON: {e}"))?;
         Box::pin(self.swap_in_schema(schema, &guard)).await
     }

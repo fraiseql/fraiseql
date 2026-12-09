@@ -110,8 +110,8 @@ pub async fn run(config: GenerateViewsConfig, formatter: &OutputFormatter) -> Re
     if config.verbose {
         formatter.progress("   ok: Reading schema...");
     }
-    let schema =
-        CompiledSchema::from_json(&schema_json, false).context("Failed to parse schema.json")?;
+    let schema = CompiledSchema::from_json_with_function_operations(&schema_json, false)
+        .context("Failed to parse schema.json")?;
 
     // 3. Validate entity exists in schema
     if config.verbose {

@@ -271,7 +271,7 @@ fn render_cursor(cursor: &CursorStatus, database_connected: bool) -> String {
 pub async fn run(args: SourcesArgs) -> Result<()> {
     let text = std::fs::read_to_string(&args.schema)
         .with_context(|| format!("cannot read compiled schema {}", args.schema.display()))?;
-    let schema = CompiledSchema::from_json(&text, false).map_err(|e| {
+    let schema = CompiledSchema::from_json_with_function_operations(&text, false).map_err(|e| {
         anyhow::anyhow!("cannot parse compiled schema {}: {e}", args.schema.display())
     })?;
 
