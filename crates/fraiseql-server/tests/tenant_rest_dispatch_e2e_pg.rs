@@ -774,6 +774,70 @@ mod function_writes {
         assert_eq!(labels_in(&admin, "public").await, [PUBLIC_DECOY]);
     }
 
+    /// A mutation only functions call (`expose = "functions"`) is written through the
+    /// bridge, in the tenant's schema; a client's request naming it is answered as if the
+    /// tenant's schema had no such mutation.
+    #[tokio::test]
+    async fn a_function_only_mutation_is_written_through_the_bridge_and_absent_for_clients() {
+        let Some((admin, state)) = setup().await else {
+            return;
+        };
+        let url = try_database_url().unwrap();
+        let register = |schema: CompiledSchema| {
+            let state = state.clone();
+            let url = url.clone();
+            async move {
+                let _ = upsert_tenant_handler(
+                    State(state),
+                    Path(TENANT.to_string()),
+                    OptionalSecurityContext(None),
+                    axum::Json(TenantRegistrationRequest {
+                        schema: serde_json::to_value(schema).unwrap(),
+                        ..registration(&url)
+                    }),
+                )
+                .await
+                .expect("tenant re-registration");
+            }
+        };
+        let post = || {
+            Request::post("/rest/v1/probes")
+                .header("x-tenant-id", TENANT)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "label": "FROM-CLIENT" }).to_string()))
+                .unwrap()
+        };
+        let mut without = schema();
+        without.mutations.retain(|m| m.name != "createProbe");
+        without.build_indexes();
+        register(without).await;
+        let absent = send(router(&state), post()).await;
+
+        let mut function_only = schema();
+        function_only
+            .mutations
+            .iter_mut()
+            .find(|m| m.name == "createProbe")
+            .unwrap()
+            .expose = fraiseql_core::schema::OperationAudience::Functions;
+        function_only.build_indexes();
+        register(function_only).await;
+        assert_eq!(
+            send(router(&state), post()).await,
+            absent,
+            "a client's write is answered as the schema without the mutation answers it"
+        );
+        let bridge = RunAsQueryExecutor::new(ExecutorSource::of(&state), run_as(Some(TENANT)));
+        let written = bridge.execute_query(WRITE, None).await;
+        assert!(written.is_ok(), "the function's write runs: {written:?}");
+        assert_eq!(
+            labels_in(&admin, &format!("tenant_{TENANT}")).await,
+            ["BRIDGED", TENANT_ROW],
+            "the function wrote in its tenant's schema, and no client did"
+        );
+        assert_eq!(labels_in(&admin, "public").await, [PUBLIC_DECOY], "public is untouched");
+    }
+
     /// An event-dispatched function cannot steer its write with the source variable: it is
     /// stripped and ignored, and the write runs as its own identity (no tenant: default).
     #[tokio::test]

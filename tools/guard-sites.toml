@@ -4909,3 +4909,14 @@ anchor = "let dispatch = build_dispatch_table(schema, &service_name, &pool)?;"
 mutant = "let dispatch = build_dispatch_table(executor.whole_schema(), &service_name, &pool)?;"
 killers = ["function_only_operations::a_function_only_operation_is_no_method"]
 shard = "grpc-function-only"
+
+[[site]]
+id = "audience.bridge.functions_view"
+file = "crates/fraiseql-server/src/query_bridge.rs"
+function = "execute_query"
+anchor = "let executor = serving.map(|serving| serving.for_functions());"
+mutant = "let executor = serving;"
+killers = [
+  "function_writes::a_function_only_mutation_is_written_through_the_bridge_and_absent_for_clients",
+]
+shard = "bridge"
