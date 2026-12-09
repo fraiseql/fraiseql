@@ -27,7 +27,6 @@ use tracing::{info, warn};
 use super::{
     super::{
         FraiseQLFlightService, PutResultStream, build_insert_query, decode_flight_data_to_batch,
-        extract_session_token,
     },
     send_helpers::{send_err, send_ok},
     upload_guard::authorize_upload,
@@ -39,12 +38,8 @@ pub(super) async fn handle(
     request: Request<Streaming<FlightData>>,
 ) -> std::result::Result<Response<PutResultStream>, Status> {
     // Validate session token for data uploads
-    let session_token = extract_session_token(&request)?;
-    let secret = svc
-        .session_secret
-        .as_deref()
-        .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
-    let authenticated_user = super::admit_session(svc, &session_token, secret).await?;
+    let gate = super::SessionGate::for_call(svc, &request);
+    let authenticated_user = gate.admit_call(&request).await?;
 
     info!(
         user_id = %authenticated_user.user_id,
@@ -55,8 +50,8 @@ pub(super) async fn handle(
     // resolves; this one did not, so the one verb that had never resolved was also the
     // one whose rows the Change Spine could not attribute — the outbox row's tenant comes
     // from this context and nowhere else.
-    let mut security_context = super::session_principal(svc, &authenticated_user);
-    super::resolve_identity(svc, &mut security_context).await?;
+    let mut security_context = gate.session_principal(&authenticated_user);
+    gate.resolve_identity(&mut security_context).await?;
 
     // Check if database adapter is available
     let db_adapter = svc

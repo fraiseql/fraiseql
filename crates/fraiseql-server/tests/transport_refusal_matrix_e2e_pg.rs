@@ -530,8 +530,12 @@ const ROWS: &[Row] = &[
         mounted:   Mounted::OwnListener,
         cells:     [PendingHeld; 7],
         audit:     [
-            Audit::Held,
-            Audit::Held,
+            Audit::PinnedBy(
+                "flight_refusal_audit_e2e_pg::each_handshake_refusal_is_recorded_once_naming_its_client",
+            ),
+            Audit::PinnedBy(
+                "flight_refusal_audit_e2e_pg::each_session_refusal_is_recorded_once_naming_its_client",
+            ),
             Audit::Held,
             RATE_LIMITED,
             Audit::Held,

@@ -477,6 +477,13 @@ name = "actor_predicate_e2e_pg"
 required-features = ["rest", "mcp"]
 
 [[test]]
+name = "flight_refusal_audit_e2e_pg"
+# Flight's refusals are recorded only where the server authenticates: declared here
+# rather than with a file-level `#![cfg]`, which would compile to an empty binary
+# reading green in a leg without either feature.
+required-features = ["arrow", "auth"]
+
+[[test]]
 name = "admin_sql_console_e2e_pg"
 # Declared here rather than with a file-level `#![cfg(feature = "admin-sql")]`:
 # the inner form compiles to an empty binary that reports 0 tests and reads green

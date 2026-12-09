@@ -199,6 +199,16 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features grpc,auth --lib -- routes::grpc::tests::principal_production"
 
 [[shard]]
+name = "arrow-lib-refusal-records"
+crate = "crates/fraiseql-arrow"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-arrow --all-features --lib -- flight_server::handlers::refusal_record_tests"
+
+[[shard]]
+name = "flight-audit"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test flight_refusal_audit_e2e_pg -- --test-threads=1"
+
+[[shard]]
 name = "bridge"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test tenant_rest_dispatch_e2e_pg function_writes -- --test-threads=1"
@@ -5153,3 +5163,130 @@ anchor = "audit::refused(&Refusal::IdentityUnavailable, &origin, IDENTIFY, None)
 mutant = "let _ = origin;"
 killers = ["a_resolver_outage_is_recorded"]
 shard = "server-lib-grpc-principal"
+
+[[site]]
+id = "audit.flight.address"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "for_call"
+anchor = '|caller| caller.0.clone(),'
+mutant = '|_| "unknown".to_string(),'
+killers = ["a_call_with_no_session_is_recorded_as_from_its_client"]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.record"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "record"
+anchor = 'recorder.refused(refusal, &self.address, principal);'
+mutant = 'let _ = (recorder, refusal, principal, &self.address);'
+killers = ["a_call_with_no_session_is_recorded_as_from_its_client"]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.session_token"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "call_token"
+anchor = 'self.record(refusal, None);'
+mutant = 'let _ = refusal;'
+killers = [
+  "a_call_with_no_session_is_recorded_as_from_its_client",
+  "a_header_that_is_not_a_bearer_credential_is_recorded",
+]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.session"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "admit_session"
+anchor = 'if status.code() == tonic::Code::Unauthenticated {'
+mutant = 'if false {'
+killers = [
+  "a_session_that_does_not_validate_is_recorded_as_invalid",
+  "a_session_past_its_validity_is_recorded_as_expired",
+]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.revoked"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "revocation_refusal"
+anchor = 'self.record(super::CallRefusal::Revoked(credential), None);'
+mutant = 'let _ = credential;'
+killers = ["a_session_whose_source_is_revoked_is_recorded"]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.identity_denied"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "resolve_identity"
+anchor = 'self.record(super::CallRefusal::IdentityDenied, Some(ctx));'
+mutant = 'let _ = &ctx;'
+killers = ["a_denied_identity_is_recorded_as_its_principal"]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.identity_unavailable"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "resolve_identity"
+anchor = 'self.record(super::CallRefusal::IdentityUnavailable, Some(ctx));'
+mutant = 'let _ = &ctx;'
+killers = ["an_identity_that_cannot_be_resolved_is_recorded_as_its_principal"]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "audit.flight.handshake"
+file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
+function = "handshake"
+anchor = 'let gate = super::SessionGate::for_call(svc, &request);'
+mutant = 'let gate = super::SessionGate::for_call(&super::super::FraiseQLFlightService::new(), &request);'
+killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
+shard = "flight-audit"
+
+[[site]]
+id = "audit.flight.handshake_revoked"
+file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
+function = "handshake"
+anchor = 'gate.revocation_refusal(&source, &authenticated_user.user_id.0, Credential::Bearer)'
+mutant = 'gate.revocation_refusal(&source, &authenticated_user.user_id.0, Credential::Session)'
+killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
+shard = "flight-audit"
+
+[[site]]
+id = "audit.flight.installed"
+file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
+function = "wire_policy"
+anchor = 'flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail));'
+mutant = 'let _ = refusals::AuditTrail;'
+killers = ["each_session_refusal_is_recorded_once_naming_its_client"]
+shard = "flight-audit"
+
+[[site]]
+id = "audit.flight.session_provenance"
+file = "crates/fraiseql-server/src/server/capabilities/arrow_flight/refusals.rs"
+function = "refused"
+anchor = 'Some(Credential::Session) => origin.presenting(Provenance::FlightSession),'
+mutant = 'Some(Credential::Session) => origin.presenting(Provenance::BearerToken),'
+killers = ["each_session_refusal_is_recorded_once_naming_its_client"]
+shard = "flight-audit"
+
+[[site]]
+id = "audit.flight.caller"
+file = "crates/fraiseql-server/src/server/capabilities/arrow_flight/limits.rs"
+function = "call"
+anchor = 'req.extensions_mut().insert(fraiseql_arrow::CallerAddress(address.clone()));'
+mutant = 'let _ = &address;'
+killers = [
+  "behind_a_trusted_proxy_the_record_and_the_charge_name_the_forwarded_client",
+]
+shard = "flight-audit"
+
+[[site]]
+id = "audit.flight.charge"
+file = "crates/fraiseql-server/src/server/capabilities/arrow_flight/limits.rs"
+function = "call"
+anchor = 'let Some(limiter) = self.limiter.clone() else {'
+mutant = 'let address = peer_ip(&req).map_or_else(|| "unknown".to_string(), |ip| ip.to_string()); let Some(limiter) = self.limiter.clone() else {'
+killers = [
+  "behind_a_trusted_proxy_the_record_and_the_charge_name_the_forwarded_client",
+]
+shard = "flight-audit"

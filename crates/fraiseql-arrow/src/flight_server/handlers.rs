@@ -11,6 +11,8 @@ mod do_get;
 mod do_put;
 mod metadata;
 mod metadata_session;
+#[cfg(test)]
+mod refusal_record_tests;
 mod send_helpers;
 #[cfg(test)]
 pub(super) mod session_test_support;
@@ -203,53 +205,158 @@ impl FlightService for FraiseQLFlightService {
     }
 }
 
-/// What admits a session on every call: the revocation check and the identity resolver
-/// the service was built with, and the schema's tenant claim.
+/// What admits a call: its session token, read and admitted the one way every call is,
+/// with the revocation check, the identity resolver and the per-user limit the service
+/// was built with, and the schema's tenant claim. Each refusal is recorded as from the
+/// call's client.
 ///
 /// Owned, so a call that outlives its request (an exchange, which carries many requests)
-/// can ask again for each of them through the same path its opening took.
+/// can ask again for each of them through the same path its opening took, as from the
+/// client that opened it.
 #[derive(Clone)]
 pub(super) struct SessionGate {
     revocation_check:  Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
     identity_enricher: Option<Arc<dyn fraiseql_core::security::IdentityEnricher>>,
     tenant_claim:      Option<String>,
     call_limit:        Option<Arc<dyn super::SessionCallLimit>>,
+    recorder:          Option<Arc<dyn super::RefusalRecorder>>,
+    secret:            Option<String>,
+    /// The client the call came from, read once when it opened.
+    address:           String,
 }
 
 impl SessionGate {
-    /// The gate `svc` admits its sessions through.
-    pub(super) fn of(svc: &FraiseQLFlightService) -> Self {
+    /// The gate `svc` admits `request` through, its refusals recorded as from the
+    /// request's client: the [`CallerAddress`](super::CallerAddress) the server read for
+    /// the call, else the transport peer, else `unknown`.
+    pub(super) fn for_call<T>(svc: &FraiseQLFlightService, request: &Request<T>) -> Self {
+        let address = request.extensions().get::<super::CallerAddress>().map_or_else(
+            || {
+                request
+                    .remote_addr()
+                    .map_or_else(|| "unknown".to_string(), |a| a.ip().to_string())
+            },
+            |caller| caller.0.clone(),
+        );
         Self {
-            revocation_check:  svc.revocation_check.clone(),
+            revocation_check: svc.revocation_check.clone(),
             identity_enricher: svc.identity_enricher.clone(),
-            tenant_claim:      svc.tenant_claim.clone(),
-            call_limit:        svc.session_call_limit.clone(),
+            tenant_claim: svc.tenant_claim.clone(),
+            call_limit: svc.session_call_limit.clone(),
+            recorder: svc.refusal_recorder.clone(),
+            secret: svc.session_secret.clone(),
+            address,
         }
     }
 
-    /// See [`revocation_refusal`].
-    async fn revocation_refusal(
+    /// Record `refusal` of this call, by `principal` once it is known.
+    pub(super) fn record(
+        &self,
+        refusal: super::CallRefusal,
+        principal: Option<&fraiseql_core::security::SecurityContext>,
+    ) {
+        if let Some(recorder) = self.recorder.as_ref() {
+            recorder.refused(refusal, &self.address, principal);
+        }
+    }
+
+    /// The session token `request` presents: the one place a call's token is read.
+    ///
+    /// # Errors
+    ///
+    /// `Unauthenticated` without an `authorization` header, or with one that is not a
+    /// bearer credential, each recorded.
+    #[allow(clippy::result_large_err)] // Reason: tonic::Status is inherently large, as on `extract_session_token`
+    pub(super) fn call_token<T>(&self, request: &Request<T>) -> Result<String, Status> {
+        super::extract_session_token(request).inspect_err(|_| {
+            let refusal = if request.metadata().contains_key("authorization") {
+                super::CallRefusal::Malformed(super::Credential::Session)
+            } else {
+                super::CallRefusal::Absent(super::Credential::Session)
+            };
+            self.record(refusal, None);
+        })
+    }
+
+    /// The user of the session `request` presents, admitted
+    /// ([`admit_session`](Self::admit_session)).
+    ///
+    /// The token is read from `request` before the returned future starts, so the future
+    /// holds no reference to the request and is `Send` whatever the message type.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`call_token`](Self::call_token) and [`admit_session`](Self::admit_session).
+    pub(super) fn admit_call<'a, T>(
+        &'a self,
+        request: &Request<T>,
+    ) -> impl std::future::Future<
+        Output = Result<fraiseql_core::security::AuthenticatedUser, Status>,
+    > + Send
+    + 'a {
+        let token = self.call_token(request);
+        async move { self.admit_session(&token?).await }
+    }
+
+    /// Refuse a token the revocation store no longer admits, recorded as a revoked
+    /// `credential`.
+    ///
+    /// The one place Flight consults the store: the handshake asks about the bearer token
+    /// it is about to open a session for, and [`admit_session`](Self::admit_session) asks about the
+    /// token each session was opened with. `None` store, nothing to consult, as on HTTP.
+    ///
+    /// # Errors
+    ///
+    /// `Unauthenticated`, worded as the HTTP transports word the store's refusal.
+    pub(super) async fn revocation_refusal(
         &self,
         source: &super::SessionSource,
         sub: &str,
+        credential: super::Credential,
     ) -> Result<(), Status> {
         let Some(check) = self.revocation_check.as_ref() else {
             return Ok(());
         };
-        check
-            .check(source.jti.as_deref(), sub, source.iat)
-            .await
-            .map_err(Status::unauthenticated)
+        check.check(source.jti.as_deref(), sub, source.iat).await.map_err(|refusal| {
+            self.record(super::CallRefusal::Revoked(credential), None);
+            Status::unauthenticated(refusal)
+        })
     }
 
-    /// See [`admit_session`].
-    async fn admit_session(
+    /// The principal of a session token, admitted: a valid session whose source token the
+    /// revocation store still admits.
+    ///
+    /// Every session-authenticated call goes through this, so once the token a session was
+    /// opened with is revoked, the session ends at its next call; an exchange asks again
+    /// for each request it carries.
+    ///
+    /// # Errors
+    ///
+    /// `Unauthenticated` for an invalid or expired session, one that does not carry its
+    /// source, or one whose source token is revoked, each recorded; `Internal` when the
+    /// service has no session secret.
+    pub(super) async fn admit_session(
         &self,
         token: &str,
-        secret: &str,
     ) -> Result<fraiseql_core::security::AuthenticatedUser, Status> {
-        let (user, source) = super::validate_session(token, secret)?;
-        self.revocation_refusal(&source, &user.user_id.0).await?;
+        let secret = self
+            .secret
+            .as_deref()
+            .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
+        let (user, source) = super::validate_session(token, secret).inspect_err(|status| {
+            if status.code() == tonic::Code::Unauthenticated {
+                self.record(
+                    if status.message() == super::auth::SESSION_EXPIRED {
+                        super::CallRefusal::Expired(super::Credential::Session)
+                    } else {
+                        super::CallRefusal::Invalid(super::Credential::Session)
+                    },
+                    None,
+                );
+            }
+        })?;
+        self.revocation_refusal(&source, &user.user_id.0, super::Credential::Session)
+            .await?;
         // Charged to the user once the session is admitted, as HTTP and gRPC charge a
         // verified caller: to the user, not also to the address it shares.
         if let Some(limit) = self.call_limit.as_ref() {
@@ -258,8 +365,10 @@ impl SessionGate {
         Ok(user)
     }
 
-    /// See [`session_principal`].
-    fn session_principal(
+    /// The principal a validated session token names, built as every transport builds one
+    /// from a token: its claims become attributes and roles, and its tenant comes from the
+    /// schema's tenant claim.
+    pub(super) fn session_principal(
         &self,
         user: &fraiseql_core::security::AuthenticatedUser,
     ) -> fraiseql_core::security::SecurityContext {
@@ -270,8 +379,25 @@ impl SessionGate {
         )
     }
 
-    /// See [`resolve_identity`].
-    async fn resolve_identity(
+    /// Resolve the request subject's database identity before dispatch.
+    ///
+    /// `[identity.enrichment]`'s contract is that when enrichment is enabled, **every**
+    /// authenticated request resolves and fail-closes — whether or not the operation reads
+    /// an enriched field.
+    ///
+    /// No resolver means the deployment configured none, which leaves the context unmarked
+    /// — correct, and what the engine's backstop expects: it refuses an unmarked principal
+    /// only when the schema declares an enrichment consumer, and such a schema cannot boot
+    /// without enrichment enabled.
+    ///
+    /// The two refusals use the shared bodies, so a Flight client cannot learn from the
+    /// wording anything a GraphQL client could not.
+    ///
+    /// # Errors
+    ///
+    /// `PERMISSION_DENIED` on a denial, `UNAVAILABLE` on a transient resolver failure, each
+    /// recorded as the principal's.
+    pub(super) async fn resolve_identity(
         &self,
         ctx: &mut fraiseql_core::security::SecurityContext,
     ) -> std::result::Result<(), Status> {
@@ -283,24 +409,27 @@ impl SessionGate {
         match enricher.enrich(ctx).await {
             EnrichmentOutcome::Proceed => Ok(()),
             EnrichmentOutcome::Denied => {
+                self.record(super::CallRefusal::IdentityDenied, Some(ctx));
                 Err(Status::permission_denied(EnrichmentOutcome::DENIED_MESSAGE))
             },
             EnrichmentOutcome::Unavailable => {
+                self.record(super::CallRefusal::IdentityUnavailable, Some(ctx));
                 Err(Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
             },
         }
     }
 
-    /// The session's principal, admitted ([`admit_session`]) and resolved
-    /// ([`resolve_identity`]): what a session-authenticated call runs as.
+    /// The session's principal, admitted ([`admit_session`](Self::admit_session)) and
+    /// resolved ([`resolve_identity`](Self::resolve_identity)): what a
+    /// session-authenticated call runs as.
     ///
     /// # Errors
     ///
-    /// The refusals of [`admit_session`] and [`resolve_identity`].
+    /// The refusals of [`admit_session`](Self::admit_session) and
+    /// [`resolve_identity`](Self::resolve_identity).
     pub(super) async fn admit_principal(
         &self,
         token: &str,
-        secret: &str,
     ) -> Result<
         (
             fraiseql_core::security::AuthenticatedUser,
@@ -308,81 +437,9 @@ impl SessionGate {
         ),
         Status,
     > {
-        let user = self.admit_session(token, secret).await?;
+        let user = self.admit_session(token).await?;
         let mut ctx = self.session_principal(&user);
         self.resolve_identity(&mut ctx).await?;
         Ok((user, ctx))
     }
-}
-
-/// Refuse a token the revocation store no longer admits.
-///
-/// The one place Flight consults the store: the handshake asks about the bearer token it
-/// is about to open a session for, and [`admit_session`] asks about the token each
-/// session was opened with. `None` store, nothing to consult, as on HTTP.
-///
-/// # Errors
-///
-/// `Unauthenticated`, worded as the HTTP transports word the store's refusal.
-pub(super) async fn revocation_refusal(
-    svc: &FraiseQLFlightService,
-    source: &super::SessionSource,
-    sub: &str,
-) -> Result<(), Status> {
-    SessionGate::of(svc).revocation_refusal(source, sub).await
-}
-
-/// The principal of a session token, admitted: a valid session whose source token the
-/// revocation store still admits.
-///
-/// Every session-authenticated call goes through this, so revoking the token a session
-/// was opened with ends the session at its next call; an exchange asks again for each
-/// request it carries.
-///
-/// # Errors
-///
-/// `Unauthenticated` for an invalid or expired session, one that does not carry its
-/// source, or one whose source token is revoked.
-pub(super) async fn admit_session(
-    svc: &FraiseQLFlightService,
-    token: &str,
-    secret: &str,
-) -> Result<fraiseql_core::security::AuthenticatedUser, Status> {
-    SessionGate::of(svc).admit_session(token, secret).await
-}
-
-/// The principal a validated session token names, built as every transport builds one
-/// from a token: its claims become attributes and roles, and its tenant comes from the
-/// schema's tenant claim.
-pub(super) fn session_principal(
-    svc: &FraiseQLFlightService,
-    user: &fraiseql_core::security::AuthenticatedUser,
-) -> fraiseql_core::security::SecurityContext {
-    SessionGate::of(svc).session_principal(user)
-}
-
-/// Resolve the request subject's database identity before dispatch (#1349).
-///
-/// `[identity.enrichment]`'s contract is that when enrichment is enabled, **every**
-/// authenticated request resolves and fail-closes — whether or not the operation reads an
-/// enriched field. Flight was the last transport not honouring it: it built a principal
-/// and dispatched it, so an unknown subject was served the rows `/graphql` refuses, and an
-/// enriched read failed for every caller.
-///
-/// `None` means the deployment configured no resolver, which leaves the context unmarked —
-/// correct, and what the engine's backstop expects: it refuses an unmarked principal only
-/// when the schema declares an enrichment consumer, and such a schema cannot boot without
-/// enrichment enabled.
-///
-/// The two refusals use the shared bodies, so a Flight client cannot learn from the wording
-/// anything a GraphQL client could not.
-///
-/// # Errors
-///
-/// `PERMISSION_DENIED` on a denial, `UNAVAILABLE` on a transient resolver failure.
-pub(super) async fn resolve_identity(
-    svc: &super::FraiseQLFlightService,
-    ctx: &mut fraiseql_core::security::SecurityContext,
-) -> std::result::Result<(), Status> {
-    SessionGate::of(svc).resolve_identity(ctx).await
 }

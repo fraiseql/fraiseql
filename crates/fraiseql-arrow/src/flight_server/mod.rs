@@ -75,6 +75,59 @@ pub trait SessionCallLimit: Send + Sync {
         user_id: &'a str,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<(), Status>> + Send + 'a>>;
 }
+/// The client a Flight call comes from: the address the server read once for the call, as
+/// its rate limit charges it and the record of its refusal names it.
+///
+/// The server puts it in the call's extensions before the call is served. A call without
+/// one comes from its transport peer, and a call with no peer from `unknown`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerAddress(pub String);
+
+/// The credential a refused call presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credential {
+    /// The bearer token a handshake opens a session with.
+    Bearer,
+    /// The session token every later call presents.
+    Session,
+}
+
+/// Why a Flight call was refused before it was served, as the record of the refusal
+/// names it. A rate limit's refusal is not one: its metric counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallRefusal {
+    /// No credential, where one is required.
+    Absent(Credential),
+    /// A credential that is not a bearer credential.
+    Malformed(Credential),
+    /// A token that does not validate.
+    Invalid(Credential),
+    /// A token whose validity has passed.
+    Expired(Credential),
+    /// A token the revocation store no longer admits.
+    Revoked(Credential),
+    /// Identity enrichment denied the subject.
+    IdentityDenied,
+    /// Identity enrichment could not reach its source.
+    IdentityUnavailable,
+}
+
+/// Where a refused Flight call is recorded.
+///
+/// The server's audit trail lives in `fraiseql-server`; this crate holds the seam and the
+/// server installs it at serve time ([`FraiseQLFlightService::set_refusal_recorder`]), as
+/// it does the revocation check. A service with none records nothing.
+pub trait RefusalRecorder: Send + Sync {
+    /// Record `refusal` of a call from `address`, whose principal was `principal` when the
+    /// call had come that far.
+    fn refused(
+        &self,
+        refusal: CallRefusal,
+        address: &str,
+        principal: Option<&fraiseql_core::security::SecurityContext>,
+    );
+}
+
 #[cfg(not(feature = "testing"))]
 pub(crate) use self::convert::build_insert_query;
 #[cfg(any(test, feature = "testing"))]
@@ -245,6 +298,9 @@ pub struct FraiseQLFlightService {
     /// The per-user rate limit a session-authenticated call is charged to, installed at
     /// serve time when the server limits requests. `None`: no limit.
     pub(crate) session_call_limit: Option<Arc<dyn SessionCallLimit>>,
+    /// Where a refused call is recorded, installed at serve time by the server. `None`:
+    /// nothing is recorded.
+    pub(crate) refusal_recorder: Option<Arc<dyn RefusalRecorder>>,
     /// The claim a session token names its tenant by: the compiled schema's tenant claim,
     /// installed at serve time. `None` gives a principal no tenant.
     pub(crate) tenant_claim: Option<String>,

@@ -30,10 +30,9 @@ use crate::{
     routes::graphql::tenant_registry::TenantExecutorRegistry,
 };
 
-/// The step an identity refusal is recorded at: the admission step that resolves
-/// identities on every other transport.
+/// The step an identity refusal is recorded at.
 #[cfg(feature = "auth")]
-const IDENTIFY: &str = "identify";
+const IDENTIFY: &str = audit::IDENTIFY;
 
 // ---------------------------------------------------------------------------
 // Service bundle returned by `GrpcServiceBuilder::build()`

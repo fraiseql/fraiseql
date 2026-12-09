@@ -634,7 +634,8 @@ mod identity_enrichment {
         let svc = service(Some(EnrichmentOutcome::Proceed));
         let mut ctx = principal();
 
-        handlers::resolve_identity(&svc, &mut ctx)
+        handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
+            .resolve_identity(&mut ctx)
             .await
             .expect("a resolved subject proceeds");
 
@@ -657,7 +658,8 @@ mod identity_enrichment {
         let svc = service(Some(EnrichmentOutcome::Denied));
         let mut ctx = principal();
 
-        let status = handlers::resolve_identity(&svc, &mut ctx)
+        let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
+            .resolve_identity(&mut ctx)
             .await
             .expect_err("a subject the actor table does not know must be refused");
 
@@ -687,7 +689,8 @@ mod identity_enrichment {
         let svc = service(Some(EnrichmentOutcome::Unavailable));
         let mut ctx = principal();
 
-        let status = handlers::resolve_identity(&svc, &mut ctx)
+        let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
+            .resolve_identity(&mut ctx)
             .await
             .expect_err("a resolver outage must never fall through to an unscoped query");
 
@@ -704,7 +707,8 @@ mod identity_enrichment {
         let svc = service(None);
         let mut ctx = principal();
 
-        handlers::resolve_identity(&svc, &mut ctx)
+        handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
+            .resolve_identity(&mut ctx)
             .await
             .expect("nothing to resolve, nothing to refuse");
 

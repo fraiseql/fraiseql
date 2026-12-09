@@ -2173,6 +2173,13 @@ disagreed, and the promise was the part that was wrong.
   `admission_refused` for an identity source that cannot answer. The record names the
   client address the call's rate limit keys it by.
 
+- **An Arrow Flight call refused for its credential or its identity is recorded in the
+  audit trail**, as an HTTP request is: the handshake's bearer token and every call's
+  session token, missing, malformed, invalid, expired or revoked, and a denied or
+  unresolvable identity. The record names the client address the Flight listener reads
+  once per call, by the HTTP rule, and its address rate limit charges; a request an
+  exchange carries is recorded as from the client that opened it.
+
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
   service-account secret says so. `SecretType` is `#[non_exhaustive]`.

@@ -66,6 +66,14 @@ impl Origin {
         self
     }
 
+    /// The same client, having presented a credential of `provenance` that was refused
+    /// before it named a principal: what the record says was presented.
+    #[must_use]
+    pub const fn presenting(mut self, provenance: Provenance) -> Self {
+        self.provenance = Some(provenance);
+        self
+    }
+
     /// The client address.
     #[must_use]
     pub fn address(&self) -> &str {
@@ -94,6 +102,9 @@ pub fn requested_tenant(headers: &HeaderMap) -> Option<String> {
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
     })
 }
+
+/// The step an identity refusal is recorded at, on every transport.
+pub const IDENTIFY: &str = "identify";
 
 /// What a refusal is recorded as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -66,6 +66,12 @@ impl Capability for ArrowFlight {
         // `[server] request_timeout_secs` bounds a call until its answer starts; a stream
         // already flowing is not bounded by it.
         let timeout = server.config.request_timeout_secs.map(std::time::Duration::from_secs);
+        // Every call's client address, read once by the HTTP rule, and charged when a limiter
+        // is set.
+        let caller = limits::CallerLayer {
+            client_address: cx.app.client_address.clone(),
+            limiter,
+        };
 
         info!("Arrow Flight server listening on grpc://{}", flight_addr);
 
@@ -78,7 +84,7 @@ impl Capability for ArrowFlight {
                 builder = builder.timeout(timeout);
             }
             if let Err(e) = builder
-                .layer(tower::util::option_layer(limiter.map(limits::AddressLimitLayer)))
+                .layer(caller)
                 .add_service(flight_service.into_server())
                 .serve_with_incoming(incoming)
                 .await
@@ -111,6 +117,10 @@ fn wire_policy(
     // fail-closes" was true of six transports out of seven, and this one was
     // refused outright by the engine's backstop on any enrichment-declaring
     // deployment.
+    // Every refusal of a Flight call is recorded in the server's audit trail, as HTTP's are:
+    // the server never serves Flight without its recorder.
+    flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail));
+
     #[cfg(feature = "auth")]
     if !app_state.identity.is_empty() {
         flight_service.set_identity_enricher(std::sync::Arc::new(app_state.identity.clone()));
@@ -140,3 +150,6 @@ mod tests;
 
 #[cfg(feature = "arrow")]
 mod limits;
+
+#[cfg(feature = "arrow")]
+mod refusals;

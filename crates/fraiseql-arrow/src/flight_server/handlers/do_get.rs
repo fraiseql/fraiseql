@@ -7,7 +7,7 @@ use arrow_flight::Ticket;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
-use super::super::{FlightDataStream, FraiseQLFlightService, extract_session_token};
+use super::super::{FlightDataStream, FraiseQLFlightService};
 use crate::ticket::FlightTicket;
 
 /// `do_get` handler: fetch a data stream identified by the supplied ticket.
@@ -23,12 +23,8 @@ pub(super) async fn handle(
         .map_err(|_| tonic::Status::resource_exhausted("Max concurrent Flight streams reached"))?;
 
     // Validate session token from metadata
-    let session_token = extract_session_token(&request)?;
-    let secret = svc
-        .session_secret
-        .as_deref()
-        .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
-    let authenticated_user = super::admit_session(svc, &session_token, secret).await?;
+    let gate = super::SessionGate::for_call(svc, &request);
+    let authenticated_user = gate.admit_call(&request).await?;
 
     info!(
         user_id = %authenticated_user.user_id,
@@ -44,10 +40,10 @@ pub(super) async fn handle(
     info!("DoGet called (authenticated): {:?}", ticket);
 
     // Create security context for RLS filtering
-    let mut security_context = super::session_principal(svc, &authenticated_user);
+    let mut security_context = gate.session_principal(&authenticated_user);
     // #1349: resolve before any ticket is served. Fail-closed at source — a denial stops
     // the request before a data query runs.
-    super::resolve_identity(svc, &mut security_context).await?;
+    gate.resolve_identity(&mut security_context).await?;
     let security_context = security_context;
 
     match ticket {

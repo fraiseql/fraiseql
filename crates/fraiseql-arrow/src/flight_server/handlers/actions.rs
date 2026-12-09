@@ -7,9 +7,7 @@ use arrow_flight::{Action, ActionType, Empty};
 use tonic::{Request, Response, Status};
 use tracing::info;
 
-use super::super::{
-    ActionResultStream, ActionTypeStream, FraiseQLFlightService, extract_session_token,
-};
+use super::super::{ActionResultStream, ActionTypeStream, FraiseQLFlightService};
 
 /// `do_action` handler: executes a named admin operation on behalf of an authenticated client.
 pub(super) async fn do_action(
@@ -17,12 +15,8 @@ pub(super) async fn do_action(
     request: Request<Action>,
 ) -> std::result::Result<Response<ActionResultStream>, Status> {
     // Validate session token for admin operations
-    let session_token = extract_session_token(&request)?;
-    let secret = svc
-        .session_secret
-        .as_deref()
-        .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
-    let authenticated_user = super::admit_session(svc, &session_token, secret).await?;
+    let authenticated_user =
+        super::SessionGate::for_call(svc, &request).admit_call(&request).await?;
 
     let action = request.into_inner();
     info!(

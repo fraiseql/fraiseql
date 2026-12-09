@@ -488,7 +488,7 @@ pub async fn identify(
     if policy.api_key && security_context.is_none() {
         security_context = authenticate_api_key(state, headers)
             .await
-            .inspect_err(|refusal| audit::refused(refusal, &origin, "identify", None))?;
+            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;
         // A key that authenticated is the principal a later refusal names.
         origin = origin.as_principal(security_context.as_ref());
     }
@@ -499,7 +499,7 @@ pub async fn identify(
     if policy.enrich {
         enrich_identity(state, security_context.as_mut())
             .await
-            .inspect_err(|refusal| audit::refused(refusal, &origin, "identify", None))?;
+            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;
     }
     Ok(Identified {
         origin: origin.as_principal(security_context.as_ref()),

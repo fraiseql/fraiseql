@@ -30,6 +30,10 @@ pub fn map_security_error_to_status(error: fraiseql_core::security::SecurityErro
     }
 }
 
+/// The refusal of a session token whose validity has passed: the gate records it as an
+/// expired session, every other refusal of a session token as an invalid one.
+pub(super) const SESSION_EXPIRED: &str = "Session token expired - perform handshake again";
+
 /// Create a short-lived session token: five minutes, and never past the expiry of the token
 /// it was opened with, so a session cannot outlive its source.
 ///
@@ -98,7 +102,7 @@ pub fn validate_session(
         warn!(error = %e, "Session token validation failed");
         match e.kind() {
             jsonwebtoken::errors::ErrorKind::ExpiredSignature => {
-                Status::unauthenticated("Session token expired - perform handshake again")
+                Status::unauthenticated(SESSION_EXPIRED)
             },
             jsonwebtoken::errors::ErrorKind::InvalidSignature => {
                 Status::unauthenticated("Invalid session token signature")

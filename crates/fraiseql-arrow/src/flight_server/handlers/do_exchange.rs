@@ -16,8 +16,7 @@ use tracing::{info, warn};
 use super::{
     super::{
         FlightDataStream, FraiseQLFlightService, QueryExecutor, build_insert_query,
-        decode_upload_batch, encode_json_to_arrow_batch, extract_session_token,
-        record_batch_to_flight_data,
+        decode_upload_batch, encode_json_to_arrow_batch, record_batch_to_flight_data,
     },
     upload_guard::authorize_upload,
 };
@@ -274,17 +273,13 @@ pub(super) async fn handle(
     svc: &FraiseQLFlightService,
     request: Request<Streaming<FlightData>>,
 ) -> std::result::Result<Response<FlightDataStream>, Status> {
-    // Validate session token for bidirectional streams
-    let session_token = extract_session_token(&request)?;
-    let secret = svc
-        .session_secret
-        .clone()
-        .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
     // The exchange is admitted as any session-authenticated call is: the session and its
     // source token, then the subject's identity (an unresolved subject must not reach a
-    // write any more than it may reach a read).
-    let gate = super::SessionGate::of(svc);
-    let (authenticated_user, _) = gate.admit_principal(&session_token, &secret).await?;
+    // write any more than it may reach a read). Every request it carries is admitted again
+    // through this gate, as from the client that opened it.
+    let gate = super::SessionGate::for_call(svc, &request);
+    let session_token = gate.call_token(&request)?;
+    let (authenticated_user, _) = gate.admit_principal(&session_token).await?;
 
     info!(user_id = %authenticated_user.user_id, "Authenticated do_exchange request");
 
@@ -310,8 +305,7 @@ pub(super) async fn handle(
                     // whose token is revoked, whose subject is logged out everywhere, or
                     // whose subject no longer resolves is refused here. The refusal ends
                     // the exchange with the status a new call would get.
-                    let security_context = match gate.admit_principal(&session_token, &secret).await
-                    {
+                    let security_context = match gate.admit_principal(&session_token).await {
                         Ok((_, security_context)) => security_context,
                         Err(refusal) => {
                             warn!(user_id = %user_id, code = ?refusal.code(), "Do-exchange ended: session no longer admitted");

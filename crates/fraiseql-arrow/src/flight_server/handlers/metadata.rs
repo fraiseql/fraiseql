@@ -14,8 +14,8 @@ use tracing::{error, info, warn};
 
 use super::{
     super::{
-        FlightInfoStream, FraiseQLFlightService, HandshakeStream, SessionSource,
-        create_session_token, map_security_error_to_status,
+        CallRefusal, Credential, FlightInfoStream, FraiseQLFlightService, HandshakeStream,
+        SessionSource, create_session_token, map_security_error_to_status,
     },
     metadata_session::require_session,
 };
@@ -90,6 +90,8 @@ pub(super) async fn handshake(
     mut request: Request<Streaming<HandshakeRequest>>,
 ) -> std::result::Result<Response<HandshakeStream>, Status> {
     info!("Handshake called - JWT authentication");
+    // Its refusals are recorded as from the call's client, read before the stream is.
+    let gate = super::SessionGate::for_call(svc, &request);
 
     // Get the first handshake request which contains the JWT
     let handshake_request = match request.get_mut().message().await {
@@ -111,6 +113,14 @@ pub(super) async fn handshake(
     let Some(token) = fraiseql_core::security::bearer_credential(&payload_str).map(str::to_owned)
     else {
         warn!("Handshake: Missing 'Bearer' prefix in authentication payload");
+        gate.record(
+            if handshake_request.payload.is_empty() {
+                CallRefusal::Absent(Credential::Bearer)
+            } else {
+                CallRefusal::Malformed(Credential::Bearer)
+            },
+            None,
+        );
         return Err(Status::unauthenticated("Invalid authentication format"));
     };
 
@@ -131,6 +141,14 @@ pub(super) async fn handshake(
         },
         Err(e) => {
             warn!(error = %e, "JWT validation failed");
+            gate.record(
+                if matches!(e, fraiseql_core::security::SecurityError::TokenExpired { .. }) {
+                    CallRefusal::Expired(Credential::Bearer)
+                } else {
+                    CallRefusal::Invalid(Credential::Bearer)
+                },
+                None,
+            );
             return Err(map_security_error_to_status(e));
         },
     };
@@ -138,7 +156,8 @@ pub(super) async fn handshake(
     // The token must still be admitted by the revocation store before a session is
     // opened with it: a session outlives no check its source token would fail.
     let source = SessionSource::of(&token);
-    super::revocation_refusal(svc, &source, &authenticated_user.user_id.0).await?;
+    gate.revocation_refusal(&source, &authenticated_user.user_id.0, Credential::Bearer)
+        .await?;
 
     // Create session token using the secret cached at service startup
     let secret = svc.session_secret.as_deref().ok_or_else(|| {

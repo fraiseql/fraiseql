@@ -4,7 +4,7 @@
 
 use tonic::{Request, Status};
 
-use super::super::{FraiseQLFlightService, extract_session_token};
+use super::super::FraiseQLFlightService;
 
 /// Refuse `request` unless it carries a session token the service issued, that has not
 /// expired, and whose source token the token revocation store still admits.
@@ -21,13 +21,7 @@ pub(super) fn require_session<'a, T>(
     svc: &'a FraiseQLFlightService,
     request: &Request<T>,
 ) -> impl std::future::Future<Output = std::result::Result<(), Status>> + Send + 'a {
-    let session_token = extract_session_token(request);
-    async move {
-        let session_token = session_token?;
-        let secret = svc
-            .session_secret
-            .as_deref()
-            .ok_or_else(|| Status::internal("FLIGHT_SESSION_SECRET not configured"))?;
-        super::admit_session(svc, &session_token, secret).await.map(|_| ())
-    }
+    let gate = super::SessionGate::for_call(svc, request);
+    let token = gate.call_token(request);
+    async move { gate.admit_session(&token?).await.map(|_| ()) }
 }

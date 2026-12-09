@@ -142,6 +142,7 @@ impl FraiseQLFlightService {
             identity_enricher: None,
             revocation_check: None,
             session_call_limit: None,
+            refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: None,
@@ -196,6 +197,7 @@ impl FraiseQLFlightService {
             identity_enricher: None,
             revocation_check: None,
             session_call_limit: None,
+            refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: None,
@@ -248,6 +250,7 @@ impl FraiseQLFlightService {
             identity_enricher: None,
             revocation_check: None,
             session_call_limit: None,
+            refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: None,
@@ -336,6 +339,7 @@ impl FraiseQLFlightService {
             identity_enricher: None,
             revocation_check: None,
             session_call_limit: None,
+            refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
             oidc_validator: Some(oidc_validator),
@@ -579,6 +583,12 @@ impl FraiseQLFlightService {
     /// serve time, as [`set_revocation_check`](Self::set_revocation_check) is.
     pub fn set_session_call_limit(&mut self, limit: Arc<dyn super::SessionCallLimit>) {
         self.session_call_limit = Some(limit);
+    }
+
+    /// Install where a refused call is recorded, at serve time, as
+    /// [`set_revocation_check`](Self::set_revocation_check) is.
+    pub fn set_refusal_recorder(&mut self, recorder: Arc<dyn super::RefusalRecorder>) {
+        self.refusal_recorder = Some(recorder);
     }
 
     /// Get a reference to the query executor, if set.
