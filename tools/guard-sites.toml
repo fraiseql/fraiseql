@@ -698,7 +698,10 @@ file = "crates/fraiseql-core/src/cache/key.rs"
 function = "generate_projection_query_key"
 anchor = "    hash_session_vars(&mut h, session_vars);"
 mutant = "    let _ = session_vars;"
-killers = ["case_5b_a_cached_read_serves_only_its_own_tenants_rows"]
+killers = [
+  "case_5b_a_cached_read_serves_only_its_own_tenants_rows",
+  "a_client_is_never_served_a_functions_cached_read",
+]
 shard = "matrix"
 
 [[site]]

@@ -3055,3 +3055,85 @@ fn assert_answered_alike(
         }
     }
 }
+
+/// A function runs as its own identity through the executor's functions view, over the
+/// result cache clients read through. Its read of a view that answers by
+/// `current_setting('app.user_id')` is cached under its session: a client reading the same
+/// view through a public query is answered with its own row, never the function's.
+#[tokio::test]
+async fn a_client_is_never_served_a_functions_cached_read() {
+    use fraiseql_core::{
+        cache::{CacheConfig, CachedDatabaseAdapter, QueryResultCache},
+        runtime::Executor,
+        security::SecurityContext,
+    };
+
+    let Some(url) = try_database_url() else {
+        return;
+    };
+    let admin = PostgresAdapter::new(&url).await.unwrap();
+    for sql in [
+        "DROP VIEW IF EXISTS public.v_p3176_whoami",
+        "CREATE VIEW public.v_p3176_whoami AS SELECT 1 AS id, jsonb_build_object('id', \
+         current_setting('app.user_id', true)) AS data",
+    ] {
+        exec(&admin, sql).await;
+    }
+    let document = json!({
+        "types": [{"name": "Caller", "sql_source": "v_p3176_whoami", "fields": [
+            {"name": "id", "field_type": "ID", "nullable": false}
+        ]}],
+        "queries": [
+            {"name": "whoami", "return_type": "Caller", "returns_list": true,
+             "nullable": false, "sql_source": "v_p3176_whoami", "arguments": []},
+            {"name": "whoRuns", "return_type": "Caller", "returns_list": true,
+             "nullable": false, "sql_source": "v_p3176_whoami", "arguments": [],
+             "expose": "functions"}
+        ],
+        "session_variables": {"variables": [
+            {"name": "app.user_id", "source": "jwt", "claim": "sub"}
+        ]}
+    });
+    let schema =
+        CompiledSchema::from_json_with_function_operations(&document.to_string(), false).unwrap();
+    let cached = Arc::new(CachedDatabaseAdapter::new(
+        PostgresAdapter::new(&url).await.unwrap(),
+        QueryResultCache::new(CacheConfig::enabled()),
+        schema.content_hash(),
+    ));
+    let executor = Executor::new(schema, cached);
+    let identity = |user: &str| SecurityContext {
+        user_id:          user.into(),
+        roles:            vec![],
+        tenant_id:        None,
+        scopes:           vec![],
+        attributes:       std::collections::HashMap::default(),
+        request_id:       format!("req-{user}"),
+        ip_address:       None,
+        expires_at:       fraiseql_core::fraiseql_time::Timestamp::now()
+            + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+        authenticated_at: fraiseql_core::fraiseql_time::Timestamp::now(),
+        issuer:           None,
+        audience:         None,
+        email:            None,
+        display_name:     None,
+    };
+
+    let function = executor
+        .for_functions()
+        .execute_with_security("{ whoRuns { id } }", None, &identity("p3176-function"))
+        .await
+        .expect("the function's read");
+    let client = executor
+        .execute_with_security("{ whoami { id } }", None, &identity("p3176-client"))
+        .await
+        .expect("the client's read");
+    exec(&admin, "DROP VIEW public.v_p3176_whoami").await;
+
+    assert_eq!(function["data"]["whoRuns"], json!([{"id": "p3176-function"}]), "{function}");
+    assert_eq!(
+        client["data"]["whoami"],
+        json!([{"id": "p3176-client"}]),
+        "the client is answered with its own row, not the function's cached one"
+    );
+}
