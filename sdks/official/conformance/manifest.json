@@ -69,7 +69,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "golang:1.26",
       "container_env": [
@@ -98,7 +99,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "composer:2",
       "container_env": [
@@ -130,7 +132,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "maven:3.9-eclipse-temurin-21",
       "container_env": [
@@ -164,7 +167,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "mcr.microsoft.com/dotnet/sdk:9.0",
       "container_env": [
@@ -202,7 +206,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "mcr.microsoft.com/dotnet/sdk:9.0",
       "container_env": [
@@ -236,7 +241,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "elixir:1.17",
       "container_env": [
@@ -267,7 +273,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "ruby:3.3"
     },
@@ -295,7 +302,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       },
       "container": "dart:stable",
       "container_env": [
@@ -357,7 +365,8 @@
         "federation_refuses_requires": "no federation markers, so no `@requires` to refuse (#1713)",
         "federation_refuses_provides": "no federation markers, so no `@provides` to refuse (#1713)",
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
-        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)"
+        "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
+        "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent."
       }
     }
   }

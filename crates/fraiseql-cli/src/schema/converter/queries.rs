@@ -290,7 +290,7 @@ impl SchemaConverter {
             cache_ttl_seconds: intermediate.cache_ttl_seconds,
             additional_views: intermediate.additional_views,
             requires_role: intermediate.requires_role,
-            expose: fraiseql_core::schema::Audience::Public,
+            expose: intermediate.expose,
             requires_actor,
             rest_path,
             rest_method,

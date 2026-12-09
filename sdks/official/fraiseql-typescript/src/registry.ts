@@ -826,6 +826,20 @@ function normaliseConfig(
 export const ACTOR_TYPES = ["human_user", "service_account", "ai_agent", "system_job"] as const;
 
 /**
+ * Validate `expose` where the author wrote it: `"public"` (the default) or `"functions"`,
+ * an operation only functions call, through the query bridge. A misspelt audience refused
+ * here never reaches a schema that would publish the operation.
+ */
+function validateExpose(value: unknown, context: string): void {
+  if (value !== undefined && value !== "public" && value !== "functions") {
+    throw new Error(
+      `${context}: expose must be "public" (the default) or "functions" ` +
+        `(got ${JSON.stringify(value)}).`
+    );
+  }
+}
+
+/**
  * Validate a `requires_actor` allow-list where the author wrote it.
  *
  * #966's actor gate is enforced in the same executor arm as `requires_role`, on every
@@ -1161,6 +1175,7 @@ export class SchemaRegistry {
     if (config?.requires_actor !== undefined) {
       validateRequiresActor(config.requires_actor, `query '${name}'`);
     }
+    validateExpose(config?.expose, `query '${name}'`);
     const cleanType = returnsList ? returnType.replace(/[[\]!]/g, "") : returnType;
 
     // Relay validation — fail fast at authoring time
@@ -1238,6 +1253,7 @@ export class SchemaRegistry {
     if (config?.requires_actor !== undefined) {
       validateRequiresActor(config.requires_actor, `mutation '${name}'`);
     }
+    validateExpose(config?.expose, `mutation '${name}'`);
     const cleanType = returnsList ? returnType.replace(/[[\]!]/g, "") : returnType;
 
     // Normalise camelCase config keys to snake_case for the compiler

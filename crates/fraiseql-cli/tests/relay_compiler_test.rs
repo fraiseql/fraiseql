@@ -107,6 +107,7 @@ fn relay_intermediate_schema() -> IntermediateSchema {
             cache_ttl_seconds:       None,
             additional_views:        vec![],
             requires_role:           None,
+            expose:                  fraiseql_core::schema::OperationAudience::Public,
             relay_cursor_type:       None,
             rest:                    None,
             rest_stream:             false,

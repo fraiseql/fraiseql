@@ -119,6 +119,8 @@ impl SchemaExtractor for PythonExtractor {
             // Parse function arguments (skip self, *, etc.)
             let arguments = extract_python_query_args(source, fn_end);
 
+            let expose = super::audience(&params, &name)?;
+
             queries.push(IntermediateQuery {
                 count: false,
                 name,
@@ -143,6 +145,7 @@ impl SchemaExtractor for PythonExtractor {
                 cache_ttl_seconds: None,
                 additional_views: vec![],
                 requires_role: None,
+                expose,
                 requires_actor: Vec::new(),
                 relay_cursor_type: None,
                 // `extract` scans SDK source text; it does not parse REST annotations.

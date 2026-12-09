@@ -362,7 +362,7 @@ async fn an_entity_clear_names_a_type_only_a_function_only_query_returns() {
     schema.types.push(TypeDefinition::new("DueInvoice", "v_due_invoice"));
     let mut due = QueryDefinition::new("dueInvoices", "DueInvoice");
     due.sql_source = Some("v_due_invoice".to_string());
-    due.expose = fraiseql_core::schema::Audience::Functions;
+    due.expose = fraiseql_core::schema::OperationAudience::Functions;
     schema.queries.push(due);
     let adapter = CountingAdapter {
         calls: Arc::new(AtomicU64::new(0)),

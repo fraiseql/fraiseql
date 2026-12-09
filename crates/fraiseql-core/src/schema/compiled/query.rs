@@ -345,9 +345,9 @@ pub struct QueryDefinition {
     pub requires_role: Option<String>,
 
     /// Who may call this query: every client (the default), or only functions
-    /// (`expose = "functions"`). See [`Audience`](super::Audience).
-    #[serde(default, skip_serializing_if = "super::Audience::is_public")]
-    pub expose: super::Audience,
+    /// (`expose = "functions"`). See [`OperationAudience`](super::OperationAudience).
+    #[serde(default, skip_serializing_if = "super::OperationAudience::is_public")]
+    pub expose: super::OperationAudience,
 
     /// Actor classes permitted to execute this query — an **allow-list** (#966).
     ///
@@ -480,7 +480,7 @@ impl QueryDefinition {
             cache_ttl_seconds:   None,
             additional_views:    Vec::new(),
             requires_role:       None,
-            expose:              super::Audience::Public,
+            expose:              super::OperationAudience::Public,
             requires_actor:      Vec::new(),
             rest_path:           None,
             rest_method:         None,

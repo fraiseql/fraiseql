@@ -461,6 +461,15 @@ pub struct IntermediateQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_role: Option<String>,
 
+    /// Who may call this query: `"public"` (the default, every client transport) or
+    /// `"functions"` (only functions, through the function query bridge; no client is
+    /// served it, and no client surface may name it).
+    #[serde(
+        default,
+        skip_serializing_if = "fraiseql_core::schema::OperationAudience::is_public"
+    )]
+    pub expose: fraiseql_core::schema::OperationAudience,
+
     /// Actor classes permitted to execute this query — an allow-list (#966).
     ///
     /// Empty means unrestricted. Tokens are the `snake_case` `ActorType` names
@@ -574,6 +583,13 @@ pub struct IntermediateMutation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_role: Option<String>,
 
+    /// Who may call this mutation. Mirrors [`IntermediateQuery::expose`].
+    #[serde(
+        default,
+        skip_serializing_if = "fraiseql_core::schema::OperationAudience::is_public"
+    )]
+    pub expose: fraiseql_core::schema::OperationAudience,
+
     /// Actor classes permitted to execute this mutation — an allow-list (#966).
     ///
     /// Mirrors [`IntermediateQuery::requires_actor`].
@@ -686,6 +702,7 @@ impl Default for IntermediateMutation {
             exclude_inject_defaults: Vec::new(),
             requires_actor:          Vec::new(),
             requires_role:           None,
+            expose:                  fraiseql_core::schema::OperationAudience::Public,
             invalidates_fact_tables: Vec::new(),
             invalidates_views:       Vec::new(),
             changelog:               default_changelog(),

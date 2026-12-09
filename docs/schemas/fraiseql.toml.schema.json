@@ -990,6 +990,10 @@
           ],
           "default": null
         },
+        "expose": {
+          "description": "Who may call the query: `\"public\"` (the default) or `\"functions\"`, only functions\nthrough the function query bridge.",
+          "$ref": "#/$defs/OperationAudience"
+        },
         "args": {
           "description": "Query arguments",
           "type": "array",
@@ -1000,6 +1004,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "OperationAudience": {
+      "description": "Who may call a query or mutation.\n\n[`Functions`](Self::Functions) is an operation only functions call, through the query\nbridge, under their `run_as` identity. A client cannot tell it from an operation that\ndoes not exist: the schema every client transport is served from does not contain it.\nEvery other gate on the operation (`requires_role`, scopes, `inject_params`) still\napplies to the function that calls it.\n\nSerialized as `\"expose\": \"functions\"`; [`Public`](Self::Public), the default, is not\nwritten, so a schema with no function-only operation serializes as it did before the\nfield existed.",
+      "oneOf": [
+        {
+          "description": "Every client transport may call it.",
+          "type": "string",
+          "const": "public"
+        },
+        {
+          "description": "Only functions may call it.",
+          "type": "string",
+          "const": "functions"
+        }
+      ]
     },
     "ArgumentDefinition": {
       "description": "Argument definition",
@@ -1083,6 +1102,10 @@
             "null"
           ],
           "default": null
+        },
+        "expose": {
+          "description": "Who may call the mutation: `\"public\"` (the default) or `\"functions\"`, only functions\nthrough the function query bridge.",
+          "$ref": "#/$defs/OperationAudience"
         },
         "args": {
           "description": "Mutation arguments",

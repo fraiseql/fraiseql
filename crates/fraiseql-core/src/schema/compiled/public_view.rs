@@ -10,7 +10,7 @@ use crate::{
 
 impl CompiledSchema {
     /// Whether any query or mutation is for functions only
-    /// ([`Audience::Functions`](super::Audience::Functions)).
+    /// ([`OperationAudience::Functions`](super::OperationAudience::Functions)).
     #[must_use]
     pub fn has_function_only_operations(&self) -> bool {
         self.queries.iter().any(|q| !q.expose.is_public())
@@ -57,6 +57,48 @@ impl CompiledSchema {
             .collect();
         view.operation_cost_weights.retain(|root, _| !function_only.contains(root));
         view
+    }
+}
+
+impl CompiledSchema {
+    /// Each client surface a function-only operation declares, one line per operation and
+    /// surface: a REST route or stream, `relay`, a response-cache `cache_ttl_seconds`, an
+    /// `[mcp] include` entry. No client may call the operation, so each is a contradiction.
+    pub(super) fn function_only_contradictions(&self) -> Vec<String> {
+        let included = |name: &str| {
+            self.mcp_config.as_ref().is_some_and(|mcp| {
+                let display = self.display_name(name);
+                mcp.include.iter().any(|entry| *entry == name || *entry == display)
+            })
+        };
+        let mut found = Vec::new();
+        for query in self.queries.iter().filter(|q| !q.expose.is_public()) {
+            let name = &query.name;
+            if query.rest_path.is_some() || query.rest_method.is_some() || query.rest_stream {
+                found.push(format!("query `{name}` declares a REST route"));
+            }
+            if query.relay {
+                found.push(format!("query `{name}` declares `relay`"));
+            }
+            if query.cache_ttl_seconds.is_some() {
+                found.push(format!(
+                    "query `{name}` declares `cache_ttl_seconds`, a client response-cache setting"
+                ));
+            }
+            if included(name) {
+                found.push(format!("query `{name}` is named by `[mcp] include`, an MCP tool"));
+            }
+        }
+        for mutation in self.mutations.iter().filter(|m| !m.expose.is_public()) {
+            let name = &mutation.name;
+            if mutation.rest_path.is_some() || mutation.rest_method.is_some() {
+                found.push(format!("mutation `{name}` declares a REST route"));
+            }
+            if included(name) {
+                found.push(format!("mutation `{name}` is named by `[mcp] include`, an MCP tool"));
+            }
+        }
+        found
     }
 }
 

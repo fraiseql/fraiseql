@@ -109,7 +109,7 @@ async fn a_static_enriched_field_read_only_by_a_function_only_query_is_not_refus
     use std::sync::Arc;
 
     use fraiseql_core::schema::{
-        Audience, CompiledSchema, InjectedParamSource, QueryDefinition, TypeDefinition,
+        CompiledSchema, InjectedParamSource, OperationAudience, QueryDefinition, TypeDefinition,
     };
     use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
@@ -128,7 +128,7 @@ async fn a_static_enriched_field_read_only_by_a_function_only_query_is_not_refus
     schema.types.push(TypeDefinition::new("Session", "v_session"));
     let mut expiring = QueryDefinition::new("expiringSessions", "Session");
     expiring.sql_source = Some("v_session".to_string());
-    expiring.expose = Audience::Functions;
+    expiring.expose = OperationAudience::Functions;
     expiring
         .inject_params
         .insert("role".to_string(), InjectedParamSource::Enrichment("agent_role".to_string()));

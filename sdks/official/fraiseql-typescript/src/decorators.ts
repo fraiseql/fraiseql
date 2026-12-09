@@ -154,6 +154,13 @@ export interface OperationConfig {
    */
   jsonbColumn?: string;
   relay?: boolean;
+  /**
+   * Who may call the operation: `"public"` (the default, every client transport) or
+   * `"functions"`, only functions through the query bridge. A function-only operation is
+   * absent from everything a client is served, and declares no client surface: no REST
+   * route, `relay`, `cacheTtlSeconds` or MCP include.
+   */
+  expose?: "public" | "functions";
   [key: string]: unknown;
 }
 

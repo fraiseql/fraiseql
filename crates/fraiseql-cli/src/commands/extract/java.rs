@@ -62,6 +62,8 @@ impl SchemaExtractor for JavaExtractor {
             let sql_source = params.get("sqlSource").cloned();
             let arguments = extract_java_query_args(&cap[1]);
 
+            let expose = super::audience(&params, &query_name)?;
+
             queries.push(IntermediateQuery {
                 count: false,
                 name: query_name,
@@ -86,6 +88,7 @@ impl SchemaExtractor for JavaExtractor {
                 cache_ttl_seconds: None,
                 additional_views: vec![],
                 requires_role: None,
+                expose,
                 requires_actor: Vec::new(),
                 relay_cursor_type: None,
                 // `extract` scans SDK source text; it does not parse REST annotations.

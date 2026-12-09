@@ -2415,17 +2415,16 @@ mod reload_enrichment_readers {
         state.executor.load().public_schema().content_hash()
     }
 
-    /// `items`, and `dueReport`, a query only functions call whose result is cached for a
-    /// minute; `described` describes `items`, a change a reload applies.
+    /// `items`, and `dueReport`, a query only functions call, on a view of its own;
+    /// `described` describes `items`, a change a reload applies.
     fn with_function_only_cached_query(described: bool) -> CompiledSchema {
-        use fraiseql_core::schema::{Audience, QueryDefinition, TypeDefinition};
+        use fraiseql_core::schema::{OperationAudience, QueryDefinition, TypeDefinition};
 
         let mut schema = CompiledSchema::new();
         schema.types.push(TypeDefinition::new("Item", "v_item"));
         let mut due = QueryDefinition::new("dueReport", "Item");
-        due.sql_source = Some("v_item".to_string());
-        due.cache_ttl_seconds = Some(60);
-        due.expose = Audience::Functions;
+        due.sql_source = Some("v_due_report".to_string());
+        due.expose = OperationAudience::Functions;
         schema.queries.push(due);
         let mut items = QueryDefinition::new("items", "Item");
         items.sql_source = Some("v_item".to_string());
@@ -2435,9 +2434,10 @@ mod reload_enrichment_readers {
         schema
     }
 
-    /// The reload gate compares the running schema with the next one as a whole: a
-    /// function-only query's cache TTL, which only the whole schema holds, is unchanged, and
-    /// a reload that only describes a public query applies.
+    /// The reload gate compares the running schema with the next one as a whole: the views
+    /// the queries cache reads under (a function-only query's among them, which only the
+    /// whole schema holds) are unchanged, and a reload that only describes a public query
+    /// applies.
     #[tokio::test]
     async fn a_reload_compares_the_whole_running_schema_with_the_next() {
         let (state, _dir, path) = state(with_function_only_cached_query(false));

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+#![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
 
 use super::{
     Language, SchemaExtractor, csharp::CSharpExtractor, derive_query_name, go::GoExtractor,
@@ -428,4 +428,101 @@ fn test_empty_source() {
     let result = PythonExtractor.extract("# no schema here").unwrap();
     assert!(result.types.is_empty(), "{:?}", result.types);
     assert!(result.queries.is_empty(), "{:?}", result.queries);
+}
+
+/// One query per dialect, `author`, marked for functions only, as each SDK writes it.
+const FUNCTION_ONLY_QUERIES: &[(&str, &str)] = &[
+    (
+        "python",
+        "@fraiseql.query(return_type=Author, sql_source=\"v_author\", expose=\"functions\")\n\
+         def author() -> Author:\n    ...\n",
+    ),
+    (
+        "typescript",
+        "export const author = query(\"author\", {\n  returnType: \"Author\",\n  \
+         sqlSource: \"v_author\",\n  expose: \"functions\",\n});\n",
+    ),
+    (
+        "rust",
+        "#[query(return_type = \"Author\", sql_source = \"v_author\", expose = \"functions\")]\n\
+         pub fn author() -> Author {\n    panic!(\"stub\")\n}\n",
+    ),
+    (
+        "java",
+        "@Query(returnType = Author.class, sqlSource = \"v_author\", expose = \"functions\")\n\
+         public interface Author {}\n",
+    ),
+    (
+        "kotlin",
+        "@Query(returnType = Author::class, sqlSource = \"v_author\", expose = \"functions\")\n\
+         fun author(): Author = TODO()\n",
+    ),
+    (
+        "go",
+        "func init() {\n\tfraiseql.RegisterQuery(\"author\", fraiseql.QueryDef{ReturnType: \
+         \"Author\", SQLSource: \"v_author\", Expose: \"functions\"})\n}\n",
+    ),
+    (
+        "csharp",
+        "[Query(ReturnType = typeof(Author), SqlSource = \"v_author\", Expose = \"functions\")]\n\
+         public static partial class Author;\n",
+    ),
+    (
+        "swift",
+        "@Query(returnType: Author.self, sqlSource: \"v_author\", expose: \"functions\")\n\
+         func author() -> Author { fatalError() }\n",
+    ),
+    (
+        "scala",
+        "@Query(returnType = classOf[Author], sqlSource = \"v_author\", expose = \"functions\")\n\
+         def author(): Author = ???\n",
+    ),
+];
+
+fn extractor(dialect: &str) -> &'static dyn SchemaExtractor {
+    match dialect {
+        "python" => &PythonExtractor,
+        "typescript" => &TypeScriptExtractor,
+        "rust" => &RustExtractor,
+        "java" => &JavaExtractor,
+        "kotlin" => &KotlinExtractor,
+        "go" => &GoExtractor,
+        "csharp" => &CSharpExtractor,
+        "swift" => &SwiftExtractor,
+        "scala" => &ScalaExtractor,
+        other => panic!("no extractor for {other}"),
+    }
+}
+
+/// A query an SDK marks for functions only is extracted for functions only, in every
+/// dialect: dropping the mark would publish the query to every client.
+#[test]
+fn every_dialect_extracts_a_function_only_query_as_one() {
+    for (dialect, source) in FUNCTION_ONLY_QUERIES {
+        let extracted = extractor(dialect).extract(source).unwrap();
+        assert_eq!(extracted.queries.len(), 1, "{dialect}");
+        assert_eq!(
+            extracted.queries[0].expose,
+            fraiseql_core::schema::OperationAudience::Functions,
+            "{dialect}"
+        );
+        let public = extractor(dialect).extract(&source.replace("functions", "public")).unwrap();
+        assert_eq!(
+            public.queries[0].expose,
+            fraiseql_core::schema::OperationAudience::Public,
+            "{dialect}"
+        );
+    }
+}
+
+/// An audience no reader knows is refused, naming the query, rather than read as public.
+#[test]
+fn every_dialect_refuses_an_unknown_audience() {
+    for (dialect, source) in FUNCTION_ONLY_QUERIES {
+        let error = match extractor(dialect).extract(&source.replace("functions", "internal")) {
+            Ok(_) => panic!("{dialect}: an unknown audience extracted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("internal") && error.contains("author"), "{dialect}: {error}");
+    }
 }

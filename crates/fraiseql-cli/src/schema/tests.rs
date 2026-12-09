@@ -188,7 +188,7 @@ mod database_validator_tests {
             cache_ttl_seconds:   None,
             additional_views:    vec![],
             requires_role:       None,
-            expose:              fraiseql_core::schema::Audience::Public,
+            expose:              fraiseql_core::schema::OperationAudience::Public,
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
@@ -1259,6 +1259,48 @@ sql_source = "v_user"
         // Merge
         let result = SchemaMerger::merge_toml_only(tmp.path().to_str().unwrap());
         result.unwrap_or_else(|e| panic!("expected Ok from merge_toml_only: {e}"));
+    }
+
+    /// `expose` on a `[queries.*]` or `[mutations.*]` table reaches the intermediate schema
+    /// as authored, and an operation without it is public.
+    #[test]
+    fn a_toml_operation_carries_its_audience() {
+        use fraiseql_core::schema::OperationAudience;
+
+        let toml_content = r#"
+[project]
+name = "test"
+
+[types.Item]
+sql_source = "v_item"
+
+[types.Item.fields.id]
+type = "ID"
+
+[queries.items]
+return_type = "Item"
+return_array = true
+sql_source = "v_item"
+
+[queries.dueReport]
+return_type = "Item"
+sql_source = "v_due"
+expose = "functions"
+
+[mutations.settleDue]
+return_type = "Item"
+sql_source = "fn_settle_due"
+operation = "UPDATE"
+expose = "functions"
+"#;
+        let tmp = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+        std::fs::write(tmp.path(), toml_content).unwrap();
+        let merged = SchemaMerger::merge_toml_only(tmp.path().to_str().unwrap())
+            .unwrap_or_else(|e| panic!("merge_toml_only: {e:#}"));
+        let query = |name: &str| merged.queries.iter().find(|q| q.name == name).unwrap().expose;
+        assert_eq!(query("dueReport"), OperationAudience::Functions);
+        assert_eq!(query("items"), OperationAudience::Public);
+        assert_eq!(merged.mutations[0].expose, OperationAudience::Functions);
     }
 
     #[test]
@@ -2353,7 +2395,7 @@ mod optimizer_tests {
                 cache_ttl_seconds:   None,
                 additional_views:    vec![],
                 requires_role:       None,
-                expose:              fraiseql_core::schema::Audience::Public,
+                expose:              fraiseql_core::schema::OperationAudience::Public,
                 rest_path:           None,
                 rest_method:         None,
                 rest_stream:         false,
@@ -2419,7 +2461,7 @@ mod optimizer_tests {
                 cache_ttl_seconds:   None,
                 additional_views:    vec![],
                 requires_role:       None,
-                expose:              fraiseql_core::schema::Audience::Public,
+                expose:              fraiseql_core::schema::OperationAudience::Public,
                 rest_path:           None,
                 rest_method:         None,
                 rest_stream:         false,

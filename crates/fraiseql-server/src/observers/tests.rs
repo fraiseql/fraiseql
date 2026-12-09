@@ -1193,7 +1193,7 @@ mod function_only_entity {
     use fraiseql_core::{
         runtime::Executor,
         schema::{
-            Audience, CompiledSchema, FieldDefinition, FieldType, MutationDefinition,
+            CompiledSchema, FieldDefinition, FieldType, MutationDefinition, OperationAudience,
             TypeDefinition,
         },
     };
@@ -1222,7 +1222,7 @@ mod function_only_entity {
         schema.types.push(due);
         let mut settle = MutationDefinition::new("settleDue", "DueInvoice");
         settle.sql_source = Some("fn_settle_due".to_string());
-        settle.expose = Audience::Functions;
+        settle.expose = OperationAudience::Functions;
         schema.mutations.push(settle);
         schema.build_indexes();
         ObserverState {

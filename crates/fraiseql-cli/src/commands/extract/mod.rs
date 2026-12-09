@@ -209,6 +209,29 @@ fn dispatch_extractor(lang: Language, source: &str) -> Result<ExtractedSchema> {
 // Shared utilities
 // =============================================================================
 
+/// Who may call the query `name`, as its annotation declares it with `expose` (`Expose` in
+/// the Go and C# dialects): absent or `"public"` is public, `"functions"` is functions only.
+///
+/// # Errors
+///
+/// Refuses any other value, naming the query: read as public, it would publish a query its
+/// author kept from clients.
+fn audience(
+    params: &HashMap<String, String>,
+    name: &str,
+) -> Result<fraiseql_core::schema::OperationAudience> {
+    use fraiseql_core::schema::OperationAudience;
+
+    match params.get("expose").or_else(|| params.get("Expose")).map(String::as_str) {
+        None | Some("public") => Ok(OperationAudience::Public),
+        Some("functions") => Ok(OperationAudience::Functions),
+        Some(other) => anyhow::bail!(
+            "query `{name}` declares expose = \"{other}\"; an operation is exposed to \"public\" \
+             (the default) or to \"functions\" only"
+        ),
+    }
+}
+
 /// Parse annotation parameters from a string like `key = "value", key2 = true`.
 fn parse_annotation_params(s: &str) -> HashMap<String, String> {
     let mut params = HashMap::new();

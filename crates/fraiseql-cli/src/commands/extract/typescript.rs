@@ -63,6 +63,8 @@ impl SchemaExtractor for TypeScriptExtractor {
                 let sql_source = params.get("sqlSource").cloned();
                 let arguments = extract_ts_query_args(&body);
 
+                let expose = super::audience(&params, &name)?;
+
                 queries.push(IntermediateQuery {
                     count: false,
                     name,
@@ -87,6 +89,7 @@ impl SchemaExtractor for TypeScriptExtractor {
                     cache_ttl_seconds: None,
                     additional_views: vec![],
                     requires_role: None,
+                    expose,
                     requires_actor: Vec::new(),
                     relay_cursor_type: None,
                     // `extract` scans SDK source text; it does not parse REST annotations.

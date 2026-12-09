@@ -47,6 +47,7 @@
   "observer_slack": {},
   "observer_webhook": {},
   "observer_webhook_headers": {},
+  "operation_expose": {},
   "queries": {
     "users": {
       "nullable": false,

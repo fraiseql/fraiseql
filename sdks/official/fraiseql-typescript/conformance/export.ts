@@ -378,7 +378,7 @@ function authorFull(): void {
     true,
     [{ name: "id", type: "ID", nullable: false }],
     undefined,
-    { sql_source: "v_user" }
+    { sql_source: "v_user", expose: "functions" }
   );
 
   registerQuery("tenantOrderShipments", "OrderShipment", true, false, [], undefined, {
@@ -523,6 +523,7 @@ function authorFull(): void {
     invalidates_views: ["v_order_summary"],
     invalidates_fact_tables: ["tf_sale"],
     retryOnAbort: false,
+    expose: "functions",
   });
 
   registerSubscription(

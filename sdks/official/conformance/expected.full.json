@@ -650,6 +650,10 @@
       }
     ]
   },
+  "operation_expose": {
+    "mutation:placeOrder": "functions",
+    "query:user": "functions"
+  },
   "queries": {
     "tenantOrders": {
       "nullable": false,

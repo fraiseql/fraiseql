@@ -289,6 +289,7 @@ CONSTRUCTS = (
     "mutation_requires_role",
     "mutation_requires_actor",
     "mutation_retry_on_abort",
+    "operation_expose",
     "subscriptions",
     "vector_fields",
     "list_fields",
@@ -797,6 +798,19 @@ def project(compiled: dict[str, Any]) -> dict[str, Any]:
         name: mutations[name]["requires_role"]
         for name in AUTHORED_MUTATIONS
         if mutations.get(name, {}).get("requires_role")
+    }
+
+    # An operation only functions may call (`expose = "functions"`). The compiled schema
+    # writes the key only for that audience, so an SDK that drops it compiles cleanly to an
+    # operation every client is served: the one its author kept from them.
+    observations["operation_expose"] = {
+        f"{kind}:{name}": section[name]["expose"]
+        for kind, section, names in (
+            ("query", queries, AUTHORED_QUERIES),
+            ("mutation", mutations, AUTHORED_MUTATIONS),
+        )
+        for name in names
+        if section.get(name, {}).get("expose")
     }
 
     observations["mutation_requires_actor"] = {

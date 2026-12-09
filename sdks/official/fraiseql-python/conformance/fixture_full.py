@@ -285,7 +285,7 @@ def users() -> list[User]:
     pass
 
 
-@fraiseql.query(sql_source="v_user")
+@fraiseql.query(sql_source="v_user", expose="functions")
 def user(id: ID) -> User | None:
     pass
 
@@ -395,6 +395,7 @@ def create_user(email: str, name: str | None, display_name: fraiseql.Localized[s
     invalidates_views=["v_order_summary"],
     invalidates_fact_tables=["tf_sale"],
     retry_on_abort=False,
+    expose="functions",
 )
 def place_order() -> Order:
     pass

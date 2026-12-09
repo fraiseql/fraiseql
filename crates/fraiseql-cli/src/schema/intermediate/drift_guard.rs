@@ -116,8 +116,28 @@ pub fn reject_drifted_keys(raw: &Value) -> Result<(), String> {
         }
     }
 
+    reject_subscription_audience(raw)?;
     reject_removed_grpc_keys(raw)?;
     reject_input_validation_rules(raw)
+}
+
+/// Refuse `expose` on a subscription, by name rather than as the `unknown field` its own
+/// parse would report: a subscription is a client stream, and no function consumes one.
+fn reject_subscription_audience(raw: &Value) -> Result<(), String> {
+    let Some(subscription) = raw
+        .get("subscriptions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|subscription| subscription.get("expose").is_some())
+    else {
+        return Ok(());
+    };
+    Err(format!(
+        "subscriptions → '{}' declares `expose`, which only a query or a mutation takes: a \
+         subscription is a client stream, and no function consumes one. Remove it.",
+        named(subscription)
+    ))
 }
 
 /// Refuse a key `grpc_config` no longer takes, by name rather than as the `unknown field`

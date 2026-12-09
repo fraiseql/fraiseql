@@ -539,6 +539,18 @@ impl CompiledSchema {
                 path:    Some("schema.names".to_string()),
             });
         }
+        // An operation only functions may call has no client surface to declare.
+        let contradictions = self.function_only_contradictions();
+        if !contradictions.is_empty() {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "an operation with `expose = \"functions\"` is for functions only, so no \
+                     client surface may name it; remove the surface or the `expose`:\n  - {}",
+                    contradictions.join("\n  - ")
+                ),
+                path:    Some("expose".to_string()),
+            });
+        }
         // #1306: a ceiling of 0 refuses every offset page; the compiler refuses it, and a
         // hand-written artifact is held to the same rule.
         if self.validation_config.as_ref().and_then(|v| v.max_offset) == Some(0) {

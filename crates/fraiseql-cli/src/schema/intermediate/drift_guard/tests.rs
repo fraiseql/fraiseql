@@ -186,3 +186,14 @@ fn validation_rules_on_an_output_type_field_are_left_to_serde() {
     ]}]});
     assert!(reject_drifted_keys(&raw).is_ok());
 }
+
+/// A subscription is a client stream no function consumes, so it has no audience to
+/// declare: `expose` on one is refused naming it, not as an unknown field.
+#[test]
+fn a_subscription_declaring_expose_is_refused_naming_it() {
+    let raw = json!({
+        "subscriptions": [{"name": "dueChanged", "return_type": "Item", "expose": "functions"}]
+    });
+    let refused = reject_drifted_keys(&raw).expect_err("expose on a subscription");
+    assert!(refused.contains("'dueChanged'") && refused.contains("`expose`"), "{refused}");
+}

@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 /// Serialized as `"expose": "functions"`; [`Public`](Self::Public), the default, is not
 /// written, so a schema with no function-only operation serializes as it did before the
 /// field existed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
-pub enum Audience {
+pub enum OperationAudience {
     /// Every client transport may call it.
     #[default]
     Public,
@@ -23,7 +25,7 @@ pub enum Audience {
     Functions,
 }
 
-impl Audience {
+impl OperationAudience {
     /// Whether every client transport may call the operation.
     #[must_use]
     pub const fn is_public(&self) -> bool {

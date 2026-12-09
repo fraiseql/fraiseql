@@ -652,6 +652,7 @@ impl SchemaMerger {
                 "returns_list": toml_query.return_array,
                 "sql_source": toml_query.sql_source,
                 "description": toml_query.description,
+                "expose": toml_query.expose,
                 "arguments": lower_toml_args(&toml_query.args)?,
             }));
         }
@@ -679,6 +680,7 @@ impl SchemaMerger {
                 "cascade": toml_mutation.cascade,
                 "retry_on_abort": toml_mutation.retry_on_abort,
                 "description": toml_mutation.description,
+                "expose": toml_mutation.expose,
                 "arguments": lower_toml_args(&toml_mutation.args)?,
             }));
         }

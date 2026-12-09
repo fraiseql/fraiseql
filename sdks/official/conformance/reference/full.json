@@ -538,7 +538,8 @@
           "type": "ID",
           "nullable": false
         }
-      ]
+      ],
+      "expose": "functions"
     },
     {
       "name": "tenantOrders",
@@ -771,7 +772,8 @@
       "invalidates_fact_tables": [
         "tf_sale"
       ],
-      "retry_on_abort": false
+      "retry_on_abort": false,
+      "expose": "functions"
     },
     {
       "name": "createSupportTicket",

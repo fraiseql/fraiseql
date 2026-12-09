@@ -60,6 +60,21 @@ def _validate_sql_identifier(value: str, param: str, context: str) -> None:
 ACTOR_TYPES = ("human_user", "service_account", "ai_agent", "system_job")
 
 
+_AUDIENCES = ("public", "functions")
+
+
+def _validate_expose(value: object, context: str) -> None:
+    """Raise if `expose` is present and names no audience the compiler reads.
+
+    `expose="functions"` keeps an operation from every client: only functions call it,
+    through the query bridge. A misspelt audience caught here, rather than at
+    `fraiseql compile`, never reaches a schema that would publish the operation.
+    """
+    if value is not None and value not in _AUDIENCES:
+        msg = f'{context}: expose= must be "public" (the default) or "functions" (got {value!r}).'
+        raise ValueError(msg)
+
+
 def _validate_requires_actor(value: object, context: str) -> None:
     """Raise if `requires_actor` is present and not a non-empty list of known actor tokens.
 
@@ -1198,6 +1213,7 @@ def query[F: FunctionType](func: F | None = None, **config_kwargs: Any) -> F | C
         # way to `fraiseql compile`, and a security gate that fails late fails after the
         # author has stopped looking (#1123).
         _validate_requires_actor(cfg.get("requires_actor"), f"@fraiseql.query on {f.__name__!r}")
+        _validate_expose(cfg.get("expose"), f"@fraiseql.query on {f.__name__!r}")
 
         # sql_source validation — block injection at authoring time
         if sql_source := cfg.get("sql_source"):
@@ -1393,6 +1409,7 @@ def mutation[F: FunctionType](func: F | None = None, **config_kwargs: Any) -> F 
         # way to `fraiseql compile`, and a security gate that fails late fails after the
         # author has stopped looking (#1123).
         _validate_requires_actor(cfg.get("requires_actor"), f"@fraiseql.mutation on {f.__name__!r}")
+        _validate_expose(cfg.get("expose"), f"@fraiseql.mutation on {f.__name__!r}")
 
         # sql_source validation — block injection at authoring time
         if sql_source := cfg.get("sql_source"):

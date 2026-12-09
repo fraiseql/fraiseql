@@ -119,6 +119,10 @@ pub struct QueryDefinition {
     pub sql_source:   String,
     /// Query description
     pub description:  Option<String>,
+    /// Who may call the query: `"public"` (the default) or `"functions"`, only functions
+    /// through the function query bridge.
+    #[serde(skip_serializing_if = "fraiseql_core::schema::OperationAudience::is_public")]
+    pub expose:       fraiseql_core::schema::OperationAudience,
     /// Query arguments
     pub args:         Vec<ArgumentDefinition>,
 }
@@ -130,6 +134,7 @@ impl Default for QueryDefinition {
             return_array: false,
             sql_source:   "v_entity".to_string(),
             description:  None,
+            expose:       fraiseql_core::schema::OperationAudience::Public,
             args:         vec![],
         }
     }
@@ -187,6 +192,10 @@ pub struct MutationDefinition {
     pub retry_on_abort:      bool,
     /// Mutation description
     pub description:         Option<String>,
+    /// Who may call the mutation: `"public"` (the default) or `"functions"`, only functions
+    /// through the function query bridge.
+    #[serde(skip_serializing_if = "fraiseql_core::schema::OperationAudience::is_public")]
+    pub expose:              fraiseql_core::schema::OperationAudience,
     /// Mutation arguments
     pub args:                Vec<ArgumentDefinition>,
 }
@@ -202,6 +211,7 @@ impl Default for MutationDefinition {
             cascade:             false,
             retry_on_abort:      true,
             description:         None,
+            expose:              fraiseql_core::schema::OperationAudience::Public,
             args:                vec![],
         }
     }

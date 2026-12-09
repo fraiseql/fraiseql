@@ -18,6 +18,8 @@ pub(crate) mod tenancy;
 mod types;
 
 #[cfg(test)]
+mod expose_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;

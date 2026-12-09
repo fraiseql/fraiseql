@@ -123,9 +123,9 @@ pub struct MutationDefinition {
     pub requires_role: Option<String>,
 
     /// Who may call this mutation: every client (the default), or only functions
-    /// (`expose = "functions"`). See [`Audience`](super::Audience).
-    #[serde(default, skip_serializing_if = "super::Audience::is_public")]
-    pub expose: super::Audience,
+    /// (`expose = "functions"`). See [`OperationAudience`](super::OperationAudience).
+    #[serde(default, skip_serializing_if = "super::OperationAudience::is_public")]
+    pub expose: super::OperationAudience,
 
     /// Actor classes permitted to execute this mutation — an **allow-list** (#966).
     ///
@@ -349,7 +349,7 @@ impl MutationDefinition {
             rest_method:             None,
             upsert_function:         None,
             requires_role:           None,
-            expose:                  super::Audience::Public,
+            expose:                  super::OperationAudience::Public,
             requires_actor:          Vec::new(),
             changelog:               true,
             input_style:             InputStyle::Flatten,
