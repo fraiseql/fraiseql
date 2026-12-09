@@ -184,6 +184,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test refusal_cells"
 
 [[shard]]
+name = "grpc-function-only"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test function_only_operations"
+
+[[shard]]
 name = "bridge"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test tenant_rest_dispatch_e2e_pg function_writes -- --test-threads=1"
@@ -4895,3 +4900,12 @@ mutant = "    let _ = (&ctx.schema, &mutation_def.return_type, selections);"
 killers = ["the_functions_view_validates_a_function_only_writes_selections"]
 shard = "core-lib-gates"
 joint = "audience-write-selection-check"
+
+[[site]]
+id = "audience.grpc.dispatch"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "build"
+anchor = "let dispatch = build_dispatch_table(schema, &service_name, &pool)?;"
+mutant = "let dispatch = build_dispatch_table(executor.whole_schema(), &service_name, &pool)?;"
+killers = ["function_only_operations::a_function_only_operation_is_no_method"]
+shard = "grpc-function-only"

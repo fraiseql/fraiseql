@@ -64,11 +64,11 @@ disagreed, and the promise was the part that was wrong.
   when no ledger records the runs, and a `Duration` for the others.
 
 - **`routes::grpc::build_grpc_service` is replaced by `routes::grpc::GrpcServiceBuilder`.**
-  `GrpcServiceBuilder::new(schema, executor, identity, error_sanitizer)` takes what the
-  function required (`identity` under the `auth` feature); its optional arguments are
-  setters, `.oidc_validator(..)`, `.rate_limiter(..)` and `.revocation(..)`, and leaving one
-  out is what passing `None` was. `.build()` returns what the function returned and
-  refuses what it refused.
+  `GrpcServiceBuilder::new(executor, identity, error_sanitizer)` takes what the function
+  required (`identity` under the `auth` feature), except the schema: it serves the
+  executor's schema. Its optional arguments are setters, `.oidc_validator(..)`,
+  `.rate_limiter(..)` and `.revocation(..)`, and leaving one out is what passing `None` was.
+  `.build()` returns what the function returned and refuses what it refused.
 
 - **`Executor::execute_row_read` and `Executor::stream_row_read` take the
   `&RequestBudget` the read is charged to**, as their last argument. A caller with no

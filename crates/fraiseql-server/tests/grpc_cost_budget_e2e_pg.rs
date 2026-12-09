@@ -227,7 +227,6 @@ impl Rig {
         .await
         .unwrap();
         let svc = grpc::GrpcServiceBuilder::new(
-            Arc::clone(&schema),
             Arc::clone(&executor),
             fraiseql_server::identity::RequestIdentity::default(),
             Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),

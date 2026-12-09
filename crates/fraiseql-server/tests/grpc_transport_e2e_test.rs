@@ -41,20 +41,18 @@ const SERVICE_NAME: &str = "fraiseql.v1.FraiseqlService";
 // Helper: build a CompiledSchema with gRPC enabled and a single User type
 // ---------------------------------------------------------------------------
 
-/// The service over `schema` and `executor`, with an empty identity under `auth`.
+/// The service over `executor`, with an empty identity under `auth`.
 ///
 /// #1336 gave the constructor a required identity argument — required rather than a
 /// setter, so an embedder mounting gRPC has to decide about it instead of inheriting
 /// nothing by omission. These tests all pass an empty one: none of them configures
 /// enrichment or role assignments, and the point of each is the transport.
 fn service_for_test(
-    schema: Arc<CompiledSchema>,
     executor: Arc<Executor>,
     oidc_validator: Option<Arc<fraiseql_core::security::OidcValidator>>,
     rate_limiter: Option<Arc<fraiseql_server::middleware::RateLimiter>>,
 ) -> Result<Option<grpc::GrpcServices>, fraiseql_core::error::FraiseQLError> {
     service_sanitizing(
-        schema,
         executor,
         oidc_validator,
         rate_limiter,
@@ -64,14 +62,12 @@ fn service_for_test(
 
 /// [`service_for_test`] with the deployment's error sanitizer.
 fn service_sanitizing(
-    schema: Arc<CompiledSchema>,
     executor: Arc<Executor>,
     oidc_validator: Option<Arc<fraiseql_core::security::OidcValidator>>,
     rate_limiter: Option<Arc<fraiseql_server::middleware::RateLimiter>>,
     error_sanitizer: fraiseql_server::config::ErrorSanitizer,
 ) -> Result<Option<grpc::GrpcServices>, fraiseql_core::error::FraiseQLError> {
     let mut builder = grpc::GrpcServiceBuilder::new(
-        schema,
         executor,
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
@@ -362,7 +358,6 @@ fn build_service(adapter: FailingAdapter, schema: CompiledSchema) -> DynamicGrpc
     let adapter = Arc::new(adapter);
 
     let services = service_for_test(
-        Arc::clone(&schema),
         Arc::new(Executor::new((*schema).clone(), Arc::clone(&adapter))),
         None,
         None,
@@ -730,13 +725,8 @@ async fn grpc_disabled_returns_none() {
     schema.grpc_config.as_mut().unwrap().enabled = false;
 
     let adapter = FailingAdapter::new();
-    let result = service_for_test(
-        Arc::new(schema.clone()),
-        Arc::new(Executor::new(schema, Arc::new(adapter))),
-        None,
-        None,
-    )
-    .expect("should not error");
+    let result = service_for_test(Arc::new(Executor::new(schema, Arc::new(adapter))), None, None)
+        .expect("should not error");
     assert!(result.is_none(), "Disabled gRPC should return None");
 }
 
@@ -754,13 +744,8 @@ async fn no_grpc_config_returns_none() {
     schema.grpc_config = None;
 
     let adapter = FailingAdapter::new();
-    let result = service_for_test(
-        Arc::new(schema.clone()),
-        Arc::new(Executor::new(schema, Arc::new(adapter))),
-        None,
-        None,
-    )
-    .expect("should not error");
+    let result = service_for_test(Arc::new(Executor::new(schema, Arc::new(adapter))), None, None)
+        .expect("should not error");
     assert!(result.is_none(), "No gRPC config should return None");
 }
 
@@ -1016,7 +1001,6 @@ fn build_service_with_auth(adapter: FailingAdapter, schema: CompiledSchema) -> D
     let adapter = Arc::new(adapter);
 
     let services = service_for_test(
-        Arc::clone(&schema),
         Arc::new(Executor::new((*schema).clone(), Arc::clone(&adapter))),
         Some(Arc::new(validator)),
         None,
@@ -1280,7 +1264,6 @@ fn build_service_with_rate_limiter(
     let adapter = Arc::new(adapter);
 
     let services = service_for_test(
-        Arc::clone(&schema),
         Arc::new(Executor::new((*schema).clone(), Arc::clone(&adapter))),
         None,
         Some(rate_limiter),
@@ -1489,14 +1472,9 @@ fn reflection_descriptor_bytes_present_when_enabled() {
     let schema = build_grpc_schema(&desc_path);
 
     let adapter = FailingAdapter::new();
-    let services = service_for_test(
-        Arc::new(schema.clone()),
-        Arc::new(Executor::new(schema, Arc::new(adapter))),
-        None,
-        None,
-    )
-    .expect("the service should build")
-    .expect("gRPC should be enabled");
+    let services = service_for_test(Arc::new(Executor::new(schema, Arc::new(adapter))), None, None)
+        .expect("the service should build")
+        .expect("gRPC should be enabled");
 
     // Default: reflection = true → descriptor bytes should be present.
     assert!(
@@ -1516,14 +1494,9 @@ fn reflection_descriptor_bytes_absent_when_disabled() {
     schema.grpc_config.as_mut().unwrap().reflection = false;
 
     let adapter = FailingAdapter::new();
-    let services = service_for_test(
-        Arc::new(schema.clone()),
-        Arc::new(Executor::new(schema, Arc::new(adapter))),
-        None,
-        None,
-    )
-    .expect("the service should build")
-    .expect("gRPC should be enabled");
+    let services = service_for_test(Arc::new(Executor::new(schema, Arc::new(adapter))), None, None)
+        .expect("the service should build")
+        .expect("gRPC should be enabled");
 
     assert!(
         services.reflection_descriptor_bytes.is_none(),
@@ -1538,14 +1511,9 @@ fn reflection_service_builds_from_descriptor_bytes() {
     let schema = build_grpc_schema(&desc_path);
 
     let adapter = FailingAdapter::new();
-    let services = service_for_test(
-        Arc::new(schema.clone()),
-        Arc::new(Executor::new(schema, Arc::new(adapter))),
-        None,
-        None,
-    )
-    .expect("the service should build")
-    .expect("gRPC should be enabled");
+    let services = service_for_test(Arc::new(Executor::new(schema, Arc::new(adapter))), None, None)
+        .expect("the service should build")
+        .expect("gRPC should be enabled");
 
     let bytes = services
         .reflection_descriptor_bytes
@@ -1571,14 +1539,9 @@ async fn reflection_service_accepts_tonic_add_service() {
 
     let adapter = FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]);
 
-    let services = service_for_test(
-        Arc::new(schema.clone()),
-        Arc::new(Executor::new(schema, Arc::new(adapter))),
-        None,
-        None,
-    )
-    .expect("the service should build")
-    .expect("gRPC should be enabled");
+    let services = service_for_test(Arc::new(Executor::new(schema, Arc::new(adapter))), None, None)
+        .expect("the service should build")
+        .expect("gRPC should be enabled");
 
     let bytes = services
         .reflection_descriptor_bytes
@@ -2399,7 +2362,6 @@ async fn a_wrong_typed_grpc_mutation_argument_is_refused_before_the_function() {
     );
     let schema = Arc::new(schema);
     let svc = service_for_test(
-        Arc::clone(&schema),
         Arc::new(Executor::new((*schema).clone(), Arc::clone(&adapter))),
         None,
         None,
@@ -2518,7 +2480,6 @@ fn sanitizing_service(adapter: FailingAdapter) -> (DynamicGrpcService, tempfile:
         },
     );
     let services = service_sanitizing(
-        Arc::clone(&schema),
         Arc::new(Executor::new((*schema).clone(), Arc::new(adapter))),
         None,
         None,
@@ -2665,9 +2626,8 @@ async fn a_stream_that_fails_part_way_does_not_echo_engine_text() {
 
 /// The `grpc-status` and the decoded `User` messages of a `ListUsers` stream over
 /// `executor`.
-async fn cut_stream(executor: Executor, schema: CompiledSchema) -> (Option<String>, Vec<String>) {
-    let schema = Arc::new(schema);
-    let svc = service_for_test(Arc::clone(&schema), Arc::new(executor), None, None)
+async fn cut_stream(executor: Executor) -> (Option<String>, Vec<String>) {
+    let svc = service_for_test(Arc::new(executor), None, None)
         .expect("the service should build")
         .expect("gRPC should be enabled")
         .service;
@@ -2705,7 +2665,7 @@ async fn a_stream_cut_by_the_bytes_ceiling_mid_group_delivers_the_rows_before_it
         FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row(), bob_row()]);
 
     let (status, names) =
-        cut_stream(Executor::with_config(schema.clone(), Arc::new(adapter), config), schema).await;
+        cut_stream(Executor::with_config(schema, Arc::new(adapter), config)).await;
 
     assert_ne!(status.as_deref(), Some("0"), "the cut is not a completed delivery");
     assert!(status.is_some(), "the trailers say why the delivery stopped");
@@ -2720,8 +2680,7 @@ async fn a_forbidden_row_mid_group_ends_the_stream_after_the_rows_before_it() {
     let adapter = FailingAdapter::new()
         .with_row_response("vr_tb_users", vec![alice_row(), row_missing_a_non_null_field()]);
 
-    let (status, names) =
-        cut_stream(Executor::new(schema.clone(), Arc::new(adapter)), schema).await;
+    let (status, names) = cut_stream(Executor::new(schema, Arc::new(adapter))).await;
 
     assert_eq!(status.as_deref(), Some("13"), "a forbidden row is INTERNAL");
     assert_eq!(names, ["Alice"]);
@@ -2803,7 +2762,6 @@ fn a_decimal_the_proto_declares_double_is_refused_at_boot() {
         schema.build_indexes();
         let schema = Arc::new(schema);
         let refused = service_for_test(
-            Arc::clone(&schema),
             Arc::new(Executor::new((*schema).clone(), Arc::new(FailingAdapter::new()))),
             None,
             None,
@@ -2823,7 +2781,6 @@ fn a_decimal_the_proto_declares_double_is_refused_at_boot() {
 fn build_refusal(schema: CompiledSchema) -> String {
     let schema = Arc::new(schema);
     let built = service_for_test(
-        Arc::clone(&schema),
         Arc::new(Executor::new((*schema).clone(), Arc::new(FailingAdapter::new()))),
         None,
         None,
@@ -3008,7 +2965,6 @@ mod refusal_cells {
             let adapter =
                 Arc::new(FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]));
             let svc = grpc::GrpcServiceBuilder::new(
-                Arc::clone(&schema),
                 Arc::new(Executor::new((*schema).clone(), adapter)),
                 fraiseql_server::identity::RequestIdentity::default(),
                 Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
@@ -3194,7 +3150,6 @@ mod cost_budgets {
                 );
             }
             let svc = grpc::GrpcServiceBuilder::new(
-                Arc::clone(&schema),
                 Arc::clone(&executor),
                 fraiseql_server::identity::RequestIdentity::default(),
                 Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
@@ -3531,12 +3486,106 @@ mod cost_budgets {
         let schema = Arc::new(schema(tmp.path(), Some(1)));
         let adapter = Arc::new(FailingAdapter::new());
         let built = grpc::GrpcServiceBuilder::new(
-            Arc::clone(&schema),
             Arc::new(Executor::new((*schema).clone(), adapter)),
             fraiseql_server::identity::RequestIdentity::default(),
             Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
         )
         .build();
         assert!(matches!(built, Ok(Some(_))), "{:?}", built.err());
+    }
+}
+
+/// A query or mutation only the server's functions call is no gRPC method: a service over
+/// a schema with them answers as one over the same schema without them, built the way an
+/// embedder that runs functions builds it, from the whole schema.
+mod function_only_operations {
+    use super::*;
+
+    /// The suite's schema, its `user` query and `createUser` mutation for functions only
+    /// (`with`), or deleted (`!with`). `users` stays public.
+    fn schema(descriptor_path: &str, with: bool) -> CompiledSchema {
+        let mut schema = build_grpc_schema(descriptor_path);
+        if with {
+            schema.queries.iter_mut().find(|q| q.name == "user").unwrap().expose =
+                fraiseql_core::schema::OperationAudience::Functions;
+            schema.mutations.iter_mut().find(|m| m.name == "createUser").unwrap().expose =
+                fraiseql_core::schema::OperationAudience::Functions;
+        } else {
+            schema.queries.retain(|q| q.name != "user");
+            schema.mutations.retain(|m| m.name != "createUser");
+        }
+        schema.build_indexes();
+        schema
+    }
+
+    /// Each call's HTTP status, `grpc-status`, `grpc-message` and body.
+    async fn answers(with: bool) -> Vec<(&'static str, String)> {
+        let tmp = tempfile::tempdir().unwrap();
+        let schema = Arc::new(schema(&write_descriptor(tmp.path()), with));
+        let mut function_row = std::collections::HashMap::new();
+        function_row.insert("succeeded".to_string(), serde_json::json!(true));
+        function_row.insert("state_changed".to_string(), serde_json::json!(true));
+        let adapter = Arc::new(
+            FailingAdapter::new()
+                .with_row_response("vr_tb_users", vec![alice_row(), bob_row()])
+                .with_function_response("fn_create_user", vec![function_row]),
+        );
+        let service =
+            service_for_test(Arc::new(Executor::new((*schema).clone(), adapter)), None, None)
+                .unwrap()
+                .unwrap()
+                .service;
+        let pool = prost_reflect::DescriptorPool::decode(
+            build_descriptor_set().encode_to_vec().as_slice(),
+        )
+        .unwrap();
+        let mut answers = Vec::new();
+        for (method, request) in [
+            ("GetUser", "GetUserRequest"),
+            ("CreateUser", "CreateUserRequest"),
+            ("ListUsers", "ListUsersRequest"),
+        ] {
+            let message = prost_reflect::DynamicMessage::new(
+                pool.get_message_by_name(&format!("{PACKAGE}.{request}")).unwrap(),
+            );
+            let response = service
+                .clone()
+                .oneshot(grpc_request(method, &message.encode_to_vec()))
+                .await
+                .unwrap();
+            let (status, headers) = (response.status(), response.headers().clone());
+            let collected = response.into_body().collect().await.unwrap();
+            let trailers = collected.trailers().cloned().unwrap_or_default();
+            let read = |map: &http::HeaderMap, name: &str| {
+                map.get(name).map(|v| v.to_str().unwrap().to_string())
+            };
+            let (grpc_status, grpc_message) =
+                (read(&headers, "grpc-status"), read(&headers, "grpc-message"));
+            let (trailer_status, trailer_message) =
+                (read(&trailers, "grpc-status"), read(&trailers, "grpc-message"));
+            answers.push((
+                method,
+                format!(
+                    "{status} {grpc_status:?} {grpc_message:?} {trailer_status:?} \
+                     {trailer_message:?} {:?}",
+                    collected.to_bytes()
+                ),
+            ));
+        }
+        answers
+    }
+
+    #[tokio::test]
+    async fn a_function_only_operation_is_no_method() {
+        let (s, s_prime) = (answers(true).await, answers(false).await);
+        let unlike: Vec<String> = s
+            .iter()
+            .zip(&s_prime)
+            .filter(|((_, answer), (_, want))| answer != want)
+            .map(|((method, answer), (_, want))| format!("{method}: S {answer}\n    S′ {want}"))
+            .collect();
+        assert!(unlike.is_empty(), "S answered unlike S′:\n{}", unlike.join("\n"));
+        let listed = &s.iter().find(|(method, _)| *method == "ListUsers").unwrap().1;
+        assert!(listed.contains("Alice"), "a public method is served: {listed}");
     }
 }

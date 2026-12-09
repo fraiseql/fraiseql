@@ -144,9 +144,9 @@ A refusal that names no wait, such as the per-request cost ceiling, carries none
 ## Mounting it as an embedder
 
 `fraiseql_server::routes::grpc::GrpcServiceBuilder` builds the tonic service (and the
-reflection descriptor bytes) for a compiled schema and an executor:
-`GrpcServiceBuilder::new(schema, executor, identity, error_sanitizer)` (`identity` under
-the `auth` feature), then the optional `.oidc_validator(..)`, `.rate_limiter(..)`,
+reflection descriptor bytes) for an executor, from the schema it serves its clients:
+`GrpcServiceBuilder::new(executor, identity, error_sanitizer)` (`identity` under the
+`auth` feature), then the optional `.oidc_validator(..)`, `.rate_limiter(..)`,
 `.revocation(..)` and `.cost_budgets(..)`, then `.build()`, which returns `None` when gRPC
 is not enabled. Three things are the embedder's to get right:
 

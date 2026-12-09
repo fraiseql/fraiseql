@@ -13,10 +13,7 @@ pub mod streaming;
 
 use std::{convert::Infallible, sync::Arc};
 
-use fraiseql_core::{
-    schema::CompiledSchema,
-    security::{OidcValidator, SecurityContext},
-};
+use fraiseql_core::security::{OidcValidator, SecurityContext};
 use fraiseql_error::FraiseQLError;
 use handler::{RpcDispatchTable, build_dispatch_table};
 use prost::Message as _;
@@ -63,8 +60,6 @@ pub struct DynamicGrpcService {
     /// `before:mutation` gate would all be absent — the transport would converge
     /// at the chokepoint and find half the gates missing, which is #1333's shape.
     executor:        Arc<fraiseql_core::runtime::Executor>,
-    /// Compiled schema (for type lookups during request processing).
-    schema:          Arc<CompiledSchema>,
     /// RPC method → operation metadata dispatch table.
     dispatch:        Arc<RpcDispatchTable>,
     /// Protobuf descriptor pool (for decoding/encoding dynamic messages).
@@ -100,7 +95,6 @@ impl Clone for DynamicGrpcService {
     fn clone(&self) -> Self {
         Self {
             executor: Arc::clone(&self.executor),
-            schema: Arc::clone(&self.schema),
             dispatch: Arc::clone(&self.dispatch),
             pool: Arc::clone(&self.pool),
             service_name: Arc::clone(&self.service_name),
@@ -299,14 +293,19 @@ impl DynamicGrpcService {
             row_descriptor,
         } = &op.kind
         {
-            let Some(type_def) = self.schema.find_type(&op.type_name) else {
+            let Some(type_def) = self.executor.public_schema().find_type(&op.type_name) else {
                 return grpc_error_response(
                     tonic::Code::Internal,
                     &format!("Type '{}' not found in schema", op.type_name),
                 );
             };
 
-            let batch_size = self.schema.grpc_config.as_ref().map_or(500, |c| c.stream_batch_size);
+            let batch_size = self
+                .executor
+                .public_schema()
+                .grpc_config
+                .as_ref()
+                .map_or(500, |c| c.stream_batch_size);
 
             debug!(method = %method, batch_size, "Starting gRPC server-streaming response");
 
@@ -339,7 +338,7 @@ impl DynamicGrpcService {
                 row_descriptor,
             } => {
                 // Look up the type definition.
-                let Some(type_def) = self.schema.find_type(&op.type_name) else {
+                let Some(type_def) = self.executor.public_schema().find_type(&op.type_name) else {
                     return grpc_error_response(
                         tonic::Code::Internal,
                         &format!("Type '{}' not found in schema", op.type_name),
@@ -383,7 +382,8 @@ impl DynamicGrpcService {
                 }) {
                     return self.engine_error(e);
                 }
-                let enums = handler::enum_columns(&read.columns, type_def, &self.schema);
+                let enums =
+                    handler::enum_columns(&read.columns, type_def, self.executor.public_schema());
                 let ids = handler::id_columns(&read.columns, type_def);
                 let mut rows = read.rows;
                 for row in &mut rows {
@@ -421,7 +421,7 @@ impl DynamicGrpcService {
                 // Under a camelCase GraphQL surface, reverse object-valued arg keys
                 // to canonical snake_case before the SQL call — same contract as the
                 // GraphQL/REST mutation paths (#456).
-                let recase_input_keys = self.schema.naming_convention
+                let recase_input_keys = self.executor.public_schema().naming_convention
                     == fraiseql_core::schema::NamingConvention::CamelCase;
                 // #1330: the mutation **name**, not `RpcKind::Mutation`'s SQL
                 // function name. The dispatch table resolved the name at startup
@@ -522,7 +522,7 @@ impl DynamicGrpcService {
             &self.identity,
             &user,
             request_id,
-            self.schema.tenant_claim(),
+            self.executor.public_schema().tenant_claim(),
         )
         .await
         .map(Some)
@@ -806,7 +806,6 @@ impl tower::Service<http::Request<TonicBody>> for DynamicGrpcService {
 /// What [`new`](Self::new) takes, an embedder must decide about. What a setter takes is
 /// optional, and leaving the setter out means the service goes without it.
 pub struct GrpcServiceBuilder {
-    schema:          Arc<CompiledSchema>,
     executor:        Arc<fraiseql_core::runtime::Executor>,
     #[cfg(feature = "auth")]
     identity:        crate::identity::RequestIdentity,
@@ -818,17 +817,20 @@ pub struct GrpcServiceBuilder {
 }
 
 impl GrpcServiceBuilder {
-    /// A builder for the service over `schema`, serving every call on `executor`, resolving
-    /// principals against `identity`, and sanitizing error text with `error_sanitizer`.
+    /// A builder for the service over `executor`'s schema, serving every call on `executor`,
+    /// resolving principals against `identity`, and sanitizing error text with
+    /// `error_sanitizer`.
+    ///
+    /// The schema is the executor's: the one its clients are served, without the
+    /// operations only the server's functions call. A method naming such an operation is
+    /// not registered.
     #[must_use]
     pub const fn new(
-        schema: Arc<CompiledSchema>,
         executor: Arc<fraiseql_core::runtime::Executor>,
         #[cfg(feature = "auth")] identity: crate::identity::RequestIdentity,
         error_sanitizer: Arc<crate::config::ErrorSanitizer>,
     ) -> Self {
         Self {
-            schema,
             executor,
             #[cfg(feature = "auth")]
             identity,
@@ -896,7 +898,6 @@ impl GrpcServiceBuilder {
     /// otherwise go uncharged.
     pub fn build(self) -> Result<Option<GrpcServices>, FraiseQLError> {
         let Self {
-            schema,
             executor,
             #[cfg(feature = "auth")]
             identity,
@@ -906,6 +907,7 @@ impl GrpcServiceBuilder {
             revocation,
             cost_budgets,
         } = self;
+        let schema = executor.public_schema();
         let grpc_config = match schema.grpc_config.as_ref() {
             Some(cfg) if cfg.enabled => cfg,
             _ => return Ok(None),
@@ -950,7 +952,7 @@ impl GrpcServiceBuilder {
             "Building gRPC dispatch table"
         );
 
-        let dispatch = build_dispatch_table(&schema, &service_name, &pool)?;
+        let dispatch = build_dispatch_table(schema, &service_name, &pool)?;
 
         info!(
             service = %service_name,
@@ -1008,7 +1010,6 @@ impl GrpcServiceBuilder {
 
         let service = DynamicGrpcService {
             executor,
-            schema,
             dispatch: Arc::new(dispatch),
             pool: Arc::new(pool),
             service_name: service_name.clone().into(),

@@ -664,7 +664,6 @@ mod grpc {
         .await
         .unwrap();
         let svc = crate::routes::grpc::GrpcServiceBuilder::new(
-            Arc::new(schema),
             executor,
             crate::identity::RequestIdentity::default(),
             Arc::new(crate::config::ErrorSanitizer::disabled()),

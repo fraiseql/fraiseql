@@ -219,13 +219,11 @@ async fn service_bounded(
             ..fraiseql_core::schema::ValidationConfig::default()
         });
         let runtime = fraiseql_core::runtime::RuntimeConfig::from_compiled_schema(&schema).unwrap();
-        Executor::with_config(schema.clone(), adapter, runtime)
+        Executor::with_config(schema, adapter, runtime)
     } else {
-        Executor::new(schema.clone(), adapter)
+        Executor::new(schema, adapter)
     };
-    let schema = Arc::new(schema);
     let services = grpc::GrpcServiceBuilder::new(
-        Arc::clone(&schema),
         Arc::new(executor),
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),

@@ -498,9 +498,8 @@ async fn build(
     let path = dir.join("descriptor.binpb");
     std::fs::write(&path, descriptor.encode_to_vec()).unwrap();
     let schema = schema(path.to_str().unwrap());
-    let executor = Arc::new(Executor::new(schema.clone(), adapter));
+    let executor = Arc::new(Executor::new(schema, adapter));
     let services = grpc::GrpcServiceBuilder::new(
-        Arc::new(schema),
         Arc::clone(&executor),
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
