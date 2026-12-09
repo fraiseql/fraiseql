@@ -1533,6 +1533,32 @@ mod tenant_admin_tests {
             assert!(rig.executor("tg_reg_enc").is_none(), "a refused tenant is not registered");
         }
 
+        /// The gates registration runs read the whole schema: a field marked for encryption
+        /// on a type only a function-only mutation returns is refused as a public one is.
+        #[tokio::test]
+        async fn a_tenant_schema_whose_only_encrypted_field_only_functions_reach_is_refused() {
+            use fraiseql_core::schema::{MutationDefinition, OperationAudience};
+
+            let mut schema = encrypted();
+            let mut seal = MutationDefinition::new("sealUser", "User");
+            seal.expose = OperationAudience::Functions;
+            schema.mutations.push(seal);
+            assert!(
+                schema.public_view().find_type("User").is_none(),
+                "no client reaches the encrypted field"
+            );
+            let rig = rig().await;
+            let registered = rig.register("tg_reg_fnenc", &schema, "tg_reg_fnenc").await;
+            assert!(
+                registered.is_err(),
+                "a tenant with a field marked for encryption was registered"
+            );
+            let refused = registered.unwrap_err();
+            assert_eq!(refused.code, "VALIDATION_ERROR", "{refused:?}");
+            assert!(refused.error.contains("User.email"), "{refused:?}");
+            assert!(rig.executor("tg_reg_fnenc").is_none(), "a refused tenant is not registered");
+        }
+
         /// An update a gate refuses leaves the tenant served by the executor it had, and
         /// leaves no pool of its own behind: the static half refuses before the factory
         /// runs, the live half before the factory hands its executor back.

@@ -4966,7 +4966,10 @@ file = "crates/fraiseql-server/src/routes/graphql/app_state.rs"
 function = "swap_in_schema"
 anchor = "crate::server::schema_gates::check_static(&schema, &gates)"
 mutant = "crate::server::schema_gates::check_static(&schema.public_view(), &gates)"
-killers = ["a_reload_whose_only_fault_is_in_a_function_only_query_is_refused"]
+killers = [
+  "a_reload_whose_only_fault_is_in_a_function_only_query_is_refused",
+  "hot_reload_refuses_an_unattributable_function_only_mutation_under_the_cache",
+]
 shard = "server-lib-config-refusals"
 
 [[site]]
@@ -5017,3 +5020,49 @@ anchor = "let schema = fraiseql_core::schema::CompiledSchema::from_json(&json, f
 mutant = "let schema = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(&json, false)"
 killers = ["a_documents_cost_is_scored_without_the_function_only_operations"]
 shard = "cli-function-only"
+
+# ── The schema gates read the whole schema: operations only functions call are gated ──
+
+[[site]]
+id = "audience.gate.boot-static"
+file = "crates/fraiseql-server/src/server/builder.rs"
+function = "new_inner"
+anchor = "super::schema_gates::check_static(\n            &schema,\n            &super::schema_gates::GateContext::for_boot(&config),"
+mutant = "super::schema_gates::check_static(\n            &schema.public_view(),\n            &super::schema_gates::GateContext::for_boot(&config),"
+killers = [
+  "an_unattributable_function_only_mutation_is_refused_through_every_constructor",
+]
+shard = "server-lib-config-refusals"
+
+[[site]]
+id = "audience.gate.boot-live"
+file = "crates/fraiseql-server/src/server/initialization.rs"
+function = "build_cached_adapter"
+anchor = "super::schema_gates::check_live(schema, &cached).await?;"
+mutant = "super::schema_gates::check_live(&schema.public_view(), &cached).await?;"
+killers = [
+  "function_only_sources::a_server_with_a_function_only_definer_source_refuses_to_boot",
+]
+shard = "examples-rls"
+
+[[site]]
+id = "audience.gate.reload-live"
+file = "crates/fraiseql-server/src/routes/graphql/app_state.rs"
+function = "swap_in_schema"
+anchor = "crate::server::schema_gates::check_live(&schema, &**current)"
+mutant = "crate::server::schema_gates::check_live(&schema.public_view(), &**current)"
+killers = [
+  "function_only_sources::a_reload_that_adds_a_function_only_definer_source_is_refused",
+]
+shard = "examples-rls"
+
+[[site]]
+id = "audience.gate.registration-live"
+file = "crates/fraiseql-server/src/tenancy/pool_factory.rs"
+function = "create_tenant_executor_with_adapter"
+anchor = "crate::server::schema_gates::check_live(executor.whole_schema(), &*executor)"
+mutant = "crate::server::schema_gates::check_live(executor.public_schema(), &*executor)"
+killers = [
+  "function_only_sources::a_tenant_registered_with_a_function_only_definer_source_is_refused",
+]
+shard = "examples-rls"

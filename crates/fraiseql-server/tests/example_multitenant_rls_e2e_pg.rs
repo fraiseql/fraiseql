@@ -814,3 +814,163 @@ async fn a_tenant_registered_with_a_bypassrls_role_is_refused() {
         "the registration was not refused for its BYPASSRLS role: {refusal:?}"
     );
 }
+
+// ── A source only functions call ─────────────────────────────────────────────
+
+/// A mutation only functions call is written through a source the gates judge as any
+/// other: one a client can never name is still a way into the data. Each entry checks
+/// the whole schema, so a `SECURITY DEFINER` function owned by a superuser behind such a
+/// mutation is refused at boot, on a reload and at a tenant's registration.
+mod function_only_sources {
+    use super::*;
+
+    const DEFINER: &str = "fn_p3176_touch_as_owner";
+
+    /// The example's database, with the definer function a function-only mutation names.
+    async fn seeded(url: &str, db: &str) -> tokio_postgres::Client {
+        let admin = seeded_multitenant(url, db).await;
+        admin
+            .batch_execute(&format!(
+                "CREATE FUNCTION {DEFINER}() RETURNS SETOF jsonb
+                 LANGUAGE sql SECURITY DEFINER AS $$ SELECT data FROM tb_resource $$;
+                 GRANT EXECUTE ON FUNCTION {DEFINER}() TO multitenant_app;"
+            ))
+            .await
+            .expect("a definer function owned by the superuser");
+        admin
+    }
+
+    /// The example's schema, and `touchResource`, a mutation only functions call, written
+    /// through the definer function.
+    fn with_the_function_only_mutation() -> CompiledSchema {
+        let mut schema = compile_example("multitenant");
+        let mut touch = fraiseql_core::schema::MutationDefinition::new("touchResource", "Resource");
+        touch.sql_source = Some(DEFINER.to_string());
+        touch.expose = fraiseql_core::schema::OperationAudience::Functions;
+        schema.mutations.push(touch);
+        schema.build_indexes();
+        assert!(
+            schema.public_view().find_mutation("touchResource").is_none(),
+            "no client may call the mutation"
+        );
+        schema
+    }
+
+    /// The application role's adapter, and the control: the gate passes the schema a
+    /// client is served, so the function-only source is the only fault.
+    async fn application_adapter(url: &str, db: &str) -> PostgresAdapter {
+        let adapter = PostgresAdapter::new(&as_role(url, db, "multitenant_app", "multitenant_app"))
+            .await
+            .expect("connect as the application role");
+        passes_the_rls_gate(&with_the_function_only_mutation().public_view(), &adapter).await;
+        adapter
+    }
+
+    fn assert_refused_for_the_definer(entry: &str, refusal: &str) {
+        assert!(
+            refusal.contains(DEFINER)
+                && refusal.contains("SECURITY DEFINER")
+                && refusal.contains("superuser"),
+            "{entry} was not refused for the function-only definer source: {refusal:?}"
+        );
+    }
+
+    const DB_BOOT: &str = "p04_fnonly_boot";
+
+    #[tokio::test]
+    async fn a_server_with_a_function_only_definer_source_refuses_to_boot() {
+        let Some(url) = try_database_url() else {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        };
+        let admin = seeded(&url, DB_BOOT).await;
+        let adapter = application_adapter(&url, DB_BOOT).await;
+        let config = fraiseql_server::server_config::ServerConfig {
+            cors_enabled: false,
+            database_url: as_role(&url, DB_BOOT, "multitenant_app", "multitenant_app"),
+            ..fraiseql_server::server_config::ServerConfig::default()
+        };
+        let booted = Box::pin(fraiseql_server::Server::new(
+            config,
+            with_the_function_only_mutation(),
+            Arc::new(adapter),
+            None,
+        ))
+        .await;
+        drop(admin);
+        drop_example_database(&url, DB_BOOT).await;
+
+        assert_refused_for_the_definer(
+            "the boot",
+            &booted.err().map_or_else(String::new, |e| e.to_string()),
+        );
+    }
+
+    const DB_RELOAD: &str = "p04_fnonly_reload";
+
+    #[tokio::test]
+    async fn a_reload_that_adds_a_function_only_definer_source_is_refused() {
+        let Some(url) = try_database_url() else {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        };
+        let admin = seeded(&url, DB_RELOAD).await;
+        let adapter = application_adapter(&url, DB_RELOAD).await;
+        let state = fraiseql_server::routes::graphql::AppState::new(Arc::new(Executor::new(
+            compile_example("multitenant"),
+            Arc::new(adapter),
+        )));
+        let result = state
+            .reload_schema_from_json(
+                &serde_json::to_string(&with_the_function_only_mutation()).expect("serialize"),
+            )
+            .await;
+        drop(admin);
+        drop_example_database(&url, DB_RELOAD).await;
+
+        assert_refused_for_the_definer("the reload", &result.err().unwrap_or_default());
+    }
+
+    const DB_REGISTRATION: &str = "p04_fnonly_registration";
+
+    #[tokio::test]
+    async fn a_tenant_registered_with_a_function_only_definer_source_is_refused() {
+        let Some(url) = try_database_url() else {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        };
+        let admin = seeded(&url, DB_REGISTRATION).await;
+        drop(application_adapter(&url, DB_REGISTRATION).await);
+        let pool = fraiseql_server::tenancy::TenantPoolConfig {
+            connection_string:    as_role(
+                &url,
+                DB_REGISTRATION,
+                "multitenant_app",
+                "multitenant_app",
+            ),
+            max_connections:      2,
+            connect_timeout_secs: 10,
+            idle_timeout_secs:    300,
+            search_path:          None,
+            tls:                  PostgresTlsConfig::default(),
+            read_replica_urls:    Vec::new(),
+            read_replica_policy:  ReadReplicaPolicy::default(),
+            vector_scan:          fraiseql_core::db::postgres::VectorScanConfig::default(),
+            transaction_retry:    fraiseql_core::db::postgres::TransactionRetry::off(),
+        };
+        let registered = fraiseql_server::tenancy::create_tenant_executor::<PostgresAdapter>(
+            "acme",
+            &serde_json::to_string(&with_the_function_only_mutation()).expect("serialize"),
+            &pool,
+            &fraiseql_core::runtime::RuntimeConfig::default(),
+        )
+        .await;
+        drop(admin);
+        drop_example_database(&url, DB_REGISTRATION).await;
+
+        assert_refused_for_the_definer(
+            "the registration",
+            &registered.err().map_or_else(String::new, |e| e.to_string()),
+        );
+    }
+}

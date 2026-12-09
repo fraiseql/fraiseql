@@ -935,6 +935,77 @@ async fn hot_reload_refuses_an_unattributable_mutation_under_the_cache() {
     assert!(err.contains("rebuildPricing"), "the refusal must name the mutation: {err}");
 }
 
+/// A cached read, and `rebuildPricing`, a mutation only functions call that the cache
+/// cannot attribute: a function's write evicts nothing either.
+fn with_an_unattributable_function_only_mutation() -> CompiledSchema {
+    use fraiseql_core::schema::{
+        FieldDefinition, FieldType, MutationDefinition, OperationAudience, QueryDefinition,
+        TypeDefinition,
+    };
+
+    let mut schema = CompiledSchema::new();
+    let mut users = QueryDefinition::new("users", "User").returning_list();
+    users.sql_source = Some("v_user".to_string());
+    users.cache_ttl_seconds = Some(60);
+    schema.queries.push(users);
+    let mut result = TypeDefinition::new("RebuildResult", "");
+    result.fields.push(FieldDefinition::new("rows", FieldType::Int));
+    schema.types.push(result);
+    let mut rebuild = MutationDefinition::new("rebuildPricing", "RebuildResult");
+    rebuild.expose = OperationAudience::Functions;
+    schema.mutations.push(rebuild);
+    assert!(
+        schema.public_view().find_mutation("rebuildPricing").is_none(),
+        "no client may call the mutation"
+    );
+    schema
+}
+
+/// The gates boot runs read the whole schema: a mutation only functions call is refused
+/// under the cache it cannot attribute, by every constructor.
+#[tokio::test]
+async fn an_unattributable_function_only_mutation_is_refused_through_every_constructor() {
+    let config = ServerConfig {
+        cache_enabled: true,
+        cors_enabled: false,
+        ..ServerConfig::default()
+    };
+    assert_every_constructor_refuses(
+        &with_an_unattributable_function_only_mutation(),
+        &config,
+        &NoopRelayAdapter::default(),
+        "unattributable_mutation_check",
+        "rebuildPricing",
+    )
+    .await;
+}
+
+/// A reload under the cache is refused a mutation only functions call that the cache
+/// cannot attribute, as boot is.
+#[tokio::test]
+async fn hot_reload_refuses_an_unattributable_function_only_mutation_under_the_cache() {
+    let mut cached = with_an_unattributable_function_only_mutation();
+    cached.mutations.clear();
+    cached.types.clear();
+    let config = ServerConfig {
+        cache_enabled: true,
+        cors_enabled: false,
+        ..ServerConfig::default()
+    };
+    let server = Server::new(config, cached, Arc::new(NoopRelayAdapter::default()), None)
+        .await
+        .expect("Server::new must boot a cached read with the cache on");
+    let state = server.build_app_state();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_schema(dir.path(), &with_an_unattributable_function_only_mutation()).await;
+    let err = state
+        .reload_schema(&path)
+        .await
+        .expect_err("a reload must run the gates boot runs, on the whole schema");
+    assert!(err.contains("rebuildPricing"), "the refusal must name the mutation: {err}");
+}
+
 /// A reload is refused a header-sourced session variable a row-level security policy
 /// reads, as boot is: the live half of the gates runs on reload too.
 #[tokio::test]
