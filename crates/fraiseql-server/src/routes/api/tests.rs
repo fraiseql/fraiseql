@@ -1344,6 +1344,246 @@ mod tenant_admin_tests {
         assert!(upsert_domain(&state, "tenant-abc").await.is_ok());
         assert_eq!(state.domain_registry().lookup("api.acme.com"), Some("tenant-abc".to_string()));
     }
+
+    /// The tenant caches and the gates a registration runs read one flag, so the gates
+    /// check a tenant's schema under the cache it gets.
+    #[test]
+    fn registration_gates_and_tenant_caches_read_one_cache_flag() {
+        use fraiseql_core::schema::{RlsConfig, SecurityConfig};
+
+        use crate::tenancy::{TENANT_CACHE_ENABLED, tenant_cache_config};
+
+        assert_eq!(tenant_cache_config().enabled, TENANT_CACHE_ENABLED);
+        // Refused only under a cache: tenants share nothing a request could tell apart.
+        let multi_tenant_without_rls = CompiledSchema {
+            security: Some(SecurityConfig {
+                multi_tenant: true,
+                rls: RlsConfig { enabled: false },
+                ..SecurityConfig::default()
+            }),
+            ..CompiledSchema::new()
+        };
+        let gates = super::super::tenant_admin::registration_gates(&make_multitenant_state());
+        assert_eq!(
+            crate::server::schema_gates::check_static(&multi_tenant_without_rls, &gates).is_err(),
+            TENANT_CACHE_ENABLED,
+            "the gates must see the tenant's cache as the tenant gets it"
+        );
+    }
+
+    /// Tenant registration through the real factory, against PostgreSQL.
+    mod registration_gates {
+        use std::{sync::Arc, time::Duration};
+
+        use axum::{
+            Json,
+            extract::{Path, State},
+        };
+        use fraiseql_core::{
+            cache::CachedDatabaseAdapter,
+            db::postgres::{
+                PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy, TransactionRetry,
+                VectorScanConfig,
+            },
+            runtime::Executor,
+            schema::{
+                CompiledSchema, DebugConfig, FieldDefinition, FieldEncryptionConfig, FieldType,
+                LocaleConfig, LocaleSource, TypeDefinition,
+            },
+        };
+
+        use crate::{
+            extractors::OptionalSecurityContext,
+            routes::{
+                api::{tenant_admin::upsert_tenant_handler, types::ApiError},
+                graphql::{AppState, TenantExecutorRegistry},
+            },
+            tenancy::make_executor_factory,
+        };
+
+        struct Rig {
+            state: AppState,
+            url:   String,
+            pool:  sqlx::PgPool,
+            _svc:  fraiseql_test_support::Service,
+        }
+
+        async fn rig() -> Rig {
+            let svc = fraiseql_test_support::postgres().await.expect(
+                "DATABASE_URL must be set (or enable fraiseql-test-support/local-testcontainers)",
+            );
+            let url = svc.url().to_string();
+            let pool = sqlx::PgPool::connect(&url).await.unwrap();
+            let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
+            let state =
+                AppState::new(Arc::new(Executor::read_only(CompiledSchema::new(), adapter)));
+            let registry = TenantExecutorRegistry::new(state.executor.clone());
+            let state =
+                state.with_tenant_registry(Arc::new(registry)).with_tenant_executor_factory(
+                    make_executor_factory::<CachedDatabaseAdapter<PostgresAdapter>>(
+                        PostgresTlsConfig::default(),
+                        ReadReplicaPolicy::default(),
+                        VectorScanConfig::default(),
+                        TransactionRetry::off(),
+                    ),
+                );
+            Rig {
+                state,
+                url,
+                pool,
+                _svc: svc,
+            }
+        }
+
+        impl Rig {
+            /// `PUT /api/v1/admin/tenants/{key}` with `schema`, the tenant's connections
+            /// named `application`.
+            async fn register(
+                &self,
+                key: &str,
+                schema: &CompiledSchema,
+                application: &str,
+            ) -> Result<(), ApiError> {
+                let separator = if self.url.contains('?') { '&' } else { '?' };
+                let body = serde_json::from_value(serde_json::json!({
+                    "schema": serde_json::to_value(schema).unwrap(),
+                    "connection": {
+                        "connection_string":
+                            format!("{}{separator}application_name={application}", self.url),
+                    },
+                }))
+                .unwrap();
+                upsert_tenant_handler(
+                    State(self.state.clone()),
+                    Path(key.to_string()),
+                    OptionalSecurityContext(None),
+                    Json(body),
+                )
+                .await
+                .map(|_| ())
+            }
+
+            fn executor(&self, key: &str) -> Option<Arc<Executor>> {
+                let registry = self.state.tenant_registry().unwrap();
+                registry.executor_for(Some(key)).ok().map(|executor| Arc::clone(&executor))
+            }
+
+            async fn connections(&self, application: &str) -> i64 {
+                sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name = $1",
+                )
+                .bind(application)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+            }
+
+            /// The connections open under `application` once none are, or after 10 s: a
+            /// dropped pool closes its connections as their tasks end.
+            async fn connections_left(&self, application: &str) -> i64 {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    let open = self.connections(application).await;
+                    if open == 0 || tokio::time::Instant::now() >= deadline {
+                        return open;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+
+        fn encrypted() -> CompiledSchema {
+            let mut schema = CompiledSchema::new();
+            let mut user = TypeDefinition::new("User", "v_user");
+            user.fields
+                .push(FieldDefinition::new("email", FieldType::String).with_encryption(
+                    FieldEncryptionConfig {
+                        key_reference: "keys/user-email".to_string(),
+                        algorithm:     "AES-256-GCM".to_string(),
+                    },
+                ));
+            schema.types.push(user);
+            schema
+        }
+
+        /// A schema allowing a locale PostgreSQL has no ICU collation for.
+        fn without_its_collation() -> CompiledSchema {
+            CompiledSchema {
+                locale: Some(
+                    LocaleConfig::new(
+                        "en-US",
+                        vec!["en-US".to_string(), "tlh-Latn".to_string()],
+                        std::collections::BTreeMap::new(),
+                        vec![LocaleSource::Header {
+                            header: "accept-language".to_string(),
+                        }],
+                    )
+                    .unwrap(),
+                ),
+                ..CompiledSchema::new()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_tenant_schema_marking_a_field_for_encryption_is_refused_and_not_registered() {
+            let rig = rig().await;
+            let refused = rig.register("tg_reg_enc", &encrypted(), "tg_reg_enc").await.unwrap_err();
+            assert_eq!(refused.code, "VALIDATION_ERROR", "{refused:?}");
+            assert!(refused.error.contains("User.email"), "{refused:?}");
+            assert!(rig.executor("tg_reg_enc").is_none(), "a refused tenant is not registered");
+        }
+
+        /// An update a gate refuses leaves the tenant served by the executor it had, and
+        /// leaves no pool of its own behind: the static half refuses before the factory
+        /// runs, the live half before the factory hands its executor back.
+        #[tokio::test]
+        async fn a_refused_update_keeps_the_previous_executor_and_leaves_no_pool() {
+            let rig = rig().await;
+            rig.register("tg_reg_upd", &CompiledSchema::new(), "tg_reg_upd_ok")
+                .await
+                .unwrap();
+            let before = rig.executor("tg_reg_upd").unwrap();
+            assert!(
+                rig.connections("tg_reg_upd_ok").await > 0,
+                "precondition: a registered tenant's pool holds connections the count sees"
+            );
+
+            let refused =
+                rig.register("tg_reg_upd", &encrypted(), "tg_reg_upd_static").await.unwrap_err();
+            assert!(refused.error.contains("User.email"), "{refused:?}");
+            let refused = rig
+                .register("tg_reg_upd", &without_its_collation(), "tg_reg_upd_live")
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, "VALIDATION_ERROR", "{refused:?}");
+            assert!(refused.error.contains("tlh-Latn"), "{refused:?}");
+
+            let after = rig.executor("tg_reg_upd").unwrap();
+            assert!(Arc::ptr_eq(&before, &after), "the previous executor must still serve");
+            assert_eq!(rig.connections_left("tg_reg_upd_static").await, 0);
+            assert_eq!(rig.connections_left("tg_reg_upd_live").await, 0);
+        }
+
+        /// The boot-only subsystem checks are not run at registration, deliberately: each
+        /// builds a server subsystem once, from the server's own schema. A tenant schema's
+        /// `[debug]` section, which boot refuses in production with `database_explain` on,
+        /// registers, and the server's own debug settings are unchanged.
+        #[tokio::test]
+        async fn a_registration_does_not_run_the_boot_subsystem_checks() {
+            let rig = rig().await;
+            let schema = CompiledSchema {
+                debug_config: Some(DebugConfig {
+                    enabled: true,
+                    database_explain: true,
+                    ..DebugConfig::default()
+                }),
+                ..CompiledSchema::new()
+            };
+            rig.register("tg_reg_dbg", &schema, "tg_reg_dbg").await.unwrap();
+            assert!(rig.executor("tg_reg_dbg").is_some());
+            assert!(rig.state.debug_config.is_none(), "the server's debug settings are its own");
+        }
+    }
 }
 
 mod usage_tests {

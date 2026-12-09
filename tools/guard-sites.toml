@@ -2646,8 +2646,8 @@ shard = "server-lib-no-auth"
 id = "enrichment.no-auth.tenant-registration"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
 function = "upsert_tenant_handler"
-anchor = "enrichment_readers_need_auth_check(&schema)\n            .map_err(ApiError::validation_error)?;"
-mutant = "enrichment_readers_need_auth_check(&fraiseql_core::schema::CompiledSchema::default())\n            .map_err(ApiError::validation_error)?;"
+anchor = "crate::server::schema_gates::check_static(&schema, &registration_gates(&state))\n        .map_err(ApiError::validation_error)?;"
+mutant = "let _ = (&schema, registration_gates(&state));"
 killers = [
   "a_tenant_registration_with_a_schema_reading_the_enriched_identity_is_refused",
 ]
@@ -2656,9 +2656,9 @@ shard = "server-lib-no-auth"
 [[site]]
 id = "enrichment.tenant-registration"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
-function = "upsert_tenant_handler"
-anchor = "enrichment_readers_resolved_check(\n            &schema,\n            state.identity.resolves_enrichment(),\n        )"
-mutant = "enrichment_readers_resolved_check(\n            &schema,\n            { let _ = &state.identity; true },\n        )"
+function = "registration_gates"
+anchor = "gates.with_resolves_enrichment(state.identity.resolves_enrichment())"
+mutant = "gates.with_resolves_enrichment({ let _ = &state.identity; true })"
 killers = [
   "a_tenant_schema_reading_the_enriched_identity_is_refused_without_a_resolver",
 ]
@@ -4822,3 +4822,42 @@ anchor = "crate::server::schema_gates::check_live(&schema, &**current)\n        
 mutant = "let _ = &**current;"
 killers = ["hot_reload_refuses_a_header_variable_a_policy_reads"]
 shard = "server-lib-boot"
+
+[[site]]
+id = "schema-gates.registration.static"
+file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
+function = "upsert_tenant_handler"
+anchor = "crate::server::schema_gates::check_static(&schema, &registration_gates(&state))\n        .map_err(ApiError::validation_error)?;"
+mutant = "let _ = (&schema, registration_gates(&state));"
+killers = [
+  "a_tenant_schema_marking_a_field_for_encryption_is_refused_and_not_registered",
+  "a_refused_update_keeps_the_previous_executor_and_leaves_no_pool",
+]
+shard = "server-lib-tenant-admin"
+
+[[site]]
+id = "schema-gates.registration.live"
+file = "crates/fraiseql-server/src/tenancy/pool_factory.rs"
+function = "create_tenant_executor_with_adapter"
+anchor = "crate::server::schema_gates::check_live(executor.schema(), &*executor)\n        .await\n        .map_err(live_gate_refusal)?;"
+mutant = "let _ = (&*executor, live_gate_refusal);"
+killers = ["a_refused_update_keeps_the_previous_executor_and_leaves_no_pool"]
+shard = "server-lib-tenant-admin"
+
+[[site]]
+id = "schema-gates.registration.cache"
+file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
+function = "registration_gates"
+anchor = ".with_cache_enabled(crate::tenancy::TENANT_CACHE_ENABLED);"
+mutant = ".with_cache_enabled(!crate::tenancy::TENANT_CACHE_ENABLED);"
+killers = ["registration_gates_and_tenant_caches_read_one_cache_flag"]
+shard = "server-lib-tenant-admin"
+
+[[site]]
+id = "schema-gates.tenant-cache"
+file = "crates/fraiseql-server/src/tenancy/pool_factory.rs"
+function = "tenant_cache_config"
+anchor = "enabled: TENANT_CACHE_ENABLED,"
+mutant = "enabled: !TENANT_CACHE_ENABLED,"
+killers = ["registration_gates_and_tenant_caches_read_one_cache_flag"]
+shard = "server-lib-tenant-admin"

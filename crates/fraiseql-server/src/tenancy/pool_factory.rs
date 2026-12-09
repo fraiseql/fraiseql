@@ -208,19 +208,35 @@ impl FromPoolConfig for PostgresAdapter {
     }
 }
 
+/// Whether a tenant's query result cache is on.
+///
+/// It is off: a tenant's cache would be its own, built without the server's tuned
+/// configuration. Read by the cache [`FromPoolConfig`] builds and by the schema gates a
+/// registration runs, so the gates check a tenant's schema under the cache it gets.
+pub const TENANT_CACHE_ENABLED: bool = false;
+
+/// The query result cache configuration each tenant's adapter is built with.
+#[must_use]
+pub fn tenant_cache_config() -> CacheConfig {
+    CacheConfig {
+        enabled: TENANT_CACHE_ENABLED,
+        ..CacheConfig::default()
+    }
+}
+
 /// The binary's `Server` wraps its adapter in a [`CachedDatabaseAdapter`], so the
 /// per-tenant executor registry stores `Executor` and the
 /// factory must build that wrapped type. Each tenant gets its own fresh, isolated
 /// [`QueryResultCache`]; on a schema update the whole executor is replaced
 /// (`TenantExecutorRegistry::upsert`), so the cache is rebuilt rather than
 /// version-invalidated — an empty `schema_version` namespace is sufficient and
-/// collision-free. Per-tenant caches use `CacheConfig::default()` (they do not
+/// collision-free. Per-tenant caches use [`tenant_cache_config`] (they do not
 /// inherit the server's tuned view-TTL / cacheable-view configuration).
 #[async_trait::async_trait]
 impl<A: FromPoolConfig> FromPoolConfig for CachedDatabaseAdapter<A> {
     async fn from_pool_config(config: &TenantPoolConfig) -> Result<Self> {
         let inner = A::from_pool_config(config).await?;
-        let cache = QueryResultCache::new(CacheConfig::default());
+        let cache = QueryResultCache::new(tenant_cache_config());
         Ok(Self::new(inner, cache, String::new()))
     }
 }
@@ -258,8 +274,10 @@ impl<A: FromPoolConfig> FromPoolConfig for CachedDatabaseAdapter<A> {
 /// Returns `FraiseQLError::ConnectionPool` / `FraiseQLError::Database` if the pool
 /// cannot be created, schema DDL fails, or the pool's connections do not carry the
 /// tenant search path.
-/// Returns `FraiseQLError::Configuration` if the tenant's reads go to its own read
-/// replicas and a source depends on an UNLOGGED or temporary table (#1390).
+/// Returns `FraiseQLError::Validation` if the live half of the schema gates
+/// ([`check_live`](crate::server::schema_gates::check_live)) refuses the schema against
+/// the tenant's database, and `FraiseQLError::Database` if a catalog it reads cannot be
+/// read.
 #[doc(hidden)] // Internal-pub: tenant pool builder used by TenantExecutorRegistry; downstream wires tenants via TenancyConfig, not this fn directly.
 pub async fn create_tenant_executor<A: FromPoolConfig + Writer>(
     tenant_key: &str,
@@ -328,21 +346,9 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
         schema_isolation::verify_search_path(tenant_key, &adapter).await?;
     }
 
-    // 5. With the tenant's own replicas, every source must be readable on a hot standby (#1390):
-    //    the check boot and hot reload run for the server's replicas. A tenant's replica pool is
-    //    its own, so skipping it here let registration succeed for a source every replica read then
-    //    failed on.
-    fraiseql_core::schema::refuse_standby_unreadable_sources(&adapter, &schema).await?;
-
-    // 5b. Declared RLS must bind the roles this tenant's pools read as, exactly as boot
-    //     checks the server's own: the connection string is the registration's, so is its
-    //     role.
-    if crate::server::initialization::declares_rls_isolation(&schema) {
-        fraiseql_core::schema::refuse_unbound_rls_sources(&adapter, &schema).await?;
-    }
-    // 5c. A relation-scoped fact table's relation must filter, as these pools' roles see it.
-    fraiseql_core::schema::refuse_unfiltered_relation_scopes(&adapter, &schema).await?;
-
+    // 5. The live half of the schema gates reads the database through the executor, so it runs once
+    //    the executor is built (step 8).
+    //
     // 6. Assemble the executor through the same composition every other constructor uses (#1333).
     //    `Executor::new` is `with_config(..., RuntimeConfig::default())`, so this path used to run
     //    with the `Authorizer`, the `before:mutation` gate, the RLS policy, field filters, the
@@ -374,7 +380,26 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
     }
 
     let adapter = Arc::new(adapter);
-    Ok((Arc::new(Executor::with_config(schema, Arc::clone(&adapter), config)), adapter))
+    let executor = Arc::new(Executor::with_config(schema, Arc::clone(&adapter), config));
+
+    // 8. The live half of the schema gates boot and reload run, through this executor: it reads as
+    //    the roles of the tenant's own pools, and from its own replicas when it has them. A refusal
+    //    drops the executor and its pools, so nothing is registered.
+    crate::server::schema_gates::check_live(executor.schema(), &*executor)
+        .await
+        .map_err(live_gate_refusal)?;
+    Ok((executor, adapter))
+}
+
+/// A live gate's refusal as the factory reports it: a schema the tenant's database cannot
+/// serve is invalid input to the registration, and a catalog that cannot be read is the
+/// database's failure.
+fn live_gate_refusal(error: crate::ServerError) -> FraiseQLError {
+    match error {
+        crate::ServerError::Database(message) => FraiseQLError::database(message),
+        crate::ServerError::ConfigError(message) => FraiseQLError::validation(message),
+        other => FraiseQLError::validation(other.to_string()),
+    }
 }
 
 /// Drop a tenant's PostgreSQL schema if schema isolation mode is active.

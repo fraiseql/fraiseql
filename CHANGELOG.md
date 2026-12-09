@@ -2969,6 +2969,9 @@ disagreed, and the promise was the part that was wrong.
   checks a compiled schema must pass before it is served; it now runs every one boot
   runs, under the running server's cache and against its database.
 
+- **Tenant registration applies the schema checks boot and reload apply.** A registration
+  refused by a check answers `400`; one the database cannot be read for answers `503`.
+
 - **A nested list's `limit` and `offset` are honoured.**
   `{ customers { orders(limit: 2, offset: 3) { id } } }` returned every stored order; it
   now returns the fourth and fifth. They are held to the root's bounds: a negative value,

@@ -16,7 +16,7 @@ fraiseql-jwks 2
 fraiseql-kafka 0
 fraiseql-observers 32
 fraiseql-secrets 4
-fraiseql-server 553
+fraiseql-server 552
 fraiseql-storage 46
 fraiseql-test-support 1
 fraiseql-test-utils 1

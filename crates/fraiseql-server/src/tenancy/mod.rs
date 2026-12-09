@@ -12,8 +12,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use fraiseql_core::runtime::Executor;
 use fraiseql_error::Result;
 pub use pool_factory::{
-    FromPoolConfig, TenantPoolConfig, create_tenant_executor, create_tenant_executor_with_adapter,
-    destroy_tenant_schema,
+    FromPoolConfig, TENANT_CACHE_ENABLED, TenantPoolConfig, create_tenant_executor,
+    create_tenant_executor_with_adapter, destroy_tenant_schema, tenant_cache_config,
 };
 
 /// Type-erased async factory for creating tenant executors.

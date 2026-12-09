@@ -836,20 +836,20 @@ func (m *FraiseqlCi) Test(
 		// integration leg below. Skipping by name rather than letting the suite
 		// self-skip keeps the split visible in the log instead of turning into a
 		// green that asserted nothing.
-		"echo '### cargo test -p fraiseql-server --lib (SYNC:SERVER_FEATURES; storage_policy_admin_tests + runtime_config_drift → integration leg)'",
-		"cargo test -p fraiseql-server --lib --features '" + serverTestFeatures + "' -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift",
+		"echo '### cargo test -p fraiseql-server --lib (SYNC:SERVER_FEATURES; storage_policy_admin_tests + runtime_config_drift + registration_gates → integration leg)'",
+		"cargo test -p fraiseql-server --lib --features '" + serverTestFeatures + "' -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates",
 		// ...and on the DEFAULT feature set, for the same reason as the core line above:
 		// the `not(federation)` health-status arms and
 		// `from_file_names_the_build_feature_for_a_compiled_out_section` — which asserts
 		// that a `[observers]` section in a build without the feature is REFUSED by name
 		// rather than ignored — compile only where those features are off (#1179).
 		"echo '### cargo test -p fraiseql-server --lib (default features: the feature-OFF refusal arms)'",
-		"cargo test -p fraiseql-server --lib -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift",
+		"cargo test -p fraiseql-server --lib -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates",
 		// The build without `auth` (#2521, #2522): its refusals and its fixtures compile only
 		// there, which neither line above builds. The database-backed tests it skips run in
 		// integrationPostgres, in a build without `auth` too.
 		"echo '### cargo test -p fraiseql-server --lib (no default features, rest: the auth-OFF build)'",
-		"cargo test -p fraiseql-server --lib --no-default-features --features rest -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift",
+		"cargo test -p fraiseql-server --lib --no-default-features --features rest -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates",
 		// fraiseql-auth runs above only inside the `--all-features` workspace sweep, so its
 		// `#[cfg(not(feature = "auth-saml"))]` arms compiled nowhere: the build without SAML,
 		// the default one, was never tested.
@@ -1562,11 +1562,15 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// the config is read per registration rather than captured. Serial: each
 		// registration provisions its own pool.
 		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib tenancy::tests::runtime_config_drift -- --test-threads=1",
+		// Tenant registration through the real factory: the schema gates a registration runs,
+		// and an update a gate refuses leaving the previous executor serving and no pool behind.
+		// The DB-less Test leg skips them by name.
+		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib routes::api::tests::tenant_admin_tests::registration_gates -- --test-threads=1",
 		// #2522: the server lib's database-backed tests in the build without `auth`, which
 		// the DB-less Test leg skips or sees self-skip. A fixture naming a section only an
 		// `auth` build has fails here, against a real database.
 		// feature-off: auth — server::provision_tests
-		"cargo test -p fraiseql-server --no-default-features --features '" + serverWithoutAuthFeatures + "' --lib -- server::provision_tests:: server::routing::storage_policy_admin_tests:: tenancy::tests::runtime_config_drift:: --test-threads=1",
+		"cargo test -p fraiseql-server --no-default-features --features '" + serverWithoutAuthFeatures + "' --lib -- server::provision_tests:: server::routing::storage_policy_admin_tests:: tenancy::tests::runtime_config_drift:: routes::api::tests::tenant_admin_tests::registration_gates:: --test-threads=1",
 		// #775: per-mailbox spine scoping + content-digest dedup key. Drives
 		// EmailIngestSink against real PG (no IMAP, no real mailbox): the same
 		// Message-ID to two mailboxes lands twice; a pre-claimed Message-ID cannot

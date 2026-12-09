@@ -277,25 +277,18 @@ pub async fn upsert_tenant_handler(
     let schema_json = serde_json::to_string(&body.schema)
         .map_err(|e| ApiError::validation_error(format!("invalid schema JSON: {e}")))?;
 
-    // A schema that reads the enriched identity needs a resolver, as at boot and on a
-    // reload: checked before the executor is built, so a refused schema is never installed.
-    #[cfg(feature = "auth")]
-    {
-        let schema = fraiseql_core::schema::CompiledSchema::from_json(&schema_json, false)
-            .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
-        crate::server::initialization::enrichment_readers_resolved_check(
-            &schema,
-            state.identity.resolves_enrichment(),
-        )
+    // The static half of the schema gates boot and reload run, under what this tenant is
+    // served with: checked before the factory runs, so a refused schema leaves no pool
+    // behind. The factory runs the live half, against the tenant's own database.
+    //
+    // The boot-only subsystem checks (explain, state encryption, PKCE, OIDC, the rate
+    // limiter, the client address, inbound webhooks, revocation, trusted documents) are not
+    // run: each builds a server subsystem once, from the server's own schema, and a
+    // registration builds none.
+    let schema = fraiseql_core::schema::CompiledSchema::from_json(&schema_json, false)
+        .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
+    crate::server::schema_gates::check_static(&schema, &registration_gates(&state))
         .map_err(ApiError::validation_error)?;
-    }
-    #[cfg(not(feature = "auth"))]
-    {
-        let schema = fraiseql_core::schema::CompiledSchema::from_json(&schema_json, false)
-            .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
-        crate::server::enrichment_without_auth::enrichment_readers_need_auth_check(&schema)
-            .map_err(ApiError::validation_error)?;
-    }
 
     // Refuse a quota that cannot enforce anything *before* provisioning the
     // executor (#966). Tenants are registered here rather than from a config
@@ -386,6 +379,24 @@ pub async fn upsert_tenant_handler(
     }
 
     Ok(Json(TenantResponse::status_only(key, status)))
+}
+
+/// The context a tenant's schema gates run under: boot's, with the tenant's cache
+/// ([`TENANT_CACHE_ENABLED`](crate::tenancy::TENANT_CACHE_ENABLED)) and the server's
+/// enrichment resolver.
+pub(crate) fn registration_gates(state: &AppState) -> crate::server::schema_gates::GateContext {
+    let gates = state
+        .schema_gates
+        .clone()
+        .with_cache_enabled(crate::tenancy::TENANT_CACHE_ENABLED);
+    #[cfg(feature = "auth")]
+    {
+        gates.with_resolves_enrichment(state.identity.resolves_enrichment())
+    }
+    #[cfg(not(feature = "auth"))]
+    {
+        gates
+    }
 }
 
 /// `DELETE /api/v1/admin/tenants/{key}` — remove a tenant.
