@@ -4960,3 +4960,14 @@ anchor = "crate::server::schema_gates::check_static(&schema, &gates)"
 mutant = "crate::server::schema_gates::check_static(&schema.public_view(), &gates)"
 killers = ["a_reload_whose_only_fault_is_in_a_function_only_query_is_refused"]
 shard = "server-lib-config-refusals"
+
+[[site]]
+id = "audience.reload.no-op"
+file = "crates/fraiseql-server/src/routes/graphql/app_state.rs"
+function = "swap_in_schema"
+anchor = "if current.schema_version() == schema.content_hash() {"
+mutant = "if current.public_schema().content_hash() == schema.content_hash() {"
+killers = [
+  "a_reload_of_the_running_schema_with_function_only_operations_keeps_the_executor",
+]
+shard = "server-lib-config-refusals"

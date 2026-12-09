@@ -2450,6 +2450,18 @@ mod reload_enrichment_readers {
         assert!(state.executor().whole_schema().find_query("dueReport").is_some());
     }
 
+    /// A reload of the file the server runs is a no-op, function-only operations and all:
+    /// the running schema is compared with the next one as a whole, so the executor is kept.
+    #[tokio::test]
+    async fn a_reload_of_the_running_schema_with_function_only_operations_keeps_the_executor() {
+        let (state, _dir, path) = state(with_function_only_cached_query(false));
+        let running = Arc::clone(&state.executor());
+        reload(&state, &path, &with_function_only_cached_query(false))
+            .await
+            .expect("the running schema reloads");
+        assert!(Arc::ptr_eq(&running, &state.executor()), "the reload kept the executor");
+    }
+
     /// The boot gates a reload runs read the whole next schema: a reload whose only reader
     /// of the enriched identity is a query only functions call is refused, as it would be
     /// were the query public, and the current schema keeps serving.
