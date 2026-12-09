@@ -40,8 +40,14 @@
 //! - gRPC refuses a call with no credential before its rate limiter, so a per-address limit never
 //!   charges it; HTTP charges such requests.
 //!
+//! Beside the matrix, a query or mutation only the server's functions call
+//! (`expose = "functions"`) is refused as if it were never authored: a server, or a tenant,
+//! whose schema has such operations answers every client transport byte for byte as one
+//! whose schema does not.
+//!
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
-//! **Parallelism:** creates and drops `tenant_p1844*` and `p1844rls` → run `--test-threads=1`.
+//! **Parallelism:** creates and drops `tenant_p1844*`, `p1844rls` and the `p3176` views →
+//! run `--test-threads=1`.
 #![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 #![cfg(all(
     feature = "rest",
@@ -2329,6 +2335,669 @@ async fn the_document_loads_without_a_database() {
             let secret = schema.find_type("Secret").unwrap();
             let field = secret.fields.iter().find(|field| field.name == "secret").unwrap();
             assert_eq!(field.requires_scope.as_deref(), Some("read:secret"));
+        }
+    }
+}
+
+// ── Function-only operations ──────────────────────────────────────────────────────
+//
+// A query or mutation authored `expose = "functions"` is called only by the server's own
+// functions. Every client transport answers as if it were never authored: a server on S
+// (with the function-only operations) and a server on S′ (the same project with them
+// deleted) give byte-identical answers to the same requests, from a caller every role
+// admits.
+
+/// The project both servers share: `items`, an entity, over REST and MCP.
+const SHARED_TOML: &str = r#"
+[project]
+name = "p3176"
+version = "1.0.0"
+database_target = "postgresql"
+
+[types.Item]
+sql_source = "v_p3176_item"
+fields.id = { type = "Int" }
+fields.marker = { type = "String" }
+
+[queries.items]
+return_type = "Item"
+return_array = true
+sql_source = "v_p3176_item"
+
+[federation]
+enabled = true
+service_name = "p3176"
+
+[[federation.entities]]
+name = "Item"
+key_fields = ["id"]
+
+[rest]
+enabled = true
+path = "/rest/v1"
+
+[mcp]
+enabled = true
+transport = "http"
+path = "/mcp"
+require_auth = true
+"#;
+
+/// What only S adds: a query and a mutation for functions, and the type only they return.
+const FUNCTION_ONLY_TOML: &str = r#"
+[types.HiddenResult]
+sql_source = "v_p3176_hidden"
+fields.id = { type = "Int" }
+fields.note = { type = "String" }
+
+[queries.dueReport]
+return_type = "HiddenResult"
+return_array = true
+sql_source = "v_p3176_hidden"
+expose = "functions"
+
+[mutations.hideItem]
+return_type = "Item"
+sql_source = "fn_p3176_hide_item"
+operation = "UPDATE"
+expose = "functions"
+"#;
+
+/// The views and the function both schemas read, a row in each.
+async fn seed_function_only(adapter: &PostgresAdapter) {
+    for sql in [
+        "DROP VIEW IF EXISTS public.v_p3176_item",
+        "DROP VIEW IF EXISTS public.v_p3176_hidden",
+        "DROP TABLE IF EXISTS public.tb_p3176_item",
+        "CREATE TABLE public.tb_p3176_item (id int PRIMARY KEY, marker text)",
+        "INSERT INTO public.tb_p3176_item VALUES (1, 'ROW-p3176')",
+        "CREATE VIEW public.v_p3176_item AS SELECT id, jsonb_build_object('id', id, 'marker', \
+         marker) AS data FROM public.tb_p3176_item",
+        "CREATE VIEW public.v_p3176_hidden AS SELECT 7 AS id, jsonb_build_object('id', 7, 'note', \
+         'HIDDEN-p3176') AS data",
+        "CREATE OR REPLACE FUNCTION public.fn_p3176_hide_item() RETURNS jsonb LANGUAGE sql AS \
+         $$ SELECT jsonb_build_object('id', 1, 'marker', 'HIDDEN-p3176') $$",
+    ] {
+        exec(adapter, sql).await;
+    }
+}
+
+/// `toml` compiled as authored, with nothing added, its function-only operations kept.
+async fn compiled_as_authored(toml: &str) -> CompiledSchema {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("fraiseql.toml");
+    std::fs::write(&path, toml).unwrap();
+    let (artifact, _) = compile_to_schema(CompileOptions {
+        skip_hash: true,
+        ..CompileOptions::new(path.to_str().unwrap())
+    })
+    .await
+    .expect("compile");
+    let mut schema = CompiledSchema::from_json_with_function_operations(
+        &artifact.schema.to_json().unwrap(),
+        false,
+    )
+    .unwrap();
+    schema.build_indexes();
+    schema
+}
+
+/// S, with the function-only operations, or S′, without them.
+async fn function_only_schema(with_function_only: bool) -> CompiledSchema {
+    let toml = if with_function_only {
+        format!("{SHARED_TOML}{FUNCTION_ONLY_TOML}")
+    } else {
+        SHARED_TOML.to_string()
+    };
+    let schema = compiled_as_authored(&toml).await;
+    let function_only = |audience: &fraiseql_core::schema::OperationAudience| !audience.is_public();
+    let held = (
+        schema.queries.iter().filter(|q| function_only(&q.expose)).count(),
+        schema.mutations.iter().filter(|m| function_only(&m.expose)).count(),
+        schema.find_type("HiddenResult").is_some(),
+    );
+    let want = if with_function_only {
+        (1, 1, true)
+    } else {
+        (0, 0, false)
+    };
+    assert_eq!(held, want, "S holds dueReport, hideItem and HiddenResult; S′ none of them");
+    schema
+}
+
+/// A server on S or S′, driven through the binary's entry so Arrow Flight listens too.
+struct Surface {
+    base:   String,
+    #[cfg(feature = "arrow")]
+    flight: String,
+    issuer: TestIssuer,
+    _stop:  tokio::sync::oneshot::Sender<()>,
+}
+
+/// The tenants a [`surface`] registers: one under S, one under S′.
+const TENANT_S: &str = "p3176s";
+const TENANT_S_PRIME: &str = "p3176p";
+
+/// A server on S, or on S′; with `tenants`, runtime tenancy on, `TENANT_S` registered
+/// under S and `TENANT_S_PRIME` under S′.
+async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
+    let url = try_database_url()?;
+    let admin = PostgresAdapter::new(&url).await.unwrap();
+    seed_function_only(&admin).await;
+    // Read when the Flight service is built.
+    std::env::set_var("FLIGHT_SESSION_SECRET", "p3176-function-only-flight-session-secret");
+    let issuer = TestIssuer::start().await;
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (http_addr, flight_addr) = (free(), free());
+    let mut config = ServerConfig {
+        cors_enabled: false,
+        bind_addr: http_addr,
+        database_url: url.clone(),
+        auth: Some(common::test_issuer::oidc_config(&issuer, true)),
+        admin_api_enabled: true,
+        admin_token: Some(ADMIN.to_string()),
+        introspection_enabled: true,
+        ..ServerConfig::default()
+    };
+    config.tenancy.runtime.enabled = tenants;
+    #[cfg(feature = "arrow")]
+    {
+        config.flight_bind_addr = flight_addr;
+    }
+    let schema = function_only_schema(with_function_only).await;
+    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
+    let pool = if tenants {
+        Some(sqlx::PgPool::connect(&url).await.unwrap())
+    } else {
+        None
+    };
+    let server = Box::pin(Server::new(config, schema, adapter, pool))
+        .await
+        .expect("Server::new")
+        .with_tenant_executor_factory(make_executor_factory::<
+            fraiseql_core::cache::CachedDatabaseAdapter<PostgresAdapter>,
+        >(
+            PostgresTlsConfig::default(),
+            ReadReplicaPolicy::default(),
+            VectorScanConfig::default(),
+            fraiseql_core::db::postgres::TransactionRetry::off(),
+        ));
+    let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        server
+            .serve_with_shutdown(async {
+                let _ = rx.await;
+            })
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let _ = flight_addr;
+    let surface = Surface {
+        base: format!("http://{http_addr}"),
+        #[cfg(feature = "arrow")]
+        flight: format!("http://{flight_addr}"),
+        issuer,
+        _stop: stop,
+    };
+    if tenants {
+        let http = reqwest::Client::new();
+        for (key, with) in [(TENANT_S, true), (TENANT_S_PRIME, false)] {
+            let schema: Value =
+                serde_json::from_str(&function_only_schema(with).await.to_json().unwrap()).unwrap();
+            let response = http
+                .put(format!("{}/api/v1/admin/tenants/{key}", surface.base))
+                .bearer_auth(ADMIN)
+                .json(&json!({ "schema": schema, "connection": { "connection_string": url } }))
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            assert!(status < 300, "register {key}: {status} {}", response.text().await.unwrap());
+        }
+    }
+    Some(surface)
+}
+
+/// A request to send to both servers: its name, and how to build it from a server's
+/// base URL, a token and the caller's APQ document.
+type Probe = (&'static str, fn(&reqwest::Client, &str, &str, &str) -> RequestBuilder);
+
+fn graphql(http: &reqwest::Client, base: &str, token: &str, body: &Value) -> RequestBuilder {
+    http.post(format!("{base}/graphql")).bearer_auth(token).json(body)
+}
+
+/// The SHA-256 of `query`, hex, as an APQ hash.
+fn apq_hash(query: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(query.as_bytes()))
+}
+
+const DUE: &str = "{ dueReport { id note } }";
+const HIDE: &str = "mutation { hideItem { id marker } }";
+const FULL_INTROSPECTION: &str = "{ __schema { queryType { name fields { name } } mutationType \
+                                  { name fields { name } } subscriptionType { name } types { \
+                                  kind name fields { name type { name kind ofType { name } } } \
+                                  inputFields { name } possibleTypes { name } } directives { \
+                                  name args { name } } } }";
+
+/// Every HTTP request a client may send that could name a function-only operation, or
+/// describe the schema it would be part of.
+const PROBES: &[Probe] = &[
+    ("graphql POST query", |h, b, t, _| graphql(h, b, t, &json!({ "query": DUE }))),
+    ("graphql POST mutation", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": HIDE }))
+    }),
+    ("graphql POST named operation", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "query Due { dueReport { id } }", "operationName": "Due" }),
+        )
+    }),
+    ("graphql POST beside a public root", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ items { id } dueReport { id } }" }))
+    }),
+    ("graphql POST fragment on the hidden type", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ items { id ... on HiddenResult { note } } }" }))
+    }),
+    ("graphql POST variable of the hidden type", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "query ($x: HiddenResult) { items { id } }" }))
+    }),
+    ("graphql GET", |h, b, t, _| {
+        h.get(format!("{b}/graphql")).query(&[("query", DUE)]).bearer_auth(t)
+    }),
+    // No batch is served: a JSON array is not a request body.
+    ("graphql array body", |h, b, t, _| {
+        h.post(format!("{b}/graphql"))
+            .bearer_auth(t)
+            .json(&json!([{ "query": "{ items { id } }" }, { "query": DUE }, { "query": HIDE }]))
+    }),
+    ("graphql APQ hash only", |h, b, t, apq| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "extensions": { "persistedQuery": {
+            "version": 1, "sha256Hash": apq_hash(apq) } } }),
+        )
+    }),
+    ("graphql APQ register", |h, b, t, apq| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": apq, "extensions": { "persistedQuery": {
+            "version": 1, "sha256Hash": apq_hash(apq) } } }),
+        )
+    }),
+    ("graphql APQ after register", |h, b, t, apq| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "extensions": { "persistedQuery": {
+            "version": 1, "sha256Hash": apq_hash(apq) } } }),
+        )
+    }),
+    ("graphql typo near the query", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ dueReprt { id } }" }))
+    }),
+    ("graphql typo near the mutation", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "mutation { hideItm { id } }" }))
+    }),
+    ("graphql typo near a public root", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ itemz { id } }" }))
+    }),
+    ("graphql stream", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ dueReport @stream(initialCount: 0) { id } }" }))
+            .header("accept", "text/event-stream")
+    }),
+    ("introspection __schema", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": FULL_INTROSPECTION }))
+    }),
+    ("introspection __type of the hidden type", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "{ __type(name: \"HiddenResult\") { name fields { name } } }" }),
+        )
+    }),
+    ("introspection __type Mutation", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "{ __type(name: \"Mutation\") { name fields { name } } }" }),
+        )
+    }),
+    ("introspection __type Query", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ __type(name: \"Query\") { fields { name } } }" }))
+    }),
+    ("federation _service sdl", |h, b, t, _| {
+        graphql(h, b, t, &json!({ "query": "{ _service { sdl } }" }))
+    }),
+    ("federation _entities of the hidden type", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "query ($r: [_Any!]!) { _entities(representations: $r) { \
+            ... on HiddenResult { note } } }", "variables": { "r": [{ "__typename": "HiddenResult", "id": 7 }] } }),
+        )
+    }),
+    ("federation _entities of a public entity", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "query ($r: [_Any!]!) { _entities(representations: $r) { \
+            ... on Item { id marker } } }", "variables": { "r": [{ "__typename": "Item", "id": 1 }] } }),
+        )
+    }),
+    ("schema export sdl", |h, b, t, _| {
+        h.get(format!("{b}/api/v1/schema.graphql")).bearer_auth(t)
+    }),
+    ("schema export json", |h, b, t, _| {
+        h.get(format!("{b}/api/v1/schema.json")).bearer_auth(t)
+    }),
+    ("schema metadata", |h, b, t, _| {
+        h.get(format!("{b}/api/v1/schema/metadata")).bearer_auth(t)
+    }),
+    ("admin query explain", |h, b, _, _| {
+        h.post(format!("{b}/api/v1/query/explain"))
+            .bearer_auth(ADMIN)
+            .json(&json!({ "query": DUE }))
+    }),
+    ("admin federation subgraphs", |h, b, _, _| {
+        h.get(format!("{b}/api/v1/federation/subgraphs")).bearer_auth(ADMIN)
+    }),
+    ("admin federation graph", |h, b, _, _| {
+        h.get(format!("{b}/api/v1/federation/graph")).bearer_auth(ADMIN)
+    }),
+    ("rest dueReport", |h, b, t, _| {
+        h.get(format!("{b}/rest/v1/dueReport")).bearer_auth(t)
+    }),
+    ("rest due-report", |h, b, t, _| {
+        h.get(format!("{b}/rest/v1/due-report")).bearer_auth(t)
+    }),
+    ("rest due_report", |h, b, t, _| {
+        h.get(format!("{b}/rest/v1/due_report")).bearer_auth(t)
+    }),
+    ("rest hidden-results", |h, b, t, _| {
+        h.get(format!("{b}/rest/v1/hidden-results")).bearer_auth(t)
+    }),
+    ("rest hideItem", |h, b, t, _| {
+        h.post(format!("{b}/rest/v1/hideItem")).bearer_auth(t).json(&json!({}))
+    }),
+    ("rest openapi", |h, b, t, _| {
+        h.get(format!("{b}/rest/v1/openapi.json")).bearer_auth(t)
+    }),
+    ("rest items", |h, b, t, _| h.get(format!("{b}/rest/v1/items")).bearer_auth(t)),
+];
+
+/// Each probe's answer from `surface`, to a caller of `tenant` (`None`: bound to none):
+/// status and body.
+async fn probe_answers(
+    surface: &Surface,
+    tenant: Option<&str>,
+) -> Vec<(&'static str, u16, String)> {
+    let http = reqwest::Client::new();
+    let claims = surface.issuer.claims().set("sub", "p3176-caller");
+    let token = surface.issuer.mint(&match tenant {
+        Some(tenant) => claims.set("tenant_id", tenant),
+        None => claims,
+    });
+    // The APQ store is the server's: each caller registers a document of its own.
+    let apq = format!("{DUE} # {}", tenant.unwrap_or("p3176"));
+    let mut answers = Vec::new();
+    for (name, build) in PROBES {
+        let response = build(&http, &surface.base, &token, &apq).send().await.unwrap();
+        let status = response.status().as_u16();
+        answers.push((*name, status, response.text().await.unwrap_or_default()));
+    }
+    answers.extend(mcp_answers(surface, &http, &token).await);
+    #[cfg(feature = "arrow")]
+    for (name, query) in [
+        ("flight do_get", DUE),
+        ("flight do_get items", "{ items { id } }"),
+    ] {
+        answers.push((name, 0, flight_answer(surface, &token, query).await));
+    }
+    answers.push(("ws subscribe", 0, ws_answer(surface, &token).await));
+    answers
+}
+
+/// `tools/list`, and `tools/call` of each function-only operation, in one MCP session.
+async fn mcp_answers(
+    surface: &Surface,
+    http: &reqwest::Client,
+    token: &str,
+) -> Vec<(&'static str, u16, String)> {
+    let post = |body: &Value, session: Option<&str>| {
+        let request = http
+            .post(format!("{}/mcp", surface.base))
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .json(body);
+        match session {
+            Some(session) => request.header("mcp-session-id", session),
+            None => request,
+        }
+    };
+    let opened = post(&mcp_initialize(), None).send().await.unwrap();
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string)
+        .expect("the MCP endpoint opens a session");
+    let _ = post(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), Some(&session))
+        .send()
+        .await;
+    let mut answers = Vec::new();
+    for (name, body) in [
+        (
+            "mcp tools/list",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        ),
+        (
+            "mcp tools/call query",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"dueReport","arguments":{}}}),
+        ),
+        (
+            "mcp tools/call mutation",
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"hideItem","arguments":{}}}),
+        ),
+    ] {
+        let response = post(&body, Some(&session)).send().await.unwrap();
+        let status = response.status().as_u16();
+        answers.push((name, status, response.text().await.unwrap_or_default()));
+    }
+    answers
+}
+
+/// A Flight `do_get` of `query`, over a session opened with `token`: the call's status
+/// code and message, or the rows it streamed.
+#[cfg(feature = "arrow")]
+async fn flight_answer(surface: &Surface, token: &str, query: &str) -> String {
+    use fraiseql_arrow::{
+        arrow_flight::{
+            HandshakeRequest, Ticket, decode::FlightRecordBatchStream, error::FlightError,
+            flight_service_client::FlightServiceClient,
+        },
+        tonic::{Request, transport::Endpoint},
+    };
+    use futures::{StreamExt as _, TryStreamExt as _};
+
+    let client = || async {
+        let channel =
+            Endpoint::from_shared(surface.flight.clone()).unwrap().connect().await.unwrap();
+        FlightServiceClient::new(channel)
+    };
+    let handshake = HandshakeRequest {
+        protocol_version: 0,
+        payload:          format!("Bearer {token}").into_bytes().into(),
+    };
+    let mut answers = client()
+        .await
+        .handshake(futures::stream::iter([handshake]))
+        .await
+        .unwrap()
+        .into_inner();
+    let session = answers.next().await.expect("the handshake answered").unwrap().payload;
+    let session = String::from_utf8(session.to_vec()).unwrap();
+    let ticket = json!({ "type": "GraphQLQuery", "query": query }).to_string();
+    let mut request = Request::new(Ticket {
+        ticket: ticket.into_bytes().into(),
+    });
+    request
+        .metadata_mut()
+        .insert("authorization", format!("Bearer {session}").parse().unwrap());
+    let streamed = match client().await.do_get(request).await {
+        Err(status) => return format!("{:?} {}", status.code(), status.message()),
+        Ok(response) => response.into_inner().map_err(FlightError::from),
+    };
+    match FlightRecordBatchStream::new_from_flight_data(streamed)
+        .try_collect::<Vec<_>>()
+        .await
+    {
+        Ok(batches) => format!("{} rows", batches.iter().map(|b| b.num_rows()).sum::<usize>()),
+        Err(e) => format!("stream: {e}"),
+    }
+}
+
+/// The frames a `graphql-transport-ws` subscribe naming each function-only operation is
+/// answered with.
+async fn ws_answer(surface: &Surface, token: &str) -> String {
+    use futures::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
+
+    let mut request = format!("{}/ws", surface.base.replacen("http", "ws", 1))
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    headers.insert("sec-websocket-protocol", "graphql-transport-ws".parse().unwrap());
+    let (mut ws, _) = match tokio_tungstenite::connect_async(request).await {
+        Ok(connected) => connected,
+        Err(e) => return format!("connect: {e}"),
+    };
+    let mut frames = Vec::new();
+    let send = |value: Value| Message::Text(value.to_string().into());
+    ws.send(send(json!({"type": "connection_init"}))).await.unwrap();
+    for (id, query) in [
+        ("1", "subscription { dueReport { id } }"),
+        ("2", DUE),
+        ("3", HIDE),
+        ("4", "subscription { dueReprt { id } }"),
+    ] {
+        ws.send(send(json!({"type": "subscribe", "id": id, "payload": { "query": query }})))
+            .await
+            .unwrap();
+    }
+    // The ack, and one answer per subscribe; a closed socket ends the read.
+    while frames.len() < 5 {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) if !text.contains("\"ping\"") => {
+                frames.push(text.to_string());
+            },
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                frames.push(format!("close {frame:?}"));
+                break;
+            },
+            Ok(Some(Ok(_))) => {},
+            Ok(Some(Err(e))) => {
+                frames.push(format!("error {e}"));
+                break;
+            },
+            Ok(None) | Err(_) => break,
+        }
+    }
+    frames.join("\n")
+}
+
+/// Every client transport answers a request naming a function-only operation, or
+/// describing the schema, byte for byte as the server would without it.
+#[tokio::test]
+async fn a_function_only_operation_is_answered_as_if_it_were_never_authored() {
+    let Some(with) = Box::pin(surface(true, false)).await else {
+        eprintln!("skipped: no DATABASE_URL");
+        return;
+    };
+    let without = Box::pin(surface(false, false)).await.unwrap();
+    let (s, s_prime) = (probe_answers(&with, None).await, probe_answers(&without, None).await);
+    assert_answered_alike(&s, &s_prime);
+}
+
+/// A tenant registered under S answers its callers as a tenant registered under S′, and
+/// the tenant administrator counts the operations its clients can call.
+#[tokio::test]
+async fn a_tenant_with_function_only_operations_is_answered_as_one_without() {
+    let Some(surface) = Box::pin(surface(true, true)).await else {
+        eprintln!("skipped: no DATABASE_URL");
+        return;
+    };
+    let s = probe_answers(&surface, Some(TENANT_S)).await;
+    let s_prime = probe_answers(&surface, Some(TENANT_S_PRIME)).await;
+    assert_answered_alike(&s, &s_prime);
+    let http = reqwest::Client::new();
+    let mut described = Vec::new();
+    for key in [TENANT_S, TENANT_S_PRIME] {
+        let response = http
+            .get(format!("{}/api/v1/admin/tenants/{key}", surface.base))
+            .bearer_auth(ADMIN)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap().replace(key, "<key>");
+        assert_eq!(status, 200, "{key}: {body}");
+        described.push(body);
+    }
+    assert_eq!(described[0], described[1], "the administrator describes the tenants alike");
+    assert!(described[0].contains("\"query_count\":1"), "{}", described[0]);
+}
+
+/// Each answer in `s` is byte for byte the one in `s_prime`, no answer carries a
+/// function-only operation's rows, and each transport served a public request.
+fn assert_answered_alike(
+    s: &[(&'static str, u16, String)],
+    s_prime: &[(&'static str, u16, String)],
+) {
+    assert_eq!(s.len(), s_prime.len(), "both servers answered every probe");
+    let mut failures = Vec::new();
+    for ((name, status, body), (_, want_status, want_body)) in s.iter().zip(s_prime) {
+        if (status, body) != (want_status, want_body) {
+            failures.push(format!(
+                "{name}: S answered {status} {body}\n    S′ answered {want_status} {want_body}"
+            ));
+        }
+        if body.contains("HIDDEN-p3176") {
+            failures.push(format!("{name}: served a function-only operation's rows: {body}"));
+        }
+    }
+    assert_no_failures(&failures);
+    // Each transport serves both servers, so no comparison is of two refusals.
+    let mut served = vec![
+        ("rest items", "ROW-p3176"),
+        ("federation _entities of a public entity", "ROW-p3176"),
+        ("federation _service sdl", "type Item"),
+        ("introspection __type Query", "\"items\""),
+        ("rest openapi", "/items"),
+        ("mcp tools/list", "\"name\":\"items\""),
+        ("ws subscribe", "connection_ack"),
+    ];
+    if cfg!(feature = "arrow") {
+        served.push(("flight do_get items", "1 rows"));
+    }
+    for answers in [s, s_prime] {
+        for (probe, words) in &served {
+            let (_, status, body) = answers.iter().find(|(name, ..)| name == probe).unwrap();
+            assert!(body.contains(words), "{probe} is served: {status} {body}");
         }
     }
 }
