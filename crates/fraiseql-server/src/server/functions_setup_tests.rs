@@ -100,6 +100,66 @@ async fn the_functions_runtime_refuses_an_unproduced_static_enriched_field() {
     );
 }
 
+/// The twin of the refusal above: the field is read, by a query only functions may call.
+/// The check reads the whole schema the runtime is built from, not the public view, which
+/// does not hold that query. The resolver is `[identity]`, which only `auth` builds.
+#[cfg(all(feature = "functions-runtime", feature = "auth"))]
+#[tokio::test]
+async fn a_static_enriched_field_read_only_by_a_function_only_query_is_not_refused() {
+    use std::sync::Arc;
+
+    use fraiseql_core::schema::{
+        Audience, CompiledSchema, InjectedParamSource, QueryDefinition, TypeDefinition,
+    };
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    use crate::{Server, server_config::ServerConfig};
+
+    let functions: crate::schema::loader::FunctionsConfig =
+        serde_json::from_value(serde_json::json!({
+            "module_dir": "functions",
+            "definitions": [{
+                "name": "expireSessions", "trigger": "cron:*/5 * * * *", "runtime": "Deno",
+                "run_as": { "roles": ["maintenance"], "static_enriched": { "agent_role": "manager" } }
+            }]
+        }))
+        .unwrap();
+    let mut schema = CompiledSchema::new();
+    schema.types.push(TypeDefinition::new("Session", "v_session"));
+    let mut expiring = QueryDefinition::new("expiringSessions", "Session");
+    expiring.sql_source = Some("v_session".to_string());
+    expiring.expose = Audience::Functions;
+    expiring
+        .inject_params
+        .insert("role".to_string(), InjectedParamSource::Enrichment("agent_role".to_string()));
+    schema.queries.push(expiring);
+    schema.build_indexes();
+    // The query's read needs a resolver at boot, whichever view holds it.
+    let config = ServerConfig {
+        cors_enabled: false,
+        identity: Some(
+            serde_json::from_value(serde_json::json!({
+                "enrichment": {
+                    "enabled": true,
+                    "query": "SELECT actor_id FROM app.actor WHERE sub = $sub",
+                    "map": {"actor_id": "actor_id"}
+                }
+            }))
+            .unwrap(),
+        ),
+        ..ServerConfig::default()
+    };
+    let mut server = Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), None))
+        .await
+        .unwrap()
+        .with_functions_config(Some(functions));
+
+    if let Err(error) = server.prepare_functions_runtime().await {
+        let error = error.to_string();
+        assert!(!error.contains("declares `agent_role`"), "refused by the check: {error}");
+    }
+}
+
 /// The value the child run of [`a_sources_switch_that_is_not_a_boolean_refuses_boot_child`]
 /// is given, in its own environment only.
 #[cfg(all(feature = "functions-runtime", feature = "sources"))]

@@ -219,9 +219,10 @@ impl Server {
 
     fn mount_subscriptions(&self, app: Router, state: &AppState) -> Router {
         // #596: row-level visibility policies, resolved once from the compiled schema.
-        let subscription_policies = Arc::new(
-            crate::routes::subscriptions::build_subscription_policies(self.executor.schema()),
-        );
+        let subscription_policies =
+            Arc::new(crate::routes::subscriptions::build_subscription_policies(
+                self.executor.public_schema(),
+            ));
 
         // #611: a live policy source so a hot-reload's subscription_policy change reaches
         // NEW subscriptions on the next subscribe, not only on restart. It reads the same
@@ -232,13 +233,13 @@ impl Server {
         let live_subscription_policies: crate::routes::subscriptions::LiveSubscriptionPolicies =
             Arc::new(move || {
                 Arc::new(crate::routes::subscriptions::build_subscription_policies(
-                    executor_swap.load().schema(),
+                    executor_swap.load().public_schema(),
                 ))
             });
 
         let schema_swap = state.executor.clone();
         let live_schema: crate::routes::subscriptions::LiveSchema =
-            Arc::new(move || Arc::new(schema_swap.load().schema().clone()));
+            Arc::new(move || Arc::new(schema_swap.load().public_schema().clone()));
 
         // Ruling AA 4: the executor serving now plans each subscription.
         let planner_swap = state.executor.clone();

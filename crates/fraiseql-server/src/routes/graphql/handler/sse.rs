@@ -230,7 +230,7 @@ pub(in super::super) async fn handle_sse(
             .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?;
         BatchScope {
             request: crate::request_scope::RequestScope::resolve(
-                dispatch.executor.schema(),
+                dispatch.executor.public_schema(),
                 Some(&headers),
                 Some(&crate::request_scope::json_argument(request.extensions.as_ref())),
                 security_context.as_ref(),

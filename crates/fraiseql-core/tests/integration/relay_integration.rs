@@ -313,7 +313,7 @@ async fn test_relay_anonymous_with_rls_fails_closed() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { cursor node { id name } } } }",
                 &json!({"first": 2}),
             ),
@@ -335,7 +335,7 @@ async fn test_relay_forward_first_page() {
     let exec = executor();
     // Fetch first 2 (no cursor)
     let result = exec
-        .execute( &crate::documents::writing_each_variable(exec.schema(), "{ users { edges { cursor node { id name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 2})), Some(&json!({"first": 2})))
+        .execute( &crate::documents::writing_each_variable(exec.public_schema(), "{ users { edges { cursor node { id name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 2})), Some(&json!({"first": 2})))
         .await
         .unwrap();
 
@@ -352,7 +352,7 @@ async fn test_relay_forward_full_page() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { cursor node { id name } } pageInfo { hasNextPage } } }",
                 &json!({"first": 10}),
             ),
@@ -373,7 +373,7 @@ async fn test_relay_forward_with_after_cursor() {
     // After Alice (pk=1) → should get Bob and Carol
     let after = encode_edge_cursor(PK_ALICE);
     let result = exec
-        .execute( &crate::documents::writing_each_variable(exec.schema(), "{ users { edges { cursor node { name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 10, "after": after})),
+        .execute( &crate::documents::writing_each_variable(exec.public_schema(), "{ users { edges { cursor node { name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 10, "after": after})),
             Some(&json!({"first": 10, "after": after})),
         )
         .await
@@ -392,7 +392,7 @@ async fn test_relay_backward_with_before_cursor() {
     // Before Carol (pk=3), fetch last 2 → should get Bob and Alice
     let before = encode_edge_cursor(PK_CAROL);
     let result = exec
-        .execute( &crate::documents::writing_each_variable(exec.schema(), "{ users { edges { cursor node { name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"last": 2, "before": before})),
+        .execute( &crate::documents::writing_each_variable(exec.public_schema(), "{ users { edges { cursor node { name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"last": 2, "before": before})),
             Some(&json!({"last": 2, "before": before})),
         )
         .await
@@ -411,7 +411,7 @@ async fn test_relay_empty_results() {
     // After Carol (pk=3) → no more rows
     let after = encode_edge_cursor(PK_CAROL);
     let result = exec
-        .execute( &crate::documents::writing_each_variable(exec.schema(), "{ users { edges { cursor node { name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 10, "after": after})),
+        .execute( &crate::documents::writing_each_variable(exec.public_schema(), "{ users { edges { cursor node { name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 10, "after": after})),
             Some(&json!({"first": 10, "after": after})),
         )
         .await
@@ -428,7 +428,7 @@ async fn test_relay_edges_have_cursors() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { cursor node { id } } } }",
                 &json!({"first": 3}),
             ),
@@ -730,7 +730,7 @@ async fn test_relay_total_count_ignores_cursor_position() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { totalCount edges { cursor node { name } } } }",
                 &json!({"first": 1, "after": after}),
             ),
@@ -755,7 +755,7 @@ async fn test_relay_total_count_absent_when_not_requested() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { cursor node { name } } } }",
                 &json!({"first": 2}),
             ),
@@ -781,7 +781,7 @@ async fn test_relay_total_count_via_inline_fragment() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { ... on UserConnection { totalCount } edges { cursor node { name } } } }",
                 &json!({"first": 2}),
             ),
@@ -1042,7 +1042,7 @@ async fn test_uuid_cursor_encode_decode_roundtrip() {
 async fn test_uuid_relay_forward_first_page() {
     let exec = uuid_executor();
     let result = exec
-        .execute( &crate::documents::writing_each_variable(exec.schema(), "{ items { edges { cursor node { id name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 2})),
+        .execute( &crate::documents::writing_each_variable(exec.public_schema(), "{ items { edges { cursor node { id name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 2})),
             Some(&json!({"first": 2})),
         )
         .await
@@ -1065,7 +1065,7 @@ async fn test_uuid_relay_forward_with_after_cursor() {
     let exec = uuid_executor();
     let after = encode_uuid_cursor("aaa00000-0000-0000-0000-000000000001");
     let result = exec
-        .execute( &crate::documents::writing_each_variable(exec.schema(), "{ items { edges { cursor node { id name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 10, "after": after})),
+        .execute( &crate::documents::writing_each_variable(exec.public_schema(), "{ items { edges { cursor node { id name } } pageInfo { hasNextPage hasPreviousPage } } }", &json!({"first": 10, "after": after})),
             Some(&json!({"first": 10, "after": after})),
         )
         .await
@@ -1093,7 +1093,7 @@ async fn relay_returns_error_on_invalid_base64_cursor() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { node { id } } } }",
                 &json!({"first": 10, "after": "not-valid-base64!!!"}),
             ),
@@ -1123,7 +1123,7 @@ async fn relay_returns_error_on_non_integer_cursor_content() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { node { id } } } }",
                 &json!({"first": 10, "after": bad_cursor}),
             ),
@@ -1157,7 +1157,7 @@ async fn relay_handles_bidirectional_pagination_gracefully() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { node { id } } pageInfo { hasNextPage } } }",
                 &json!({
                     "first":  2,
@@ -1218,7 +1218,7 @@ async fn relay_cursor_column_is_pk_user_not_id() {
     let result = exec
         .execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { cursor node { id name } } } }",
                 &json!({"first": 3}),
             ),
@@ -1598,7 +1598,7 @@ mod relay_security {
 
         exec.execute(
             &crate::documents::writing_each_variable(
-                exec.schema(),
+                exec.public_schema(),
                 "{ users { edges { node { id } } } }",
                 &json!({
                     "first": 10,
@@ -1641,7 +1641,7 @@ mod relay_security {
         let result = exec
             .execute_with_security(
                 &crate::documents::writing_each_variable(
-                    exec.schema(),
+                    exec.public_schema(),
                     "{ users { edges { cursor node { id name } } pageInfo { hasNextPage } } }",
                     &json!({"first": 10}),
                 ),
@@ -1676,7 +1676,7 @@ mod relay_security {
         let result = exec
             .execute_with_security(
                 &crate::documents::writing_each_variable(
-                    exec.schema(),
+                    exec.public_schema(),
                     "{ users { edges { cursor node { id name } } pageInfo { hasNextPage } } }",
                     &json!({"first": 10}),
                 ),
@@ -1707,7 +1707,7 @@ mod relay_security {
         let result = exec
             .execute_with_security(
                 &crate::documents::writing_each_variable(
-                    exec.schema(),
+                    exec.public_schema(),
                     "{ users { edges { cursor node { id name } } pageInfo { hasNextPage } } }",
                     &json!({"first": 10}),
                 ),
@@ -1737,7 +1737,7 @@ mod relay_security {
         let result = exec
             .execute(
                 &crate::documents::writing_each_variable(
-                    exec.schema(),
+                    exec.public_schema(),
                     "{ users { edges { cursor node { id name } } pageInfo { hasNextPage } } }",
                     &json!({"first": 10}),
                 ),

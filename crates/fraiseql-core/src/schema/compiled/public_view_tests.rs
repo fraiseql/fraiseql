@@ -179,3 +179,15 @@ fn loading_with_function_operations_keeps_them() {
     assert!(loaded.find_mutation("hideItem").is_some());
     assert!(type_names(&loaded).contains(&"HiddenResult".to_string()));
 }
+
+/// A cost weight names a root field. A function-only root's weight is not in the view, so a
+/// client's document naming it is costed as one naming no root, as on a schema without it.
+#[test]
+fn a_function_only_roots_cost_weight_is_not_in_the_view() {
+    let mut schema = full();
+    schema.operation_cost_weights = [("hiddenReport".to_string(), 5000), ("items".to_string(), 3)]
+        .into_iter()
+        .collect();
+    let view = schema.public_view();
+    assert_eq!(names(view.operation_cost_weights.into_keys()), ["items"]);
+}

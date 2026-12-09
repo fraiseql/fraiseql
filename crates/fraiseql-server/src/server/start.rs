@@ -118,7 +118,7 @@ impl Server {
                     );
                     match reload_state.reload_schema(&reload_path).await {
                         Ok(()) => {
-                            let hash = reload_state.executor().schema().content_hash();
+                            let hash = reload_state.executor().schema_version().to_string();
                             reload_state
                                 .metrics
                                 .schema_reloads_total

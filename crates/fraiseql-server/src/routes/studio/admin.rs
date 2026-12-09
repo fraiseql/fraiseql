@@ -59,7 +59,7 @@ pub struct AdminSchemaResponse {
 ///
 /// Returns `401` without valid admin credentials (enforced by middleware).
 pub async fn schema_handler(State(state): State<AppState>) -> impl axum::response::IntoResponse {
-    let schema = state.executor.load().schema().clone();
+    let schema = state.executor.load().public_schema().clone();
     let value = serde_json::to_value(&schema).unwrap_or(serde_json::Value::Null);
     Json(AdminSchemaResponse { schema: value })
 }

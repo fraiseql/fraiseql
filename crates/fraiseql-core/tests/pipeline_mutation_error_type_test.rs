@@ -192,7 +192,7 @@ async fn mutation_error_status_produces_graphql_level_response() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -241,7 +241,7 @@ async fn mutation_failed_conflict_returns_non_empty_response() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -283,7 +283,7 @@ async fn mutation_generic_error_status_produces_valid_response() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -329,7 +329,7 @@ async fn mutation_success_status_includes_entity_in_data() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),

@@ -50,6 +50,9 @@ impl CallerScopedReader {
         ctx: Arc<ExecutorContext>,
         principal: Option<&SecurityContext>,
     ) -> Self {
+        // A request-path function reads as its caller could: from the public view, even
+        // when the write or query it hooks runs in the functions view.
+        let ctx = ctx.public.clone().unwrap_or(ctx);
         Self {
             ctx,
             principal: principal.cloned(),

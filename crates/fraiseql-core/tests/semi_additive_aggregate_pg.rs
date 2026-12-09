@@ -196,7 +196,7 @@ async fn aggregate(
     let document = format!("{{ {} {{ {} }} }}", root(table), selection(request));
     let response = executor
         .execute(
-            &documents::writing_each_variable(executor.schema(), &document, request),
+            &documents::writing_each_variable(executor.public_schema(), &document, request),
             Some(request),
         )
         .await
@@ -383,7 +383,7 @@ async fn a_timestamp_column_steps_by_second_minute_and_hour() {
         let response = meter
             .execute(
                 &documents::writing_each_variable(
-                    meter.schema(),
+                    meter.public_schema(),
                     &format!("{{ sa_meter_aggregate {{ {key} reading_sum }} }}"),
                     &request,
                 ),
@@ -678,7 +678,7 @@ async fn a_window_aggregate_over_a_semi_additive_measure_is_refused() {
             executor
                 .execute(
                     &documents::writing_each_variable(
-                        executor.schema(),
+                        executor.public_schema(),
                         &format!("{{ {root} }}"),
                         &request,
                     ),

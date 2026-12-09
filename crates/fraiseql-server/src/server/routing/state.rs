@@ -67,7 +67,7 @@ impl Server {
         #[cfg(feature = "auth")]
         {
             let policy = super::super::initialization::rate_limiting_section(
-                self.executor.schema(),
+                self.executor.public_schema(),
                 &self.config,
             )
             .ok()
@@ -88,7 +88,7 @@ impl Server {
             // Requires the secrets manager (for key fetch) and the schema field map.
             let field_keys: std::collections::HashMap<String, String> = self
                 .executor
-                .schema()
+                .public_schema()
                 .types
                 .iter()
                 .flat_map(|t| t.fields.iter())
@@ -106,7 +106,7 @@ impl Server {
                     field_keys,
                 ));
                 let svc = std::sync::Arc::new(FieldEncryptionService::from_schema(
-                    self.executor.schema(),
+                    self.executor.public_schema(),
                     adapter,
                 ));
                 state = state.with_field_encryption(svc);
@@ -217,10 +217,11 @@ impl Server {
                         crate::identity::IdentityResolver::postgres(
                             enrichment.clone(),
                             pool.clone(),
-                            self.executor.schema().tenant_claim(),
+                            self.executor.public_schema().tenant_claim(),
                         ),
                     ));
-                    match crate::identity::unread_enrichment_warning(self.executor.schema()) {
+                    match crate::identity::unread_enrichment_warning(self.executor.public_schema())
+                    {
                         None => info!(
                             "Enriched-identity resolution enabled (#539): every authenticated \
                              request resolves and fail-closes"
@@ -265,7 +266,7 @@ impl Server {
         // default page, a field that reads one object 1.
         let mut validator = crate::validation::RequestValidator::new(self.executor.list_shapes());
         let runtime_vc = self.config.validation.as_ref();
-        let compiled_vc = self.executor.schema().validation_config.as_ref();
+        let compiled_vc = self.executor.public_schema().validation_config.as_ref();
 
         let (effective_depth, effective_complexity) =
             crate::server::initialization::effective_validation_limits(runtime_vc, compiled_vc);
@@ -312,7 +313,7 @@ impl Server {
         }
 
         // Attach debug config from compiled schema
-        state.debug_config.clone_from(&self.executor.schema().debug_config);
+        state.debug_config.clone_from(&self.executor.public_schema().debug_config);
 
         // Apply GET query size limit from server config.
         state.max_get_query_bytes = self.config.max_get_query_bytes;

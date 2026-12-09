@@ -237,6 +237,8 @@ mod tests;
 mod undeclared_variable_tests;
 
 #[cfg(test)]
+mod function_view_tests;
+#[cfg(test)]
 mod hidden_root_tests;
 #[cfg(test)]
 mod variable_usage_tests;

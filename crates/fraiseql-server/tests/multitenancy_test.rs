@@ -204,7 +204,7 @@ fn test_no_key_returns_default_executor() {
     // No tenant key → default executor (must not be tenant-a)
     let executor = registry.executor_for(None).unwrap();
     assert_eq!(
-        executor.schema().queries.len(),
+        executor.public_schema().queries.len(),
         0,
         "default schema has 0 queries; tenant-a has 1"
     );
@@ -235,7 +235,7 @@ fn test_single_tenant_executor_for_tenant_none_uses_default() {
 
     // executor_for_tenant(None) in single-tenant mode falls through to self.executor()
     let executor = state.executor_for_tenant(None).unwrap();
-    assert_eq!(executor.schema().queries.len(), 0);
+    assert_eq!(executor.public_schema().queries.len(), 0);
 }
 
 #[test]
@@ -325,8 +325,8 @@ async fn test_hot_reload_in_flight_requests_see_old_executor() {
 
     // Simulate an in-flight request holding a guard to v1
     let guard_v1 = registry.executor_for(Some("tenant-a")).unwrap();
-    assert_eq!(guard_v1.schema().queries.len(), 1);
-    assert_eq!(guard_v1.schema().queries[0].name, "users_v1");
+    assert_eq!(guard_v1.public_schema().queries.len(), 1);
+    assert_eq!(guard_v1.public_schema().queries[0].name, "users_v1");
 
     // Hot-reload: update tenant-a to schema v2 (1 query with different name)
     let mut schema_v2 = CompiledSchema::default();
@@ -337,13 +337,13 @@ async fn test_hot_reload_in_flight_requests_see_old_executor() {
     assert!(!was_insert, "should be an update, not insert");
 
     // The in-flight guard still sees v1
-    assert_eq!(guard_v1.schema().queries[0].name, "users_v1");
-    assert_eq!(guard_v1.schema().queries.len(), 1);
+    assert_eq!(guard_v1.public_schema().queries[0].name, "users_v1");
+    assert_eq!(guard_v1.public_schema().queries.len(), 1);
 
     // New requests see v2
     let guard_v2 = registry.executor_for(Some("tenant-a")).unwrap();
-    assert_eq!(guard_v2.schema().queries.len(), 2);
-    assert_eq!(guard_v2.schema().queries[0].name, "users_v2");
+    assert_eq!(guard_v2.public_schema().queries.len(), 2);
+    assert_eq!(guard_v2.public_schema().queries[0].name, "users_v2");
 }
 
 #[tokio::test]
@@ -359,7 +359,10 @@ async fn test_concurrent_reads_during_upsert() {
         let reg = Arc::clone(registry);
         handles.push(tokio::spawn(async move {
             let exec = reg.executor_for(Some("tenant-a")).unwrap();
-            assert!(!exec.schema().queries.is_empty(), "expected the schema to declare queries");
+            assert!(
+                !exec.public_schema().queries.is_empty(),
+                "expected the schema to declare queries"
+            );
         }));
     }
 
@@ -503,8 +506,8 @@ fn test_remove_tenant_while_guard_held() {
     assert!(registry.remove("tenant-a").is_ok());
 
     // Guard still works (Arc semantics)
-    assert_eq!(guard.schema().queries.len(), 1);
-    assert_eq!(guard.schema().queries[0].name, "users");
+    assert_eq!(guard.public_schema().queries.len(), 1);
+    assert_eq!(guard.public_schema().queries[0].name, "users");
 
     // New lookups fail
     assert!(registry.executor_for(Some("tenant-a")).is_err());
@@ -542,7 +545,7 @@ fn test_suspended_tenant_admin_endpoints_still_respond() {
     // executor_for_admin bypasses status check
     let exec = registry.executor_for_admin("tenant-a");
     assert!(exec.is_ok(), "admin access must work on suspended tenant");
-    assert_eq!(exec.unwrap().schema().queries.len(), 1);
+    assert_eq!(exec.unwrap().public_schema().queries.len(), 1);
 
     // Status query works
     let status = registry.tenant_status("tenant-a").unwrap();

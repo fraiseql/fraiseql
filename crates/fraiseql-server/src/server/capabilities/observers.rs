@@ -78,7 +78,7 @@ impl Capability for Observers {
         }
         if let Some(pool) = server.observer_pool() {
             let executor = app_state.executor();
-            let schema = executor.schema();
+            let schema = executor.public_schema();
             let owner = crate::observers::declared_owner(schema)?;
             store_declared_observers(pool, &owner, &schema.observers).await?;
         }

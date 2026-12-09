@@ -266,7 +266,11 @@ async fn changelog_e2e_full_stack() {
 
     executor
         .execute_with_security(
-            &documents::writing_each_variable(executor.schema(), UPSERT_DOC, &upsert_vars(42)),
+            &documents::writing_each_variable(
+                executor.public_schema(),
+                UPSERT_DOC,
+                &upsert_vars(42),
+            ),
             Some(&upsert_vars(42)),
             &writer,
         )
@@ -285,7 +289,11 @@ async fn changelog_e2e_full_stack() {
 
     executor
         .execute_with_security(
-            &documents::writing_each_variable(executor.schema(), UPSERT_DOC, &upsert_vars(100)),
+            &documents::writing_each_variable(
+                executor.public_schema(),
+                UPSERT_DOC,
+                &upsert_vars(100),
+            ),
             Some(&upsert_vars(100)),
             &writer,
         )
@@ -311,7 +319,11 @@ async fn changelog_e2e_full_stack() {
     // ── RBAC: writer role required for the upsert mutation ──
     let write_denied = executor
         .execute_with_security(
-            &documents::writing_each_variable(executor.schema(), UPSERT_DOC, &upsert_vars(7)),
+            &documents::writing_each_variable(
+                executor.public_schema(),
+                UPSERT_DOC,
+                &upsert_vars(7),
+            ),
             Some(&upsert_vars(7)),
             &reader,
         )
@@ -368,7 +380,7 @@ async fn changelog_polls_see_new_rows_through_the_result_cache() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 UPSERT_DOC,
                 &json!({ "transport_name": "sidecar-1", "last_pk": 3 }),
             ),

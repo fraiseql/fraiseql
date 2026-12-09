@@ -526,11 +526,12 @@ fn clear_arrow_flight_cache(state: &AppState, req: &CacheClearRequest) -> CacheO
     }
 }
 
-/// The view a GraphQL type reads from, per the compiled schema the server is serving.
+/// The view a GraphQL type reads from, per the whole compiled schema the server runs: a
+/// type only function-only operations reach has cached reads too.
 fn view_of_entity_type(state: &AppState, entity_type: &str) -> Option<String> {
     state
         .executor()
-        .schema()
+        .whole_schema()
         .types
         .iter()
         .find(|t| t.name == entity_type)

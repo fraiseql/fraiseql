@@ -69,7 +69,7 @@ pub async fn subgraphs_handler(
     State(state): State<AppState>,
 ) -> Result<Json<ApiResponse<SubgraphsResponse>>, ApiError> {
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let federation = schema.federation.as_ref();
 
     let subgraphs = match federation {
@@ -123,7 +123,7 @@ pub async fn graph_handler(
     };
 
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let federation = schema.federation.as_ref();
 
     let content = generate_federation_graph(&format, federation);
@@ -254,7 +254,7 @@ pub async fn plan_handler(
     // Use an empty fingerprint first; if the cache stores plans keyed by normalized query,
     // iterate to find any matching plan.
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let fingerprint =
         schema.federation.as_ref().and_then(|f| f.version.clone()).unwrap_or_default();
 

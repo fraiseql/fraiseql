@@ -1500,7 +1500,7 @@ async fn the_rest_filter_surface_enforces_the_same_rule() {
 
     let (exec, adapter) = ordering_executor();
     let query_def = exec
-        .schema()
+        .public_schema()
         .queries
         .iter()
         .find(|q| q.name == "users")
@@ -1541,7 +1541,7 @@ async fn the_rest_filter_surface_still_serves_a_declared_key() {
 
     let (exec, adapter) = ordering_executor();
     let query_def = exec
-        .schema()
+        .public_schema()
         .queries
         .iter()
         .find(|q| q.name == "users")
@@ -1669,7 +1669,7 @@ async fn the_rest_sort_surface_enforces_the_same_rule() {
 
     let (exec, adapter) = ordering_executor();
     let query_def = exec
-        .schema()
+        .public_schema()
         .queries
         .iter()
         .find(|q| q.name == "users")

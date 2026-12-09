@@ -399,7 +399,7 @@ async fn replay(url: &str, ops: &[Op], cache_enabled: bool) -> Vec<Vec<(String, 
                 };
                 executor
                     .execute(
-                        &documents::writing_each_variable(executor.schema(), doc, &vars),
+                        &documents::writing_each_variable(executor.public_schema(), doc, &vars),
                         Some(&vars),
                     )
                     .await
@@ -410,7 +410,7 @@ async fn replay(url: &str, ops: &[Op], cache_enabled: bool) -> Vec<Vec<(String, 
                 executor
                     .execute(
                         &documents::writing_each_variable(
-                            executor.schema(),
+                            executor.public_schema(),
                             "mutation { updateItem { id } }",
                             &vars,
                         ),
@@ -424,7 +424,7 @@ async fn replay(url: &str, ops: &[Op], cache_enabled: bool) -> Vec<Vec<(String, 
                 executor
                     .execute(
                         &documents::writing_each_variable(
-                            executor.schema(),
+                            executor.public_schema(),
                             "mutation { deleteItem { id } }",
                             &vars,
                         ),

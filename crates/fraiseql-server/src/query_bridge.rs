@@ -286,7 +286,10 @@ impl QueryExecutor for RunAsQueryExecutor {
         let (variables, tenant) = split_tenant_override(variables);
         let tenant = tenant.filter(|_| self.per_message_tenant);
         let identity = resolve_identity(&self.identity, tenant.as_deref());
-        let executor = self.source.executor_for(identity.tenant_id.as_ref().map(|t| t.0.as_str()));
+        let serving = self.source.executor_for(identity.tenant_id.as_ref().map(|t| t.0.as_str()));
+        // A function names the whole schema, the operations only functions may call
+        // included: the serving executor's functions view. The one call of it.
+        let executor = serving.map(|serving| serving.for_functions());
         // The tenant's cost budgets are charged before the query runs, as a request's are:
         // the triggering tenant's, else the tenant the query runs in, under the job's actor
         // class. A refusal is the query's error, and is not retried.

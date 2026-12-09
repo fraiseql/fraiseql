@@ -353,6 +353,54 @@ async fn an_entity_clear_invalidates_the_query_result_cache_without_counting() {
     let _ = handle.await;
 }
 
+/// The cache holds the reads of every query, a query only functions call included: an
+/// `entity` clear names the type such a query alone returns, and its view is invalidated
+/// as any other's. Clients are not shown the type; the operator's endpoint is.
+#[tokio::test]
+async fn an_entity_clear_names_a_type_only_a_function_only_query_returns() {
+    let mut schema = schema();
+    schema.types.push(TypeDefinition::new("DueInvoice", "v_due_invoice"));
+    let mut due = QueryDefinition::new("dueInvoices", "DueInvoice");
+    due.sql_source = Some("v_due_invoice".to_string());
+    due.expose = fraiseql_core::schema::Audience::Functions;
+    schema.queries.push(due);
+    let adapter = CountingAdapter {
+        calls: Arc::new(AtomicU64::new(0)),
+    };
+    let server = Server::new(admin_config(), schema, Arc::new(adapter), None)
+        .await
+        .expect("Server::new");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        server
+            .serve_on_listener(listener, async {
+                let _ = rx.await;
+            })
+            .await
+    });
+    let client = Client {
+        port,
+        http: reqwest::Client::new(),
+    };
+
+    let (status, cleared) = client
+        .post_json(
+            "/api/v1/admin/cache/clear",
+            serde_json::json!({"scope": "entity", "entity_type": "DueInvoice"}),
+        )
+        .await;
+    assert_eq!(status, 200, "got: {cleared}");
+    let entry = cache_entry(&cleared["data"], "query_result");
+    assert!(entry["note"].is_null(), "the type's view was not found; got: {cleared}");
+    let message = cleared["data"]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("Invalidated query_result"), "got: {cleared}");
+
+    let _ = tx.send(());
+    let _ = handle.await;
+}
+
 /// The other half of the vocabulary: with the cache off, every endpoint says so.
 #[tokio::test]
 async fn with_the_cache_off_every_endpoint_says_so() {

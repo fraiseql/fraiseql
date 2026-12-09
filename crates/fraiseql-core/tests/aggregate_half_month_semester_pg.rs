@@ -156,7 +156,7 @@ async fn buckets(
     let response = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 &format!("{{ {ROOT} {{ {alias} {measure} }} }}"),
                 &request,
             ),

@@ -614,7 +614,7 @@ pub async fn execute_grpc_read(
     budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<fraiseql_core::runtime::RowRead, FraiseQLError> {
     let query_match = grpc_query_match(
-        executor.schema(),
+        executor.public_schema(),
         query_name,
         columns,
         returns_list,
@@ -684,7 +684,7 @@ pub async fn execute_grpc_mutation(
     // Charged before it runs, as the GraphQL mutation selecting what it returns is scored:
     // a mutation refused here writes nothing.
     budget.charge_cost(fraiseql_core::runtime::mutation_write_cost(
-        executor.schema(),
+        executor.public_schema(),
         mutation_name,
     ))?;
     // #1330: this used to call `adapter.execute_function_call` directly, which
@@ -700,8 +700,12 @@ pub async fn execute_grpc_mutation(
     // straight to the SQL function, so the binding was correct only while the
     // descriptor's field order matched the schema's argument order — a coincidence
     // nothing enforced, and one a renumbered proto field would break silently.
-    let variables =
-        grpc_mutation_variables(executor.schema(), mutation_name, request_msg, recase_input_keys);
+    let variables = grpc_mutation_variables(
+        executor.public_schema(),
+        mutation_name,
+        request_msg,
+        recase_input_keys,
+    );
 
     debug!(
         mutation = %mutation_name,
@@ -721,7 +725,7 @@ pub async fn execute_grpc_mutation(
     // so `project_entity` returns the whole entity and the #423 field authorizer
     // short-circuits with zero calls.
     let selections =
-        fraiseql_core::runtime::mutation_return_selections(executor.schema(), mutation_name);
+        fraiseql_core::runtime::mutation_return_selections(executor.public_schema(), mutation_name);
 
     let execution = executor
         .execute_mutation_as(

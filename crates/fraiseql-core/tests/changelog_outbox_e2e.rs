@@ -163,7 +163,7 @@ async fn executor_writes_one_outbox_row_per_mutation() {
     let res = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -243,7 +243,7 @@ async fn executor_stamps_tenant_id_from_the_security_context() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -285,7 +285,7 @@ async fn executor_stamps_actor_type_and_acting_for_from_the_security_context() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -331,7 +331,7 @@ async fn executor_stamps_trace_id_from_the_security_context() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -365,12 +365,12 @@ async fn executor_stamps_schema_version_from_the_compiled_schema() {
     // outbox row so #378 (zero-downtime / DLQ replay) can detect a row produced
     // under a different schema and reject loudly.
     let executor = Executor::new(schema(), Arc::clone(&adapter));
-    let expected = executor.schema().content_hash();
+    let expected = executor.public_schema().content_hash();
     let vars = json!({ "id": id, "name": "Acme Updated" });
     executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -415,7 +415,7 @@ async fn executor_stamps_trace_context_from_the_security_context() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -452,7 +452,7 @@ async fn non_uuid_tenant_leaves_tenant_id_null_without_aborting() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -488,7 +488,7 @@ async fn per_mutation_opt_out_writes_no_outbox_row() {
     let res = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -522,7 +522,7 @@ async fn global_opt_out_writes_no_outbox_row() {
     executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -553,7 +553,7 @@ async fn executor_stamps_transport_into_extra_metadata() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),
@@ -599,7 +599,7 @@ async fn transport_key_is_absent_when_no_transport_declared() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 "mutation { updateThing { id } }",
                 &vars,
             ),

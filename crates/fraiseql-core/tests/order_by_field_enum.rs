@@ -179,7 +179,13 @@ async fn accepts(executor: &Executor, query: &str, key: &str) -> bool {
         },
     };
 
-    let query_def = executor.schema().queries.iter().find(|q| q.name == query).unwrap().clone();
+    let query_def = executor
+        .public_schema()
+        .queries
+        .iter()
+        .find(|q| q.name == query)
+        .unwrap()
+        .clone();
     let mut arguments = std::collections::HashMap::new();
     arguments.insert("orderBy".to_string(), json!([{ "field": key }]));
     let direct = fraiseql_core::runtime::QueryMatch {

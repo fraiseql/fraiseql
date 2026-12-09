@@ -306,7 +306,7 @@ mod pool_factory_tests {
         )
         .await
         .unwrap();
-        assert_eq!(executor.schema().types.len(), 0);
+        assert_eq!(executor.public_schema().types.len(), 0);
     }
 
     /// A schema-mode registration whose pool does not carry the tenant's search path is

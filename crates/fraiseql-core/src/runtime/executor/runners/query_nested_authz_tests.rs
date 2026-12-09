@@ -170,7 +170,7 @@ async fn graphql(authorizer: &Arc<Recording>, query: &str) -> Result<Value> {
 /// `users?select=id,orders(id)`, as REST resolves it.
 async fn rest_embed(authorizer: &Arc<Recording>) -> Result<Value> {
     let executor = executor_over(authorizer.clone(), composed_rows());
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let users = schema.queries.iter().find(|q| q.name == "users").unwrap().clone();
     let query_match = QueryMatch::from_operation(
         users,

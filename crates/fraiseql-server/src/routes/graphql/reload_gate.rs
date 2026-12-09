@@ -66,7 +66,7 @@ pub fn boot_frozen_drift(current: &CompiledSchema, next: &CompiledSchema) -> Vec
     // field must be classified as hot (follows the executor swap) or boot-frozen
     // (requires a restart) before this compiles.
     let CompiledSchema {
-        // ── Hot: read per request from `executor.schema()`, so the atomic
+        // ── Hot: read per request from `executor.public_schema()`, so the atomic
         //    executor swap is all that is needed.
         types: _,
         enums: _,

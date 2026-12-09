@@ -186,7 +186,7 @@ pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse 
         }
     };
 
-    let schema_hash = Some(executor.schema().content_hash());
+    let schema_hash = Some(executor.schema_version().to_string());
 
     #[cfg(feature = "federation")]
     let federation = state.circuit_breaker.as_ref().map(|cb| FederationHealth {
@@ -355,7 +355,7 @@ pub async fn federation_health_handler(State(state): State<AppState>) -> impl In
     debug!("Federation health check requested");
 
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let (status, status_code) = match schema.federation.as_ref() {
         Some(fed) if fed.enabled => ("healthy", StatusCode::OK),
         _ => ("not_configured", StatusCode::OK),

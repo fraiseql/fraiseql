@@ -252,7 +252,7 @@ async fn submit(
     // resolve one from. The tenant's executor, read without charging its quotas a second time.
     let scope = match tenant.executor(&state.app) {
         Ok(executor) => match crate::request_scope::RequestScope::resolve(
-            executor.schema(),
+            executor.public_schema(),
             Some(&headers),
             None,
             Some(&ctx),

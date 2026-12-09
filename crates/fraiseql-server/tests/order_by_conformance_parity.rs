@@ -142,7 +142,7 @@ async fn accepts(executor: &Executor, query: &str, key: &str) -> bool {
     arguments.insert("orderBy".to_string(), json!([{ "field": key }]));
     let direct = QueryMatch {
         query_def: executor
-            .schema()
+            .public_schema()
             .queries
             .iter()
             .find(|q| q.name == query)

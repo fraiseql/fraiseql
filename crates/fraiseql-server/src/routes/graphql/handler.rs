@@ -713,7 +713,7 @@ async fn execute_admitted(
     // the resolved identity, under this tenant's `[locale]`; #1520: the headers its session
     // variables name.
     let scope = crate::request_scope::RequestScope::resolve(
-        executor.schema(),
+        executor.public_schema(),
         Some(headers),
         Some(&crate::request_scope::json_argument(request.extensions.as_ref())),
         security_context.as_ref(),
@@ -885,7 +885,7 @@ async fn execute_admitted(
                 s_maxage: None,
             },
             headers,
-            executor.schema(),
+            executor.public_schema(),
         );
         response = ResponseBody::Value(response_json);
         caching
@@ -893,7 +893,7 @@ async fn execute_admitted(
         http_cache::Caching::NoStore
     };
     let mut cache_headers = HeaderMap::new();
-    http_cache::apply(&mut cache_headers, caching, Some(executor.schema()), &[]);
+    http_cache::apply(&mut cache_headers, caching, Some(executor.public_schema()), &[]);
 
     Ok(Answer {
         response,

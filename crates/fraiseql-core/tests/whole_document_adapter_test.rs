@@ -206,7 +206,7 @@ async fn a_nested_object_follows_the_selection_order_not_the_documents() {
 #[tokio::test]
 async fn a_direct_read_is_shaped_by_its_selection_as_the_graphql_read_is() {
     let exec = executor();
-    let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.schema().clone());
+    let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.public_schema().clone());
     for query in [
         "{ users { name profile { tier address { city } } } }",
         "{ users { profile { note tier address { code city } } } }",

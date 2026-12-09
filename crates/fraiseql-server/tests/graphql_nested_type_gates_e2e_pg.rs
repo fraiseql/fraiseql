@@ -807,7 +807,7 @@ async fn a_nested_to_one_across_tenants_is_null() {
 
 /// `<query>?select=<fields>`, as alice.
 fn rest_match(executor: &Executor, query: &str, fields: &[&str]) -> QueryMatch {
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let definition = schema.queries.iter().find(|q| q.name == query).unwrap().clone();
     let return_type = definition.return_type.clone();
     QueryMatch::from_operation(

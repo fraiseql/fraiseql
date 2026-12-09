@@ -209,8 +209,12 @@ const MAX_PG_IDENTIFIER_LEN: usize = 63;
 /// When a query exceeds this timeout, it returns `FraiseQLError::Timeout` without panicking.
 /// Set `query_timeout_ms` to 0 to disable timeout enforcement.
 pub struct Executor {
-    /// All shared state — schema, adapter, config, caches, relay.
-    pub(super) ctx: Arc<ExecutorContext>,
+    /// All shared state — schema, adapter, config, caches, relay. Built on the schema's
+    /// public view: every client is served from it.
+    pub(super) ctx:       Arc<ExecutorContext>,
+    /// The [functions view](Self::for_functions), on the whole schema; `None` when the
+    /// schema has no function-only operation, and `ctx` is the whole schema.
+    pub(super) functions: Option<Arc<ExecutorContext>>,
 }
 
 /// Compile-time enforcement lives here, on the **constructor**.
@@ -348,6 +352,11 @@ impl Executor {
     ///
     /// `writer` is the write handle: `Some` exactly when a constructor bounded on [`Writer`]
     /// built the executor.
+    ///
+    /// A schema with function-only operations builds two contexts over the same adapter,
+    /// writer and relay: the one every client is served from, on the schema's
+    /// [public view](CompiledSchema::public_view), and the [functions
+    /// view](Self::for_functions), on the whole schema. A schema without them builds one.
     fn build(
         schema: CompiledSchema,
         adapter: Arc<dyn DatabaseAdapter>,
@@ -356,6 +365,66 @@ impl Executor {
         relay: Option<Arc<dyn RelayDispatch>>,
         writer: Option<Arc<dyn Writer>>,
     ) -> Self {
+        // Compute the schema version (content hash) once — it is stamped onto
+        // every change-log outbox row and is too expensive to recompute per call.
+        // Both views carry the whole schema's, so a row is stamped with the deployment
+        // whichever view wrote it.
+        let schema_version: Arc<str> = Arc::from(schema.content_hash());
+        if !schema.has_function_only_operations() {
+            let ctx = Self::context(
+                schema,
+                schema_version,
+                adapter,
+                adapter_name,
+                config,
+                relay,
+                writer,
+                None,
+            );
+            return Self {
+                ctx,
+                functions: None,
+            };
+        }
+        let public = Self::context(
+            schema.public_view(),
+            Arc::clone(&schema_version),
+            Arc::clone(&adapter),
+            adapter_name,
+            config.clone(),
+            relay.clone(),
+            writer.clone(),
+            None,
+        );
+        let functions = Self::context(
+            schema,
+            schema_version,
+            adapter,
+            adapter_name,
+            config,
+            relay,
+            writer,
+            Some(Arc::clone(&public)),
+        );
+        Self {
+            ctx:       public,
+            functions: Some(functions),
+        }
+    }
+
+    /// One context over `schema`. `public` is the context of the same executor that
+    /// clients are served from, when this one is not it.
+    #[allow(clippy::too_many_arguments)] // Reason: the one construction path's inputs, each needed once
+    fn context(
+        schema: CompiledSchema,
+        schema_version: Arc<str>,
+        adapter: Arc<dyn DatabaseAdapter>,
+        adapter_name: &'static str,
+        config: RuntimeConfig,
+        relay: Option<Arc<dyn RelayDispatch>>,
+        writer: Option<Arc<dyn Writer>>,
+        public: Option<Arc<ExecutorContext>>,
+    ) -> Arc<ExecutorContext> {
         let list_shapes = Arc::new(crate::graphql::list_shapes::ListShapes::of_schema(
             &schema,
             config.max_page_size,
@@ -386,10 +455,6 @@ impl Executor {
             }
         }
 
-        // Compute the schema version (content hash) once — it is stamped onto
-        // every change-log outbox row and is too expensive to recompute per call.
-        let schema_version: Arc<str> = Arc::from(schema.content_hash());
-
         // Rulings X 2 and Z 1: every write commits only once its response is built, so
         // every write needs the commit-gated write. An adapter without it gets no
         // mutations, decided here and said once, rather than a refusal per request or a
@@ -399,9 +464,10 @@ impl Executor {
             config.rls_policy.as_deref(),
         );
         let decimals = crate::runtime::DecimalIndex::new(&schema);
-        let ctx = Arc::new(ExecutorContext {
+        Arc::new(ExecutorContext {
             schema,
             schema_version,
+            public,
             nested_row_gates,
             list_shapes,
             adapter,
@@ -419,9 +485,25 @@ impl Executor {
             parse_cache: MokaCache::new(PARSE_CACHE_CAPACITY),
             documents: crate::graphql::DocumentCache::new(PARSE_CACHE_CAPACITY),
             introspection_projections: MokaCache::new(INTROSPECTION_PROJECTION_CAPACITY),
-        });
+        })
+    }
 
-        Self { ctx }
+    /// The executor functions call through: the whole schema, with the operations only
+    /// functions may call, over the same adapter, writer and relay. This executor when its
+    /// schema has none.
+    ///
+    /// Only the function query bridge (`RunAsQueryExecutor::execute_query` in
+    /// `fraiseql-server`) calls it, under the function's `run_as` identity; a guard test
+    /// there refuses any other caller. A request path that called it would serve a client
+    /// the operations it is told do not exist.
+    ///
+    /// Each view keeps its own parse, document and introspection caches, so a client is
+    /// never answered from what the functions view classified. A request-path function
+    /// reached from the functions view (a `before:mutation` hook of a function's write, a
+    /// function-backed query) still reads the public view, as its caller would.
+    #[must_use]
+    pub fn for_functions(&self) -> Self {
+        Self::from_ctx(Arc::clone(self.functions.as_ref().unwrap_or(&self.ctx)))
     }
 
     /// Return current connection pool metrics from the underlying database adapter.
@@ -463,10 +545,26 @@ impl Executor {
         serde_json::from_slice(&quoted)
     }
 
-    /// Get the compiled schema.
+    /// The schema clients are served from: the compiled schema's
+    /// [public view](CompiledSchema::public_view), without the operations only functions may
+    /// call. Every transport, listing and export describes this one.
+    ///
+    /// Named for what it leaves out, so a reader that needs the whole schema (to rebuild the
+    /// executor, say) does not take it by accident: see [`reconfigured`](Self::reconfigured)
+    /// and [`schema_version`](Self::schema_version).
     #[must_use]
-    pub fn schema(&self) -> &CompiledSchema {
-        &self.ctx.schema
+    pub fn public_schema(&self) -> &CompiledSchema {
+        self.ctx.public.as_ref().map_or(&self.ctx.schema, |public| &public.schema)
+    }
+
+    /// The whole compiled schema, with the operations only functions may call and what only
+    /// they reach. Never served: for the internal readers that compare or administer the
+    /// deployment as a whole (a reload's checks, the observer and cache admin endpoints, the
+    /// functions boot checks). A guard test in this crate lists the production callers it
+    /// admits; a new one is a decision, not an accident.
+    #[must_use]
+    pub fn whole_schema(&self) -> &CompiledSchema {
+        self.functions.as_ref().map_or(&self.ctx.schema, |whole| &whole.schema)
     }
 
     /// Which fields of this executor's schema read a page of rows: what a validator or a
@@ -832,6 +930,23 @@ impl Executor {
         )
     }
 
+    /// This executor over the same schema, adapter, relay and write handle, with `config`.
+    ///
+    /// Both views are rebuilt from the whole schema. A rebuild passing
+    /// [`public_schema`](Self::public_schema) would drop the functions view.
+    #[must_use]
+    pub fn reconfigured(&self, config: RuntimeConfig) -> Self {
+        self.rebuild_with(self.whole_schema().clone(), config)
+    }
+
+    /// The whole compiled schema's version (its content hash), as its compiled file
+    /// carries it. [`public_schema`](Self::public_schema) is the public view, whose hash
+    /// differs when the schema has function-only operations.
+    #[must_use]
+    pub fn schema_version(&self) -> &str {
+        &self.ctx.schema_version
+    }
+
     /// Return the number of entries currently held in the parsed-query AST cache.
     ///
     /// Exposed for testing only — callers outside `#[cfg(test)]` code should not
@@ -850,7 +965,10 @@ impl Executor {
     /// which is built inside `execute_mutation_impl`) can reach the read entry
     /// points, which are `impl Executor`.
     pub(super) const fn from_ctx(ctx: Arc<ExecutorContext>) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            functions: None,
+        }
     }
 
     /// Construct a query runner on demand.

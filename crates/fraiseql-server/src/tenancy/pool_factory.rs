@@ -387,7 +387,7 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
     // 8. The live half of the schema gates boot and reload run, through this executor: it reads as
     //    the roles of the tenant's own pools, and from its own replicas when it has them. A refusal
     //    drops the executor and its pools, so nothing is registered.
-    crate::server::schema_gates::check_live(executor.schema(), &*executor)
+    crate::server::schema_gates::check_live(executor.whole_schema(), &*executor)
         .await
         .map_err(live_gate_refusal)?;
 

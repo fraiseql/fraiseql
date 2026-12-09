@@ -70,7 +70,7 @@ impl Server {
         // construction.
         crate::server::initialization::functions_static_enriched_fields_check(
             &functions_config,
-            self.executor.schema(),
+            self.executor.whole_schema(),
         )?;
         if functions_config.definitions.is_empty() && connectors.is_empty() {
             return Ok(());
@@ -150,7 +150,7 @@ impl Server {
         }
         Ok(self
             .executor
-            .schema()
+            .public_schema()
             .sources
             .iter()
             .filter(|source| source.enabled)
@@ -204,8 +204,7 @@ impl Server {
             .with_before_mutation_gate(gate)
             .with_query_function_resolver(resolver)
             .with_after_mutation_observer(observer);
-        let schema = self.executor.schema().clone();
-        self.executor = Arc::new(self.executor.rebuild_with(schema, config));
+        self.executor = Arc::new(self.executor.reconfigured(config));
         if query_budget.is_enforced() {
             tracing::info!(
                 budget_ms = u64::try_from(query_budget.duration().as_millis()).unwrap_or(u64::MAX),
@@ -364,7 +363,7 @@ impl Server {
                     let resolver = crate::identity::resolver::IdentityResolver::postgres(
                         sender.clone(),
                         pool.clone(),
-                        self.executor.schema().tenant_claim(),
+                        self.executor.public_schema().tenant_claim(),
                     );
                     return Arc::new(crate::identity::sender::DbSenderIdentityResolver::new(
                         resolver,

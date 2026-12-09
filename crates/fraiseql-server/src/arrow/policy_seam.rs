@@ -142,7 +142,7 @@ impl QueryExecutor for PolicyGatedExecutor {
         //    the default. For the same reason a `source = "header"` session variable is unset here,
         //    as for a request that sent no such header (#1520).
         let scope = crate::request_scope::RequestScope::resolve(
-            executor.schema(),
+            executor.public_schema(),
             None,
             None,
             Some(security_context),

@@ -110,7 +110,7 @@ async fn require_credential(
 ) -> Response {
     let McpCredentialGate { state, validator } = &*gate;
     let token = extract_bearer(request.headers());
-    let tenant_claim = state.executor().schema().tenant_claim().to_owned();
+    let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()

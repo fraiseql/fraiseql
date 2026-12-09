@@ -38,6 +38,11 @@ pub(super) struct ExecutorContext {
     /// handle). A per-deployment constant — it changes on any schema change.
     pub(super) schema_version: Arc<str>,
 
+    /// The context of the same executor that clients are served from, when this one is its
+    /// [functions view](super::Executor::for_functions); `None` when this one is it. A
+    /// request-path reader built on this context reads that one.
+    pub(super) public: Option<Arc<ExecutorContext>>,
+
     /// How each nested object field's rows are gated by its type's row security —
     /// decided once, here, from the schema and the RLS policy's declared paths.
     pub(super) nested_row_gates: super::runners::query_nested::NestedRowGates,

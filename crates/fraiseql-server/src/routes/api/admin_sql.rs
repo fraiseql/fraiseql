@@ -294,7 +294,7 @@ async fn execute(
 ) -> Result<(AppliedBounds, AdminSqlOutcome), ApiError> {
     let executor = state.app.executor();
     let session_vars = match plan.impersonate {
-        Some(ref claims) => impersonated_session_vars(executor.schema(), claims)?,
+        Some(ref claims) => impersonated_session_vars(executor.public_schema(), claims)?,
         None => Vec::new(),
     };
 

@@ -1097,7 +1097,7 @@ mod tenant_admission {
         let state = SubscriptionState::new(Arc::clone(&manager))
             .with_subscription_policies(Arc::new(policies))
             .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
-            .with_live_schema(Some(Arc::new(move || Arc::new(validator.schema().clone()))))
+            .with_live_schema(Some(Arc::new(move || Arc::new(validator.public_schema().clone()))))
             .with_authorizer(authorizer)
             .with_app(app.with_tenant_registry(registry));
         (spawn_ws_server(state).await, manager)
@@ -1435,7 +1435,7 @@ mod variable_type_visibility {
         let executor = Arc::new(Executor::new(schema(), Arc::new(FailingAdapter::new())));
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema())));
         let serving = Arc::clone(&executor);
-        let live_schema: LiveSchema = Arc::new(move || Arc::new(serving.schema().clone()));
+        let live_schema: LiveSchema = Arc::new(move || Arc::new(serving.public_schema().clone()));
         let live_executor: LiveExecutor = Arc::new(move || Arc::clone(&executor));
         let state = SubscriptionState::new(Arc::clone(&manager))
             .with_live_schema(Some(live_schema))

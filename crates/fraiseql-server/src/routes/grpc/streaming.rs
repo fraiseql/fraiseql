@@ -132,7 +132,7 @@ pub async fn build_streaming_body(
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
 ) -> impl futures::Stream<Item = Result<Frame<Bytes>, std::convert::Infallible>> + Send {
     let query_match = match handler::grpc_query_match(
-        executor.schema(),
+        executor.public_schema(),
         &query_name,
         &columns,
         true,
@@ -178,7 +178,7 @@ pub async fn build_streaming_body(
         StreamState {
             chunks: rows.ready_chunks(usize::try_from(batch_size.max(1)).unwrap_or(usize::MAX)),
             non_null: handler::non_null_columns(&columns, type_def),
-            enums: handler::enum_columns(&columns, type_def, executor.schema()),
+            enums: handler::enum_columns(&columns, type_def, executor.public_schema()),
             temporals: handler::temporal_columns(&columns, type_def),
             ids: handler::id_columns(&columns, type_def),
             type_name: type_def.name.to_string(),
@@ -239,7 +239,7 @@ fn batch_cost(
 ) -> u64 {
     let cost = fraiseql_core::graphql::estimate_direct_read_cost(
         query_name,
-        &executor.schema().operation_cost_weights,
+        &executor.public_schema().operation_cost_weights,
         &fraiseql_core::graphql::DirectReadProjection::flat(fields, Some(batch_size)),
     );
     u64::try_from(cost).unwrap_or(u64::MAX)

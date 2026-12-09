@@ -39,13 +39,24 @@ impl CompiledSchema {
         let still_reached = reached(&operations_only);
         let dropped: HashSet<String> =
             reached(self).into_iter().filter(|name| !still_reached.contains(name)).collect();
-        schema_without(
+        let mut view = schema_without(
             self,
             public_query,
             public_mutation,
             |t| dropped.contains(t.name.as_str()),
             |name| dropped.contains(name),
-        )
+        );
+        // A cost weight names a root as a document writes it.
+        let function_only: HashSet<String> = self
+            .queries
+            .iter()
+            .filter(|q| !q.expose.is_public())
+            .map(|q| &q.name)
+            .chain(self.mutations.iter().filter(|m| !m.expose.is_public()).map(|m| &m.name))
+            .flat_map(|name| [name.clone(), self.display_name(name)])
+            .collect();
+        view.operation_cost_weights.retain(|root, _| !function_only.contains(root));
+        view
     }
 }
 

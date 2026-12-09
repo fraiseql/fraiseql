@@ -273,7 +273,7 @@ async fn mutation_invalidates_listed_views_in_cache() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createOrder { id } }",
                 &vars,
             ),
@@ -342,7 +342,7 @@ async fn failed_mutation_does_not_invalidate_cache() {
     let _ = executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createOrder { id } }",
                 &vars,
             ),
@@ -416,7 +416,7 @@ async fn mutation_bumps_fact_table_version_counter() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createOrder { id } }",
                 &vars,
             ),
@@ -476,7 +476,7 @@ async fn mutation_skips_bump_for_time_based_strategy() {
     executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createOrder { id } }",
                 &vars,
             ),

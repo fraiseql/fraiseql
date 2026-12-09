@@ -61,7 +61,7 @@ async fn every_constructor_refuses_a_schema_reading_the_enriched_identity() {
 #[tokio::test]
 async fn a_reload_to_a_schema_reading_the_enriched_identity_is_refused() {
     let state = served().await.build_app_state();
-    let before = state.executor.load().schema().content_hash();
+    let before = state.executor.load().public_schema().content_hash();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_schema(dir.path(), &consumer_schema()).await;
@@ -69,7 +69,11 @@ async fn a_reload_to_a_schema_reading_the_enriched_identity_is_refused() {
 
     assert!(error.contains(REFUSAL), "{error}");
     assert!(error.contains("`actor_id`"), "names the field read: {error}");
-    assert_eq!(state.executor.load().schema().content_hash(), before, "the served schema stays");
+    assert_eq!(
+        state.executor.load().public_schema().content_hash(),
+        before,
+        "the served schema stays"
+    );
 }
 
 #[tokio::test]

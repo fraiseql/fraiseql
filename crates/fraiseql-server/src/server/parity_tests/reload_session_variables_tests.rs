@@ -41,7 +41,7 @@ async fn a_reload_adding_session_variables_the_adapter_cannot_apply_is_refused()
     })
     .await;
     let state = server.build_app_state();
-    let served = state.executor.load().schema().content_hash();
+    let served = state.executor.load().public_schema().content_hash();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_schema(dir.path(), &with_session_variable()).await;
@@ -52,7 +52,7 @@ async fn a_reload_adding_session_variables_the_adapter_cannot_apply_is_refused()
         "the boot gate's refusal: {error}"
     );
     assert_eq!(
-        state.executor.load().schema().content_hash(),
+        state.executor.load().public_schema().content_hash(),
         served,
         "a refused reload leaves the served schema in place"
     );
@@ -68,7 +68,7 @@ async fn a_reload_adding_session_variables_the_adapter_applies_is_accepted() {
     state.reload_schema(&path).await.expect("the adapter applies session variables");
 
     assert!(
-        !state.executor.load().schema().session_variables.variables.is_empty(),
+        !state.executor.load().public_schema().session_variables.variables.is_empty(),
         "expected the reloaded schema to declare session variables"
     );
 }

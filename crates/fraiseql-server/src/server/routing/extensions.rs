@@ -568,7 +568,7 @@ async fn identify_storage_caller(
             let request_id = uuid::Uuid::new_v4().to_string();
             // The schema's tenant claim, as `/graphql` reads it: the tenant step dispatches
             // on it.
-            let tenant_claim = state.executor().schema().tenant_claim().to_owned();
+            let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();
             let principal = fraiseql_core::security::SecurityContext::from_token_claims(
                 &user,
                 request_id,

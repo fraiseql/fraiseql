@@ -326,12 +326,7 @@ fn gated(executor: Arc<Executor>, storage: Option<&Arc<StorageQuota>>) -> Arc<Ex
         return executor;
     };
     let gate: Arc<dyn fraiseql_core::runtime::WriteGate> = Arc::clone(storage) as _;
-    Arc::new(
-        executor.rebuild_with(
-            executor.schema().clone(),
-            executor.config().clone().with_write_gate(gate),
-        ),
-    )
+    Arc::new(executor.reconfigured(executor.config().clone().with_write_gate(gate)))
 }
 
 impl TenantEntry {
@@ -476,7 +471,7 @@ impl TenantExecutorRegistry {
     pub fn new(default: Arc<ArcSwap<Executor>>) -> Self {
         let default_minute_budget = default
             .load()
-            .schema()
+            .public_schema()
             .security
             .as_ref()
             .and_then(|s| s.cost_budget.as_ref())
@@ -995,3 +990,7 @@ mod cost_window_tests;
 #[cfg(all(test, feature = "auth"))]
 #[path = "tenant_registry_rps_tests.rs"]
 mod rps_tests;
+
+#[cfg(test)]
+#[path = "tenant_registry_function_view_tests.rs"]
+mod function_view_tests;

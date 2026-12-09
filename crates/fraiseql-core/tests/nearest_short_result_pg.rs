@@ -313,7 +313,7 @@ async fn the_direct_read_settles_a_short_search_too() {
         return;
     };
     let executor = executor(adapter, ShortResultPolicy::Verify);
-    let query_def = executor.schema().queries[0].clone();
+    let query_def = executor.public_schema().queries[0].clone();
     let mut arguments = std::collections::HashMap::new();
     arguments.insert(
         "nearest".to_string(),

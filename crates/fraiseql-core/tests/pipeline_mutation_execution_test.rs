@@ -255,7 +255,7 @@ async fn mutation_executor_uses_sql_source_from_compiled_schema() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -289,7 +289,7 @@ async fn mutation_executor_passes_arguments_to_function_call() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -323,7 +323,7 @@ async fn mutation_executor_wraps_response_in_data_envelope() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -371,7 +371,7 @@ async fn mutation_executor_appends_inject_params_from_jwt() {
     let result = executor
         .execute_with_security(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createOrder { id } }",
                 &vars,
             ),
@@ -439,7 +439,7 @@ async fn error_path_applies_selection_filtering() {
 
     // Only request message and code (not conflicting_id, affected_ids, details)
     let result = executor
-        .execute( &documents::writing_each_variable(executor.schema(), r"mutation { createUser { __typename ... on DuplicateEmailError { message code } } }", &vars),
+        .execute( &documents::writing_each_variable(executor.public_schema(), r"mutation { createUser { __typename ... on DuplicateEmailError { message code } } }", &vars),
             Some(&vars),
         )
         .await
@@ -478,7 +478,7 @@ async fn error_path_populates_array_fields() {
 
     // Request the array field
     let result = executor
-        .execute( &documents::writing_each_variable(executor.schema(), r"mutation { createUser { __typename ... on DuplicateEmailError { message affected_ids } } }", &vars),
+        .execute( &documents::writing_each_variable(executor.public_schema(), r"mutation { createUser { __typename ... on DuplicateEmailError { message affected_ids } } }", &vars),
             Some(&vars),
         )
         .await
@@ -506,7 +506,7 @@ async fn error_path_populates_nested_object_fields() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { ... on DuplicateEmailError { message details } } }",
                 &vars,
             ),
@@ -551,7 +551,7 @@ async fn non_cascade_mutation_does_not_surface_cascade() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createUser { id } }",
                 &vars,
             ),
@@ -586,7 +586,7 @@ async fn mutation_executor_rejects_inject_params_without_security_context() {
     let result = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 r"mutation { createOrder { id } }",
                 &vars,
             ),

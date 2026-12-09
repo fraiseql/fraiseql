@@ -154,7 +154,7 @@ async fn column_keys(executor: &Executor, column: &str) -> Vec<Value> {
     let response = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 &format!("{{ {ROOT} {{ {column} }} }}"),
                 &request,
             ),
@@ -185,7 +185,7 @@ async fn keys(executor: &Executor, column: &str, grain: &str, measure: &str) -> 
     let response = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 &format!("{{ {ROOT} {{ {alias} }} }}"),
                 &request,
             ),
@@ -344,7 +344,7 @@ async fn a_timestamp_filter_compares_local_date_times_in_any_session_zone() {
     let response = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 &format!("{{ {ROOT} {{ amount_sum }} }}"),
                 &request,
             ),
@@ -377,7 +377,7 @@ async fn a_local_date_time_operand_with_an_offset_is_refused() {
         let outcome = executor
             .execute(
                 &documents::writing_each_variable(
-                    executor.schema(),
+                    executor.public_schema(),
                     &format!("{{ {ROOT} {{ amount_sum }} }}"),
                     &request,
                 ),
@@ -418,7 +418,7 @@ async fn an_instant_or_date_operand_outside_its_format_is_refused() {
         let outcome = executor
             .execute(
                 &documents::writing_each_variable(
-                    executor.schema(),
+                    executor.public_schema(),
                     &format!("{{ {ROOT} {{ amount_sum }} }}"),
                     &request,
                 ),

@@ -142,3 +142,65 @@ async fn a_bridge_write_runs_at_dispatch_depth_one() {
 
     assert_eq!(*depths.0.lock().unwrap(), [0, 1]);
 }
+
+/// A function's bridge reaches a mutation only functions may call; the same document sent
+/// as a request is refused as one naming no mutation, as on a schema without it.
+#[tokio::test]
+async fn a_bridge_reaches_a_function_only_mutation_a_request_cannot() {
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
+    use fraiseql_core::{runtime::Executor, schema::CompiledSchema};
+    use fraiseql_functions::host::live::QueryExecutor as _;
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    let document = |hidden: bool| {
+        let mut mutations = vec![json!({
+            "name": "updateOrder", "return_type": "Order", "sql_source": "fn_update_order",
+            "operation": { "Update": { "table": "tb_order" } }, "arguments": []
+        })];
+        if hidden {
+            mutations.push(json!({
+                "name": "closeOrder", "return_type": "Order", "sql_source": "fn_close_order",
+                "operation": { "Update": { "table": "tb_order" } }, "arguments": [],
+                "expose": "functions"
+            }));
+        }
+        json!({
+            "types": [{
+                "name": "Order",
+                "sql_source": "v_order",
+                "fields": [ { "name": "id", "field_type": "ID" } ]
+            }],
+            "mutations": mutations
+        })
+        .to_string()
+    };
+    let row = std::collections::HashMap::from([
+        ("succeeded".to_string(), json!(true)),
+        ("state_changed".to_string(), json!(true)),
+        ("entity".to_string(), json!({ "id": "o1" })),
+        ("entity_type".to_string(), json!("Order")),
+        ("cascade".to_string(), serde_json::Value::Null),
+    ]);
+    let executor = |hidden: bool| {
+        let schema =
+            CompiledSchema::from_json_with_function_operations(&document(hidden), false).unwrap();
+        let adapter =
+            FailingAdapter::new().with_function_response("fn_close_order", vec![row.clone()]);
+        Arc::new(Executor::new(schema, Arc::new(adapter)))
+    };
+    let mutation = "mutation { closeOrder { id } }";
+
+    let on_s = executor(true);
+    let bridge = super::RunAsQueryExecutor::new(
+        super::ExecutorSource::single(Arc::new(ArcSwap::from(Arc::clone(&on_s)))),
+        base(None),
+    );
+    let written = bridge.execute_query(mutation, None).await.unwrap();
+    assert_eq!(written["data"]["closeOrder"]["id"], json!("o1"), "{written}");
+
+    let refused = on_s.execute(mutation, None).await.unwrap_err().to_string();
+    let refused_without = executor(false).execute(mutation, None).await.unwrap_err().to_string();
+    assert_eq!(refused, refused_without);
+}

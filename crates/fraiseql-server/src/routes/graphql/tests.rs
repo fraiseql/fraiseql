@@ -499,13 +499,13 @@ mod app_state_tests {
     fn test_arcswap_executor_load() {
         let state = make_state();
         let guard = state.executor();
-        assert_eq!(guard.schema().types.len(), 0);
+        assert_eq!(guard.public_schema().types.len(), 0);
     }
 
     #[test]
     fn test_arcswap_executor_swap() {
         let state = make_state();
-        let hash_before = state.executor().schema().content_hash();
+        let hash_before = state.executor().public_schema().content_hash();
 
         let mut new_schema = CompiledSchema::default();
         new_schema
@@ -516,8 +516,8 @@ mod app_state_tests {
         state.swap_executor(new_executor);
 
         let guard = state.executor();
-        assert_ne!(guard.schema().content_hash(), hash_before);
-        assert_eq!(guard.schema().queries.len(), 1);
+        assert_ne!(guard.public_schema().content_hash(), hash_before);
+        assert_eq!(guard.public_schema().queries.len(), 1);
     }
 
     /// Reload used to refuse on an `AppState` that carried no adapter and no
@@ -563,7 +563,7 @@ mod app_state_tests {
 
         let result = state.reload_schema(&schema_path).await;
         assert!(result.is_ok());
-        assert_eq!(state.executor().schema().content_hash(), hash_before);
+        assert_eq!(state.executor().public_schema().content_hash(), hash_before);
     }
 
     #[tokio::test]
@@ -796,9 +796,9 @@ mod app_state_tests {
     fn test_single_tenant_executor_for_tenant_ignores_key() {
         let state = make_state();
         let exec = state.executor_for_tenant(None).unwrap();
-        assert_eq!(exec.schema().queries.len(), 0);
+        assert_eq!(exec.public_schema().queries.len(), 0);
         let exec2 = state.executor_for_tenant(Some("anything")).unwrap();
-        assert_eq!(exec2.schema().queries.len(), 0);
+        assert_eq!(exec2.public_schema().queries.len(), 0);
     }
 
     #[test]
@@ -815,10 +815,10 @@ mod app_state_tests {
         let state = state.with_tenant_registry(Arc::new(registry));
 
         let exec = state.executor_for_tenant(None).unwrap();
-        assert_eq!(exec.schema().queries.len(), 0);
+        assert_eq!(exec.public_schema().queries.len(), 0);
 
         let exec = state.executor_for_tenant(Some("tenant-abc")).unwrap();
-        assert_eq!(exec.schema().queries.len(), 1);
+        assert_eq!(exec.public_schema().queries.len(), 1);
     }
 
     #[test]
@@ -1189,7 +1189,7 @@ mod tenant_registry_tests {
         let registry = TenantExecutorRegistry::new(default_executor());
         let exec = registry.executor_for(None);
         assert!(exec.is_ok());
-        assert_eq!(exec.unwrap().schema().queries.len(), 0);
+        assert_eq!(exec.unwrap().public_schema().queries.len(), 0);
     }
 
     #[test]
@@ -1198,7 +1198,7 @@ mod tenant_registry_tests {
         registry.upsert("tenant-abc", tenant_executor("abc"));
         let exec = registry.executor_for(Some("tenant-abc"));
         assert!(exec.is_ok());
-        assert_eq!(exec.unwrap().schema().queries.len(), 1);
+        assert_eq!(exec.unwrap().public_schema().queries.len(), 1);
     }
 
     // M-tenant-ws-suspended: the type-erased status source the subscription
@@ -1225,7 +1225,7 @@ mod tenant_registry_tests {
         registry.upsert("tenant-abc", tenant_executor("abc"));
         let exec = registry.executor_for(None);
         assert!(exec.is_ok());
-        assert_eq!(exec.unwrap().schema().queries.len(), 0);
+        assert_eq!(exec.unwrap().public_schema().queries.len(), 0);
     }
 
     #[test]
@@ -1303,7 +1303,7 @@ mod tenant_registry_tests {
         registry.upsert("tenant-abc", tenant_executor("abc-v1"));
 
         let guard_v1 = registry.executor_for(Some("tenant-abc")).unwrap();
-        assert_eq!(guard_v1.schema().queries.len(), 1);
+        assert_eq!(guard_v1.public_schema().queries.len(), 1);
 
         let mut schema_v2 = CompiledSchema::default();
         schema_v2
@@ -1316,10 +1316,10 @@ mod tenant_registry_tests {
             Arc::new(Executor::read_only(schema_v2, Arc::new(StubAdapter::new("abc-v2"))));
         registry.upsert("tenant-abc", executor_v2);
 
-        assert_eq!(guard_v1.schema().queries.len(), 1);
+        assert_eq!(guard_v1.public_schema().queries.len(), 1);
 
         let guard_v2 = registry.executor_for(Some("tenant-abc")).unwrap();
-        assert_eq!(guard_v2.schema().queries.len(), 2);
+        assert_eq!(guard_v2.public_schema().queries.len(), 2);
     }
 
     #[test]
@@ -1332,7 +1332,7 @@ mod tenant_registry_tests {
         let removed = registry.remove("tenant-abc");
         assert!(removed.is_ok());
 
-        assert_eq!(guard.schema().queries.len(), 1);
+        assert_eq!(guard.public_schema().queries.len(), 1);
 
         let result = registry.executor_for(Some("tenant-abc"));
         assert!(result.is_err());
@@ -2302,7 +2302,7 @@ mod enrichment_role_names {
         ));
         let tenant = executor(reading(Some("cost_reader")));
         assert!(
-            tenant.schema().role_names_read().contains("cost_reader"),
+            tenant.public_schema().role_names_read().contains("cost_reader"),
             "non-vacuity: the tenant's schema does read the role"
         );
         registry.upsert("acme", tenant);
@@ -2412,7 +2412,42 @@ mod reload_enrichment_readers {
     }
 
     fn serving(state: &AppState) -> String {
-        state.executor.load().schema().content_hash()
+        state.executor.load().public_schema().content_hash()
+    }
+
+    /// `items`, and `dueReport`, a query only functions call whose result is cached for a
+    /// minute; `described` describes `items`, a change a reload applies.
+    fn with_function_only_cached_query(described: bool) -> CompiledSchema {
+        use fraiseql_core::schema::{Audience, QueryDefinition, TypeDefinition};
+
+        let mut schema = CompiledSchema::new();
+        schema.types.push(TypeDefinition::new("Item", "v_item"));
+        let mut due = QueryDefinition::new("dueReport", "Item");
+        due.sql_source = Some("v_item".to_string());
+        due.cache_ttl_seconds = Some(60);
+        due.expose = Audience::Functions;
+        schema.queries.push(due);
+        let mut items = QueryDefinition::new("items", "Item");
+        items.sql_source = Some("v_item".to_string());
+        items.description = described.then(|| "Every item.".to_string());
+        schema.queries.push(items);
+        schema.build_indexes();
+        schema
+    }
+
+    /// The reload gate compares the running schema with the next one as a whole: a
+    /// function-only query's cache TTL, which only the whole schema holds, is unchanged, and
+    /// a reload that only describes a public query applies.
+    #[tokio::test]
+    async fn a_reload_compares_the_whole_running_schema_with_the_next() {
+        let (state, _dir, path) = state(with_function_only_cached_query(false));
+        reload(&state, &path, &with_function_only_cached_query(true))
+            .await
+            .expect("nothing boot-frozen changed");
+        let items = state.executor().public_schema().find_query("items").cloned().unwrap();
+        assert_eq!(items.description.as_deref(), Some("Every item."));
+        assert!(state.executor().public_schema().find_query("dueReport").is_none());
+        assert!(state.executor().whole_schema().find_query("dueReport").is_some());
     }
 
     #[tokio::test]

@@ -4839,7 +4839,7 @@ shard = "server-lib-tenant-admin"
 id = "schema-gates.registration.live"
 file = "crates/fraiseql-server/src/tenancy/pool_factory.rs"
 function = "create_tenant_executor_with_adapter"
-anchor = "crate::server::schema_gates::check_live(executor.schema(), &*executor)\n        .await\n        .map_err(live_gate_refusal)?;"
+anchor = "crate::server::schema_gates::check_live(executor.whole_schema(), &*executor)\n        .await\n        .map_err(live_gate_refusal)?;"
 mutant = "let _ = (&*executor, live_gate_refusal);"
 killers = ["a_refused_update_keeps_the_previous_executor_and_leaves_no_pool"]
 shard = "server-lib-tenant-admin"

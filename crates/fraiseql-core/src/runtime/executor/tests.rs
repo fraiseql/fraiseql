@@ -28,7 +28,7 @@ mod query {
         let schema = test_schema();
         let adapter = Arc::new(MockAdapter::new(vec![]));
         let executor = Executor::new(schema, adapter);
-        assert_eq!(executor.schema().queries.len(), 1);
+        assert_eq!(executor.public_schema().queries.len(), 1);
     }
 
     #[tokio::test]
@@ -4238,11 +4238,11 @@ mod boundary {
             Arc::new(MockAdapter::new(vec![])),
             RuntimeConfig::default(),
         );
-        let before = executor.schema().content_hash();
+        let before = executor.public_schema().content_hash();
 
         let rebuilt = executor.rebuild_with(CompiledSchema::default(), RuntimeConfig::default());
 
-        assert_ne!(rebuilt.schema().content_hash(), before);
+        assert_ne!(rebuilt.public_schema().content_hash(), before);
     }
 
     #[tokio::test]

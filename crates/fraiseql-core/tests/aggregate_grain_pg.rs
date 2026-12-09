@@ -150,7 +150,7 @@ async fn by(
     let response = executor
         .execute(
             &documents::writing_each_variable(
-                executor.schema(),
+                executor.public_schema(),
                 &format!("{{ {root} {{ {group} {measure} }} }}"),
                 &request,
             ),

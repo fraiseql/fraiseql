@@ -12,7 +12,12 @@ pub struct Rest;
 impl Capability for Rest {
     #[cfg(feature = "rest")]
     fn configured(&self, cx: &ServeCx<'_>) -> bool {
-        cx.app.executor().schema().rest_config.as_ref().is_some_and(|rest| rest.enabled)
+        cx.app
+            .executor()
+            .public_schema()
+            .rest_config
+            .as_ref()
+            .is_some_and(|rest| rest.enabled)
     }
 
     /// The REST transport, read and write on one mount (#865), so the two cannot diverge

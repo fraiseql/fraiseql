@@ -364,7 +364,7 @@ pub async fn create_observer(
     }
     let executor = state.executor.load();
     let condition_warnings = match check_condition_keys(
-        executor.schema(),
+        executor.whole_schema(),
         request.entity_type.as_deref(),
         request.condition_expression.as_deref(),
     ) {
@@ -372,20 +372,20 @@ pub async fn create_observer(
         Err(refusal) => return condition_refused(&refusal),
     };
     if let Some(resp) = reject_unfillable_templates(
-        executor.schema(),
+        executor.whole_schema(),
         request.entity_type.as_deref(),
         &request.actions,
     ) {
         return resp;
     }
-    if let Some(resp) = reject_undeclared_variables(executor.schema(), &request.actions) {
+    if let Some(resp) = reject_undeclared_variables(executor.whole_schema(), &request.actions) {
         return resp;
     }
     for message in condition_warnings {
         tracing::warn!(entity_type = request.entity_type.as_deref(), "{message}");
     }
     warn_captured_row_templates(
-        executor.schema(),
+        executor.whole_schema(),
         request.entity_type.as_deref(),
         &request.actions,
     );
@@ -425,7 +425,7 @@ pub async fn update_observer(
     // Reject action types the runtime cannot dispatch (#612 item 10).
     if let Some(actions) = &request.actions {
         let executor = state.executor.load();
-        if let Some(resp) = reject_undeclared_variables(executor.schema(), actions) {
+        if let Some(resp) = reject_undeclared_variables(executor.whole_schema(), actions) {
             return resp;
         }
     }
@@ -482,7 +482,7 @@ async fn check_updated_observer(
             .unwrap_or_default(),
     };
     let executor = state.executor.load();
-    let schema = executor.schema();
+    let schema = executor.whole_schema();
     let condition_warnings = if check_condition {
         match check_condition_keys(schema, entity_type.as_deref(), condition.as_deref()) {
             Ok(warnings) => warnings,

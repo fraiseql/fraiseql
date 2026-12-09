@@ -32,7 +32,7 @@ pub(in crate::routes::rest) const COUNT_COST: u64 = 1;
 /// A write's score: the score of the GraphQL mutation `mutation_name` selecting every field
 /// it returns.
 pub(in crate::routes::rest) fn write_cost(executor: &Executor, mutation_name: &str) -> u64 {
-    mutation_write_cost(executor.schema(), mutation_name)
+    mutation_write_cost(executor.public_schema(), mutation_name)
 }
 
 /// An export's score: the read of `query_match`'s projection over a page of `total` rows,
@@ -66,8 +66,11 @@ pub(in crate::routes::rest) fn export_batch_cost(
 }
 
 fn score(executor: &Executor, operation: &str, projection: &DirectReadProjection) -> u64 {
-    let cost =
-        estimate_direct_read_cost(operation, &executor.schema().operation_cost_weights, projection);
+    let cost = estimate_direct_read_cost(
+        operation,
+        &executor.public_schema().operation_cost_weights,
+        projection,
+    );
     u64::try_from(cost).unwrap_or(u64::MAX)
 }
 

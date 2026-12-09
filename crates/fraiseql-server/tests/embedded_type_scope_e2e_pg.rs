@@ -513,7 +513,7 @@ async fn control_entities_reads_the_type_under_its_own_scope() {
 // ── REST ──────────────────────────────────────────────────────────────────────────────
 
 fn rest_orders(executor: &Executor) -> QueryMatch {
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let definition = schema.queries.iter().find(|q| q.name == "orders").unwrap().clone();
     QueryMatch::from_operation(
         definition,

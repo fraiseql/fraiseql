@@ -204,7 +204,7 @@ impl Server {
     /// enforcement uniform: a bare `OidcAuthState::new` at a route would silently skip
     /// the revocation check for that route.
     pub(super) fn oidc_auth_state(&self, validator: Arc<OidcValidator>) -> OidcAuthState {
-        OidcAuthState::new(validator, TenantClaim::of(self.executor.schema()))
+        OidcAuthState::new(validator, TenantClaim::of(self.executor.public_schema()))
             .with_revocation(self.revocation_manager.clone())
             .with_client_address(self.client_address.clone())
     }

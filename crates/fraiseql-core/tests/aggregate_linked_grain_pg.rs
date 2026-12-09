@@ -213,7 +213,7 @@ async fn answer(
     let fields = [keys("groupBy"), keys("aggregates")].concat().join(" ");
     let root = root(table);
     let document = documents::writing_each_variable(
-        executor.schema(),
+        executor.public_schema(),
         &format!("{{ {root} {{ {fields} }} }}"),
         request,
     );

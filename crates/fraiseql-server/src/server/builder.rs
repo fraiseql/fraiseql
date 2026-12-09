@@ -432,10 +432,10 @@ impl Server {
     pub(super) fn apply_compiled_config(mut self) -> Result<Self> {
         // Initialize MCP config from compiled schema when the feature is compiled in.
         #[cfg(feature = "mcp")]
-        if let Some(cfg) = self.executor.schema().mcp_config.clone() {
+        if let Some(cfg) = self.executor.public_schema().mcp_config.clone() {
             if cfg.enabled {
                 let tool_count =
-                    crate::mcp::tools::schema_to_tools(self.executor.schema(), &cfg).len();
+                    crate::mcp::tools::schema_to_tools(self.executor.public_schema(), &cfg).len();
                 info!(
                     path = %cfg.path,
                     transport = %cfg.transport,
@@ -455,7 +455,7 @@ impl Server {
         }
 
         // Apply subscription lifecycle/limits from compiled schema.
-        if let Some(subs) = self.executor.schema().subscriptions_config.clone() {
+        if let Some(subs) = self.executor.public_schema().subscriptions_config.clone() {
             if let Some(max) = subs.max_subscriptions_per_connection {
                 self.max_subscriptions_per_connection = Some(max);
             }
@@ -621,7 +621,7 @@ impl Server {
         // store below that reads or writes schema `auth` takes this pool, never `db_pool`.
         #[cfg(feature = "auth")]
         let auth_pool = {
-            let schema_auth = executor.schema().auth.as_ref();
+            let schema_auth = executor.public_schema().auth.as_ref();
             let mut surfaces = Vec::new();
             if schema_auth.is_some_and(|auth| auth.local.is_some()) {
                 surfaces.push("[auth.local]");
@@ -670,7 +670,7 @@ impl Server {
         #[cfg(feature = "auth")]
         let first_party = match config.auth_issuer.as_ref() {
             Some(issuer) => {
-                let schema_auth = executor.schema().auth.as_ref();
+                let schema_auth = executor.public_schema().auth.as_ref();
                 Some(Arc::new(crate::first_party::FirstPartyIssuer::new(
                     issuer,
                     schema_auth.and_then(|auth| auth.session.as_ref()),
@@ -707,7 +707,7 @@ impl Server {
         #[cfg(feature = "observers")]
         let observer_runtime = Self::init_observer_runtime(
             &config,
-            executor.schema().observers_config.as_ref(),
+            executor.public_schema().observers_config.as_ref(),
             pools.observer(),
             deployment,
             crate::observers::runtime::decimal_documents(Arc::clone(&executor)),
@@ -718,14 +718,14 @@ impl Server {
         #[cfg(feature = "observers")]
         if observer_runtime.is_some() {
             crate::observers::declared_env::check_declared_variables(
-                &executor.schema().observers,
+                &executor.public_schema().observers,
                 deployment,
             )?;
         }
         #[cfg(feature = "observers")]
-        if observer_runtime.is_none() && !executor.schema().observers.is_empty() {
+        if observer_runtime.is_none() && !executor.public_schema().observers.is_empty() {
             tracing::warn!(
-                declared = executor.schema().observers.len(),
+                declared = executor.public_schema().observers.len(),
                 "The schema declares observers and no observer runtime runs on this server: \
                  none of them will fire"
             );
@@ -797,7 +797,8 @@ impl Server {
         // be refreshed. The compiler runs the same check; this one covers a hand-written
         // schema.
         #[cfg(feature = "auth")]
-        let session_config = executor.schema().auth.as_ref().and_then(|a| a.session.as_ref());
+        let session_config =
+            executor.public_schema().auth.as_ref().and_then(|a| a.session.as_ref());
         #[cfg(feature = "auth")]
         if let Some(session) = session_config {
             session.check().map_err(ServerError::ConfigError)?;
@@ -806,32 +807,34 @@ impl Server {
         let session_lifetime = crate::auth_local::session_lifetime(session_config);
         #[cfg(feature = "auth")]
         let session_cookies =
-            crate::auth_local::session_cookies(executor.schema().auth.as_ref(), &config)?;
+            crate::auth_local::session_cookies(executor.public_schema().auth.as_ref(), &config)?;
 
         #[cfg(feature = "auth")]
-        let social_login = match executor.schema().auth.as_ref().and_then(|a| a.social.as_ref()) {
-            Some(social_cfg) => {
-                // Boxed for the same reason as `build_local_auth_states` below.
-                Some(
-                    Box::pin(Self::build_social_state(
-                        social_cfg,
-                        first_party.as_deref(),
-                        auth_pool.clone(),
-                        executor.schema().tenant_claim(),
-                        session_lifetime,
-                        session_cookies,
-                    ))
-                    .await?,
-                )
-            },
-            None => None,
-        };
+        let social_login =
+            match executor.public_schema().auth.as_ref().and_then(|a| a.social.as_ref()) {
+                Some(social_cfg) => {
+                    // Boxed for the same reason as `build_local_auth_states` below.
+                    Some(
+                        Box::pin(Self::build_social_state(
+                            social_cfg,
+                            first_party.as_deref(),
+                            auth_pool.clone(),
+                            executor.public_schema().tenant_claim(),
+                            session_lifetime,
+                            session_cookies,
+                        ))
+                        .await?,
+                    )
+                },
+                None => None,
+            };
 
         // `[auth.local]` states (#367): password / OTP / MFA / anonymous. Built
         // here for the same reason as the social states — the pool is in scope,
         // and every enabled method needs it.
         #[cfg(feature = "auth")]
-        let local_auth = match executor.schema().auth.as_ref().and_then(|a| a.local.as_ref()) {
+        let local_auth = match executor.public_schema().auth.as_ref().and_then(|a| a.local.as_ref())
+        {
             // Boxed: this builds four route states plus their stores, and
             // inlining that into `from_executor`'s future tips it past clippy's
             // `large_futures` stack budget at every call site.
@@ -841,11 +844,14 @@ impl Server {
                     &config,
                     first_party.as_deref(),
                     auth_pool.clone(),
-                    executor.schema().tenant_claim(),
+                    executor.public_schema().tenant_claim(),
                     session_lifetime,
                     session_cookies,
-                    &super::initialization::rate_limiting_section(executor.schema(), &config)?
-                        .unwrap_or_default(),
+                    &super::initialization::rate_limiting_section(
+                        executor.public_schema(),
+                        &config,
+                    )?
+                    .unwrap_or_default(),
                 ))
                 .await?
             },
@@ -889,7 +895,7 @@ impl Server {
             crate::auth_local::session_routes_store(
                 first_party.as_deref(),
                 auth_pool.as_ref(),
-                executor.schema().tenant_claim(),
+                executor.public_schema().tenant_claim(),
                 session_lifetime,
                 local_auth.password.is_some()
                     || local_auth.otp.is_some()
@@ -943,7 +949,7 @@ impl Server {
                 let session_store = Arc::new(crate::auth_local::minting_session_store(
                     pool.clone(),
                     issuer,
-                    executor.schema().tenant_claim(),
+                    executor.public_schema().tenant_claim(),
                     session_lifetime,
                 ));
                 let account_store =
@@ -1159,7 +1165,7 @@ impl Server {
         });
 
         let federation_enabled = cfg!(feature = "federation")
-            && executor.schema().federation.as_ref().is_some_and(|fed| fed.enabled);
+            && executor.public_schema().federation.as_ref().is_some_and(|fed| fed.enabled);
         crate::server::initialization::refuse_strict_trusted_documents_under_federation(
             federation_enabled,
             trusted_docs.as_deref(),

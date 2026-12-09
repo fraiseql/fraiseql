@@ -12,6 +12,11 @@ pub struct Grpc;
 impl Capability for Grpc {
     #[cfg(feature = "grpc")]
     fn configured(&self, cx: &ServeCx<'_>) -> bool {
-        cx.app.executor().schema().grpc_config.as_ref().is_some_and(|grpc| grpc.enabled)
+        cx.app
+            .executor()
+            .public_schema()
+            .grpc_config
+            .as_ref()
+            .is_some_and(|grpc| grpc.enabled)
     }
 }

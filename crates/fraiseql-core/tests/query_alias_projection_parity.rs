@@ -202,7 +202,7 @@ async fn aliased_query_shape_matches_aliased_mutation_shape() {
     let mut_doc = format!("mutation {{ updateThing {selection} }}");
     let mut_res = executor
         .execute(
-            &documents::writing_each_variable(executor.schema(), &mut_doc, &mut_vars),
+            &documents::writing_each_variable(executor.public_schema(), &mut_doc, &mut_vars),
             Some(&mut_vars),
         )
         .await

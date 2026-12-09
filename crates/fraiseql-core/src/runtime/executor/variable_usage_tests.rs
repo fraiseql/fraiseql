@@ -408,7 +408,7 @@ async fn a_payload_write_keeps_its_argument_value_check() {
         .unwrap_err()
         .to_string();
     let selections = crate::runtime::executor::mutation::mutation_return_selections(
-        executor.schema(),
+        executor.public_schema(),
         "recordPage",
     );
     let grpc = executor

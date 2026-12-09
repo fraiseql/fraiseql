@@ -143,7 +143,7 @@ impl Executor {
         arguments: &serde_json::Value,
         security_context: Option<&SecurityContext>,
     ) -> crate::error::Result<serde_json::Value> {
-        let selections = mutation_return_selections(self.schema(), mutation_name);
+        let selections = mutation_return_selections(&self.ctx.schema, mutation_name);
         self.execute_mutation_detailed(
             mutation_name,
             mutation_name,
@@ -173,7 +173,7 @@ impl Executor {
         items: &[serde_json::Value],
         security_context: Option<&SecurityContext>,
     ) -> crate::error::Result<crate::runtime::BulkResult> {
-        let selections = mutation_return_selections(self.schema(), mutation_name);
+        let selections = mutation_return_selections(&self.ctx.schema, mutation_name);
         let executions = runners::mutation::execute_mutation_batch_impl(
             &self.ctx,
             mutation_name,
@@ -318,9 +318,9 @@ impl Executor {
         //
         // An unknown mutation is left to `execute_mutation_impl`, which has the
         // did-you-mean suggestion for it.
-        if let Some(def) = self.schema().find_mutation(mutation_name) {
+        if let Some(def) = self.ctx.schema.find_mutation(mutation_name) {
             crate::graphql::validate_leaf_field_selections(
-                self.schema(),
+                &self.ctx.schema,
                 &def.return_type,
                 selections,
             )?;

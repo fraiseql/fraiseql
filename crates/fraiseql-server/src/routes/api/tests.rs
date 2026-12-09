@@ -1243,8 +1243,8 @@ mod tenant_admin_tests {
         registry.upsert("tenant-abc", executor);
 
         let exec = registry.executor_for(Some("tenant-abc")).unwrap();
-        assert_eq!(exec.schema().queries.len(), 1);
-        assert_eq!(exec.schema().mutations.len(), 0);
+        assert_eq!(exec.public_schema().queries.len(), 1);
+        assert_eq!(exec.public_schema().mutations.len(), 0);
     }
 
     #[tokio::test]

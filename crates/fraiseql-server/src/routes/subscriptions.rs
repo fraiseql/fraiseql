@@ -494,7 +494,7 @@ async fn resolve_subscription_rls(
     // identity is unresolvable refuses the subscription (never deliver-all).
     // A tenant's subscriber is scoped by the tenant's own policies.
     let policies = match tenant_executor {
-        Some(executor) => Arc::new(build_subscription_policies(executor.schema())),
+        Some(executor) => Arc::new(build_subscription_policies(executor.public_schema())),
         None => state
             .live_subscription_policies
             .as_ref()
@@ -1636,7 +1636,7 @@ async fn handle_client_message(
                 // The type it delivers, from the schema serving now; `None` in a harness
                 // that mounts no schema.
                 let live = match tenant_executor.as_ref() {
-                    Some(executor) => Some(Arc::new(executor.schema().clone())),
+                    Some(executor) => Some(Arc::new(executor.public_schema().clone())),
                     None => state.live_schema.as_ref().map(|f| f()),
                 };
                 let target = live
@@ -1719,7 +1719,7 @@ async fn handle_client_message(
             // Planned in the subscriber's locale, which the plan keeps for every event it
             // serves.
             let request_locale = crate::request_scope::resolve(
-                executor.schema(),
+                executor.public_schema(),
                 Some(locale.headers),
                 Some(&crate::request_scope::json_argument(locale.init_payload)),
                 principal,

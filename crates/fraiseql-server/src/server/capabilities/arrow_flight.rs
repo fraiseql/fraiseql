@@ -127,7 +127,7 @@ fn wire_policy(
 
     // A session token's principal carries the tenant claim and attributes a token gives
     // every other transport.
-    flight_service.set_tenant_claim(app_state.executor().schema().tenant_claim());
+    flight_service.set_tenant_claim(app_state.executor().public_schema().tenant_claim());
     flight_service.set_executor(crate::arrow::policy_seam::policy_gated_executor(app_state));
     info!(
         "Arrow Flight GraphQL execution enabled through the policy seam (tenant \

@@ -48,7 +48,7 @@ pub fn resolve_tenant_key(
     security_context: Option<&SecurityContext>,
     headers: &HeaderMap,
 ) -> fraiseql_error::Result<Option<String>> {
-    let strict = state.executor().schema().has_rls_configured();
+    let strict = state.executor().public_schema().has_rls_configured();
     TenantKeyResolver::resolve(security_context, headers, Some(state.domain_registry()), strict)
 }
 
@@ -114,7 +114,7 @@ pub fn estimate_request_cost(
     let doc = fraiseql_core::graphql::parse_graphql_document(document).ok()?;
     Some(fraiseql_core::graphql::estimate_query_cost(
         &doc,
-        &executor.schema().operation_cost_weights,
+        &executor.public_schema().operation_cost_weights,
         variables,
         &executor.list_shapes(),
     ) as u64)

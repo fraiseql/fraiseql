@@ -902,11 +902,12 @@ impl Executor {
         root: &super::MutationRoot,
         answered: Option<&str>,
     ) {
-        let (Some(type_name), Some(mutation)) = (answered, self.schema().find_mutation(&root.name))
+        let (Some(type_name), Some(mutation)) =
+            (answered, self.ctx.schema.find_mutation(&root.name))
         else {
             return;
         };
-        let errors = super::StampContract::of(self.schema(), mutation).error;
+        let errors = super::StampContract::of(&self.ctx.schema, mutation).error;
         resolved.answered(&root.response_key, type_name, &errors);
     }
 

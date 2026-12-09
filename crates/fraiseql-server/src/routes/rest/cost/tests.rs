@@ -38,7 +38,7 @@ fn executor(weights: &[(&str, usize)]) -> Executor {
 }
 
 fn orders(executor: &Executor) -> QueryMatch {
-    let query_def = executor.schema().find_query("orders").unwrap().clone();
+    let query_def = executor.public_schema().find_query("orders").unwrap().clone();
     let fields = vec!["id".to_string(), "total".to_string()];
     QueryMatch::from_operation(query_def, fields, HashMap::new(), None).unwrap()
 }

@@ -2658,7 +2658,7 @@ async fn a_cached_direct_read_keeps_the_shape_it_was_read_with() {
     let cache = QueryResultCache::new(CacheConfig::enabled());
     let cached = Arc::new(CachedDatabaseAdapter::new(adapter, cache, "decimal-v1".to_string()));
     let exec = Executor::new_with_relay(schema(), Arc::clone(&cached));
-    let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.schema().clone());
+    let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.public_schema().clone());
     let direct = |document: &'static str| {
         let (exec, matcher) = (&exec, &matcher);
         async move {
@@ -2690,7 +2690,7 @@ async fn a_direct_read_answers_what_the_graphql_read_answers() {
         eprintln!("SKIP: no PostgreSQL (set DATABASE_URL)");
         return;
     };
-    let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.schema().clone());
+    let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.public_schema().clone());
     let mut differ = Vec::new();
     for document in [
         "{ customers { id displayName } }",
@@ -2914,7 +2914,7 @@ async fn a_cached_read_of_a_row_whose_id_is_an_integer_is_evicted_by_that_id() {
         let exec = Executor::new_with_relay(schema(), Arc::clone(&cached));
         let document = "{ cleanKinds { id } }";
         let response = if direct {
-            let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.schema().clone());
+            let matcher = fraiseql_core::runtime::QueryMatcher::new(exec.public_schema().clone());
             let query_match = matcher.match_query(document, None).unwrap();
             exec.execute_query_direct(&query_match, None, None, None).await.unwrap()
         } else {

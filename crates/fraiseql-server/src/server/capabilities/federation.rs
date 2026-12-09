@@ -14,7 +14,7 @@ impl Capability for Federation {
     fn configured(&self, cx: &ServeCx<'_>) -> bool {
         cx.app
             .executor()
-            .schema()
+            .public_schema()
             .federation
             .as_ref()
             .is_some_and(|federation| federation.enabled)

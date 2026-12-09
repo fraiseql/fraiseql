@@ -211,7 +211,7 @@ impl DynamicGrpcService {
         // no explicit locale argument; the metadata (headers) and the identity apply. The
         // metadata also carries the headers session variables name (#1520).
         let scope = match crate::request_scope::RequestScope::resolve(
-            self.executor.schema(),
+            self.executor.public_schema(),
             Some(req.headers()),
             None,
             security_context.as_ref(),

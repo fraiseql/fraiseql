@@ -443,7 +443,7 @@ pub async fn delete_tenant_handler(
     let executor = registry
         .executor_for_admin(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
-    let owns_a_schema = executor.schema().tenancy_mode() == TenancyMode::Schema;
+    let owns_a_schema = executor.public_schema().tenancy_mode() == TenancyMode::Schema;
 
     if params.purge && !owns_a_schema {
         return Err(ApiError::validation_error(format!(
@@ -609,8 +609,8 @@ pub async fn get_tenant_handler(
     Ok(Json(TenantMetadata {
         key,
         status: status.as_str(),
-        query_count: executor.schema().queries.len(),
-        mutation_count: executor.schema().mutations.len(),
+        query_count: executor.public_schema().queries.len(),
+        mutation_count: executor.public_schema().mutations.len(),
     }))
 }
 

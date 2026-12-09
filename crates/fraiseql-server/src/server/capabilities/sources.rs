@@ -24,14 +24,15 @@ impl Capability for Sources {
     #[cfg(feature = "sources")]
     fn configured(&self, cx: &ServeCx<'_>) -> bool {
         cx.server.application_pool().is_some()
-            && cx.app.executor().schema().sources.iter().any(|source| source.enabled)
+            && cx.app.executor().public_schema().sources.iter().any(|source| source.enabled)
     }
 
     /// The durable source-cursor table every poller resumes from.
     #[cfg(feature = "sources")]
     fn provision(&self, cx: &BootCx<'_>) -> Vec<ProvisionStep> {
         let server = cx.server;
-        let any_enabled = server.executor.schema().sources.iter().any(|source| source.enabled);
+        let any_enabled =
+            server.executor.public_schema().sources.iter().any(|source| source.enabled);
         match server.application_pool() {
             // The window record: each source's last firing, read and written under its
             // lease, so a window fires once across processes.
@@ -62,7 +63,7 @@ impl Capability for Sources {
         let Some(db_pool) = server.application_pool() else {
             return Ok(Started::Running);
         };
-        let sources = app_state.executor().schema().sources.clone();
+        let sources = app_state.executor().public_schema().sources.clone();
         let sources_config = server.config.sources.clone().unwrap_or_default();
         if !crate::sources::sources_enabled(&sources_config)? {
             info!(

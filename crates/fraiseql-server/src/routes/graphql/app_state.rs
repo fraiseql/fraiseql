@@ -356,7 +356,7 @@ impl AppState {
         resolver: Arc<crate::identity::IdentityResolver>,
     ) -> Self {
         self.identity = self.identity.with_resolver(resolver);
-        self.identity.refresh_role_names(self.executor.load().schema());
+        self.identity.refresh_role_names(self.executor.load().public_schema());
         self
     }
 
@@ -392,7 +392,7 @@ impl AppState {
     /// role names identity enrichment may grant (#1858).
     fn store_executor(&self, executor: Arc<Executor>) {
         #[cfg(feature = "auth")]
-        self.identity.refresh_role_names(executor.schema());
+        self.identity.refresh_role_names(executor.public_schema());
         self.executor.store(executor);
     }
 
@@ -599,7 +599,7 @@ impl AppState {
             .map_err(|msg| format!("Incompatible compiled schema: {msg}"))?;
 
         let current = self.executor.load();
-        if current.schema().content_hash() == schema.content_hash() {
+        if current.schema_version() == schema.content_hash() {
             return Ok(()); // Same schema, no-op
         }
 
@@ -615,7 +615,7 @@ impl AppState {
 
         // Refuse rather than half-apply: everything a boot-time subsystem read
         // once cannot be changed by swapping the executor.
-        super::reload_gate::check_reloadable(current.schema(), &schema)?;
+        super::reload_gate::check_reloadable(current.whole_schema(), &schema)?;
         // The live half, through the running executor: it reads as the roles of its pools.
         crate::server::schema_gates::check_live(&schema, &**current)
             .await
@@ -623,7 +623,7 @@ impl AppState {
 
         // #611: new subscriptions pick up policy changes immediately (layer-1); warn loudly
         // so operators know already-connected streams must reconnect to apply the change.
-        warn_on_subscription_policy_reload(current.schema(), &schema);
+        warn_on_subscription_policy_reload(current.whole_schema(), &schema);
 
         // Re-derive the schema-owned runtime settings on top of the *live* config,
         // so programmatically-installed pieces (authorizers, RLS policy, field
@@ -641,7 +641,7 @@ impl AppState {
         // executor swap, which cannot fail, so a reload refused here leaves the rows and
         // the running observers as they were.
         #[cfg(feature = "observers")]
-        let observers = self.prepare_observers(current.schema(), &schema).await?;
+        let observers = self.prepare_observers(current.whole_schema(), &schema).await?;
 
         // Notify the backend of the schema change (clears the query result cache if
         // applicable) before the swap, while the stale derivations are still reachable.

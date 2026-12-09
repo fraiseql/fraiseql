@@ -194,7 +194,7 @@ impl FraiseQLMcpService {
     /// per-request Bearer-token authentication over the HTTP transport.
     #[must_use]
     pub fn new(state: AppState, config: McpConfig) -> Self {
-        let schema = Arc::new(state.executor().schema().clone());
+        let schema = Arc::new(state.executor().public_schema().clone());
         let tools = super::tools::schema_to_tools(&schema, &config);
         Self {
             state,
@@ -364,7 +364,7 @@ impl FraiseQLMcpService {
         // stdio transport, which carries no headers, gets the identity's or the default. The
         // headers its session variables name come from the same headers (#1520).
         let scope = match crate::request_scope::RequestScope::resolve(
-            dispatch.executor.schema(),
+            dispatch.executor.public_schema(),
             Some(headers),
             None,
             security_context,

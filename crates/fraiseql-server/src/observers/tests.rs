@@ -1173,3 +1173,129 @@ mod organisation_view {
         }
     }
 }
+
+/// An observer's entity type may be one only a function-only operation returns: its
+/// mutations are writes like any other's. The admin API checks such an observer's
+/// condition and templates against the type as a public one's, from the whole compiled
+/// schema, refusing what no event can hold before anything is stored.
+mod function_only_entity {
+    #![allow(clippy::unwrap_used)] // Reason: test code
+
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
+    use axum::{
+        Json,
+        extract::{Path, State},
+        http::StatusCode,
+        response::Response,
+    };
+    use fraiseql_core::{
+        runtime::Executor,
+        schema::{
+            Audience, CompiledSchema, FieldDefinition, FieldType, MutationDefinition,
+            TypeDefinition,
+        },
+    };
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+    use serde_json::json;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    use crate::{
+        extractors::OptionalSecurityContext,
+        observers::{
+            ObserverRepository, ObserverScope, ObserverState,
+            handlers::{create_observer, update_observer},
+        },
+    };
+
+    /// `DueInvoice`, returned only by `settleDue`, which only functions call. The pool is
+    /// never reached: every request here is refused first.
+    fn state() -> ObserverState {
+        let mut schema = CompiledSchema::new();
+        let mut due = TypeDefinition::new("DueInvoice", "v_due_invoice");
+        due.fields = vec![
+            FieldDefinition::new("id", FieldType::Int),
+            FieldDefinition::new("total", FieldType::Float),
+        ];
+        schema.types.push(due);
+        let mut settle = MutationDefinition::new("settleDue", "DueInvoice");
+        settle.sql_source = Some("fn_settle_due".to_string());
+        settle.expose = Audience::Functions;
+        schema.mutations.push(settle);
+        schema.build_indexes();
+        ObserverState {
+            repository: ObserverRepository::new(
+                PgPool::connect_lazy("postgres://test:test@localhost/test").unwrap(),
+            ),
+            runtime:    None,
+            executor:   Arc::new(ArcSwap::from_pointee(Executor::new(
+                schema,
+                Arc::new(FailingAdapter::new()),
+            ))),
+        }
+    }
+
+    const UNKNOWN_KEY: &str = "totl > 1";
+    const UNKNOWN_PLACEHOLDER: &str = "{\"due\": \"{{ totl }}\"}";
+
+    fn observer(condition: &str, template: &str) -> serde_json::Value {
+        json!({
+            "name": "dueSettled", "entity_type": "DueInvoice", "event_type": "INSERT",
+            "condition_expression": condition,
+            "actions": [{"type": "webhook", "url": "https://h/x", "body_template": template}],
+        })
+    }
+
+    async fn created(body: serde_json::Value) -> Response {
+        create_observer(
+            State(state()),
+            ObserverScope::Operator,
+            OptionalSecurityContext(None),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+    }
+
+    async fn updated(body: serde_json::Value) -> Response {
+        update_observer(
+            State(state()),
+            ObserverScope::Operator,
+            OptionalSecurityContext(None),
+            Path(Uuid::nil()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+    }
+
+    async fn refusal(response: Response) -> String {
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_create_reading_a_key_no_event_holds_is_refused() {
+        let refused = refusal(created(observer(UNKNOWN_KEY, "{}")).await).await;
+        assert!(refused.contains("`totl`") && refused.contains("`DueInvoice`"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_create_templating_a_field_the_type_lacks_is_refused() {
+        let refused = refusal(created(observer("total > 1", UNKNOWN_PLACEHOLDER)).await).await;
+        assert!(refused.contains("totl") && refused.contains("DueInvoice"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn an_update_reading_a_key_no_event_holds_is_refused() {
+        let refused = refusal(updated(observer(UNKNOWN_KEY, "{}")).await).await;
+        assert!(refused.contains("`totl`") && refused.contains("`DueInvoice`"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn an_update_templating_a_field_the_type_lacks_is_refused() {
+        let refused = refusal(updated(observer("total > 1", UNKNOWN_PLACEHOLDER)).await).await;
+        assert!(refused.contains("totl") && refused.contains("DueInvoice"), "{refused}");
+    }
+}

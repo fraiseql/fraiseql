@@ -177,7 +177,7 @@ async fn the_window_root_runs_every_where_operator_it_publishes() {
     let Some(executor) = executor().await else {
         return;
     };
-    let schema = executor.schema();
+    let schema = executor.public_schema();
     let window_where = schema
         .fact_root("window_ops_window")
         .and_then(|root| root.arguments.iter().find(|a| a.name == "where"))

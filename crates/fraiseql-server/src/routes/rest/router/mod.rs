@@ -111,7 +111,7 @@ fn derive_rest_context(
     mount: &RestMountConfig,
 ) -> Option<(String, Arc<RestRouteTable>, RestState)> {
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
 
     let config = match &schema.rest_config {
         Some(cfg) if cfg.enabled => cfg.clone(),
@@ -212,7 +212,7 @@ pub fn warn_if_embeds_are_refused(executor: &fraiseql_core::runtime::Executor) {
 pub fn rest_query_router(state: &AppState, mount: &RestMountConfig) -> Option<Router> {
     let (base_path, route_table, rest_state) = derive_rest_context(state, mount)?;
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
 
     // The surface this router serves, computed once. Registration below iterates it, and
     // the served OpenAPI document is filtered through it, so the router and its published
@@ -294,7 +294,7 @@ pub fn rest_query_router(state: &AppState, mount: &RestMountConfig) -> Option<Ro
 pub fn rest_router(state: &AppState, mount: &RestMountConfig) -> Option<Router> {
     let (base_path, route_table, rest_state) = derive_rest_context(state, mount)?;
     let executor = state.executor();
-    let schema = executor.schema();
+    let schema = executor.public_schema();
 
     // The full surface — derived routes plus the collection-level bulk fallbacks —
     // computed once and used for both registration and the served document. See
@@ -540,7 +540,7 @@ impl RestState {
                 return Ok(Arc::clone(table));
             }
         }
-        let schema = executor.schema();
+        let schema = executor.public_schema();
         if !schema.rest_config.as_ref().is_some_and(|c| c.enabled) {
             return Err(super::handler::RestError::not_found(
                 "REST is not enabled in this tenant's schema",
@@ -685,7 +685,7 @@ impl FromRequestParts<RestState> for RestSecurityContext {
             let require_auth = tenant
                 .executor(&state.app)
                 .map_err(refuse)?
-                .schema()
+                .public_schema()
                 .rest_config
                 .as_ref()
                 .is_some_and(|c| c.require_auth);
@@ -700,7 +700,7 @@ impl FromRequestParts<RestState> for RestSecurityContext {
             let argument =
                 |name: &str| query_pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
             let scope = crate::request_scope::RequestScope::resolve(
-                executor.schema(),
+                executor.public_schema(),
                 Some(&parts.headers),
                 Some(&argument),
                 security_ctx.as_ref(),
@@ -768,7 +768,7 @@ async fn rest_get_handler_in_scope(
 
     // NDJSON content negotiation
     if super::streaming::accepts_ndjson(&parts.headers) {
-        let schema = scope.executor.schema();
+        let schema = scope.executor.public_schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
         let handler = scope.handler(schema, config);
         let result = super::streaming::handle_ndjson_get(
@@ -816,7 +816,7 @@ async fn rest_get_handler_in_scope(
                 });
         };
 
-        let schema = scope.executor.schema();
+        let schema = scope.executor.public_schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
         let handler = scope.handler(schema, config);
         let export_config = rest.export.as_ref();
@@ -844,7 +844,7 @@ async fn rest_get_handler_in_scope(
         {
             return refusal;
         }
-        let schema = scope.executor.schema();
+        let schema = scope.executor.public_schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
         let handler = scope.handler(schema, config);
         // #917: the operator's `[export]` table, not a fresh default. The comment that
@@ -867,7 +867,7 @@ async fn rest_get_handler_in_scope(
         };
     }
 
-    let schema = scope.executor.schema();
+    let schema = scope.executor.public_schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
     let handler = scope.handler(schema, config).with_tenant(scope.tenant.as_deref());
 
@@ -908,7 +908,7 @@ async fn rest_post_handler_in_scope(
         Err(resp) => return resp,
     };
 
-    let schema = scope.executor.schema();
+    let schema = scope.executor.public_schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
     let handler = scope
         .handler(schema, config)
@@ -952,7 +952,7 @@ async fn rest_put_handler_in_scope(
         Err(resp) => return resp,
     };
 
-    let schema = scope.executor.schema();
+    let schema = scope.executor.public_schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
     let handler = scope.handler(schema, config);
 
@@ -997,7 +997,7 @@ async fn rest_patch_handler_in_scope(
         Err(resp) => return resp,
     };
 
-    let schema = scope.executor.schema();
+    let schema = scope.executor.public_schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
     let handler = scope.handler(schema, config);
 
@@ -1043,7 +1043,7 @@ async fn rest_delete_handler_in_scope(
     let query_refs: Vec<(&str, &str)> =
         query_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
-    let schema = scope.executor.schema();
+    let schema = scope.executor.public_schema();
     let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
     let handler = scope.handler(schema, config);
 
@@ -1103,7 +1103,7 @@ async fn resume_state(
     // far back it reaches.
     let cap = rest
         .executor
-        .schema()
+        .public_schema()
         .rest_config
         .as_ref()
         .map_or(super::sse::DEFAULT_SSE_MAX_REPLAY_EVENTS, |c| c.sse_max_replay_events);
@@ -1188,7 +1188,7 @@ async fn rest_sse_handler_in_scope(
     };
 
     // Verify the resource exists
-    let schema = scope.executor.schema();
+    let schema = scope.executor.public_schema();
     let has_resource = scope.route_table.resources.iter().any(|r| r.name == resource_name);
 
     if !has_resource {
