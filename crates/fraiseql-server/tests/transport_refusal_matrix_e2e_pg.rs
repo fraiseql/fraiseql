@@ -2449,19 +2449,38 @@ async fn function_only_schema(with_function_only: bool) -> CompiledSchema {
     } else {
         SHARED_TOML.to_string()
     };
-    let schema = compiled_as_authored(&toml).await;
+    // `fraiseql.toml` declares no subscription or input type: both schemas gain a public
+    // subscription, and S an input type only `hideItem` takes.
+    let mut value: Value =
+        serde_json::from_str(&compiled_as_authored(&toml).await.to_json().unwrap()).unwrap();
+    value["subscriptions"] = json!([{ "name": "itemChanged", "return_type": "Item" }]);
+    if with_function_only {
+        value["input_types"] = json!([{ "name": "HideInput",
+            "fields": [{ "name": "id", "field_type": "Int", "nullable": false }] }]);
+        let mutation = value["mutations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|m| m["name"] == "hideItem")
+            .unwrap();
+        mutation["arguments"] =
+            json!([{ "name": "input", "arg_type": { "Input": "HideInput" }, "nullable": false }]);
+    }
+    let mut schema =
+        CompiledSchema::from_json_with_function_operations(&value.to_string(), false).unwrap();
+    schema.build_indexes();
     let function_only = |audience: &fraiseql_core::schema::OperationAudience| !audience.is_public();
     let held = (
         schema.queries.iter().filter(|q| function_only(&q.expose)).count(),
         schema.mutations.iter().filter(|m| function_only(&m.expose)).count(),
-        schema.find_type("HiddenResult").is_some(),
+        schema.find_type("HiddenResult").is_some() && schema.find_input_type("HideInput").is_some(),
     );
     let want = if with_function_only {
         (1, 1, true)
     } else {
         (0, 0, false)
     };
-    assert_eq!(held, want, "S holds dueReport, hideItem and HiddenResult; S′ none of them");
+    assert_eq!(held, want, "S holds dueReport, hideItem, HiddenResult and HideInput; S′ none");
     schema
 }
 
@@ -2600,6 +2619,22 @@ const PROBES: &[Probe] = &[
     }),
     ("graphql POST fragment on the hidden type", |h, b, t, _| {
         graphql(h, b, t, &json!({ "query": "{ items { id ... on HiddenResult { note } } }" }))
+    }),
+    ("graphql POST variable of the hidden input type", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "query ($x: HideInput) { items { id } }", "variables": { "x": { "id": 1 } } }),
+        )
+    }),
+    ("introspection __type of the hidden input type", |h, b, t, _| {
+        graphql(
+            h,
+            b,
+            t,
+            &json!({ "query": "{ __type(name: \"HideInput\") { name inputFields { name } } }" }),
+        )
     }),
     ("graphql POST variable of the hidden type", |h, b, t, _| {
         graphql(h, b, t, &json!({ "query": "query ($x: HiddenResult) { items { id } }" }))
@@ -2889,18 +2924,35 @@ async fn ws_answer(surface: &Surface, token: &str) -> String {
     let mut frames = Vec::new();
     let send = |value: Value| Message::Text(value.to_string().into());
     ws.send(send(json!({"type": "connection_init"}))).await.unwrap();
-    for (id, query) in [
-        ("1", "subscription { dueReport { id } }"),
-        ("2", DUE),
-        ("3", HIDE),
-        ("4", "subscription { dueReprt { id } }"),
-    ] {
-        ws.send(send(json!({"type": "subscribe", "id": id, "payload": { "query": query }})))
+    let subscribes = [
+        ("1", "subscription { dueReport { id } }", Value::Null),
+        ("2", DUE, Value::Null),
+        ("3", HIDE, Value::Null),
+        ("4", "subscription { dueReprt { id } }", Value::Null),
+        (
+            "5",
+            "subscription ($x: HideInput) { itemChanged { id } }",
+            json!({ "x": { "id": 1 } }),
+        ),
+        (
+            "6",
+            "subscription { itemChanged { id ... on HiddenResult { note } } }",
+            Value::Null,
+        ),
+        ("7", "subscription ($x: HiddenResult) { itemChanged { id } }", Value::Null),
+    ];
+    for (id, query, variables) in &subscribes {
+        let mut payload = json!({ "query": query });
+        if !variables.is_null() {
+            payload["variables"] = variables.clone();
+        }
+        ws.send(send(json!({"type": "subscribe", "id": id, "payload": payload})))
             .await
             .unwrap();
     }
-    // The ack, and one answer per subscribe; a closed socket ends the read.
-    while frames.len() < 5 {
+    // The ack, and at most one answer per subscribe; a subscription established answers
+    // nothing until an event, so a quiet socket ends the read, as a closed one does.
+    while frames.len() < 1 + subscribes.len() {
         match tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await {
             Ok(Some(Ok(Message::Text(text)))) if !text.contains("\"ping\"") => {
                 frames.push(text.to_string());
@@ -2990,6 +3042,8 @@ fn assert_answered_alike(
         ("rest openapi", "/items"),
         ("mcp tools/list", "\"name\":\"items\""),
         ("ws subscribe", "connection_ack"),
+        // Answered past the first subscribe: the socket was not closed on it.
+        ("ws subscribe", "\"id\":\"4\""),
     ];
     if cfg!(feature = "arrow") {
         served.push(("flight do_get items", "1 rows"));

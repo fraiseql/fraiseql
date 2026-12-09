@@ -286,9 +286,10 @@ impl Server {
 
         // `executor_config` was built from the compiled schema at the top of this
         // constructor (the H16 seam — audit flag, #421 page-size, change-log toggle).
-        let executor = Arc::new(make_executor(schema.clone(), Arc::new(cached), executor_config));
+        let executor = Arc::new(make_executor(schema, Arc::new(cached), executor_config));
+        // The schema subscribers are served: the executor's, not the one it was built from.
         let subscription_manager = Arc::new(
-            SubscriptionManager::new(Arc::new(schema))
+            SubscriptionManager::new(Arc::new(executor.public_schema().clone()))
                 .with_suggestions(config.suggestions_enabled_in(deployment)),
         );
         crate::server::initialization::warn_when_production_gives_suggestions(
