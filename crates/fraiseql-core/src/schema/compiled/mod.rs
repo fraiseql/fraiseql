@@ -4,6 +4,7 @@
 //! All data is owned by Rust - no foreign object references.
 
 pub mod argument;
+mod audience;
 mod auth_email;
 pub mod directive;
 mod document_path;
@@ -30,6 +31,8 @@ mod type_scopes;
 pub mod validation;
 
 #[cfg(test)]
+mod audience_tests;
+#[cfg(test)]
 mod default_literal_tests;
 #[cfg(test)]
 mod document_path_tests;
@@ -53,6 +56,7 @@ mod sort_direction_rule_tests;
 mod tests;
 
 pub use argument::{AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams};
+pub use audience::Audience;
 pub use auth_email::{
     EmailKind, EmailTemplate, LocalEmailConfig, check_email_header, render_email_template,
     render_link_template,

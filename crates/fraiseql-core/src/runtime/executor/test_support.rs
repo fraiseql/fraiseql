@@ -826,6 +826,7 @@ pub fn test_schema() -> CompiledSchema {
         cache_ttl_seconds:   None,
         additional_views:    vec![],
         requires_role:       None,
+        expose:              crate::schema::Audience::Public,
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,

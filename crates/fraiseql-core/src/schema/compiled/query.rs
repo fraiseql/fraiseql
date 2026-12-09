@@ -344,6 +344,11 @@ pub struct QueryDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_role: Option<String>,
 
+    /// Who may call this query: every client (the default), or only functions
+    /// (`expose = "functions"`). See [`Audience`](super::Audience).
+    #[serde(default, skip_serializing_if = "super::Audience::is_public")]
+    pub expose: super::Audience,
+
     /// Actor classes permitted to execute this query — an **allow-list** (#966).
     ///
     /// Empty (the default) means unrestricted. Non-empty means the request's
@@ -475,6 +480,7 @@ impl QueryDefinition {
             cache_ttl_seconds:   None,
             additional_views:    Vec::new(),
             requires_role:       None,
+            expose:              super::Audience::Public,
             requires_actor:      Vec::new(),
             rest_path:           None,
             rest_method:         None,

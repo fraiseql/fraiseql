@@ -77,16 +77,17 @@ mod subscription_types;
 pub use accent_insensitive::AccentInsensitiveConfig;
 pub use changelog::inject_changelog;
 pub use compiled::{
-    AUTO_PARAM_NAMES, AppleSocialConfig, ArgumentDefinition, AuthClientConfig, AuthDatabaseConfig,
-    AutoParams, CURRENT_FRAISEQL_VERSION, CascadeSource, CompiledSchema, ConditionRead, CursorType,
-    DerivedState, DirectiveDefinition, DirectiveLocationKind, DiscordSocialConfig, EmailKind,
-    EmailTemplate, FacebookSocialConfig, FactInjectOrigin, FactInjectScope, FederationKeyProblem,
-    GitHubSocialConfig, GoogleSocialConfig, InputStyle, LocalAuthConfig, LocalEmailConfig,
-    LocalizedIndexAdvice, MutationDefinition, MutationOperation, NativeColumn, PaginationOrder,
-    PkceClientConfig, ProducerVersion, QueryDefinition, SCOPED_ROUTE_CAP, ScopedEmbeddingRoot,
-    ScopedEmbeddingRoute, SessionConfig, SessionTransport, SocialAuthConfig, SubscribableEntity,
-    UnfillablePath, canonicalize_json, check_email_header, content_hash_of, is_fact_table_root,
-    is_safe_sql_identifier, otp_allowed_statement, render_email_template, render_link_template,
+    AUTO_PARAM_NAMES, AppleSocialConfig, ArgumentDefinition, Audience, AuthClientConfig,
+    AuthDatabaseConfig, AutoParams, CURRENT_FRAISEQL_VERSION, CascadeSource, CompiledSchema,
+    ConditionRead, CursorType, DerivedState, DirectiveDefinition, DirectiveLocationKind,
+    DiscordSocialConfig, EmailKind, EmailTemplate, FacebookSocialConfig, FactInjectOrigin,
+    FactInjectScope, FederationKeyProblem, GitHubSocialConfig, GoogleSocialConfig, InputStyle,
+    LocalAuthConfig, LocalEmailConfig, LocalizedIndexAdvice, MutationDefinition, MutationOperation,
+    NativeColumn, PaginationOrder, PkceClientConfig, ProducerVersion, QueryDefinition,
+    SCOPED_ROUTE_CAP, ScopedEmbeddingRoot, ScopedEmbeddingRoute, SessionConfig, SessionTransport,
+    SocialAuthConfig, SubscribableEntity, UnfillablePath, canonicalize_json, check_email_header,
+    content_hash_of, is_fact_table_root, is_safe_sql_identifier, otp_allowed_statement,
+    render_email_template, render_link_template,
     schema::stored_keys::{StoredKeyTable, StoredKeys},
 };
 pub use config_types::{

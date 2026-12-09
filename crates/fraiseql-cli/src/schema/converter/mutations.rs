@@ -108,6 +108,7 @@ impl SchemaConverter {
             rest_method,
             upsert_function: None,
             requires_role: intermediate.requires_role,
+            expose: fraiseql_core::schema::Audience::Public,
             requires_actor,
             changelog: intermediate.changelog,
             input_style: intermediate.input_style,
