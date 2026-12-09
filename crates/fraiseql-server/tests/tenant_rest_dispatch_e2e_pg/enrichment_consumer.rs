@@ -16,7 +16,7 @@ use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::Interm
 use fraiseql_core::{
     db::postgres::{PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy},
     runtime::Executor,
-    schema::{CompiledSchema, InjectedParamSource},
+    schema::{CompiledSchema, InjectedParamSource, OperationAudience},
     security::AuthenticatedUser,
     types::UserId,
 };
@@ -82,6 +82,25 @@ fn consumer_schema() -> CompiledSchema {
     schema
 }
 
+/// [`schema`], with a query only functions call (`expose = "functions"`) filtered on the
+/// caller's enriched `org`: the schema's only reader of the enriched identity is one no
+/// client may call.
+fn function_only_consumer_schema() -> CompiledSchema {
+    let mut schema = schema();
+    let mut own = schema.queries.iter().find(|q| q.name == "widgets").unwrap().clone();
+    own.name = "widgetsForFunctions".to_string();
+    own.expose = OperationAudience::Functions;
+    own.inject_params
+        .insert("label".to_string(), InjectedParamSource::Enrichment("org".to_string()));
+    schema.queries.push(own);
+    schema.build_indexes();
+    assert!(
+        !schema.public_view().declares_enrichment_consumer(),
+        "no query a client may call reads the enriched identity"
+    );
+    schema
+}
+
 /// An authenticated caller of the tenant.
 fn caller(request: &mut Request<Body>) {
     let user = AuthenticatedUser {
@@ -140,14 +159,23 @@ async fn server(url: &str) -> (PostgresAdapter, AppState) {
 /// none, with boot's and reload's message. A tenant executor answers a relay route with
 /// `400` (it is built without relay support), so what the refusal closes is the schema
 /// being installed: every other entry of such a tenant refuses an unresolved caller.
+///
+/// The rule reads the whole schema: a reader only functions call is refused as a public
+/// one is.
 #[tokio::test]
 async fn a_tenant_schema_reading_the_enriched_identity_is_refused_without_a_resolver() {
+    for consumer in [consumer_schema(), function_only_consumer_schema()] {
+        Box::pin(refused_without_a_resolver(consumer)).await;
+    }
+}
+
+async fn refused_without_a_resolver(consumer: CompiledSchema) {
     let Some(url) = try_database_url() else {
         return;
     };
     let (_admin, state) = server(&url).await;
     let mut request = registration(&url);
-    request.schema = serde_json::to_value(consumer_schema()).unwrap();
+    request.schema = serde_json::to_value(consumer).unwrap();
 
     let registered = upsert_tenant_handler(
         State(state.clone()),
@@ -186,7 +214,11 @@ async fn a_tenant_schema_reading_the_enriched_identity_is_refused_without_a_reso
     .expect("a schema reading no enriched field registers");
     // A tenant executor does not serve a relay route. Were it to, the tenant path would
     // reach the relay entry with an unresolved caller, and this suite would need to say so.
-    assert_eq!(relay(&state).await, relay_unsupported());
+    assert_eq!(
+        relay(&state).await,
+        relay_unsupported(),
+        "what a registered tenant's relay route answers"
+    );
 }
 
 /// An authenticated caller's relay request to the tenant.

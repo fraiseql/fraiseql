@@ -4940,3 +4940,23 @@ killers = [
   "function_writes::a_function_only_mutation_is_written_through_the_bridge_and_absent_for_clients",
 ]
 shard = "bridge"
+
+[[site]]
+id = "audience.gate.tenant-registration-enrichment"
+file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
+function = "upsert_tenant_handler"
+anchor = "crate::server::schema_gates::check_static(&schema, &registration_gates(&state))"
+mutant = "crate::server::schema_gates::check_static(&schema.public_view(), &registration_gates(&state))"
+killers = [
+  "a_tenant_schema_reading_the_enriched_identity_is_refused_without_a_resolver",
+]
+shard = "tenant-rest"
+
+[[site]]
+id = "audience.gate.reload-enrichment"
+file = "crates/fraiseql-server/src/routes/graphql/app_state.rs"
+function = "swap_in_schema"
+anchor = "crate::server::schema_gates::check_static(&schema, &gates)"
+mutant = "crate::server::schema_gates::check_static(&schema.public_view(), &gates)"
+killers = ["a_reload_whose_only_fault_is_in_a_function_only_query_is_refused"]
+shard = "server-lib-config-refusals"

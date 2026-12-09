@@ -2450,6 +2450,30 @@ mod reload_enrichment_readers {
         assert!(state.executor().whole_schema().find_query("dueReport").is_some());
     }
 
+    /// The boot gates a reload runs read the whole next schema: a reload whose only reader
+    /// of the enriched identity is a query only functions call is refused, as it would be
+    /// were the query public, and the current schema keeps serving.
+    #[tokio::test]
+    async fn a_reload_whose_only_fault_is_in_a_function_only_query_is_refused() {
+        use fraiseql_core::schema::InjectedParamSource;
+
+        let (state, _dir, path) = state(with_function_only_cached_query(false));
+        let before = serving(&state);
+        let mut next = with_function_only_cached_query(true);
+        next.queries
+            .iter_mut()
+            .find(|q| q.name == "dueReport")
+            .unwrap()
+            .inject_params
+            .insert("owner".to_string(), InjectedParamSource::Enrichment("user_id".to_string()));
+        next.build_indexes();
+        let error = reload(&state, &path, &next)
+            .await
+            .expect_err("nothing resolves the identity the function-only query reads");
+        assert!(error.contains("`[identity.enrichment]` is not enabled"), "{error}");
+        assert_eq!(serving(&state), before, "the current schema keeps serving");
+    }
+
     #[tokio::test]
     async fn a_reload_adding_a_reader_without_enrichment_is_refused_and_the_schema_keeps_serving() {
         let (state, _dir, path) = state(CompiledSchema::default());
