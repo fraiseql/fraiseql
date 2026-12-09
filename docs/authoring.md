@@ -259,6 +259,7 @@ def posts(author_id: str | None = None, limit: int = 20) -> list[Post]:
 | `entity_type` | `str` | Return type name (e.g., `"Post"`) |
 | `operation` | `str \| None` | SQL operation hint for the compiler |
 | `inject` | `dict[str, str] \| None` | JWT claim injections (e.g., `{"user_id": "jwt:sub"}`) |
+| `expose` | `str` | Who may call it: `"public"` (the default) or `"functions"`, only functions and scheduled sources ([Operations only functions call](architecture/functions.md#operations-only-functions-call--expose--functions-3176)) |
 
 ---
 
@@ -284,6 +285,7 @@ def create_post(title: str, body: str | None = None) -> Post:
 | `operation` | `str` | Operation type: `"insert"`, `"update"`, `"delete"`, `"custom"` |
 | `invalidates` | `list[str] \| None` | Cache views to invalidate on success |
 | `inject` | `dict[str, str] \| None` | JWT claim injections |
+| `expose` | `str` | Who may call it: `"public"` (the default) or `"functions"`, only functions and scheduled sources |
 
 **Arguments reach the function's parameters as PostgreSQL reads them.** The call carries no
 cast: each argument is typed by the function's signature and read by that type's own input

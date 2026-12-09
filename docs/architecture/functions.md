@@ -545,6 +545,72 @@ Never interpolate a value into the query text that `fraiseql_query` sends: bind 
 variable through the second argument, so no value can change the document.
 `make lint-query-variables` holds every example under `docs/` and `examples/` to that.
 
+### Operations only functions call — `expose = "functions"` (#3176)
+
+A query or mutation declared with `expose = "functions"` is part of the schema the
+server runs, and absent from the schema it serves. Functions and scheduled sources call
+it through `fraiseql_query`, under their `run_as` identity; no client can call or see it.
+
+```python
+@fraiseql.query(sql_source="v_due_invoice", expose="functions")
+def due_invoices() -> list[Invoice]:
+    pass
+
+@fraiseql.mutation(sql_source="fn_settle_invoice", operation="update", expose="functions")
+def settle_invoice(id: ID) -> Invoice:
+    pass
+```
+
+```toml
+# fraiseql.toml
+[queries.dueInvoices]
+return_type = "Invoice"
+return_array = true
+sql_source = "v_due_invoice"
+expose = "functions"
+```
+
+TypeScript takes the same option, `expose: "functions"`. The default, `"public"`, is an
+operation every caller may call, as before.
+
+- **Clients are answered as if it were never authored.** Every transport serves the
+  schema's public view: the schema without its function-only operations, and without each
+  type, input, enum, union member and fact table only they reach. GraphQL over HTTP, GET,
+  APQ and WebSocket, introspection, `_service { sdl }`, `_entities`, `/api/v1/schema`,
+  REST and its OpenAPI document, MCP, gRPC and Arrow Flight each answer a request naming
+  one byte for byte as a server compiled without it: `Query 'dueInvoices' not found in
+  schema`. A tenant registered with such a schema is served the same way, and the tenant
+  administrator counts only the operations its clients can call.
+- **Functions and scheduled sources call it.** The `fraiseql_query` bridge that cron
+  functions, `after:mutation` functions and scheduled sources run through is the one path
+  to the whole schema. A `before:mutation` or `request:query` function reads from the
+  public view: it runs inside a client's request, as the client.
+- **Its reads share the result cache, not the answers.** A read through the bridge and a
+  client's read go through one result cache, keyed by the session variables each identity
+  sets, so a row cached for a function's `run_as` identity is never served to a client.
+- **The deployment checks read the whole schema.** The checks boot, hot reload and
+  tenant registration run judge every operation, function-only ones included: a fault
+  they refuse (a cached read no mutation can invalidate, a source the row-level-security
+  check refuses, an enriched field no resolver fills, an encrypted field) is refused
+  when only a function-only operation declares it. A reload of the same file keeps the
+  running executor.
+- **The tools read the view they describe.** `fraiseql generate-client`,
+  `fraiseql federation sdl`, `fraiseql federation check` and
+  `fraiseql validate-documents` read the public view, as a client sees the schema.
+  `fraiseql compile`, `fraiseql generate-views`, `fraiseql generate-capture-triggers`,
+  `fraiseql sources` and `fraiseql doctor` read the whole schema, as the database must
+  serve it.
+
+**What may not be declared on it.** Each client-facing setting contradicts an operation
+no client can call, so the compiler refuses it, naming the operation: a REST route,
+`rest_stream`, `relay`, `cache_ttl_seconds` (a client response-cache setting), and an
+`[mcp] include` entry naming it or its display name. A subscription is always served to
+clients, so `expose` on a subscription is refused.
+
+The identity a function-only operation runs as is the caller's `run_as` ceiling: a
+function or source with none runs anonymously and is refused what it is not granted. A
+service account (ADR-0018) is an external client, so it is served the public view.
+
 ### Which settings each trigger kind applies (#1869)
 
 A dispatch setting is applied by the trigger kinds that have the thing it configures,

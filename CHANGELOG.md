@@ -2051,7 +2051,33 @@ disagreed, and the promise was the part that was wrong.
   `Result<(), &'static str>`. The variant says whether the token, the subject or the
   identity resolver refused; `StreamRefusal::reason()` is the text it returned before.
 
+- **`Executor::schema` is replaced by `Executor::public_schema` and
+  `Executor::whole_schema` (#3176).** `public_schema` is the schema the executor serves
+  its clients, which is what `schema` returned for a schema with no operation declared
+  `expose = "functions"`; `whole_schema` also holds those operations and what only they
+  reach. `Executor::schema_version` is the whole schema's content hash, the one its
+  compiled file carries.
+
+- **New public field `expose` on `QueryDefinition` and `MutationDefinition` in
+  `fraiseql-core` (#3176).** A struct literal that lists every field must add it
+  (`expose: OperationAudience::Public` keeps the operation public).
+
 ### Added
+
+- **Operations only functions call: `expose = "functions"` on a query or a mutation
+  (#3176).** The operation is in the schema the server runs and absent from the one it
+  serves: every client transport answers a request naming it, or describing the schema,
+  as a server compiled without it does, and so does every tenant registered with it.
+  Functions and scheduled sources call it through `fraiseql_query` under their `run_as`
+  identity. Boot, reload and tenant registration check it as any other operation. The
+  compiler refuses a REST route, `rest_stream`, `relay`, `cache_ttl_seconds` or an `[mcp]
+  include` entry on it, and `expose` on a subscription. Python and TypeScript take
+  `expose="functions"` / `expose: "functions"`. `CompiledSchema::from_json` returns the
+  schema's public view (`CompiledSchema::public_view`);
+  `CompiledSchema::from_json_with_function_operations` keeps the whole schema, and
+  `Executor::for_functions` is the executor that serves it. `fraiseql generate-client`,
+  `fraiseql federation sdl`, `fraiseql federation check` and `fraiseql validate-documents`
+  read the public view. See [Functions](docs/architecture/functions.md).
 
 - **A request refused at admission is recorded in the audit trail.** Each admission step
   that refuses a request writes one record: `auth_failure` for a credential it does not
