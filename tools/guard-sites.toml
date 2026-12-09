@@ -184,6 +184,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test refusal_cells"
 
 [[shard]]
+name = "cli-function-only"
+crate = "crates/fraiseql-cli"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-cli --features federation --lib commands::function_only_tests"
+
+[[shard]]
 name = "grpc-function-only"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test function_only_operations"
@@ -4974,3 +4979,41 @@ killers = [
   "a_reload_of_the_running_schema_with_function_only_operations_keeps_the_executor",
 ]
 shard = "server-lib-config-refusals"
+
+[[site]]
+id = "audience.cli.federation-check"
+file = "crates/fraiseql-cli/src/commands/federation/check.rs"
+function = "load"
+anchor = "        .map(|schema| schema.public_view())"
+mutant = "        .map(|schema| schema)"
+killers = ["a_federation_check_is_the_one_without_the_function_only_operations"]
+shard = "cli-function-only"
+
+[[site]]
+id = "audience.cli.generate-client"
+file = "crates/fraiseql-cli/src/commands/generate_client.rs"
+function = "run"
+anchor = "let schema: CompiledSchema = CompiledSchema::from_json(&raw, false)"
+mutant = "let schema: CompiledSchema = CompiledSchema::from_json_with_function_operations(&raw, false)"
+killers = [
+  "a_generated_client_is_the_one_generated_without_the_function_only_operations",
+]
+shard = "cli-function-only"
+
+[[site]]
+id = "audience.cli.federation-sdl"
+file = "crates/fraiseql-cli/src/commands/federation/sdl.rs"
+function = "render"
+anchor = "let schema = CompiledSchema::from_json(&json, false)"
+mutant = "let schema = CompiledSchema::from_json_with_function_operations(&json, false)"
+killers = ["the_subgraph_sdl_is_the_one_without_the_function_only_operations"]
+shard = "cli-function-only"
+
+[[site]]
+id = "audience.cli.validate-documents-cost"
+file = "crates/fraiseql-cli/src/commands/validate_documents.rs"
+function = "run"
+anchor = "let schema = fraiseql_core::schema::CompiledSchema::from_json(&json, false)"
+mutant = "let schema = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(&json, false)"
+killers = ["a_documents_cost_is_scored_without_the_function_only_operations"]
+shard = "cli-function-only"

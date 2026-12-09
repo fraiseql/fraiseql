@@ -111,17 +111,21 @@ fn check(schema_path: &str, against: Option<&str>) -> Result<CommandResult> {
     })
 }
 
-/// Read a compiled schema. The inner `Err` is a refusal of the document's shape, worded
-/// for the report; the outer one is a file that could not be read.
+/// Read a compiled schema as the subgraph serves it: its
+/// [public view](CompiledSchema::public_view), the schema the gateway composes. The inner
+/// `Err` is a refusal of the document's shape, worded for the report; the outer one is a
+/// file that could not be read.
 pub(super) fn load(path: &str) -> Result<std::result::Result<CompiledSchema, String>> {
     let content =
         fs::read_to_string(path).map_err(|e| anyhow::anyhow!("Failed to read {path}: {e}"))?;
-    Ok(serde_json::from_str::<CompiledSchema>(&content).map_err(|e| {
-        format!(
-            "{path} is not a compiled schema ({e}); run `fraiseql compile` and check the \
-             schema.compiled.json it writes"
-        )
-    }))
+    Ok(serde_json::from_str::<CompiledSchema>(&content)
+        .map(|schema| schema.public_view())
+        .map_err(|e| {
+            format!(
+                "{path} is not a compiled schema ({e}); run `fraiseql compile` and check the \
+                 schema.compiled.json it writes"
+            )
+        }))
 }
 
 /// The field names a key selects, at any depth.

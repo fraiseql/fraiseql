@@ -43,3 +43,6 @@ pub mod watch;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod function_only_tests;
