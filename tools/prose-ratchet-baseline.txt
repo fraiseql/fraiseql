@@ -4,7 +4,7 @@ fraiseql 0
 fraiseql-arrow 27
 fraiseql-auth 27
 fraiseql-cdc-sinks 1
-fraiseql-cli 210
+fraiseql-cli 209
 fraiseql-codegen 17
 fraiseql-core 400
 fraiseql-db 87

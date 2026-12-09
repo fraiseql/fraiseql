@@ -864,6 +864,35 @@ referenced_key = "id"
         assert!(err.to_string().contains("SomeToSome"), "{err}");
     }
 
+    /// The emitter writes the types and nothing else. A TOML query reaches the compiler
+    /// through `merge_values`' own loop over `[queries]`, so a second copy here would be
+    /// read by nothing.
+    #[test]
+    fn the_intermediate_schema_holds_only_the_types() {
+        let schema: TomlSchema = toml::from_str(
+            r#"
+[project]
+name = "app"
+version = "1.0.0"
+database_target = "postgresql"
+
+[types.User]
+sql_source = "v_user"
+fields.id = { type = "ID" }
+
+[queries.users]
+return_type = "User"
+return_array = true
+sql_source = "v_user"
+args = [{ name = "limit", type = "Int", required = false }]
+"#,
+        )
+        .unwrap();
+        let emitted = schema.to_intermediate_schema();
+        let keys: Vec<&String> = emitted.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["types"], "{emitted}");
+    }
+
     /// Both TOML paths run the same emitter, so the relationship cannot reach the
     /// compiler on one and vanish on the other (#959's lesson, one level up).
     #[test]

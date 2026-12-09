@@ -808,16 +808,10 @@ impl TomlSchema {
         Ok(())
     }
 
-    /// Convert to intermediate schema format (compatible with language-generated types.json)
+    /// The intermediate schema's types, as a language SDK's `types.json` carries them.
     ///
-    /// # Panics
-    ///
-    /// Panics if serializing an
-    /// [`IntermediateArgument`](crate::schema::intermediate::IntermediateArgument) fails. That
-    /// struct holds only strings, bools and `serde_json::Value`s, none of which can
-    /// error, so the panic is unreachable — it is an assertion rather than a failure mode. The
-    /// arguments are serialized *through* the typed struct precisely so their wire keys cannot
-    /// drift from the ones the consumer reads (#756).
+    /// Only `types`: `SchemaMerger::merge_values` adds the TOML queries and mutations
+    /// itself, from `[queries]` and `[mutations]`.
     pub fn to_intermediate_schema(&self) -> serde_json::Value {
         let mut types_json = serde_json::Map::new();
 
@@ -828,43 +822,7 @@ impl TomlSchema {
             types_json.insert(type_name.clone(), type_def.to_intermediate_json(type_name));
         }
 
-        let mut queries_json = serde_json::Map::new();
-
-        for (query_name, query_def) in &self.queries {
-            let args: Vec<serde_json::Value> = query_def
-                .args
-                .iter()
-                .map(|arg| {
-                    // Serialized from the typed intermediate form so the wire keys are the
-                    // ones the consumer reads. The hand-written `args`/`required` literal
-                    // this replaces never bound (#756).
-                    serde_json::to_value(crate::schema::intermediate::IntermediateArgument::from(
-                        arg,
-                    ))
-                    .expect(
-                        "IntermediateArgument holds only strings, bools and JSON values, \
-                             so serializing it cannot fail",
-                    )
-                })
-                .collect();
-
-            queries_json.insert(
-                query_name.clone(),
-                serde_json::json!({
-                    "name": query_name,
-                    "return_type": query_def.return_type,
-                    "returns_list": query_def.return_array,
-                    "sql_source": query_def.sql_source,
-                    "description": query_def.description,
-                    "arguments": args,
-                }),
-            );
-        }
-
-        serde_json::json!({
-            "types": types_json,
-            "queries": queries_json,
-        })
+        serde_json::json!({ "types": types_json })
     }
 }
 
