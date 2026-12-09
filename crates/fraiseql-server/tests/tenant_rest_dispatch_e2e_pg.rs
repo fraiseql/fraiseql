@@ -776,9 +776,16 @@ mod function_writes {
 
     /// A mutation only functions call (`expose = "functions"`) is written through the
     /// bridge, in the tenant's schema; a client's request naming it is answered as if the
-    /// tenant's schema had no such mutation.
+    /// tenant's schema had no such mutation. With a storage quota, the tenant's executor is
+    /// rebuilt with the quota's write gate, and keeps its functions view.
     #[tokio::test]
     async fn a_function_only_mutation_is_written_through_the_bridge_and_absent_for_clients() {
+        for quota in [None, Some(1_u64 << 30)] {
+            Box::pin(function_only_mutation_under(quota)).await;
+        }
+    }
+
+    async fn function_only_mutation_under(max_storage_bytes: Option<u64>) {
         let Some((admin, state)) = setup().await else {
             return;
         };
@@ -793,6 +800,7 @@ mod function_writes {
                     OptionalSecurityContext(None),
                     axum::Json(TenantRegistrationRequest {
                         schema: serde_json::to_value(schema).unwrap(),
+                        max_storage_bytes,
                         ..registration(&url)
                     }),
                 )
@@ -829,7 +837,10 @@ mod function_writes {
         );
         let bridge = RunAsQueryExecutor::new(ExecutorSource::of(&state), run_as(Some(TENANT)));
         let written = bridge.execute_query(WRITE, None).await;
-        assert!(written.is_ok(), "the function's write runs: {written:?}");
+        assert!(
+            written.is_ok(),
+            "the function's write runs (quota {max_storage_bytes:?}): {written:?}"
+        );
         assert_eq!(
             labels_in(&admin, &format!("tenant_{TENANT}")).await,
             ["BRIDGED", TENANT_ROW],

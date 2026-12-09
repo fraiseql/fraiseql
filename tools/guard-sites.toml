@@ -4920,3 +4920,23 @@ killers = [
   "function_writes::a_function_only_mutation_is_written_through_the_bridge_and_absent_for_clients",
 ]
 shard = "bridge"
+
+[[site]]
+id = "audience.rebuild.functions-runtime"
+file = "crates/fraiseql-server/src/server/functions_setup.rs"
+function = "install_function_seams"
+anchor = "self.executor = Arc::new(self.executor.reconfigured(config));"
+mutant = "self.executor = Arc::new(self.executor.rebuild_with(self.executor.public_schema().clone(), config));"
+killers = ["an_anonymous_tenant_writes_function_runs_within_that_tenant"]
+shard = "function-tenant"
+
+[[site]]
+id = "audience.rebuild.tenant-write-gate"
+file = "crates/fraiseql-server/src/routes/graphql/tenant_registry.rs"
+function = "gated"
+anchor = "Arc::new(executor.reconfigured(executor.config().clone().with_write_gate(gate)))"
+mutant = "Arc::new(executor.rebuild_with(executor.public_schema().clone(), executor.config().clone().with_write_gate(gate)))"
+killers = [
+  "function_writes::a_function_only_mutation_is_written_through_the_bridge_and_absent_for_clients",
+]
+shard = "bridge"

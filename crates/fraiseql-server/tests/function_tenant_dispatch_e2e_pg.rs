@@ -36,7 +36,8 @@ const TENANT: &str = "fntenant";
 const ADMIN_TOKEN: &str = "function-tenant-dispatch-admin-token-0123456789";
 
 /// The schema both the default executor and the tenant serve: orders, and the receipt the
-/// function records for each one through the bridge.
+/// function records for each one through the bridge. Only functions record a receipt:
+/// `recordReceipt` is for functions (`expose = "functions"`), no client's to call.
 fn schema() -> CompiledSchema {
     let intermediate: IntermediateSchema = serde_json::from_value(json!({
         "types": [{
@@ -58,7 +59,7 @@ fn schema() -> CompiledSchema {
             "arguments": [{ "name": "label", "type": "String", "nullable": false }]
         }, {
             "name": "recordReceipt", "return_type": "Receipt", "operation": "insert",
-            "sql_source": "fn_record_receipt",
+            "sql_source": "fn_record_receipt", "expose": "functions",
             "arguments": [{ "name": "orderLabel", "type": "String", "nullable": false }]
         }],
         "security": { "tenancy": { "mode": "schema", "tenant_claim": "tenant_id" } }
@@ -77,7 +78,9 @@ fn schema() -> CompiledSchema {
 /// one a refusal of it would show only in a run that has one.
 #[test]
 fn the_document_loads_without_a_database() {
-    schema();
+    let schema = schema();
+    let record = schema.mutations.iter().find(|m| m.name == "recordReceipt").unwrap();
+    assert!(!record.expose.is_public(), "recordReceipt is for functions only");
 }
 
 /// The relations and write functions of one schema.
@@ -346,9 +349,53 @@ async fn an_anonymous_tenant_writes_function_runs_within_that_tenant() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    // A client cannot call the function-only mutation: it is answered as an unknown one.
+    let called = client
+        .post(format!("{base}/graphql"))
+        .header("x-tenant-id", TENANT)
+        .json(&json!({ "query": r#"mutation { recordReceipt(orderLabel: "CLIENT") { id } }"# }))
+        .send()
+        .await
+        .unwrap();
+    let client_call: Value = called.json().await.unwrap();
+
+    // A write on the default executor: its function runs on the executor the functions
+    // runtime rebuilt at boot, and records its receipt through that executor's functions
+    // view.
+    let written = client
+        .post(format!("{base}/graphql"))
+        .json(&json!({ "query": r#"mutation { createOrder(label: "DEFAULT-1") { id } }"# }))
+        .send()
+        .await
+        .unwrap();
+    let default_write: Value = written.json().await.unwrap();
+    let mut default_receipts = Vec::new();
+    for _ in 0..150 {
+        default_receipts = receipts(&pool, "public").await;
+        if !default_receipts.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     let _ = stop.send(());
     let _ = handle.await;
     pool.close().await;
+
+    assert_eq!(
+        client_call["errors"][0]["message"],
+        "Validation error: Mutation 'recordReceipt' not found in schema",
+        "a client's call of the function-only mutation: {client_call}"
+    );
+    assert!(
+        default_write.get("errors").is_none(),
+        "the default's write commits: {default_write}"
+    );
+    assert_eq!(
+        default_receipts,
+        ["DEFAULT-1"],
+        "the default's function records its receipt through the function-only mutation"
+    );
 
     assert_eq!(
         replayed.0,
