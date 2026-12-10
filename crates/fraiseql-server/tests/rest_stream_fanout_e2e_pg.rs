@@ -27,7 +27,6 @@
 //! **Parallelism:** safe (unique entity type per test, ephemeral ports), but the suite
 //! shares the observer schema DDL → run `--test-threads=1`.
 
-#![cfg(all(feature = "observers", feature = "rest"))]
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are the failure mechanism
 #![allow(clippy::missing_panics_doc)] // Reason: test helpers, panics are expected
 #![allow(missing_docs)] // Reason: test code

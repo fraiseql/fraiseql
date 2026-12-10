@@ -499,6 +499,13 @@ required-features = ["rest", "export-csv"]
 name = "rest_stream_completion_e2e_pg"
 required-features = ["rest", "export-csv", "export-xlsx"]
 
+# A REST stream fed by the observer runtime, under OIDC and an identity resolver: it needs
+# `observers` and `rest`, and `auth` for the resolver. Declared here rather than with a
+# file-level `#![cfg]`, which would compile to an empty binary reading green without them.
+[[test]]
+name = "rest_stream_fanout_e2e_pg"
+required-features = ["observers", "rest", "auth"]
+
 # Every rate-limit refusal is counted, on HTTP and on Flight. `required-features` rather
 # than a file-level `#![cfg]`, which would compile to an empty binary reading green.
 [[test]]
