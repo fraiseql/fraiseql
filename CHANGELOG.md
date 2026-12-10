@@ -35,6 +35,12 @@ disagreed, and the promise was the part that was wrong.
   `LiveHostContext::with_storage`; `StorageBackend` stays the raw store the host writes
   to itself and is no longer a function's storage.
 
+- **`DynHostContext` requires `storage_download_url`.** A host implementing it directly
+  forwards the op or refuses it; `HostContext` implementations inherit a default that
+  refuses. `BucketConfig` gains `link_functions` and `link_max_secs`, and
+  `StorageSectionConfig` gains the same two keys: a struct literal without
+  `..Default::default()` names them.
+
 - **A GraphQL list read without a page argument reads the default page size.** A root
   list written without `limit` reads `[validation] max_page_size` rows (1000 by default),
   and a nested list its first `max_page_size` elements. Pass `limit` and `offset` to read
@@ -2092,6 +2098,23 @@ disagreed, and the promise was the part that was wrong.
   tenant and may not name one; otherwise a named tenant must be registered and active.
   Without `[storage]` both calls stay unsupported. See
   [Functions](docs/architecture/functions.md).
+
+- **A function hands its caller a download link (#1861).** `storage_download_url` mints
+  a short-lived presigned URL for one object, from `request:query`, `after:*` and `cron:`
+  functions and scheduled sources; `before:mutation` refuses it. The function's own
+  check, run as its caller, decides who gets a link, and the bucket's read rule is not
+  applied to the mint. A bucket opts in by naming the functions it trusts,
+  `link_functions = ["reportDownload"]`; without it every mint is refused. A link lives
+  at most the bucket's `link_max_secs` (default 300; above 3600 is a startup error), is
+  in the invoking identity's tenant under the `storage_get` rules, and always downloads
+  as an attachment, optionally under a `filename`. An anonymous `request:query` caller is
+  refused. Only the S3-compatible backends sign links. Each mint is logged at `info`
+  without its URL and counted in `fraiseql_function_download_links_total{function,
+  bucket}`. Deno guests call `fraiseql_storage_download_url(bucket, key, expiresInSecs,
+  { tenant, filename }?)`; WASM guests import `storage-download-url` from
+  `fraiseql:host/io@0.2.0`. A response with a function-backed root field answers
+  `Cache-Control: no-store`. See [Functions](docs/architecture/functions.md) and
+  [Storage](docs/architecture/storage.md).
 
 - **Operations only functions call: `expose = "functions"` on a query or a mutation
   (#3176).** The operation is in the schema the server runs and absent from the one it

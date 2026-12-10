@@ -96,6 +96,20 @@ impl crate::HostContext for ParityHost {
         Ok(())
     }
 
+    async fn storage_download_url(
+        &self,
+        request: &crate::host::DownloadUrlRequest,
+    ) -> fraiseql_error::Result<String> {
+        self.record(request.tenant.as_deref());
+        Ok(format!(
+            "https://store.test/{}/{}?expires={}&filename={}",
+            request.bucket,
+            request.key,
+            request.expires_in_secs,
+            request.filename.as_deref().unwrap_or("-"),
+        ))
+    }
+
     async fn send_email(
         &self,
         _request: &crate::outbound::SendEmailRequest,
@@ -167,6 +181,8 @@ export default async (event) => {
         new Uint8Array([104, 101, 108, 108, 111]), 'text/plain');
     const got = await Deno.core.ops.fraiseql_storage_get('test-bucket', 'test-key',
         { tenant: 'acme' });
+    const link = await Deno.core.ops.fraiseql_storage_download_url('test-bucket', 'test-key',
+        120, { tenant: 'acme', filename: 'report.pdf' });
 
     return {
         logging: 'ok',
@@ -177,6 +193,7 @@ export default async (event) => {
         query: { ok: query.length > 0 },
         storage_put: { ok: true },
         storage_get: { ok: got.length > 0 },
+        storage_download_url: { ok: true, url: link },
     };
 };
 ";
@@ -232,6 +249,10 @@ async fn test_host_surface_parity_wasm_and_deno() {
         wasm_out["storage_get"]["ok"], deno_out["storage_get"]["ok"],
         "storage_get parity"
     );
+    assert_eq!(
+        wasm_out["storage_download_url"], deno_out["storage_download_url"],
+        "storage_download_url parity"
+    );
     assert_eq!(wasm_out["auth_context"]["ok"], deno_out["auth_context"]["ok"], "auth parity");
     assert_eq!(wasm_out["env_var"]["found"], deno_out["env_var"]["found"], "env found parity");
     assert_eq!(wasm_out["env_var"]["value"], deno_out["env_var"]["value"], "env value parity");
@@ -242,8 +263,14 @@ async fn test_host_surface_parity_wasm_and_deno() {
     assert_eq!(deno_out["auth_context"]["ok"], true);
     assert_eq!(deno_out["storage_get"]["ok"], true);
 
-    // ── The tenant each guest named reached the host: none on the put, `acme` on the get ─
-    let named = vec![None, Some("acme".to_owned())];
+    assert_eq!(
+        deno_out["storage_download_url"]["url"],
+        "https://store.test/test-bucket/test-key?expires=120&filename=report.pdf"
+    );
+
+    // ── The tenant each guest named reached the host: none on the put, `acme` on the get
+    // and on the link ─
+    let named = vec![None, Some("acme".to_owned()), Some("acme".to_owned())];
     assert_eq!(*wasm_tenants.lock().unwrap(), named, "the WASM guest's tenants");
     assert_eq!(*deno_tenants.lock().unwrap(), named, "the Deno guest's tenants");
 }

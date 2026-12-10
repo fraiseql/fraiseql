@@ -69,7 +69,20 @@ impl Guest for GuestFullBridge {
         };
         results.push(get_result);
 
-        // 9. Return JSON summary
+        // 9. Mint a download link, naming a tenant and a filename
+        let link_result = match io::storage_download_url(
+            "test-bucket",
+            "test-key",
+            120,
+            Some("acme"),
+            Some("report.pdf"),
+        ) {
+            Ok(url) => format!(r#""storage_download_url":{{"ok":true,"url":"{}"}}"#, url),
+            Err(e) => format!(r#""storage_download_url":{{"ok":false,"error":"{}"}}"#, e),
+        };
+        results.push(link_result);
+
+        // 10. Return JSON summary
         let json = format!("{{{}}}", results.join(","));
         Ok(json)
     }

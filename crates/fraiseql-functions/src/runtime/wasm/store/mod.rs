@@ -239,6 +239,25 @@ impl io::Host for StoreData {
             .map_err(host_err_string)
     }
 
+    async fn storage_download_url(
+        &mut self,
+        bucket: String,
+        key: String,
+        expires_in_secs: u32,
+        tenant: Option<String>,
+        filename: Option<String>,
+    ) -> Result<String, String> {
+        let host = self.require_host_context()?;
+        let request = crate::host::DownloadUrlRequest {
+            bucket,
+            key,
+            expires_in_secs: u64::from(expires_in_secs),
+            tenant,
+            filename,
+        };
+        host.storage_download_url(&request).await.map_err(host_err_string)
+    }
+
     async fn send_email(&mut self, request: String) -> Result<String, String> {
         let host = self.require_host_context()?;
         let req: crate::outbound::SendEmailRequest =

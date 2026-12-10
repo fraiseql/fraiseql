@@ -60,6 +60,15 @@ fn emits_host_ops_and_typed_events() {
             "exports {interface} under its own doc comment"
         );
     }
+    assert!(
+        dts.contains(
+            "/** A download link's options: the tenant the object is in, and the name a browser \
+             saves it as. */\nexport interface FraiseqlDownloadOptions extends \
+             FraiseqlStorageOptions {"
+        ),
+        "exports FraiseqlDownloadOptions under its own doc comment"
+    );
+    assert!(dts.contains("fraiseql_storage_download_url("), "declares the download-link op");
     assert!(dts.contains("fraiseql_query(graphql: string, variables: string): Promise<string>;"));
     assert!(dts.contains("declare global {"), "host ops augment the ambient Deno namespace");
     assert!(dts.contains("const ops: FraiseqlHostOps;"));

@@ -28,6 +28,10 @@ interface io {
     // name none.
     storage-get: func(bucket: string, key: string, tenant: option<string>) -> result<list<u8>, string>;
     storage-put: func(bucket: string, key: string, body: list<u8>, content-type: string, tenant: option<string>) -> result<_, string>;
+    // A short-lived download link to one object, for a caller this function has checked.
+    // The bucket must name the function in `link_functions`; `expires-in-secs` is at most
+    // the bucket's `link_max_secs`; `filename` is the name a browser saves the object as.
+    storage-download-url: func(bucket: string, key: string, expires-in-secs: u32, tenant: option<string>, filename: option<string>) -> result<string, string>;
 }
 
 world fraiseql-function {

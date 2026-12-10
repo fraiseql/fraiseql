@@ -13,6 +13,11 @@ interface FraiseqlStorageOptions {
   tenant?: string;
 }
 
+/** A download link's options: the tenant the object is in, and the name a browser saves it as. */
+interface FraiseqlDownloadOptions extends FraiseqlStorageOptions {
+  filename?: string;
+}
+
 interface FraiseqlHttpResponse {
   status: number;
   headers: Array<[string, string]>;
@@ -48,6 +53,17 @@ interface FraiseqlHostOps {
     contentType: string,
     options?: FraiseqlStorageOptions,
   ): Promise<void>;
+  /**
+   * A short-lived download link to one object, for a caller this function has checked. The
+   * bucket must name the function in `link_functions`; `expiresInSecs` is at most the bucket's
+   * `link_max_secs`. Only S3-compatible storage signs links.
+   */
+  fraiseql_storage_download_url(
+    bucket: string,
+    key: string,
+    expiresInSecs: number,
+    options?: FraiseqlDownloadOptions,
+  ): Promise<string>;
   /** Send an email. `from` is host-owned; the request JSON carries only { to, subject, text?, html?, reply_to? }. */
   fraiseql_send_email(request: string): Promise<string>;
   /** The authenticated caller's context, as a JSON string. */

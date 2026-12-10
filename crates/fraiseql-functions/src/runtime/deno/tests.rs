@@ -1037,6 +1037,21 @@ impl crate::HostContext for MockHostContext {
         }
     }
 
+    async fn storage_download_url(
+        &self,
+        request: &crate::host::DownloadUrlRequest,
+    ) -> fraiseql_error::Result<String> {
+        // Echo every field, so a guest test can see what reached the host.
+        Ok(format!(
+            "link:{}/{} for {} in {} as {}",
+            request.bucket,
+            request.key,
+            request.expires_in_secs,
+            request.tenant.as_deref().unwrap_or("-"),
+            request.filename.as_deref().unwrap_or("-"),
+        ))
+    }
+
     async fn send_email(
         &self,
         request: &crate::outbound::SendEmailRequest,
@@ -1188,6 +1203,27 @@ export default async () => {
     assert!(value["other"].as_str().unwrap().contains("put in globex"), "{value}");
 }
 
+/// A download link carries the lifetime, tenant and filename the guest gave.
+#[tokio::test]
+async fn test_deno_download_url_carries_what_the_guest_names() {
+    let value = run_with_mock(
+        r"
+export default async () => {
+    const ops = Deno.core.ops;
+    return {
+        named: await ops.fraiseql_storage_download_url('b', 'k', 120, { tenant: 'acme', filename: 'r.pdf' }),
+        omitted: await ops.fraiseql_storage_download_url('b', 'k', 60),
+    };
+};
+",
+    )
+    .await
+    .expect("download_url should succeed");
+
+    assert_eq!(value["named"], "link:b/k for 120 in acme as r.pdf");
+    assert_eq!(value["omitted"], "link:b/k for 60 in - as -");
+}
+
 /// An option the ops do not know is refused, not read as naming no tenant: a misspelt
 /// `tenant` would otherwise store in the default tenant.
 #[tokio::test]
@@ -1196,6 +1232,9 @@ async fn test_deno_storage_ops_refuse_an_unknown_option() {
         "Deno.core.ops.fraiseql_storage_get('b', 'k', { tenat: 'acme' })",
         "Deno.core.ops.fraiseql_storage_put('b', 'k', new Uint8Array([104]), 'text/plain', { tenat: 'acme' })",
         "Deno.core.ops.fraiseql_storage_get('b', 'k', { tenant: 5 })",
+        "Deno.core.ops.fraiseql_storage_get('b', 'k', { filename: 'r.pdf' })",
+        "Deno.core.ops.fraiseql_storage_download_url('b', 'k', 60, { tenat: 'acme' })",
+        "Deno.core.ops.fraiseql_storage_download_url('b', 'k', 60, { filname: 'r.pdf' })",
     ] {
         let source = format!("export default async () => {{ await {call}; return {{}}; }};");
         let refused = run_with_mock(&source).await;
