@@ -361,6 +361,7 @@ mod durable_dispatch {
             caller: None,
             tenant: None,
             lease: None,
+            storage: None,
         }
     }
 
@@ -684,6 +685,7 @@ mod query_bridge_wiring {
             caller: None,
             tenant: None,
             lease: None,
+            storage: None,
         }
     }
 
@@ -1480,6 +1482,7 @@ mod bridge_cost_budget {
             caller,
             tenant: tenant.map(str::to_string),
             lease: None,
+            storage: None,
         };
         let payload = EventPayload {
             trigger_type: "after:mutation:createOrder".to_string(),
@@ -1707,6 +1710,7 @@ export default async () => {
             caller: None,
             tenant: None,
             lease,
+            storage: None,
         }
     }
 

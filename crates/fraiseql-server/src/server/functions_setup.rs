@@ -129,6 +129,14 @@ impl Server {
             );
         }
 
+        // Functions store and fetch objects through the storage service, under each
+        // invocation's identity; without `[storage]` the ops stay unsupported.
+        if let Some(state) = &self.storage_state {
+            hooks = hooks.with_storage(Arc::new(
+                crate::function_storage::FunctionStorageService::new(state.clone()),
+            ));
+        }
+
         let function_count = hooks.module_registry.len();
         let hooks = Arc::new(hooks);
         self.install_function_seams(Arc::clone(&hooks));

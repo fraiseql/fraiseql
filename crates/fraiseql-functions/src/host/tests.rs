@@ -95,7 +95,7 @@ async fn test_host_storage_get_returns_bytes() {
     // Store the mock data directly (for now, without a real StorageBackend trait)
     // This test is a placeholder until we implement proper storage backend integration
 
-    let result = ctx.storage_get("documents", "file.txt").await;
+    let result = ctx.storage_get("documents", "file.txt", None).await;
 
     // Should fail with Unsupported since storage backend is not configured
     assert!(result.is_err());
@@ -120,7 +120,7 @@ async fn test_host_storage_without_backend_returns_unsupported() {
 
     let ctx = LiveHostContext::new(payload, HostContextConfig::default());
 
-    let result = ctx.storage_get("documents", "file.txt").await;
+    let result = ctx.storage_get("documents", "file.txt", None).await;
 
     assert!(result.is_err());
     match result {
@@ -154,7 +154,9 @@ async fn test_host_storage_put_respects_size_limit() {
 
     // Try to upload larger than limit (but first check if storage is not configured)
     let oversized_data = vec![0u8; 100];
-    let result = ctx.storage_put("documents", "large.txt", &oversized_data, "text/plain").await;
+    let result = ctx
+        .storage_put("documents", "large.txt", &oversized_data, "text/plain", None)
+        .await;
 
     // Should fail with Unsupported since storage backend is not configured
     assert!(result.is_err());

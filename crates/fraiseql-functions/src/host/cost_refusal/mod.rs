@@ -135,8 +135,13 @@ impl DynHostContext for RecordingHost {
         self.inner.http_request(method, url, headers, body)
     }
 
-    fn storage_get(&self, bucket: &str, key: &str) -> BoxFuture<'_, Result<Vec<u8>>> {
-        self.inner.storage_get(bucket, key)
+    fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        tenant: Option<&str>,
+    ) -> BoxFuture<'_, Result<Vec<u8>>> {
+        self.inner.storage_get(bucket, key, tenant)
     }
 
     fn storage_put(
@@ -145,8 +150,9 @@ impl DynHostContext for RecordingHost {
         key: &str,
         body: &[u8],
         content_type: &str,
+        tenant: Option<&str>,
     ) -> BoxFuture<'_, Result<()>> {
-        self.inner.storage_put(bucket, key, body, content_type)
+        self.inner.storage_put(bucket, key, body, content_type, tenant)
     }
 
     fn send_email<'a>(

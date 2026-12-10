@@ -91,7 +91,12 @@ impl crate::HostContext for ScoringHost {
         })
     }
 
-    async fn storage_get(&self, _bucket: &str, _key: &str) -> fraiseql_error::Result<Vec<u8>> {
+    async fn storage_get(
+        &self,
+        _bucket: &str,
+        _key: &str,
+        _tenant: Option<&str>,
+    ) -> fraiseql_error::Result<Vec<u8>> {
         Ok(vec![])
     }
 
@@ -101,6 +106,7 @@ impl crate::HostContext for ScoringHost {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> fraiseql_error::Result<()> {
         Ok(())
     }

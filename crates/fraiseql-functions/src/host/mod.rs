@@ -122,7 +122,12 @@ pub trait HostContext: Send + Sync {
     /// # Errors
     ///
     /// Returns `Err` if the object does not exist or access is denied.
-    fn storage_get(&self, bucket: &str, key: &str) -> impl Future<Output = Result<Vec<u8>>> + Send;
+    fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        tenant: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send;
 
     /// Store an object to storage.
     ///
@@ -135,6 +140,7 @@ pub trait HostContext: Send + Sync {
         key: &str,
         body: &[u8],
         content_type: &str,
+        tenant: Option<&str>,
     ) -> impl Future<Output = Result<()>> + Send;
 
     /// Send an email.
@@ -289,7 +295,12 @@ impl HostContext for NoopHostContext {
         })
     }
 
-    async fn storage_get(&self, _bucket: &str, _key: &str) -> Result<Vec<u8>> {
+    async fn storage_get(
+        &self,
+        _bucket: &str,
+        _key: &str,
+        _tenant: Option<&str>,
+    ) -> Result<Vec<u8>> {
         Err(fraiseql_error::FraiseQLError::Unsupported {
             message: "HostContext::storage_get not implemented".to_string(),
         })
@@ -301,6 +312,7 @@ impl HostContext for NoopHostContext {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> Result<()> {
         Err(fraiseql_error::FraiseQLError::Unsupported {
             message: "HostContext::storage_put not implemented".to_string(),

@@ -341,7 +341,18 @@ The host surface (`HostContext`) exposes:
   can *write* nothing (fail-closed). **`before:mutation` is the exception**: its
   bridge is read-only and runs as the *requesting principal*, not a `run_as`
   ceiling (#1328) — see the per-trigger table below.
-- `storage_get` / `storage_put` — object storage.
+- `storage_get` / `storage_put` — object storage, through the same rules as the
+  storage API: the bucket's read and write rules, its size and content-type limits, and
+  the owner-or-admin rule on an overwrite. A call acts as the dispatch identity (the
+  caller whose write triggered the function, else its `run_as` identity), and the
+  object's owner is that identity's subject: the caller, the `run_as` `user_id`, else
+  `system_job:<function>`. A dispatch with no identity is refused. An identity scoped
+  to a tenant stores and reads in that tenant, and so does an unscoped identity on a
+  dispatch a tenant's write triggered; either is refused if the call names a tenant,
+  its own included. Otherwise the call is in the default tenant, or in the tenant it
+  names, which must be registered and active when the server runs tenants. A missing
+  object and one the identity may not read get the same error. Without `[storage]`
+  both calls are unsupported.
 - `env_var` — read allowlisted secrets/config (granted via
   `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, or `[sources] allowed_env_vars` /
   `FRAISEQL_SOURCES_ALLOWED_ENV_VARS` for sources). A non-allowlisted name is a

@@ -215,7 +215,7 @@ impl io::Host for StoreData {
 
     async fn storage_get(&mut self, bucket: String, key: String) -> Result<Vec<u8>, String> {
         let host = self.require_host_context()?;
-        host.storage_get(&bucket, &key).await.map_err(host_err_string)
+        host.storage_get(&bucket, &key, None).await.map_err(host_err_string)
     }
 
     async fn storage_put(
@@ -226,7 +226,7 @@ impl io::Host for StoreData {
         content_type: String,
     ) -> Result<(), String> {
         let host = self.require_host_context()?;
-        host.storage_put(&bucket, &key, &body, &content_type)
+        host.storage_put(&bucket, &key, &body, &content_type, None)
             .await
             .map_err(host_err_string)
     }

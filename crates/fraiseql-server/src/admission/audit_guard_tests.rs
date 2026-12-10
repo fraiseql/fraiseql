@@ -275,6 +275,12 @@ const TENANT_CALLERS: &[(&str, &str, &str)] = &[
          audit cells for the Flight suite",
     ),
     (
+        "function_storage.rs",
+        "object_tenant",
+        "checks the tenant a function's storage call names is registered and active; it \
+         runs and charges nothing, and the refusal is the guest's error",
+    ),
+    (
         "query_bridge.rs",
         "execute_query",
         "a function's query runs as the function's declared identity, admitted when the \

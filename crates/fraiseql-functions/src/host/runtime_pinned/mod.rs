@@ -105,10 +105,18 @@ impl DynHostContext for RuntimePinnedHost {
         })
     }
 
-    fn storage_get(&self, bucket: &str, key: &str) -> BoxFuture<'_, Result<Vec<u8>>> {
+    fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        tenant: Option<&str>,
+    ) -> BoxFuture<'_, Result<Vec<u8>>> {
         let bucket = bucket.to_string();
         let key = key.to_string();
-        self.pinned(move |inner| Box::pin(async move { inner.storage_get(&bucket, &key).await }))
+        let tenant = tenant.map(str::to_owned);
+        self.pinned(move |inner| {
+            Box::pin(async move { inner.storage_get(&bucket, &key, tenant.as_deref()).await })
+        })
     }
 
     fn storage_put(
@@ -117,13 +125,17 @@ impl DynHostContext for RuntimePinnedHost {
         key: &str,
         body: &[u8],
         content_type: &str,
+        tenant: Option<&str>,
     ) -> BoxFuture<'_, Result<()>> {
         let bucket = bucket.to_string();
         let key = key.to_string();
         let body = body.to_vec();
         let content_type = content_type.to_string();
+        let tenant = tenant.map(str::to_owned);
         self.pinned(move |inner| {
-            Box::pin(async move { inner.storage_put(&bucket, &key, &body, &content_type).await })
+            Box::pin(async move {
+                inner.storage_put(&bucket, &key, &body, &content_type, tenant.as_deref()).await
+            })
         })
     }
 

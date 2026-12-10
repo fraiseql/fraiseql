@@ -31,6 +31,13 @@ impl Server {
         // The dispatched functions' query bridge runs against the executor this state
         // serves, so the observer learns it here, the one place every entry point's state
         // is made.
+        // A function naming a tenant for an object is held to the same registry.
+        #[cfg(feature = "functions-runtime")]
+        if let Some(storage) =
+            self.functions_hooks.as_ref().and_then(|hooks| hooks.storage.as_ref())
+        {
+            storage.bind_tenants(&crate::query_bridge::ExecutorSource::of(&state));
+        }
         #[cfg(feature = "functions-runtime")]
         if let Some(observer) = &self.after_mutation_observer {
             observer.bind_executor(&crate::query_bridge::ExecutorSource::of(&state));

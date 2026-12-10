@@ -647,10 +647,10 @@ async fn test_host_storage_get_returns_bytes() {
     let test_data = b"hello world".to_vec();
     backend.store("documents", "file.txt", test_data.clone());
 
-    let mut ctx = LiveHostContext::new(payload, HostContextConfig::default());
-    ctx.storage_backend = Some(backend as Arc<dyn super::storage::StorageBackend>);
+    let ctx = LiveHostContext::new(payload, HostContextConfig::default())
+        .with_storage(backend as Arc<dyn super::storage::FunctionStorage>);
 
-    let result = ctx.storage_get("documents", "file.txt").await;
+    let result = ctx.storage_get("documents", "file.txt", None).await;
 
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), test_data);
@@ -667,11 +667,11 @@ async fn test_host_storage_put_creates_object() {
     };
 
     let backend = super::storage::MockStorageBackend::new();
-    let mut ctx = LiveHostContext::new(payload, HostContextConfig::default());
-    ctx.storage_backend = Some(backend.clone() as Arc<dyn super::storage::StorageBackend>);
+    let ctx = LiveHostContext::new(payload, HostContextConfig::default())
+        .with_storage(backend.clone() as Arc<dyn super::storage::FunctionStorage>);
 
     let test_data = b"test file content".as_slice();
-    let result = ctx.storage_put("documents", "newfile.txt", test_data, "text/plain").await;
+    let result = ctx.storage_put("documents", "newfile.txt", test_data, "text/plain", None).await;
 
     assert!(result.is_ok());
     // Verify the data was stored
@@ -689,10 +689,10 @@ async fn test_host_storage_get_nonexistent_returns_not_found() {
     };
 
     let backend = super::storage::MockStorageBackend::new();
-    let mut ctx = LiveHostContext::new(payload, HostContextConfig::default());
-    ctx.storage_backend = Some(backend as Arc<dyn super::storage::StorageBackend>);
+    let ctx = LiveHostContext::new(payload, HostContextConfig::default())
+        .with_storage(backend as Arc<dyn super::storage::FunctionStorage>);
 
-    let result = ctx.storage_get("documents", "nonexistent.txt").await;
+    let result = ctx.storage_get("documents", "nonexistent.txt", None).await;
 
     assert!(result.is_err());
     match result {
@@ -719,12 +719,19 @@ async fn test_host_storage_put_respects_size_limit() {
     let mut config = HostContextConfig::default();
     config.max_storage_upload_bytes = 10; // 10 bytes limit
 
-    let mut ctx = LiveHostContext::new(payload, config);
-    ctx.storage_backend = Some(backend as Arc<dyn super::storage::StorageBackend>);
+    let ctx = LiveHostContext::new(payload, config)
+        .with_storage(backend.clone() as Arc<dyn super::storage::FunctionStorage>);
 
     // Try to upload larger than limit
     let oversized_data = vec![0u8; 100];
-    let result = ctx.storage_put("documents", "large.txt", &oversized_data, "text/plain").await;
+    let result = ctx
+        .storage_put("documents", "large.txt", &oversized_data, "text/plain", None)
+        .await;
+    // The host's limit is checked first: the store never saw the call.
+    assert!(
+        backend.tenants.lock().unwrap().is_empty(),
+        "the store was called past the host limit"
+    );
 
     assert!(result.is_err());
     match result {
@@ -1236,4 +1243,53 @@ async fn test_send_email_unconfigured_fails_loud() {
     // Fail loud (Unsupported / 501), never a silent phantom success — mirror
     // `sql_query`.
     assert_eq!(error.status_code(), 501);
+}
+
+/// The tenant a guest names reaches the store unchanged, on a read and on a write, and
+/// naming none reaches it as none: what the tenant means is the store's rule.
+#[tokio::test]
+async fn the_tenant_a_guest_names_reaches_the_store() {
+    let payload = EventPayload {
+        trigger_type: "test".to_string(),
+        entity:       "File".to_string(),
+        event_kind:   "created".to_string(),
+        data:         serde_json::json!({}),
+        timestamp:    fraiseql_time::Timestamp::now(),
+    };
+    let backend = super::storage::MockStorageBackend::new();
+    backend.store("documents", "file.txt", b"x".to_vec());
+    let ctx = LiveHostContext::new(payload, HostContextConfig::default())
+        .with_storage(backend.clone() as Arc<dyn super::storage::FunctionStorage>);
+
+    ctx.storage_get("documents", "file.txt", Some("acme")).await.unwrap();
+    ctx.storage_put("documents", "new.txt", b"y", "text/plain", Some("acme"))
+        .await
+        .unwrap();
+    ctx.storage_get("documents", "file.txt", None).await.unwrap();
+    assert_eq!(
+        *backend.tenants.lock().unwrap(),
+        [Some("acme".to_owned()), Some("acme".to_owned()), None]
+    );
+}
+
+/// Without a store, as on a server with no `[storage]`, both ops are unsupported.
+#[tokio::test]
+async fn without_a_store_storage_is_unsupported() {
+    let payload = EventPayload {
+        trigger_type: "test".to_string(),
+        entity:       "File".to_string(),
+        event_kind:   "created".to_string(),
+        data:         serde_json::json!({}),
+        timestamp:    fraiseql_time::Timestamp::now(),
+    };
+    let ctx = LiveHostContext::new(payload, HostContextConfig::default());
+    for result in [
+        ctx.storage_get("documents", "file.txt", None).await.map(drop),
+        ctx.storage_put("documents", "f.txt", b"y", "text/plain", None).await,
+    ] {
+        assert!(
+            matches!(result, Err(fraiseql_error::FraiseQLError::Unsupported { .. })),
+            "{result:?}"
+        );
+    }
 }

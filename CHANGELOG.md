@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`HostContext::storage_get` and `storage_put` take a tenant.** Both, and their
+  `DynHostContext` forms, take a trailing `tenant: Option<&str>`, the tenant the guest
+  named. A function's storage is a `FunctionStorage`, installed with
+  `LiveHostContext::with_storage`; `StorageBackend` stays the raw store the host writes
+  to itself and is no longer a function's storage.
+
 - **A GraphQL list read without a page argument reads the default page size.** A root
   list written without `limit` reads `[validation] max_page_size` rows (1000 by default),
   and a nested list its first `max_page_size` elements. Pass `limit` and `offset` to read
@@ -2063,6 +2069,18 @@ disagreed, and the promise was the part that was wrong.
   (`expose: OperationAudience::Public` keeps the operation public).
 
 ### Added
+
+- **Functions store and fetch objects.** `storage_get` and `storage_put` reach the
+  server's `[storage]` buckets from `after:mutation`, `after:capture`, `after:ingest`,
+  `cron:` functions and scheduled sources, through the rules the storage API applies:
+  the bucket's read and write rules, its size and content-type limits, and the
+  owner-or-admin rule on an overwrite. A call acts as the dispatch identity, and the
+  object's owner is its subject (the caller, the `run_as` `user_id`, else
+  `system_job:<function>`). Each call takes an optional tenant: an identity scoped to a
+  tenant, or an unscoped one on a dispatch a tenant's write triggered, stores in that
+  tenant and may not name one; otherwise a named tenant must be registered and active.
+  Without `[storage]` both calls stay unsupported. See
+  [Functions](docs/architecture/functions.md).
 
 - **Operations only functions call: `expose = "functions"` on a query or a mutation
   (#3176).** The operation is in the schema the server runs and absent from the one it

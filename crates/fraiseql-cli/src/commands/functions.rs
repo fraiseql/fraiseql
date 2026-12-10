@@ -520,8 +520,13 @@ impl HostContext for RecordingHost {
         }
     }
 
-    async fn storage_get(&self, bucket: &str, key: &str) -> fraiseql_error::Result<Vec<u8>> {
-        self.record("storage_get", format!("{bucket}/{key}"));
+    async fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        tenant: Option<&str>,
+    ) -> fraiseql_error::Result<Vec<u8>> {
+        self.record("storage_get", storage_target(bucket, key, tenant));
         Ok(Vec::new())
     }
 
@@ -531,8 +536,9 @@ impl HostContext for RecordingHost {
         key: &str,
         _body: &[u8],
         _content_type: &str,
+        tenant: Option<&str>,
     ) -> fraiseql_error::Result<()> {
-        self.record("storage_put", format!("{bucket}/{key}"));
+        self.record("storage_put", storage_target(bucket, key, tenant));
         Ok(())
     }
 
@@ -707,5 +713,14 @@ fn print_logs_and_ops(logs: &[fraiseql_functions::LogEntry], calls: &[HostOpCall
         for call in calls {
             println!("  {} {}", call.op, call.summary);
         }
+    }
+}
+
+/// What a mocked storage call addressed: `bucket/key`, and the tenant when the guest
+/// named one.
+fn storage_target(bucket: &str, key: &str, tenant: Option<&str>) -> String {
+    match tenant {
+        Some(tenant) => format!("{bucket}/{key} in tenant {tenant}"),
+        None => format!("{bucket}/{key}"),
     }
 }

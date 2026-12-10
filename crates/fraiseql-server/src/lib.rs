@@ -75,6 +75,8 @@ pub mod function_dispatch;
 /// so the dead-code allowance mirrors `routes::after_mutation`.
 #[cfg_attr(not(feature = "functions-runtime"), allow(dead_code))]
 mod function_metrics;
+#[cfg(feature = "functions-runtime")]
+pub mod function_storage;
 pub mod middleware;
 // Mutual exclusion for the server-owned DDL the subsystems run at startup. The module
 // carries its own `//!` documentation; an outer doc comment here would make rustdoc

@@ -461,6 +461,7 @@ impl DynHostContext for HostContextSnapshot {
         &self,
         _bucket: &str,
         _key: &str,
+        _tenant: Option<&str>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = fraiseql_error::Result<Vec<u8>>> + Send + '_>,
     > {
@@ -477,6 +478,7 @@ impl DynHostContext for HostContextSnapshot {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = fraiseql_error::Result<()>> + Send + '_>>
     {
         Box::pin(async {

@@ -51,6 +51,7 @@ impl DynHostContext for ThreadProbeHost {
         &self,
         _bucket: &str,
         _key: &str,
+        _tenant: Option<&str>,
     ) -> BoxFuture<'_, fraiseql_error::Result<Vec<u8>>> {
         Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }
@@ -61,6 +62,7 @@ impl DynHostContext for ThreadProbeHost {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> BoxFuture<'_, fraiseql_error::Result<()>> {
         Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }

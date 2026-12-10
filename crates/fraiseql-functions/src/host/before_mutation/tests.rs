@@ -121,8 +121,11 @@ async fn every_op_outside_the_surface_refuses_by_name() {
             "http_request",
             host.http_request("GET", "https://example.tld", &[], None).await.unwrap_err(),
         ),
-        ("storage_get", host.storage_get("b", "k").await.unwrap_err()),
-        ("storage_put", host.storage_put("b", "k", b"x", "text/plain").await.unwrap_err()),
+        ("storage_get", host.storage_get("b", "k", None).await.unwrap_err()),
+        (
+            "storage_put",
+            host.storage_put("b", "k", b"x", "text/plain", None).await.unwrap_err(),
+        ),
         ("env_var", host.env_var("PATH").unwrap_err()),
     ];
 

@@ -91,8 +91,8 @@ async fn the_ops_outside_the_surface_refuse_by_name() {
 
     for (op, error) in [
         ("sql_query", host.sql_query("SELECT 1", &[]).await.err()),
-        ("storage_get", host.storage_get("b", "k").await.err()),
-        ("storage_put", host.storage_put("b", "k", b"x", "text/plain").await.err()),
+        ("storage_get", host.storage_get("b", "k", None).await.err()),
+        ("storage_put", host.storage_put("b", "k", b"x", "text/plain", None).await.err()),
         ("env_var", host.env_var("PATH").err()),
     ] {
         let error = error.unwrap_or_else(|| panic!("`{op}` must refuse"));

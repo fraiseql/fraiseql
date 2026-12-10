@@ -80,9 +80,22 @@ pub struct ScheduledPoller {
     /// In-memory window state: deduplicates within a process, as the lease does across
     /// replicas.
     pub(crate) state:           CronExecutionState,
+    /// The object store the module reaches, as its `run_as` identity. `None` → the
+    /// server has no `[storage]`. Set via [`with_storage`](Self::with_storage).
+    pub(crate) storage:         Option<Arc<crate::function_storage::FunctionStorageService>>,
 }
 
 impl ScheduledPoller {
+    /// Give the module an object store: the storage service, as its `run_as` identity.
+    #[must_use]
+    pub fn with_storage(
+        mut self,
+        storage: Option<Arc<crate::function_storage::FunctionStorageService>>,
+    ) -> Self {
+        self.storage = storage;
+        self
+    }
+
     /// The kind's label in logs.
     const fn kind_label(&self) -> &'static str {
         match self.kind {
@@ -140,7 +153,11 @@ impl ScheduledPoller {
         payload: EventPayload,
         idempotency_token: &str,
     ) -> Arc<dyn DynHostContext> {
-        let host = LiveHostContext::new(payload, self.host_config.clone());
+        let mut host = LiveHostContext::new(payload, self.host_config.clone());
+        // No write triggered a firing, so no tenant narrows the identity.
+        if let Some(storage) = self.storage.as_ref() {
+            host = host.with_storage(storage.for_invocation(Some(&self.identity), None));
+        }
         let host = match &self.kind {
             ScheduledKind::Cron { .. } => host,
             #[cfg(feature = "sources")]

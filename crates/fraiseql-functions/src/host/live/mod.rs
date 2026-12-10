@@ -124,8 +124,9 @@ pub struct LiveHostContext {
     /// HTTP client for outbound requests.
     http_client: Option<Arc<reqwest::Client>>,
 
-    /// Storage backend for file operations.
-    pub storage_backend: Option<Arc<dyn storage::StorageBackend>>,
+    /// The object store this invocation reaches, under its identity. `None` →
+    /// `storage_get` and `storage_put` are unsupported: the server has no `[storage]`.
+    storage: Option<Arc<dyn storage::FunctionStorage>>,
 
     /// The identity this invocation runs as — the triggering caller's
     /// authenticated context where one exists, else the function's `run_as`
@@ -175,7 +176,7 @@ impl LiveHostContext {
             logs: Arc::new(std::sync::Mutex::new(Vec::new())),
             query_executor: None,
             http_client: None,
-            storage_backend: None,
+            storage: None,
             security_context: None,
             sender_resolver: None,
             email_transport: None,
@@ -209,13 +210,24 @@ impl LiveHostContext {
             logs: Arc::new(std::sync::Mutex::new(Vec::new())),
             query_executor: None,
             http_client: Some(http_client),
-            storage_backend: None,
+            storage: None,
             security_context: None,
             sender_resolver: None,
             email_transport: None,
             idempotency_token: None,
             source_cursor: None,
         }
+    }
+
+    /// Give the function an object store, enabling
+    /// [`storage_get`](HostContext::storage_get) and
+    /// [`storage_put`](HostContext::storage_put). The store acts under this invocation's
+    /// identity: build it from the same identity as
+    /// [`with_security_context`](Self::with_security_context).
+    #[must_use]
+    pub fn with_storage(mut self, storage: Arc<dyn storage::FunctionStorage>) -> Self {
+        self.storage = Some(storage);
+        self
     }
 
     /// Wire the identity this invocation runs as (#803): the triggering
@@ -229,6 +241,13 @@ impl LiveHostContext {
     pub fn with_security_context(mut self, security_context: SecurityContext) -> Self {
         self.security_context = Some(security_context);
         self
+    }
+
+    /// The object store, or why there is none: the server has no `[storage]`.
+    fn storage(&self) -> Result<&Arc<dyn storage::FunctionStorage>> {
+        self.storage.as_ref().ok_or_else(|| fraiseql_error::FraiseQLError::Unsupported {
+            message: "storage backend not configured".to_string(),
+        })
     }
 
     /// Get captured logs (for testing).
@@ -361,14 +380,8 @@ impl HostContext for LiveHostContext {
         .await
     }
 
-    async fn storage_get(&self, bucket: &str, key: &str) -> Result<Vec<u8>> {
-        let backend = self.storage_backend.as_ref().ok_or_else(|| {
-            fraiseql_error::FraiseQLError::Unsupported {
-                message: "storage backend not configured".to_string(),
-            }
-        })?;
-
-        backend.get(bucket, key).await
+    async fn storage_get(&self, bucket: &str, key: &str, tenant: Option<&str>) -> Result<Vec<u8>> {
+        self.storage()?.get(bucket, key, tenant).await
     }
 
     async fn storage_put(
@@ -377,8 +390,10 @@ impl HostContext for LiveHostContext {
         key: &str,
         body: &[u8],
         content_type: &str,
+        tenant: Option<&str>,
     ) -> Result<()> {
-        // Check size limit
+        // The host's own limit, before the store's: a body past it never reaches the
+        // bucket's rules.
         if body.len() > self.config.max_storage_upload_bytes {
             return Err(fraiseql_error::FraiseQLError::Validation {
                 message: format!(
@@ -390,13 +405,7 @@ impl HostContext for LiveHostContext {
             });
         }
 
-        let backend = self.storage_backend.as_ref().ok_or_else(|| {
-            fraiseql_error::FraiseQLError::Unsupported {
-                message: "storage backend not configured".to_string(),
-            }
-        })?;
-
-        backend.put(bucket, key, body, content_type).await
+        self.storage()?.put(bucket, key, body, content_type, tenant).await
     }
 
     async fn send_email(

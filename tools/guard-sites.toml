@@ -319,6 +319,11 @@ crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- field_filter_tests field_rbac field_authz"
 
 [[shard]]
+name = "server-lib-function-storage"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --lib -- function_storage:: --test-threads=1"
+
+[[shard]]
 name = "server-lib-session-store"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- token_revocation_tests"
@@ -674,6 +679,17 @@ killers = [
   "function_writes::an_unregistered_or_suspended_tenants_function_write_is_refused",
 ]
 shard = "bridge"
+
+[[site]]
+id = "tenancy.function-storage.registry"
+file = "crates/fraiseql-server/src/function_storage.rs"
+function = "object_tenant"
+anchor = "source.executor_for(Some(key))?;"
+mutant = "let _ = source.executor_for(Some(key));"
+killers = [
+  "function_storage::tests::a_tenant_the_registry_does_not_hold_active_is_refused",
+]
+shard = "server-lib-function-storage"
 
 [[site]]
 id = "tenancy.bridge.steering"

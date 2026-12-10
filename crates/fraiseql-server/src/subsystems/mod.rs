@@ -120,6 +120,12 @@ pub struct BeforeMutationHooks {
     /// from the function's definition. Read through [`limits_for`](Self::limits_for).
     #[cfg(feature = "functions-runtime")]
     pub function_limits: std::collections::HashMap<String, fraiseql_functions::ResourceLimits>,
+
+    /// The object store dispatched functions reach, under each invocation's identity.
+    /// `None` → `storage_get` and `storage_put` are unsupported: the server has no
+    /// `[storage]`. Set via [`with_storage`](Self::with_storage).
+    #[cfg(feature = "functions-runtime")]
+    pub storage: Option<Arc<crate::function_storage::FunctionStorageService>>,
 }
 
 impl BeforeMutationHooks {
@@ -163,6 +169,8 @@ impl BeforeMutationHooks {
             run_as: std::collections::HashMap::new(),
             #[cfg(feature = "functions-runtime")]
             function_limits: std::collections::HashMap::new(),
+            #[cfg(feature = "functions-runtime")]
+            storage: None,
         }
     }
 
@@ -194,6 +202,18 @@ impl BeforeMutationHooks {
     #[must_use]
     pub fn with_egress(mut self, allowed_domains: Vec<String>) -> Self {
         self.egress = allowed_domains.into();
+        self
+    }
+
+    /// Give dispatched functions an object store: the storage service, under each
+    /// invocation's identity.
+    #[cfg(feature = "functions-runtime")]
+    #[must_use]
+    pub fn with_storage(
+        mut self,
+        storage: Arc<crate::function_storage::FunctionStorageService>,
+    ) -> Self {
+        self.storage = Some(storage);
         self
     }
 
@@ -297,6 +317,7 @@ impl FunctionsSubsystem {
             egress: std::sync::Arc::from([]),
             run_as,
             function_limits,
+            storage: None,
         }
     }
 }

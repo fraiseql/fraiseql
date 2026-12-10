@@ -198,6 +198,7 @@ impl ScheduledPoller {
             limits,
             idempotency_key,
             state: initial_state,
+            storage: None,
         }
     }
 }
@@ -288,23 +289,26 @@ pub async fn build_cron_pollers(
         let initial_state =
             cron_state.resume_state(&trigger.function_name, &trigger.schedule).await?;
 
-        pollers.push(ScheduledPoller::cron(
-            trigger,
-            schedule,
-            module,
-            Arc::clone(&hooks.observer),
-            query_executor,
-            identity,
-            LeaseGuardedRunner::postgres(
-                db_pool.clone(),
-                format!("cron:{}", trigger.function_name),
-            ),
-            cron_state.clone(),
-            host_config.clone(),
-            limits,
-            hooks.idempotency_key.clone(),
-            initial_state,
-        ));
+        pollers.push(
+            ScheduledPoller::cron(
+                trigger,
+                schedule,
+                module,
+                Arc::clone(&hooks.observer),
+                query_executor,
+                identity,
+                LeaseGuardedRunner::postgres(
+                    db_pool.clone(),
+                    format!("cron:{}", trigger.function_name),
+                ),
+                cron_state.clone(),
+                host_config.clone(),
+                limits,
+                hooks.idempotency_key.clone(),
+                initial_state,
+            )
+            .with_storage(hooks.storage.clone()),
+        );
     }
     Ok(pollers)
 }

@@ -77,6 +77,7 @@ impl crate::host::dyn_context::DynHostContext for ReusedStreamHost {
         &self,
         _bucket: &str,
         _key: &str,
+        _tenant: Option<&str>,
     ) -> crate::host::dyn_context::BoxFuture<'_, fraiseql_error::Result<Vec<u8>>> {
         Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }
@@ -87,6 +88,7 @@ impl crate::host::dyn_context::DynHostContext for ReusedStreamHost {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> crate::host::dyn_context::BoxFuture<'_, fraiseql_error::Result<()>> {
         Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }
@@ -679,6 +681,7 @@ impl crate::host::dyn_context::DynHostContext for PendingOpHost {
         &self,
         _bucket: &str,
         _key: &str,
+        _tenant: Option<&str>,
     ) -> crate::host::dyn_context::BoxFuture<'_, fraiseql_error::Result<Vec<u8>>> {
         Box::pin(async { Ok(vec![]) })
     }
@@ -689,6 +692,7 @@ impl crate::host::dyn_context::DynHostContext for PendingOpHost {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> crate::host::dyn_context::BoxFuture<'_, fraiseql_error::Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -993,7 +997,12 @@ impl crate::HostContext for MockHostContext {
         })
     }
 
-    async fn storage_get(&self, bucket: &str, key: &str) -> fraiseql_error::Result<Vec<u8>> {
+    async fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        _tenant: Option<&str>,
+    ) -> fraiseql_error::Result<Vec<u8>> {
         Ok(format!("stored:{bucket}/{key}").into_bytes())
     }
 
@@ -1003,6 +1012,7 @@ impl crate::HostContext for MockHostContext {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> fraiseql_error::Result<()> {
         Ok(())
     }

@@ -125,7 +125,12 @@ impl HostContext for BeforeMutationHost {
         Err(Self::outside_the_surface("http_request"))
     }
 
-    async fn storage_get(&self, _bucket: &str, _key: &str) -> Result<Vec<u8>> {
+    async fn storage_get(
+        &self,
+        _bucket: &str,
+        _key: &str,
+        _tenant: Option<&str>,
+    ) -> Result<Vec<u8>> {
         Err(Self::outside_the_surface("storage_get"))
     }
 
@@ -135,6 +140,7 @@ impl HostContext for BeforeMutationHost {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
+        _tenant: Option<&str>,
     ) -> Result<()> {
         Err(Self::outside_the_surface("storage_put"))
     }

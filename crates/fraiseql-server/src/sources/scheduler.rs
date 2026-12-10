@@ -194,6 +194,7 @@ pub fn build_source_pollers(
                     hooks.idempotency_key.clone(),
                     log_payloads,
                 )
+                .with_storage(hooks.storage.clone())
             },
         )
         .collect())

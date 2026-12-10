@@ -127,3 +127,70 @@ async fn under_the_tenancy_runtime_the_observer_dispatches_through_the_registry(
     }))
     .await;
 }
+
+/// A server with `[storage]` hands its dispatched functions the storage service, bound to
+/// the serving state's tenant registry; one without hands them none, so `storage_get` and
+/// `storage_put` stay unsupported.
+#[tokio::test]
+#[allow(clippy::future_not_send)] // Reason: `temp_env`'s lock guard is not `Send`.
+async fn dispatched_functions_reach_storage_when_the_server_has_it() {
+    let unset = fraiseql_functions::modules::dirs::DIR_ENV_VARS.map(|var| (var, None::<&str>));
+    Box::pin(temp_env::async_with_vars(unset, async {
+        for with_storage in [true, false] {
+            let modules = tempfile::tempdir().unwrap();
+            std::fs::write(modules.path().join("onOrder.wasm"), b"\0asm\x01\0\0\0").unwrap();
+            let functions: FunctionsConfig = serde_json::from_value(serde_json::json!({
+                "module_dir": modules.path(),
+                "definitions": [
+                    { "name": "onOrder", "trigger": "after:mutation:Order", "runtime": "Wasm" }
+                ]
+            }))
+            .unwrap();
+            let config = ServerConfig {
+                cors_enabled: false,
+                ..ServerConfig::default()
+            };
+            let server = Box::pin(Server::new(
+                config,
+                CompiledSchema::new(),
+                Arc::new(FailingAdapter::new()),
+                None,
+            ))
+            .await
+            .unwrap()
+            .with_functions_config(Some(functions));
+            let mut server = if with_storage {
+                server.with_storage_state(unused_storage())
+            } else {
+                server
+            };
+
+            let _state = server.provisioned_app_state().await.unwrap();
+
+            let hooks = server.functions_hooks.as_ref().expect("the runtime was prepared");
+            match &hooks.storage {
+                Some(storage) => {
+                    assert!(with_storage, "storage reached functions on a server without it");
+                    assert!(storage.is_bound(), "the storage service holds no tenant registry");
+                },
+                None => assert!(!with_storage, "a server with storage withheld it from functions"),
+            }
+        }
+    }))
+    .await;
+}
+
+/// A storage state nothing in the cell above reads: its pool connects lazily, to nothing.
+fn unused_storage() -> fraiseql_storage::StorageState {
+    let pool = || sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap();
+    fraiseql_storage::StorageState::new(
+        Arc::new(fraiseql_storage::StorageBackend::Local(fraiseql_storage::LocalBackend::new(
+            "/nonexistent",
+        ))),
+        Arc::new(fraiseql_storage::StorageMetadataRepo::new(pool())),
+        fraiseql_storage::StorageRlsEvaluator::new(),
+        std::collections::HashMap::new(),
+        Arc::new(fraiseql_storage::UploadSessionRepo::new(pool())),
+        Arc::new(fraiseql_storage::StoragePolicyStore::new(pool())),
+    )
+}

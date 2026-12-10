@@ -874,6 +874,9 @@ struct DurableDispatcher {
     /// Past it the ledger's sweep runs the dispatch again, so no retry is slept past it.
     /// `None` when no ledger records the run.
     lease:                  Option<std::time::Duration>,
+    /// The object store the dispatched host reaches, under its identity. `None` → the
+    /// server has no `[storage]`.
+    storage:                Option<std::sync::Arc<crate::function_storage::FunctionStorageService>>,
 }
 
 #[cfg(feature = "functions-runtime")]
@@ -933,8 +936,15 @@ impl DurableDispatcher {
         let host_identity = self.caller.clone().unwrap_or_else(|| run_as_identity.clone());
         let mut live =
             fraiseql_functions::host::live::LiveHostContext::new(payload, self.host_config.clone())
-                .with_idempotency_token(idempotency_token)
-                .with_security_context(host_identity);
+                .with_idempotency_token(idempotency_token);
+        // The object store acts as the host identity, within the tenant whose write
+        // triggered the function when that identity is pinned to none, as the bridge below
+        // writes within it.
+        if let Some(storage) = self.storage.as_ref() {
+            live = live
+                .with_storage(storage.for_invocation(Some(&host_identity), self.tenant.as_deref()));
+        }
+        let mut live = live.with_security_context(host_identity);
         // Enable `send_email` (host-owned `from` + transport) when both are wired.
         if let (Some(resolver), Some(transport)) =
             (self.sender_resolver.as_ref(), self.email_transport.as_ref())
@@ -1479,6 +1489,7 @@ fn base_dispatcher(
         caller,
         tenant,
         lease,
+        storage: hooks.storage.clone(),
     }
 }
 

@@ -153,7 +153,7 @@ pub(crate) async fn fraiseql_storage_get(
     #[string] key: String,
 ) -> Result<Vec<u8>, AnyError> {
     let host = require_host_rc(&state)?;
-    host.storage_get(&bucket, &key).await.map_err(op_error)
+    host.storage_get(&bucket, &key, None).await.map_err(op_error)
 }
 
 /// Store an object to storage on behalf of the guest.
@@ -169,7 +169,9 @@ pub(crate) async fn fraiseql_storage_put(
 ) -> Result<(), AnyError> {
     let host = require_host_rc(&state)?;
     let body = body.to_vec();
-    host.storage_put(&bucket, &key, &body, &content_type).await.map_err(op_error)
+    host.storage_put(&bucket, &key, &body, &content_type, None)
+        .await
+        .map_err(op_error)
 }
 
 /// Send an email on behalf of the guest (the `from` is host-owned).

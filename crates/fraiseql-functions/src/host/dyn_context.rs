@@ -48,7 +48,12 @@ pub trait DynHostContext: Send + Sync {
     ) -> BoxFuture<'_, Result<HttpResponse>>;
 
     /// Retrieve an object from storage.
-    fn storage_get(&self, bucket: &str, key: &str) -> BoxFuture<'_, Result<Vec<u8>>>;
+    fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        tenant: Option<&str>,
+    ) -> BoxFuture<'_, Result<Vec<u8>>>;
 
     /// Store an object to storage.
     fn storage_put(
@@ -57,6 +62,7 @@ pub trait DynHostContext: Send + Sync {
         key: &str,
         body: &[u8],
         content_type: &str,
+        tenant: Option<&str>,
     ) -> BoxFuture<'_, Result<()>>;
 
     /// Send an email (host-owned `from`).
@@ -151,10 +157,18 @@ impl<T: crate::HostContext + Send + Sync> DynHostContext for T {
         })
     }
 
-    fn storage_get(&self, bucket: &str, key: &str) -> BoxFuture<'_, Result<Vec<u8>>> {
+    fn storage_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        tenant: Option<&str>,
+    ) -> BoxFuture<'_, Result<Vec<u8>>> {
         let bucket = bucket.to_string();
         let key = key.to_string();
-        Box::pin(async move { crate::HostContext::storage_get(self, &bucket, &key).await })
+        let tenant = tenant.map(str::to_owned);
+        Box::pin(async move {
+            crate::HostContext::storage_get(self, &bucket, &key, tenant.as_deref()).await
+        })
     }
 
     fn storage_put(
@@ -163,13 +177,23 @@ impl<T: crate::HostContext + Send + Sync> DynHostContext for T {
         key: &str,
         body: &[u8],
         content_type: &str,
+        tenant: Option<&str>,
     ) -> BoxFuture<'_, Result<()>> {
         let bucket = bucket.to_string();
         let key = key.to_string();
         let body = body.to_vec();
         let content_type = content_type.to_string();
+        let tenant = tenant.map(str::to_owned);
         Box::pin(async move {
-            crate::HostContext::storage_put(self, &bucket, &key, &body, &content_type).await
+            crate::HostContext::storage_put(
+                self,
+                &bucket,
+                &key,
+                &body,
+                &content_type,
+                tenant.as_deref(),
+            )
+            .await
         })
     }
 
