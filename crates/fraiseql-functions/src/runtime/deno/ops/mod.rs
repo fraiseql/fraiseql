@@ -142,23 +142,48 @@ pub(crate) async fn fraiseql_http_request(
     })
 }
 
+/// What a guest's storage call may say beyond its arguments: the tenant the object is
+/// in. Any other key is refused, so a misspelt `tenant` is not read as naming none.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StorageOptions {
+    tenant: Option<String>,
+}
+
+/// The tenant a storage call's trailing options name, if any.
+///
+/// The options arrive as JSON and are read here, not by the op's own argument
+/// conversion, which reads only the fields it knows and would let an unknown key pass.
+fn storage_tenant(options: Option<serde_json::Value>) -> Result<Option<String>, AnyError> {
+    match options {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(options) => serde_json::from_value::<StorageOptions>(options)
+            .map(|options| options.tenant)
+            .map_err(|e| {
+                op_error(fraiseql_error::FraiseQLError::validation(format!("storage options: {e}")))
+            }),
+    }
+}
+
 /// Retrieve an object from storage on behalf of the guest.
 ///
-/// `Deno.core.ops.fraiseql_storage_get(bucket, key) -> Uint8Array`
+/// `Deno.core.ops.fraiseql_storage_get(bucket, key, { tenant }?) -> Uint8Array`
 #[op2(async)]
 #[buffer]
 pub(crate) async fn fraiseql_storage_get(
     state: Rc<RefCell<OpState>>,
     #[string] bucket: String,
     #[string] key: String,
+    #[serde] options: Option<serde_json::Value>,
 ) -> Result<Vec<u8>, AnyError> {
+    let tenant = storage_tenant(options)?;
     let host = require_host_rc(&state)?;
-    host.storage_get(&bucket, &key, None).await.map_err(op_error)
+    host.storage_get(&bucket, &key, tenant.as_deref()).await.map_err(op_error)
 }
 
 /// Store an object to storage on behalf of the guest.
 ///
-/// `Deno.core.ops.fraiseql_storage_put(bucket, key, body, contentType) -> void`
+/// `Deno.core.ops.fraiseql_storage_put(bucket, key, body, contentType, { tenant }?) -> void`
 #[op2(async)]
 pub(crate) async fn fraiseql_storage_put(
     state: Rc<RefCell<OpState>>,
@@ -166,10 +191,12 @@ pub(crate) async fn fraiseql_storage_put(
     #[string] key: String,
     #[buffer] body: JsBuffer,
     #[string] content_type: String,
+    #[serde] options: Option<serde_json::Value>,
 ) -> Result<(), AnyError> {
+    let tenant = storage_tenant(options)?;
     let host = require_host_rc(&state)?;
     let body = body.to_vec();
-    host.storage_put(&bucket, &key, &body, &content_type, None)
+    host.storage_put(&bucket, &key, &body, &content_type, tenant.as_deref())
         .await
         .map_err(op_error)
 }

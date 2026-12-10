@@ -440,3 +440,48 @@ async fn test_wasm_guest_calls_auth_context_with_live_host() {
     // Should have a result value (the auth context or error)
     assert!(function_result.value.is_some(), "Auth context should return a value");
 }
+
+/// A component built against the previous host interface, `fraiseql:host@0.1.0`, is
+/// refused at instantiation, naming a 0.1.0 interface it imports; the components built
+/// from the current `fraiseql-host.wit` import `fraiseql:host/io@0.2.0`.
+///
+/// `guest-full-bridge-io-0.1.0.wasm` is the full-bridge guest as built before the storage
+/// calls took a tenant, kept as built.
+#[tokio::test]
+async fn a_component_built_against_the_previous_interface_is_refused_naming_it() {
+    use crate::{host::NoopHostContext, runtime::FunctionRuntime};
+
+    let runtime = super::WasmRuntime::new(&super::WasmConfig::default()).unwrap();
+    let old = FunctionModule::from_bytecode(
+        "old-bridge".to_string(),
+        bytes::Bytes::from(load_wasm_fixture("guest-full-bridge-io-0.1.0.wasm")),
+    );
+    let event = EventPayload {
+        trigger_type: "test".to_string(),
+        entity:       "Test".to_string(),
+        event_kind:   "created".to_string(),
+        data:         serde_json::json!({}),
+        timestamp:    fraiseql_time::Timestamp::now(),
+    };
+
+    let host = NoopHostContext::new(event.clone());
+    let refused = runtime
+        .invoke(&old, event, &host, crate::types::ResourceLimits::default())
+        .await
+        .expect_err("a 0.1.0 component must not instantiate");
+
+    // The linker names the first import it cannot match, whichever 0.1.0 interface that is.
+    let named = refused.to_string();
+    assert!(
+        named.contains("fraiseql:host/") && named.contains("@0.1.0"),
+        "the refusal names no 0.1.0 interface: {named}"
+    );
+    let imports = |name: &str| {
+        let bytes = load_wasm_fixture(name);
+        let needle = b"fraiseql:host/io@0.2.0";
+        bytes.windows(needle.len()).any(|window| window == needle)
+    };
+    for fixture in ["guest-full-bridge.wasm", "guest-query-error.wasm"] {
+        assert!(imports(fixture), "{fixture} does not import fraiseql:host/io@0.2.0");
+    }
+}

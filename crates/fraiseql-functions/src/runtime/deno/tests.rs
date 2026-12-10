@@ -1001,9 +1001,9 @@ impl crate::HostContext for MockHostContext {
         &self,
         bucket: &str,
         key: &str,
-        _tenant: Option<&str>,
+        tenant: Option<&str>,
     ) -> fraiseql_error::Result<Vec<u8>> {
-        Ok(format!("stored:{bucket}/{key}").into_bytes())
+        Ok(format!("stored:{bucket}/{key} in {}", tenant.unwrap_or("-")).into_bytes())
     }
 
     async fn storage_put(
@@ -1012,9 +1012,15 @@ impl crate::HostContext for MockHostContext {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
-        _tenant: Option<&str>,
+        tenant: Option<&str>,
     ) -> fraiseql_error::Result<()> {
-        Ok(())
+        // A put naming a tenant other than `acme` fails, so a guest sees which it named.
+        match tenant {
+            None | Some("acme") => Ok(()),
+            Some(other) => {
+                Err(fraiseql_error::FraiseQLError::validation(format!("put in {other}")))
+            },
+        }
     }
 
     async fn send_email(
@@ -1132,7 +1138,55 @@ export default async () => {
     .await
     .expect("storage ops should succeed");
 
-    assert_eq!(value["got"], "stored:bucket/key");
+    assert_eq!(value["got"], "stored:bucket/key in -");
+}
+
+/// A guest names a tenant with a trailing `{ tenant }`; omitting it, or `{}`, names none.
+#[tokio::test]
+async fn test_deno_storage_ops_take_the_tenant_a_guest_names() {
+    let value = run_with_mock(
+        r"
+const text = (data) => String.fromCharCode(...data);
+export default async () => {
+    const ops = Deno.core.ops;
+    await ops.fraiseql_storage_put('b', 'k', new Uint8Array([104]), 'text/plain', { tenant: 'acme' });
+    let other = null;
+    try {
+        await ops.fraiseql_storage_put('b', 'k', new Uint8Array([104]), 'text/plain', { tenant: 'globex' });
+    } catch (e) {
+        other = String(e);
+    }
+    return {
+        named: text(await ops.fraiseql_storage_get('b', 'k', { tenant: 'acme' })),
+        omitted: text(await ops.fraiseql_storage_get('b', 'k')),
+        empty: text(await ops.fraiseql_storage_get('b', 'k', {})),
+        other,
+    };
+};
+",
+    )
+    .await
+    .expect("storage ops should succeed");
+
+    assert_eq!(value["named"], "stored:b/k in acme");
+    assert_eq!(value["omitted"], "stored:b/k in -");
+    assert_eq!(value["empty"], "stored:b/k in -");
+    assert!(value["other"].as_str().unwrap().contains("put in globex"), "{value}");
+}
+
+/// An option the ops do not know is refused, not read as naming no tenant: a misspelt
+/// `tenant` would otherwise store in the default tenant.
+#[tokio::test]
+async fn test_deno_storage_ops_refuse_an_unknown_option() {
+    for call in [
+        "Deno.core.ops.fraiseql_storage_get('b', 'k', { tenat: 'acme' })",
+        "Deno.core.ops.fraiseql_storage_put('b', 'k', new Uint8Array([104]), 'text/plain', { tenat: 'acme' })",
+        "Deno.core.ops.fraiseql_storage_get('b', 'k', { tenant: 5 })",
+    ] {
+        let source = format!("export default async () => {{ await {call}; return {{}}; }};");
+        let refused = run_with_mock(&source).await;
+        assert!(refused.is_err(), "{call} was accepted: {refused:?}");
+    }
 }
 
 #[tokio::test]

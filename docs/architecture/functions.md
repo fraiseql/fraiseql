@@ -352,7 +352,9 @@ The host surface (`HostContext`) exposes:
   its own included. Otherwise the call is in the default tenant, or in the tenant it
   names, which must be registered and active when the server runs tenants. A missing
   object and one the identity may not read get the same error. Without `[storage]`
-  both calls are unsupported.
+  both calls are unsupported. A Deno guest names a tenant with a trailing
+  `{ tenant: "acme" }` (any other key is refused); a WASM guest passes
+  `tenant: option<string>`.
 - `env_var` — read allowlisted secrets/config (granted via
   `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, or `[sources] allowed_env_vars` /
   `FRAISEQL_SOURCES_ALLOWED_ENV_VARS` for sources). A non-allowlisted name is a

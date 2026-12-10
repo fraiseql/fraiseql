@@ -1,4 +1,4 @@
-package fraiseql:host@0.1.0;
+package fraiseql:host@0.2.0;
 
 interface logging {
     enum log-level { debug, info, warn, error }
@@ -23,8 +23,11 @@ interface io {
     query: func(graphql: string, variables: string) -> result<string, string>;
     sql-query: func(sql: string, params: string) -> result<string, string>;
     http-request: func(method: string, url: string, headers: list<tuple<string, string>>, body: option<list<u8>>) -> result<http-response, string>;
-    storage-get: func(bucket: string, key: string) -> result<list<u8>, string>;
-    storage-put: func(bucket: string, key: string, body: list<u8>, content-type: string) -> result<_, string>;
+    // `tenant`: the tenant the object is in, or none for the identity's own or the default
+    // one. An identity scoped to a tenant, or a dispatch a tenant's write triggered, may
+    // name none.
+    storage-get: func(bucket: string, key: string, tenant: option<string>) -> result<list<u8>, string>;
+    storage-put: func(bucket: string, key: string, body: list<u8>, content-type: string, tenant: option<string>) -> result<_, string>;
 }
 
 world fraiseql-function {

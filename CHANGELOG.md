@@ -18,6 +18,17 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **WASM function components must be rebuilt: the host interface is
+  `fraiseql:host@0.2.0`.** `storage-get` and `storage-put` in `fraiseql:host/io` take a
+  trailing `tenant: option<string>`, and the package version is 0.2.0 (was 0.1.0) for
+  `io`, `context` and `logging`. A component built against the previous interface fails
+  to instantiate, naming a 0.1.0 interface it imports, such as
+  `fraiseql:host/logging@0.1.0`: regenerate its bindings from the new `fraiseql-host.wit`
+  and pass `None` where it names no tenant.
+  Deno functions are unaffected: the ops take an optional trailing `{ tenant }`, and the
+  `.d.ts` declarations (the runtime's, the one `fraiseql generate-client` emits and
+  `examples/native-functions/fraiseql-host.d.ts`) declare it.
+
 - **`HostContext::storage_get` and `storage_put` take a tenant.** Both, and their
   `DynHostContext` forms, take a trailing `tenant: Option<&str>`, the tenant the guest
   named. A function's storage is a `FunctionStorage`, installed with

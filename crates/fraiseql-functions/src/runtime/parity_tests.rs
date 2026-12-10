@@ -27,7 +27,15 @@ use crate::{
 
 /// Canned host shared by both runtimes. Returns values the guests can assert on.
 struct ParityHost {
-    event: EventPayload,
+    event:   EventPayload,
+    /// The tenant each storage call named, in order.
+    tenants: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+}
+
+impl ParityHost {
+    fn record(&self, tenant: Option<&str>) {
+        self.tenants.lock().unwrap().push(tenant.map(str::to_owned));
+    }
 }
 
 // Reason: `HostContext` is async because the live implementation performs I/O —
@@ -70,8 +78,9 @@ impl crate::HostContext for ParityHost {
         &self,
         _bucket: &str,
         _key: &str,
-        _tenant: Option<&str>,
+        tenant: Option<&str>,
     ) -> fraiseql_error::Result<Vec<u8>> {
+        self.record(tenant);
         Ok(b"hello world".to_vec())
     }
 
@@ -81,8 +90,9 @@ impl crate::HostContext for ParityHost {
         _key: &str,
         _body: &[u8],
         _content_type: &str,
-        _tenant: Option<&str>,
+        tenant: Option<&str>,
     ) -> fraiseql_error::Result<()> {
+        self.record(tenant);
         Ok(())
     }
 
@@ -125,10 +135,14 @@ fn test_event() -> EventPayload {
     }
 }
 
-fn mock_host() -> Arc<dyn DynHostContext> {
-    Arc::new(ParityHost {
-        event: test_event(),
-    })
+/// The shared host, and the tenants its storage calls named.
+fn mock_host() -> (Arc<dyn DynHostContext>, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+    let tenants = Arc::default();
+    let host = Arc::new(ParityHost {
+        event:   test_event(),
+        tenants: Arc::clone(&tenants),
+    });
+    (host, tenants)
 }
 
 fn wasm_fixture(name: &str) -> Vec<u8> {
@@ -151,7 +165,8 @@ export default async (event) => {
     const query = await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
     await Deno.core.ops.fraiseql_storage_put('test-bucket', 'test-key',
         new Uint8Array([104, 101, 108, 108, 111]), 'text/plain');
-    const got = await Deno.core.ops.fraiseql_storage_get('test-bucket', 'test-key');
+    const got = await Deno.core.ops.fraiseql_storage_get('test-bucket', 'test-key',
+        { tenant: 'acme' });
 
     return {
         logging: 'ok',
@@ -176,8 +191,9 @@ async fn test_host_surface_parity_wasm_and_deno() {
         "full-bridge".to_string(),
         bytes::Bytes::from(wasm_fixture("guest-full-bridge.wasm")),
     );
+    let (wasm_host, wasm_tenants) = mock_host();
     let wasm_out = wasm_runtime
-        .invoke_with_context(&wasm_module, test_event(), mock_host(), limits.clone())
+        .invoke_with_context(&wasm_module, test_event(), wasm_host, limits.clone())
         .await
         .expect("WASM full-bridge should run")
         .value
@@ -190,8 +206,9 @@ async fn test_host_surface_parity_wasm_and_deno() {
         DENO_FULL_BRIDGE.to_string(),
         RuntimeType::Deno,
     );
+    let (deno_host, deno_tenants) = mock_host();
     let deno_out = deno_runtime
-        .invoke_with_context(&deno_module, test_event(), mock_host(), limits)
+        .invoke_with_context(&deno_module, test_event(), deno_host, limits)
         .await
         .expect("Deno full-bridge should run")
         .value
@@ -224,4 +241,9 @@ async fn test_host_surface_parity_wasm_and_deno() {
     assert_eq!(deno_out["env_var"]["value"], "test-value");
     assert_eq!(deno_out["auth_context"]["ok"], true);
     assert_eq!(deno_out["storage_get"]["ok"], true);
+
+    // ── The tenant each guest named reached the host: none on the put, `acme` on the get ─
+    let named = vec![None, Some("acme".to_owned())];
+    assert_eq!(*wasm_tenants.lock().unwrap(), named, "the WASM guest's tenants");
+    assert_eq!(*deno_tenants.lock().unwrap(), named, "the Deno guest's tenants");
 }

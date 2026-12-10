@@ -8,6 +8,11 @@
 // / `Deno.core.decode` bridge strings and byte buffers. The `from` on send is
 // host-owned (resolved from the caller's identity), never guest-chosen.
 
+/** The tenant a storage call's object is in. Omitted: the identity's own, or the default. */
+interface FraiseqlStorageOptions {
+  tenant?: string;
+}
+
 interface FraiseqlHttpResponse {
   status: number;
   headers: Array<[string, string]>;
@@ -34,13 +39,14 @@ interface FraiseqlHostOps {
     body: Uint8Array | null,
   ): Promise<FraiseqlHttpResponse>;
   /** Retrieve an object from storage. */
-  fraiseql_storage_get(bucket: string, key: string): Promise<Uint8Array>;
+  fraiseql_storage_get(bucket: string, key: string, options?: FraiseqlStorageOptions): Promise<Uint8Array>;
   /** Store an object to storage. */
   fraiseql_storage_put(
     bucket: string,
     key: string,
     body: Uint8Array,
     contentType: string,
+    options?: FraiseqlStorageOptions,
   ): Promise<void>;
   /** Send an email. `from` is host-owned; the request JSON carries only { to, subject, text?, html?, reply_to? }. */
   fraiseql_send_email(request: string): Promise<string>;

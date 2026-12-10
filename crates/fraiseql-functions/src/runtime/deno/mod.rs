@@ -73,6 +73,11 @@ use crate::{
 pub const FRAISEQL_HOST_TYPES: &str = r"
 // FraiseQL native-functions host surface (Deno.core.ops.fraiseql_*).
 
+/** The tenant a storage call's object is in. Omitted: the identity's own, or the default. */
+interface FraiseqlStorageOptions {
+  tenant?: string;
+}
+
 interface FraiseqlHttpResponse {
   status: number;
   headers: Array<[string, string]>;
@@ -94,12 +99,13 @@ interface FraiseqlHostOps {
     body: Uint8Array | null,
   ): Promise<FraiseqlHttpResponse>;
   // Object storage.
-  fraiseql_storage_get(bucket: string, key: string): Promise<Uint8Array>;
+  fraiseql_storage_get(bucket: string, key: string, options?: FraiseqlStorageOptions): Promise<Uint8Array>;
   fraiseql_storage_put(
     bucket: string,
     key: string,
     body: Uint8Array,
     contentType: string,
+    options?: FraiseqlStorageOptions,
   ): Promise<void>;
   // Send an email. `from` is host-owned; the request JSON carries only
   // { to, subject, text?, html?, reply_to? }.

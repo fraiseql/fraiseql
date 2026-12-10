@@ -56,14 +56,14 @@ impl Guest for GuestFullBridge {
         results.push(query_result);
 
         // 7. Put a storage object
-        let put_result = match io::storage_put("test-bucket", "test-key", b"hello world", "text/plain") {
+        let put_result = match io::storage_put("test-bucket", "test-key", b"hello world", "text/plain", None) {
             Ok(()) => r#""storage_put":{"ok":true}"#.to_string(),
             Err(e) => format!(r#""storage_put":{{"ok":false,"error":"{}"}}"#, e),
         };
         results.push(put_result);
 
-        // 8. Get the storage object back
-        let get_result = match io::storage_get("test-bucket", "test-key") {
+        // 8. Get the storage object back, naming a tenant
+        let get_result = match io::storage_get("test-bucket", "test-key", Some("acme")) {
             Ok(data) => format!(r#""storage_get":{{"ok":true,"len":{}}}"#, data.len()),
             Err(e) => format!(r#""storage_get":{{"ok":false,"error":"{}"}}"#, e),
         };
