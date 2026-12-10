@@ -1537,7 +1537,8 @@ async fn handle_client_message(
             // Extract the root field from the query: the name to resolve, and the
             // key the client asked its data under (#906).
             // Parse and select the subscription operation, then validate its
-            // variable definitions (§ 5.8.x) before anything is established.
+            // fragments, its field merging and its variable definitions before
+            // anything is established.
             // `/ws` reaches neither `execute_dispatch` nor `classify_query`, so
             // this is the only place the rules the `/graphql` surface enforces
             // can be applied to a subscription.
@@ -1551,7 +1552,7 @@ async fn handle_client_message(
                     Some(_) => None,
                     None => state.live_schema.as_ref().map(|f| f()),
                 };
-                validate_subscription_variables(
+                validate_subscription_document(
                     &parsed,
                     serving.as_deref(),
                     principal,
@@ -2260,6 +2261,46 @@ pub(crate) fn validate_subscription_variables(
     validate_variables_used(operation_name, &defined, &referenced).map_err(fail)?;
 
     Ok(())
+}
+
+/// Validate a subscription document as `/graphql` validates one before it runs: every
+/// fragment's type condition names a type that can apply where it stands (§ 5.5.1.2,
+/// § 5.5.2.3) and each response key's fields can merge into one (§ 5.3.2), then its
+/// variables ([`validate_subscription_variables`]), in the order `/graphql` checks them.
+///
+/// A fragment's type resolves against the schema `principal` may see on `serving`, as on
+/// `/graphql`. A host that installs no executor passes `None`, and it resolves against
+/// every type `schema` declares. With neither, there is no type to hold a fragment
+/// against, and only the variable rules that need no schema run.
+///
+/// # Errors
+///
+/// [`SubscriptionDocumentError::Validation`] naming the fragment and its type, the
+/// response key, or the variable.
+pub(crate) fn validate_subscription_document(
+    parsed: &ParsedQuery,
+    serving: Option<&fraiseql_core::runtime::Executor>,
+    principal: Option<&SecurityContext>,
+    schema: Option<&CompiledSchema>,
+    suggestions: bool,
+) -> Result<(), SubscriptionDocumentError> {
+    use fraiseql_core::graphql::{field_merging, fragment_conditions};
+
+    let fail = |e: fraiseql_core::error::FraiseQLError| {
+        SubscriptionDocumentError::Validation(e.to_string())
+    };
+    match (serving, schema) {
+        (Some(serving), _) => serving.check_fragment_conditions(parsed, principal).map_err(fail)?,
+        (None, Some(schema)) => {
+            let (roots, fragments, kind) =
+                (&parsed.selections, &parsed.fragments, &parsed.operation_type);
+            fragment_conditions::check(roots, fragments, kind, schema, schema)
+                .and_then(|()| field_merging::check(roots, fragments, kind, schema))
+                .map_err(fail)?;
+        },
+        (None, None) => {},
+    }
+    validate_subscription_variables(parsed, serving, principal, schema, suggestions)
 }
 
 #[cfg(test)]

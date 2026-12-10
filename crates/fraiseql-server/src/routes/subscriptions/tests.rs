@@ -510,7 +510,8 @@ mod document_validation {
     };
 
     use super::super::{
-        SubscriptionDocumentError, extract_subscription_root, validate_subscription_variables,
+        SubscriptionDocumentError, extract_subscription_root, validate_subscription_document,
+        validate_subscription_variables,
     };
 
     /// A schema that can adjudicate § 5.8.2: it carries input-type information,
@@ -548,7 +549,7 @@ mod document_validation {
             &crate::trusted_documents::AdmittedDocument::unchecked(query),
         )
         .and_then(|(_, parsed)| {
-            validate_subscription_variables(&parsed, Some(&serving), None, None, true)
+            validate_subscription_document(&parsed, Some(&serving), None, None, true)
         })
         .expect_err("this document must be refused");
         (err.code(), err.message().to_string())
@@ -558,9 +559,155 @@ mod document_validation {
         let serving = serving();
         extract_subscription_root(&crate::trusted_documents::AdmittedDocument::unchecked(query))
             .and_then(|(_, parsed)| {
-                validate_subscription_variables(&parsed, Some(&serving), None, None, true)
+                validate_subscription_document(&parsed, Some(&serving), None, None, true)
             })
             .unwrap_or_else(|e| panic!("this document must be accepted: {}", e.message()));
+    }
+
+    /// A subscription whose fragment, inline or named, is on a type the schema does not
+    /// define: § 5.5.1.2.
+    const ON_AN_UNKNOWN_TYPE: [&str; 2] = [
+        "subscription S { orderUpdated { id ... on Nosuch { status } } }",
+        "subscription S { orderUpdated { id ...F } } fragment F on Nosuch { status }",
+    ];
+
+    /// § 5.5.1.2 on `/ws`. Before, the subscription was established and the fragment's
+    /// fields were never checked against any type.
+    #[test]
+    fn a_fragment_on_a_type_the_schema_does_not_define_is_refused() {
+        for document in ON_AN_UNKNOWN_TYPE {
+            let (code, message) = refuse(document);
+            assert_eq!(code, "VALIDATION_ERROR", "for: {document}");
+            assert!(message.contains("Unknown type `Nosuch`"), "for {document}: {message}");
+        }
+    }
+
+    /// A host that installs a schema but no executor holds the fragment against every type
+    /// the schema declares.
+    #[test]
+    fn without_an_executor_a_schema_still_refuses_a_fragment_on_an_unknown_type() {
+        let schema = schema();
+        for document in ON_AN_UNKNOWN_TYPE {
+            let (_, parsed) = extract_subscription_root(
+                &crate::trusted_documents::AdmittedDocument::unchecked(document),
+            )
+            .expect("parses");
+            let refused = validate_subscription_document(&parsed, None, None, Some(&schema), true)
+                .expect_err("the fragment's type resolves against the schema");
+            assert!(
+                refused.message().contains("Unknown type `Nosuch`"),
+                "for {document}: {}",
+                refused.message()
+            );
+        }
+    }
+
+    /// [`schema`] with `ledger`, a query only functions call, and `Ledger`, the type only it
+    /// returns: a type clients are not served.
+    fn with_a_function_only_type() -> fraiseql_core::runtime::Executor {
+        let mut schema = schema();
+        let mut ledger = TypeDefinition::new("Ledger", "v_ledger");
+        ledger.fields.push(FieldDefinition::new("id", FieldType::Id));
+        schema.types.push(ledger);
+        let mut query = QueryDefinition::new("ledger", "Ledger");
+        query.expose = fraiseql_core::schema::OperationAudience::Functions;
+        schema.queries.push(query);
+        schema.build_indexes();
+        fraiseql_core::runtime::Executor::new(
+            schema,
+            std::sync::Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        )
+    }
+
+    /// A fragment on a type only a function-only operation reaches is refused as `/graphql`
+    /// refuses it: on the executor serving, and on the schema the server installs for a host
+    /// without one, its public view. Neither resolves a type against the whole schema.
+    #[tokio::test]
+    async fn a_fragment_on_a_type_only_functions_reach_is_refused_as_graphql_refuses_it() {
+        let serving = with_a_function_only_type();
+        assert!(
+            serving.whole_schema().find_type("Ledger").is_some(),
+            "the whole schema has the type, so a refusal is the view's"
+        );
+        for document in [
+            "subscription S { orderUpdated { id ... on Ledger { id } } }",
+            "subscription S { orderUpdated { id ...F } } fragment F on Ledger { id }",
+        ] {
+            let graphql = serving
+                .execute(document, None)
+                .await
+                .expect_err("the /graphql executor refuses this document")
+                .to_string();
+            assert!(graphql.contains("Unknown type `Ledger`"), "{graphql}");
+            let (_, parsed) = extract_subscription_root(
+                &crate::trusted_documents::AdmittedDocument::unchecked(document),
+            )
+            .expect("parses");
+            let public = serving.public_schema().clone();
+            for (arm, refused) in [
+                (
+                    "executor",
+                    validate_subscription_document(&parsed, Some(&serving), None, None, true),
+                ),
+                (
+                    "schema",
+                    validate_subscription_document(&parsed, None, None, Some(&public), true),
+                ),
+            ] {
+                let refused = refused.expect_err("a type clients are not served is unknown");
+                assert_eq!(refused.message(), graphql, "{arm} arm, for: {document}");
+            }
+        }
+    }
+
+    /// And holds one response key's fields against the schema's types.
+    #[test]
+    fn without_an_executor_a_schema_still_refuses_two_fields_under_one_response_key() {
+        let schema = schema();
+        let (_, parsed) =
+            extract_subscription_root(&crate::trusted_documents::AdmittedDocument::unchecked(
+                "subscription S { orderUpdated { a: id a: status } }",
+            ))
+            .expect("parses");
+        let refused = validate_subscription_document(&parsed, None, None, Some(&schema), true)
+            .expect_err("the fields resolve against the schema");
+        assert!(refused.message().contains("Fields \"a\" conflict"), "{}", refused.message());
+    }
+
+    /// § 5.3.2 on `/ws`, which `/graphql` checks with the fragments: one response key
+    /// naming two fields is refused.
+    #[test]
+    fn two_fields_under_one_response_key_are_refused() {
+        let (code, message) = refuse("subscription S { orderUpdated { a: id a: status } }");
+        assert_eq!(code, "VALIDATION_ERROR");
+        assert!(message.contains("Fields \"a\" conflict"), "message was: {message}");
+    }
+
+    #[test]
+    fn a_fragment_on_the_type_the_subscription_delivers_still_establishes() {
+        accept("subscription S { orderUpdated { id ... on Order { status } } }");
+        accept("subscription S { orderUpdated { id ...F } } fragment F on Order { status }");
+    }
+
+    /// `/graphql` refuses each of these documents in its executor, before any database
+    /// work; `/ws` must refuse it with the same message.
+    #[tokio::test]
+    async fn graphql_and_ws_refuse_a_fragment_on_an_unknown_type_with_the_same_message() {
+        for document in ON_AN_UNKNOWN_TYPE
+            .into_iter()
+            .chain(["subscription S { orderUpdated { a: id a: status } }"])
+        {
+            let http = serving()
+                .execute(document, None)
+                .await
+                .expect_err("the /graphql executor refuses this document");
+            let (_, ws) = refuse(document);
+            assert_eq!(
+                ws,
+                http.to_string(),
+                "the two surfaces must refuse `{document}` identically"
+            );
+        }
     }
 
     /// § 5.8.3 — the load-bearing one. Before this, `/ws` accepted the
@@ -746,12 +893,21 @@ mod structural_limits {
 
     /// `/ws` on an ephemeral port over `app`.
     async fn serve_app(app: AppState) -> String {
+        serve_live(app, None).await
+    }
+
+    /// [`serve_app`], `live` installed as the executor serving now, as the server mounts
+    /// `/ws`.
+    async fn serve_live(app: AppState, live: Option<Arc<Executor>>) -> String {
         let mut schema = CompiledSchema::default();
         schema
             .subscriptions
             .push(fraiseql_core::schema::SubscriptionDefinition::new("orderChanged", "Order"));
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
-        let state = SubscriptionState::new(manager).with_app(app);
+        let live = live.map(|executor| -> crate::routes::subscriptions::LiveExecutor {
+            Arc::new(move || Arc::clone(&executor))
+        });
+        let state = SubscriptionState::new(manager).with_app(app).with_live_executor(live);
         let app = axum::Router::new()
             .route("/ws", axum::routing::get(subscription_handler))
             .with_state(state);
@@ -947,6 +1103,31 @@ mod structural_limits {
         .await;
         let message = refusal(&answer).unwrap_or_default();
         assert!(message.contains("is suspended"), "{answer}");
+    }
+
+    /// A fragment on a type the serving schema does not define is refused over the socket,
+    /// with the message `/graphql` sends, before the subscription is established; one on
+    /// the type the subscription delivers is not refused for it.
+    #[tokio::test]
+    async fn a_fragment_on_an_unknown_type_is_refused_as_graphql_refuses_it() {
+        let serving = order_executor(false);
+        let url = serve_live(AppState::new(Arc::clone(&serving)), Some(Arc::clone(&serving))).await;
+        for query in [
+            "subscription { orderChanged { id ... on Nosuch { id } } }",
+            "subscription { orderChanged { id ...F } } fragment F on Nosuch { id }",
+        ] {
+            let answer = answer(&url, query).await;
+            let graphql = serving
+                .execute(query, None)
+                .await
+                .expect_err("the /graphql executor refuses this document")
+                .to_string();
+            assert!(graphql.contains("Unknown type `Nosuch`"), "{graphql}");
+            assert_eq!(refusal(&answer), Some(graphql.as_str()), "{query}: {answer}");
+        }
+        let answer = answer(&url, "subscription { orderChanged { id ... on Order { id } } }").await;
+        let message = refusal(&answer).unwrap_or_default();
+        assert!(!message.contains("Unknown type"), "{answer}");
     }
 
     /// The control: within the limits, the same subscription is not refused for one.
