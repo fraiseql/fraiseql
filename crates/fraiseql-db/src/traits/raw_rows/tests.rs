@@ -493,3 +493,51 @@ fn the_kinds_held_below_a_row_answer_without_reading_it() {
     assert!(held(&[r#"{"a" : true}"#], &[Float, String]), "refused by one of them");
     assert!(!held(&[r#"{"a" : 7}"#], &[]), "no scalar");
 }
+
+/// `extend` copies what pushing the same texts one by one copies, and notes the same things
+/// of them: the bytes, each row's end and tokens, exactness and the marks, told keys too.
+#[test]
+fn extending_by_texts_is_pushing_them_one_by_one() {
+    let texts: Vec<&[u8]> = PG_TEXTS
+        .iter()
+        .map(|text| text.as_bytes())
+        .chain([
+            br#"{"a" : 1e2, "b" : null}"#.as_slice(),
+            br#"{"a" : 1e400}"#,
+        ])
+        .collect();
+    let keys = [
+        (b"a".as_slice(), ScalarKind::Float),
+        (b"name".as_slice(), ScalarKind::String),
+    ];
+    let fresh_ones: [&dyn Fn() -> RawRows; 2] =
+        [&RawRows::new, &|| RawRows::with_scalar_keys(&keys)];
+    for fresh in fresh_ones {
+        let mut pushed = fresh();
+        for text in &texts {
+            pushed.push(text);
+        }
+        let mut extended = fresh();
+        extended.extend(&texts);
+        assert_eq!(extended, pushed);
+    }
+}
+
+/// `extend` sizes the copy once, before the first row: the rows fit in what it reserved, so
+/// no row grows the buffer, and how much a read copies does not depend on where `realloc`
+/// finds room. Grown row by row, the buffer doubles past what the rows need.
+#[test]
+fn extending_sizes_the_copy_once_for_every_row() {
+    let row = format!(r#"{{"bio" : "{}"}}"#, "x".repeat(4_500));
+    let texts = vec![row.as_bytes(); 20];
+    let bound: usize = texts.iter().map(|text| text.len() + 1).sum();
+    let mut rows = RawRows::new();
+    rows.extend(&texts);
+    assert_eq!(rows.rows().len(), 20);
+    assert!(
+        rows.bytes.capacity() <= bound,
+        "the copy outgrew what was reserved for it: {} > {bound}",
+        rows.bytes.capacity()
+    );
+    assert!(rows.rows.capacity() <= texts.len(), "the rows outgrew what was reserved");
+}

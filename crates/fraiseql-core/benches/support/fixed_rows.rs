@@ -102,9 +102,7 @@ impl DatabaseAdapter for FixedRows {
             return Ok(None);
         };
         let mut rows = request.raw_rows();
-        for text in &texts[..self.count(request.where_clause, request.limit)] {
-            rows.push(text);
-        }
+        rows.extend(&texts[..self.count(request.where_clause, request.limit)]);
         Ok(Some(rows))
     }
 

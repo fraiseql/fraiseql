@@ -832,6 +832,23 @@ impl RawRows {
         });
     }
 
+    /// Append `texts`, each a valid JSON text, as [`push`](Self::push) would one by one, the
+    /// copy sized once for all of them first.
+    ///
+    /// A compacted row is no longer than its text unless a number is written back longer
+    /// (`1e2` as `100.0`), so the rows are copied without the buffer growing: no `realloc`
+    /// copies what is already there, and how much work a read does does not depend on
+    /// where the allocator placed the buffer. A row that does outgrow it grows it as
+    /// [`push`](Self::push) would.
+    pub fn extend<T: AsRef<[u8]>>(&mut self, texts: &[T]) {
+        // Each row but the first is preceded by a `,`; one per row is the bound.
+        self.bytes.reserve(texts.iter().map(|text| text.as_ref().len() + 1).sum());
+        self.rows.reserve(texts.len());
+        for text in texts {
+            self.push(text.as_ref());
+        }
+    }
+
     /// The rows, joined by `,`.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {

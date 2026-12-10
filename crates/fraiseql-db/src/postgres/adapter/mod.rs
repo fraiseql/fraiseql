@@ -244,13 +244,10 @@ where
     }
 }
 
-/// [`jsonb_cell`]'s cell, appended to `rows` as the text the server sent, never parsed.
-fn raw_json_cell(row: &Row, sql: &str, rows: &mut RawRows) -> Result<()> {
-    match row.try_get::<_, Option<JsonText<'_>>>(0) {
-        Ok(Some(JsonText(text))) => {
-            rows.push(text);
-            Ok(())
-        },
+/// [`jsonb_cell`]'s cell, as the text the server sent, never parsed.
+fn raw_json_cell<'r>(row: &'r Row, sql: &str) -> Result<&'r [u8]> {
+    match row.try_get::<_, Option<JsonText<'r>>>(0) {
+        Ok(Some(JsonText(text))) => Ok(text),
         Ok(None) => Err(null_data_column(sql)),
         Err(e) => Err(unreadable_data_column(&e, sql)),
     }
@@ -1625,9 +1622,8 @@ impl PostgresAdapter {
         mut raw: RawRows,
     ) -> Result<RawRows> {
         let rows = self.read_rows(sql, params, session_vars, routing).await?;
-        for row in &rows {
-            raw_json_cell(row, sql, &mut raw)?;
-        }
+        let texts = rows.iter().map(|row| raw_json_cell(row, sql)).collect::<Result<Vec<_>>>()?;
+        raw.extend(&texts);
         Ok(raw)
     }
 
