@@ -4054,3 +4054,7 @@ mod another_tenants {
         assert_eq!(marker, None);
     }
 }
+
+/// What the upload and download doors answer, byte for byte.
+#[path = "wire_pin_tests.rs"]
+mod wire_pin;
