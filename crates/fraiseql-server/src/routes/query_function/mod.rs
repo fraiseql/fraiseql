@@ -174,12 +174,22 @@ impl FunctionQueryResolver {
         })?;
 
         let payload = request_query_payload(request.field, request.arguments.clone());
-        let host = RequestQueryHost::new(
+        let mut host = RequestQueryHost::new(
             payload.clone(),
             Some(Arc::clone(&request.reader)),
             request.principal,
             super::after_mutation::host_context_config(&self.hooks.egress),
         );
+        // The store acts as the caller, in the caller's tenant, and only mints links: the
+        // host refuses every other storage op. An anonymous caller has no identity, so
+        // the mint is refused.
+        if let Some(storage) = self.hooks.storage.as_ref() {
+            host = host.with_storage(storage.for_invocation(
+                request.function,
+                request.principal,
+                None,
+            ));
+        }
 
         let result = self
             .hooks

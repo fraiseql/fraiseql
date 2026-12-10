@@ -941,8 +941,11 @@ impl DurableDispatcher {
         // triggered the function when that identity is pinned to none, as the bridge below
         // writes within it.
         if let Some(storage) = self.storage.as_ref() {
-            live = live
-                .with_storage(storage.for_invocation(Some(&host_identity), self.tenant.as_deref()));
+            live = live.with_storage(storage.for_invocation(
+                function_name,
+                Some(&host_identity),
+                self.tenant.as_deref(),
+            ));
         }
         let mut live = live.with_security_context(host_identity);
         // Enable `send_email` (host-owned `from` + transport) when both are wired.

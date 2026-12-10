@@ -506,6 +506,19 @@ impl DynHostContext for HostContextSnapshot {
         })
     }
 
+    fn storage_download_url<'a>(
+        &'a self,
+        _request: &'a crate::host::DownloadUrlRequest,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = fraiseql_error::Result<String>> + Send + 'a>,
+    > {
+        Box::pin(async {
+            Err(fraiseql_error::FraiseQLError::Unsupported {
+                message: "storage_download_url not available in snapshot context".to_string(),
+            })
+        })
+    }
+
     fn auth_context(&self) -> fraiseql_error::Result<serde_json::Value> {
         self.auth_context
             .clone()

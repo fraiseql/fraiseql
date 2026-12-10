@@ -102,6 +102,48 @@ async fn the_ops_outside_the_surface_refuse_by_name() {
     }
 }
 
+fn link(tenant: Option<&str>) -> crate::host::DownloadUrlRequest {
+    crate::host::DownloadUrlRequest {
+        bucket:          "reports".to_owned(),
+        key:             "team-x/march.pdf".to_owned(),
+        expires_in_secs: 120,
+        tenant:          tenant.map(str::to_owned),
+        filename:        Some("march.pdf".to_owned()),
+    }
+}
+
+/// A download link reaches the store wired for the caller, and only a link does: the
+/// store's other ops stay refused with it wired.
+#[tokio::test]
+async fn a_download_link_reaches_the_store_and_nothing_else_does() {
+    let store = crate::host::live::storage::MockStorageBackend::new();
+    store.store("reports", "team-x/march.pdf", b"bytes".to_vec());
+    let host = host_with(None, Some(&principal())).with_storage(store.clone());
+
+    let url = host.storage_download_url(&link(Some("acme"))).await.unwrap();
+    let get = host.storage_get("reports", "team-x/march.pdf", None).await.unwrap_err();
+    let put = host.storage_put("reports", "x", b"x", "text/plain", None).await.unwrap_err();
+
+    assert_eq!(url, "https://store.test/reports/team-x/march.pdf?expires=120");
+    assert_eq!(*store.tenants.lock().unwrap(), vec![Some("acme".to_owned())]);
+    for (op, error) in [("storage_get", get), ("storage_put", put)] {
+        assert!(
+            matches!(&error, FraiseQLError::Authorization { action: Some(a), .. } if a == op),
+            "{op}: {error:?}"
+        );
+    }
+}
+
+/// With no store wired, a link is refused rather than answered from nowhere.
+#[tokio::test]
+async fn a_download_link_without_a_store_is_refused() {
+    let host = host_with(None, Some(&principal()));
+
+    let error = host.storage_download_url(&link(None)).await.unwrap_err();
+
+    assert!(error.to_string().contains("no storage configured"), "{error}");
+}
+
 /// `auth_context` answers the caller's identity, and refuses for an anonymous
 /// request rather than fabricating one (#803).
 #[test]

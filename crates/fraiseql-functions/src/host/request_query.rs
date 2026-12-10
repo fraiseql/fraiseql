@@ -17,7 +17,8 @@
 //! | `fraiseql_log` | yes | diagnostics never leave the process |
 //! | the event payload | the field's resolved **arguments**, under `data` | what the client asked for |
 //! | `fraiseql_sql_query` | no | it has no execution backend anywhere (#871) |
-//! | `fraiseql_storage_*`, `fraiseql_send_email` | **no** | a read that writes a file or sends mail is a side effect on a path that is cached, retried by clients, and reachable by anyone who can issue the query. Those belong in `after:mutation`, which is durable and dead-lettered |
+//! | `fraiseql_storage_download_url` | **yes**, as the caller, confined | minting a link reads and writes nothing: the function's own check decides who gets one. The store confines it to buckets that name the function, the bucket's lifetime cap and the caller's tenant, and refuses an anonymous caller |
+//! | `fraiseql_storage_get`, `fraiseql_storage_put`, `fraiseql_send_email` | **no** | a read that writes a file or sends mail is a side effect on a path that is cached, retried by clients, and reachable by anyone who can issue the query. Those belong in `after:mutation`, which is durable and dead-lettered |
 //! | `fraiseql_env_var` | no | nothing on this path needs one, and an allowlisted read is a widening to make deliberately |
 //! | the idempotency token, the source cursor | no | a request-serving invocation is not a durable dispatch and is not bound to a source |
 //!
@@ -26,8 +27,8 @@
 //! `before:mutation` runs **inside** a write and its side effects are not rolled
 //! back when a later hook aborts, so it gets no outbound anything. This one decides
 //! nothing and rolls nothing back; its constraint is different — it answers a read,
-//! so it must not *cause* anything. Hence the reads and the outbound call, and no
-//! store, no mail.
+//! so it must not *cause* anything. Hence the reads, the outbound call and the
+//! download link, and no store, no mail.
 //!
 //! [`BeforeMutationHost`]: crate::host::before_mutation::BeforeMutationHost
 
@@ -59,6 +60,9 @@ pub struct RequestQueryHost {
     http:          HostContextConfig,
     /// The shared outbound client, when the server built one.
     http_client:   Option<Arc<reqwest::Client>>,
+    /// The caller's store, used only to mint download links. `None` refuses the mint:
+    /// the server has no storage.
+    storage:       Option<Arc<dyn crate::host::live::storage::FunctionStorage>>,
 }
 
 impl RequestQueryHost {
@@ -76,7 +80,18 @@ impl RequestQueryHost {
             principal: principal.cloned(),
             http,
             http_client: None,
+            storage: None,
         }
+    }
+
+    /// Mint download links through `storage`, the store acting as the caller.
+    #[must_use]
+    pub fn with_storage(
+        mut self,
+        storage: Arc<dyn crate::host::live::storage::FunctionStorage>,
+    ) -> Self {
+        self.storage = Some(storage);
+        self
     }
 
     /// Share an existing outbound HTTP client rather than building one per call.
@@ -171,6 +186,16 @@ impl HostContext for RequestQueryHost {
         _tenant: Option<&str>,
     ) -> Result<()> {
         Err(Self::outside_the_surface("storage_put"))
+    }
+
+    async fn storage_download_url(
+        &self,
+        request: &crate::host::DownloadUrlRequest,
+    ) -> Result<String> {
+        let storage = self.storage.as_ref().ok_or_else(|| FraiseQLError::Unsupported {
+            message: "storage_download_url: this server has no storage configured".to_string(),
+        })?;
+        storage.download_url(request).await
     }
 
     async fn send_email(

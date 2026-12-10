@@ -452,6 +452,10 @@ impl Executor {
     /// document holding an aggregate or window root beside others: no query declares one. Whether a
     /// response may be shared at all is the transport's decision (it knows who asked);
     /// this says only how long the data may be reused.
+    ///
+    /// A function-backed root is never reusable, whatever TTL its definition carries: the
+    /// function runs per request, as its caller, and may answer with something minted for
+    /// that caller alone, such as a download link.
     #[must_use]
     pub fn response_cache_ttl(&self, query: &str, operation_name: Option<&str>) -> Option<u64> {
         // Asked of a document already answered: its routing is the same in every view, and a
@@ -466,7 +470,11 @@ impl Executor {
             .selections
             .iter()
             .map(|root| {
-                self.ctx.schema.find_query(&root.name)?.cache_ttl_seconds.filter(|ttl| *ttl > 0)
+                let query = self.ctx.schema.find_query(&root.name)?;
+                if query.function.is_some() {
+                    return None;
+                }
+                query.cache_ttl_seconds.filter(|ttl| *ttl > 0)
             })
             .collect::<Option<Vec<u64>>>()?
             .into_iter()

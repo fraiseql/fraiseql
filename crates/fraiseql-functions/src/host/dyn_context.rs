@@ -91,6 +91,16 @@ pub trait DynHostContext: Send + Sync {
     /// Log a message.
     fn log(&self, level: crate::types::LogLevel, message: &str);
 
+    /// Mint a download URL (see
+    /// [`HostContext::storage_download_url`](crate::HostContext::storage_download_url)).
+    ///
+    /// Required, with no default: a host that wraps another must forward it or refuse it
+    /// in so many words, never refuse it by omission.
+    fn storage_download_url<'a>(
+        &'a self,
+        request: &'a crate::host::DownloadUrlRequest,
+    ) -> BoxFuture<'a, Result<String>>;
+
     /// A per-dispatch idempotency token (see
     /// [`HostContext::idempotency_token`](crate::HostContext::idempotency_token)).
     ///
@@ -219,6 +229,13 @@ impl<T: crate::HostContext + Send + Sync> DynHostContext for T {
 
     fn log(&self, level: crate::types::LogLevel, message: &str) {
         crate::HostContext::log(self, level, message);
+    }
+
+    fn storage_download_url<'a>(
+        &'a self,
+        request: &'a crate::host::DownloadUrlRequest,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(crate::HostContext::storage_download_url(self, request))
     }
 
     fn idempotency_token(&self) -> Option<String> {

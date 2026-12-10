@@ -114,6 +114,13 @@ async fn absent_variables_are_absent_not_null() {
 #[tokio::test]
 async fn every_op_outside_the_surface_refuses_by_name() {
     let (host, _reader) = host_with_reader();
+    let link = crate::host::DownloadUrlRequest {
+        bucket:          "b".to_owned(),
+        key:             "k".to_owned(),
+        expires_in_secs: 60,
+        tenant:          None,
+        filename:        None,
+    };
 
     let refusals: Vec<(&str, fraiseql_error::FraiseQLError)> = vec![
         ("sql_query", host.sql_query("SELECT 1", &[]).await.unwrap_err()),
@@ -126,6 +133,7 @@ async fn every_op_outside_the_surface_refuses_by_name() {
             "storage_put",
             host.storage_put("b", "k", b"x", "text/plain", None).await.unwrap_err(),
         ),
+        ("storage_download_url", host.storage_download_url(&link).await.unwrap_err()),
         ("env_var", host.env_var("PATH").unwrap_err()),
     ];
 

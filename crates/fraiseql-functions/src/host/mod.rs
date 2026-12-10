@@ -72,6 +72,22 @@ pub struct HttpResponse {
     pub body:    Vec<u8>,
 }
 
+/// A download link a guest asks for: one object, for a while, optionally in a named
+/// tenant and saved under a filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadUrlRequest {
+    /// The bucket the object is in.
+    pub bucket:          String,
+    /// The object's key in that bucket.
+    pub key:             String,
+    /// How long the link lives, in seconds.
+    pub expires_in_secs: u64,
+    /// The tenant the guest named, if any; the store holds it to the identity's rules.
+    pub tenant:          Option<String>,
+    /// The name a browser saves the download as, if any.
+    pub filename:        Option<String>,
+}
+
 /// Trait for providing host services to functions (queries, storage, HTTP, etc.).
 ///
 /// This trait is implemented by the FraiseQL server to allow functions to call
@@ -158,6 +174,29 @@ pub trait HostContext: Send + Sync {
         &self,
         request: &crate::outbound::SendEmailRequest,
     ) -> impl Future<Output = Result<crate::outbound::SendEmailResponse>> + Send;
+
+    /// Mint a short-lived download URL for one object.
+    ///
+    /// The function's own check decides whether its caller may have the object; the
+    /// store confines the mint to buckets that name the function, to the bucket's
+    /// lifetime cap and to the identity's tenant. Defaults to refusing, so a host
+    /// grants it only by saying so.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` on a host that does not grant it (the default), or when the store
+    /// refuses the link.
+    fn storage_download_url(
+        &self,
+        request: &DownloadUrlRequest,
+    ) -> impl Future<Output = Result<String>> + Send {
+        let _ = request;
+        async {
+            Err(fraiseql_error::FraiseQLError::Unsupported {
+                message: "storage_download_url is not available on this host".to_string(),
+            })
+        }
+    }
 
     /// Get the current authenticated user's context.
     ///

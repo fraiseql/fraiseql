@@ -23,6 +23,9 @@
 //! - `fraiseql_function_predicate_skips_total{function}` — a `when` predicate (Phase 04) evaluated
 //!   false: no isolate spun, no dispatch record. This is the counter Phase 10's audit uses to
 //!   verify predicate evaluation cost.
+//! - `fraiseql_function_download_links_total{function, bucket}` — a download link a function
+//!   minted, on any trigger kind `request:query` included: a link grants a read the bucket's own
+//!   rule did not, so each one is counted as well as logged.
 //! - `fraiseql_function_dlq_size` — current function-dispatch DLQ depth (this replica's view; each
 //!   replica reports its own store count).
 //! - `fraiseql_function_dlq_evictions_total` — function-dispatch entries dropped because the DLQ
@@ -47,6 +50,9 @@ const DISPATCHES_TOTAL: &str = "fraiseql_function_dispatches_total";
 const RUN_DURATION_SECONDS: &str = "fraiseql_function_run_duration_seconds";
 /// `fraiseql_function_predicate_skips_total{function}` — `when` evaluated false.
 const PREDICATE_SKIPS_TOTAL: &str = "fraiseql_function_predicate_skips_total";
+/// `fraiseql_function_download_links_total{function, bucket}` — links minted.
+const DOWNLOAD_LINKS_TOTAL: &str = "fraiseql_function_download_links_total";
+
 /// `fraiseql_function_dlq_size` — current function-dispatch DLQ depth (this replica).
 const DLQ_SIZE: &str = "fraiseql_function_dlq_size";
 /// `fraiseql_function_dlq_evictions_total` — entries dropped at DLQ capacity.
@@ -116,6 +122,16 @@ pub fn record_dispatch(function: &str, trigger_kind: &str, result: &str, duratio
 /// and no dispatch record was produced (Phase 04's zero-cost-skip contract).
 pub fn record_predicate_skip(function: &str) {
     counter!(PREDICATE_SKIPS_TOTAL, "function" => function.to_string()).increment(1);
+}
+
+/// Record that `function` minted a download link to an object in `bucket`.
+pub fn record_download_link(function: &str, bucket: &str) {
+    counter!(
+        DOWNLOAD_LINKS_TOTAL,
+        "function" => function.to_string(),
+        "bucket" => bucket.to_string(),
+    )
+    .increment(1);
 }
 
 /// Set the current function-dispatch DLQ depth for this replica.

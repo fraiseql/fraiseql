@@ -19,13 +19,22 @@
 //! does. An unpinned identity with nothing triggering it stores in the default tenant
 //! unless the guest names one. A named tenant must be a valid tenant key, and, under the
 //! tenancy runtime, registered and active, as admission requires of a request.
+//!
+//! **Download links.** A function may mint a short-lived link to one object. The bucket's
+//! read rule is not applied: the function's own check, as its caller, is the decision, so
+//! the bucket must name the function in `link_functions`, the link lives at most the
+//! bucket's `link_max_secs`, and the object is in the tenant above. An invocation with no
+//! identity, an anonymous `request:query` caller among them, is refused. Each mint is
+//! logged and counted; the URL is never logged.
 
 use std::sync::{Arc, OnceLock};
 
 use fraiseql_core::security::{ActorType, SecurityContext};
 use fraiseql_error::{FraiseQLError, Result};
-use fraiseql_functions::host::live::storage::FunctionStorage;
-use fraiseql_storage::{ObjectTenant, PutObject, StorageRefusal, StorageState, StorageUser};
+use fraiseql_functions::host::{DownloadUrlRequest, live::storage::FunctionStorage};
+use fraiseql_storage::{
+    DownloadLink, ObjectTenant, PutObject, StorageRefusal, StorageState, StorageUser,
+};
 
 use crate::query_bridge::{ExecutorSource, WeakExecutorSource};
 
@@ -62,18 +71,20 @@ impl FunctionStorageService {
         self.tenants.get().and_then(WeakExecutorSource::upgrade).is_some()
     }
 
-    /// The store one invocation reaches, acting as `identity`, on a dispatch `triggering`
-    /// tenant's write caused, if one did. `None` refuses every call: there is no one to
-    /// act as.
+    /// The store one invocation of `function` reaches, acting as `identity`, on a
+    /// dispatch `triggering` tenant's write caused, if one did. `None` refuses every call:
+    /// there is no one to act as.
     #[must_use]
     pub fn for_invocation(
         self: &Arc<Self>,
+        function: &str,
         identity: Option<&SecurityContext>,
         triggering: Option<&str>,
     ) -> Arc<dyn FunctionStorage> {
         Arc::new(InvocationStorage {
-            service: Arc::clone(self),
-            acting:  identity.map(|identity| Acting {
+            service:  Arc::clone(self),
+            function: function.to_owned(),
+            acting:   identity.map(|identity| Acting {
                 user:  storage_user(identity),
                 scope: scope_of(identity, triggering),
             }),
@@ -163,8 +174,10 @@ struct Acting {
 
 /// The store of one invocation.
 struct InvocationStorage {
-    service: Arc<FunctionStorageService>,
-    acting:  Option<Acting>,
+    service:  Arc<FunctionStorageService>,
+    /// The function invoked, which a bucket names to let it mint download links.
+    function: String,
+    acting:   Option<Acting>,
 }
 
 impl InvocationStorage {
@@ -231,6 +244,40 @@ impl FunctionStorage for InvocationStorage {
                 .map_err(|refusal| refusal_error("storage_put", refusal))
         })
     }
+
+    fn download_url<'a>(
+        &'a self,
+        request: &'a DownloadUrlRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + 'a>> {
+        const OP: &str = "storage_download_url";
+        Box::pin(async move {
+            let (user, tenant) = self.admit(OP, request.tenant.as_deref())?;
+            let link = DownloadLink {
+                bucket:          &request.bucket,
+                key:             &request.key,
+                function:        &self.function,
+                expires_in_secs: request.expires_in_secs,
+                filename:        request.filename.as_deref(),
+            };
+            let url = self
+                .service
+                .state
+                .download_url(&tenant, link)
+                .await
+                .map_err(|refusal| refusal_error(OP, refusal))?;
+            tracing::info!(
+                function = %self.function,
+                caller = user.user_id.as_deref().unwrap_or_default(),
+                tenant = tenant.key().unwrap_or_default(),
+                bucket = %request.bucket,
+                key = %request.key,
+                expires_in_secs = request.expires_in_secs,
+                "function minted a download link"
+            );
+            crate::function_metrics::record_download_link(&self.function, &request.bucket);
+            Ok(url.url)
+        })
+    }
 }
 
 /// The error a guest sees for `op`'s `refusal`.
@@ -244,7 +291,7 @@ fn refusal_error(op: &str, refusal: StorageRefusal) -> FraiseQLError {
         StorageRefusal::BucketNotFound => {
             FraiseQLError::validation(format!("{op}: no bucket of that name is configured"))
         },
-        StorageRefusal::InvalidMetadata(message) => {
+        StorageRefusal::InvalidMetadata(message) | StorageRefusal::InvalidFilename(message) => {
             FraiseQLError::validation(format!("{op}: {message}"))
         },
         StorageRefusal::TooLarge { size, max_bytes } => FraiseQLError::validation(format!(
@@ -264,6 +311,20 @@ fn refusal_error(op: &str, refusal: StorageRefusal) -> FraiseQLError {
             resource: None,
         },
         StorageRefusal::NotFound { .. } => FraiseQLError::not_found("object", NOT_VISIBLE),
+        StorageRefusal::LinkNotGranted => FraiseQLError::Authorization {
+            message:  format!(
+                "{op}: the bucket does not name this function in `link_functions`, so it may \
+                 not mint links to its objects"
+            ),
+            action:   Some(op.to_owned()),
+            resource: None,
+        },
+        StorageRefusal::LinkExpiry {
+            requested,
+            max_secs,
+        } => FraiseQLError::validation(format!(
+            "{op}: a link lives 1 to {max_secs} seconds in this bucket, not {requested}"
+        )),
         StorageRefusal::Backend(e) => e,
         // `StorageRefusal` is non-exhaustive: a refusal added later is still a refusal.
         _ => FraiseQLError::Authorization {

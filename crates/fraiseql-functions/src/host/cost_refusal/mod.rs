@@ -162,6 +162,13 @@ impl DynHostContext for RecordingHost {
         self.inner.send_email(request)
     }
 
+    fn storage_download_url<'a>(
+        &'a self,
+        request: &'a crate::host::DownloadUrlRequest,
+    ) -> BoxFuture<'a, Result<String>> {
+        self.inner.storage_download_url(request)
+    }
+
     fn auth_context(&self) -> Result<serde_json::Value> {
         self.inner.auth_context()
     }

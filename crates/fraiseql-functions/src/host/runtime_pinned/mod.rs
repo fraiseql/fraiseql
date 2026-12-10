@@ -147,6 +147,16 @@ impl DynHostContext for RuntimePinnedHost {
         self.pinned(move |inner| Box::pin(async move { inner.send_email(&request).await }))
     }
 
+    fn storage_download_url<'a>(
+        &'a self,
+        request: &'a crate::host::DownloadUrlRequest,
+    ) -> BoxFuture<'a, Result<String>> {
+        let request = request.clone();
+        self.pinned(move |inner| {
+            Box::pin(async move { inner.storage_download_url(&request).await })
+        })
+    }
+
     fn auth_context(&self) -> Result<serde_json::Value> {
         self.inner.auth_context()
     }

@@ -145,6 +145,13 @@ impl HostContext for BeforeMutationHost {
         Err(Self::outside_the_surface("storage_put"))
     }
 
+    async fn storage_download_url(
+        &self,
+        _request: &crate::host::DownloadUrlRequest,
+    ) -> Result<String> {
+        Err(Self::outside_the_surface("storage_download_url"))
+    }
+
     async fn send_email(
         &self,
         _request: &crate::outbound::SendEmailRequest,

@@ -15,7 +15,10 @@
 //! use std::{future::Future, pin::Pin, sync::Arc};
 //!
 //! use fraiseql_error::Result;
-//! use fraiseql_functions::host::live::{LiveHostContext, storage::FunctionStorage};
+//! use fraiseql_functions::host::{
+//!     DownloadUrlRequest,
+//!     live::{LiveHostContext, storage::FunctionStorage},
+//! };
 //!
 //! struct Store;
 //!
@@ -27,6 +30,11 @@
 //!         &self, _: &str, _: &str, _: &[u8], _: &str, _: Option<&str>,
 //!     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
 //!         Box::pin(std::future::ready(Ok(())))
+//!     }
+//!     fn download_url<'a>(
+//!         &'a self, _: &'a DownloadUrlRequest,
+//!     ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+//!         Box::pin(std::future::ready(Ok(String::new())))
 //!     }
 //! }
 //!
@@ -100,6 +108,21 @@ pub trait FunctionStorage: Send + Sync {
         content_type: &str,
         tenant: Option<&str>,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
+
+    /// Mint a short-lived download URL for `request`'s object.
+    ///
+    /// The bucket's read rule is not applied: the function's own check is the decision.
+    /// The server's store confines the mint instead, to a bucket that names the
+    /// function, to the bucket's lifetime cap and to the identity's tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if the bucket does not name the function, the lifetime or filename
+    /// is refused, the tenant is refused, or the backend does not sign links.
+    fn download_url<'a>(
+        &'a self,
+        request: &'a crate::host::DownloadUrlRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>>;
 }
 
 /// A raw object sink with no identity, for what the host stores itself.
@@ -250,5 +273,16 @@ impl FunctionStorage for MockStorageBackend {
             .expect("tenants lock poisoned")
             .push(tenant.map(str::to_owned));
         StorageBackend::put(self, bucket, key, body, content_type)
+    }
+
+    fn download_url<'a>(
+        &'a self,
+        request: &'a crate::host::DownloadUrlRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+        self.tenants.lock().expect("tenants lock poisoned").push(request.tenant.clone());
+        Box::pin(std::future::ready(Ok(format!(
+            "https://store.test/{}/{}?expires={}",
+            request.bucket, request.key, request.expires_in_secs
+        ))))
     }
 }

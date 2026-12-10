@@ -355,6 +355,24 @@ The host surface (`HostContext`) exposes:
   both calls are unsupported. A Deno guest names a tenant with a trailing
   `{ tenant: "acme" }` (any other key is refused); a WASM guest passes
   `tenant: option<string>`.
+- `storage_download_url` — a short-lived download link to one object, for a caller the
+  function has decided may have it. **The bucket's read rule is not applied to the
+  mint**: the function's own check, run as its caller (typically a read through
+  `query`), is the decision. That is a deliberate exception to "storage acts as the
+  dispatch identity": the object is often written by a job and downloaded by someone
+  who is neither its owner nor a storage admin, and the read rule would refuse exactly
+  them. The mint is confined instead. The bucket must name the function in
+  `link_functions`, or the call is refused naming the op. The link lives at most the
+  bucket's `link_max_secs` (default 300, at most 3600), and a longer request is refused,
+  not shortened. The object is in the identity's tenant under the rules above, so a
+  pinned identity naming a tenant is refused. A dispatch with no identity, and an
+  anonymous `request:query` caller, are refused. The link always downloads as an
+  attachment, optionally under a filename. Nothing is read, so a link to a missing
+  object is minted and answers not-found at the store. Only the S3-compatible backends
+  sign links; the others refuse as unsupported. Each mint is logged at `info`
+  (function, caller, tenant, bucket, key, lifetime; never the URL) and counted in
+  `fraiseql_function_download_links_total{function, bucket}`. A Deno guest passes an
+  optional trailing `{ tenant, filename }`.
 - `env_var` — read allowlisted secrets/config (granted via
   `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, or `[sources] allowed_env_vars` /
   `FRAISEQL_SOURCES_ALLOWED_ENV_VARS` for sources). A non-allowlisted name is a
@@ -378,6 +396,7 @@ nothing wrote that down.
 | the event payload | the mutation's resolved **arguments** | the field's resolved **arguments** | `{event_kind, old, new}` | the inbound message | the schedule/source context |
 | `fraiseql_http_request` | **refused** | yes (SSRF allowlist) | yes (SSRF allowlist) | yes | yes |
 | `fraiseql_storage_get` / `_put` | **refused** | **refused** | yes | yes | yes |
+| `fraiseql_storage_download_url` | **refused** | yes, as the caller (anonymous refused) | yes | yes | yes |
 | `fraiseql_send_email` | **refused** | **refused** | yes (when wired) | yes | yes |
 | `fraiseql_env_var` | **refused** | **refused** | allowlisted | allowlisted | allowlisted |
 | `fraiseql_sql_query` | refused | refused | not implemented (fails loud) | not implemented | not implemented |
@@ -396,7 +415,10 @@ dead-lettered.
 not apply — it gets the outbound call, and #1329's own examples (an LLM-backed
 answer, a BFF-style aggregation) are outbound calls. What it must not do is **cause**
 anything: it answers a read, on a path that is cached, that clients retry freely, and
-that anyone who can issue the query can reach. So no store, no mail, no env.
+that anyone who can issue the query can reach. So no store, no mail, no env. Minting a
+download link causes nothing (it reads and writes nothing), so it is allowed, confined
+as above; it is the reason a function-backed root field always answers
+`Cache-Control: no-store`, since its answer can be minted for one caller alone.
 
 Its reads go through the same read-only bridge, as its caller, and are the request's
 in the same way: each is charged its estimated cost, before it runs, against the tenant's
@@ -957,7 +979,8 @@ anything a view could answer. The consequence worth acting on:
   function makes through the read bridge are ordinary reads and are cached on their own terms.
   `cache_ttl_seconds` and `additional_views` are compile errors beside `function` (#1344): each
   would be accepted and never applied. A field whose answer is worth caching across requests is
-  usually one a view can answer.
+  usually one a view can answer. Nor may a client or shared cache keep it: a response with a
+  function-backed root answers `Cache-Control: no-store`, whatever its other roots allow.
 
 ### Which transports carry it
 

@@ -4551,8 +4551,8 @@ mod projection_moves {
 mod response_cache_ttl {
     use super::*;
 
-    /// `users` (TTL 60), `posts` (TTL 30), `drafts` (TTL 0, i.e. never cached) and
-    /// `comments` (no TTL).
+    /// `users` (TTL 60), `posts` (TTL 30), `drafts` (TTL 0, i.e. never cached),
+    /// `comments` (no TTL) and `reportLink`, answered by a function, with a TTL of 60.
     fn executor() -> Executor {
         let mut schema = test_schema();
         let users = schema.queries[0].clone();
@@ -4563,6 +4563,11 @@ mod response_cache_ttl {
             query.cache_ttl_seconds = ttl;
             schema.queries.push(query);
         }
+        let mut function_backed = users;
+        function_backed.name = "reportLink".to_string();
+        function_backed.cache_ttl_seconds = Some(60);
+        function_backed.function = Some("reportDownload".to_string());
+        schema.queries.push(function_backed);
         schema.build_indexes();
         Executor::new(schema, Arc::new(MockAdapter::new(mock_user_results())))
     }
@@ -4582,6 +4587,15 @@ mod response_cache_ttl {
     fn one_root_without_a_ttl_makes_the_response_unreusable() {
         let ttl = executor().response_cache_ttl("{ users { id } comments { id } }", None);
         assert_eq!(ttl, None);
+    }
+
+    /// A function answers per request, as its caller, so its answer is never reused, even
+    /// beside a root that may be, and even when its definition carries a TTL.
+    #[test]
+    fn a_function_backed_root_is_never_reusable() {
+        let executor = executor();
+        assert_eq!(executor.response_cache_ttl("{ reportLink { id } }", None), None);
+        assert_eq!(executor.response_cache_ttl("{ users { id } reportLink { id } }", None), None);
     }
 
     #[test]

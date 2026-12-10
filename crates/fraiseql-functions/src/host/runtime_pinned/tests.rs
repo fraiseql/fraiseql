@@ -74,6 +74,13 @@ impl DynHostContext for ThreadProbeHost {
         Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }
 
+    fn storage_download_url<'a>(
+        &'a self,
+        _request: &'a crate::host::DownloadUrlRequest,
+    ) -> crate::host::dyn_context::BoxFuture<'a, fraiseql_error::Result<String>> {
+        Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
+    }
+
     fn auth_context(&self) -> fraiseql_error::Result<serde_json::Value> {
         Ok(serde_json::json!({ "probe": true }))
     }

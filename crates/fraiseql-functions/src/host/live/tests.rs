@@ -1266,13 +1266,29 @@ async fn the_tenant_a_guest_names_reaches_the_store() {
         .await
         .unwrap();
     ctx.storage_get("documents", "file.txt", None).await.unwrap();
+    let url = ctx
+        .storage_download_url(&crate::host::DownloadUrlRequest {
+            bucket:          "documents".to_owned(),
+            key:             "file.txt".to_owned(),
+            expires_in_secs: 90,
+            tenant:          Some("acme".to_owned()),
+            filename:        None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(url, "https://store.test/documents/file.txt?expires=90");
     assert_eq!(
         *backend.tenants.lock().unwrap(),
-        [Some("acme".to_owned()), Some("acme".to_owned()), None]
+        [
+            Some("acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+            Some("acme".to_owned())
+        ]
     );
 }
 
-/// Without a store, as on a server with no `[storage]`, both ops are unsupported.
+/// Without a store, as on a server with no `[storage]`, every storage op is unsupported.
 #[tokio::test]
 async fn without_a_store_storage_is_unsupported() {
     let payload = EventPayload {
@@ -1286,6 +1302,15 @@ async fn without_a_store_storage_is_unsupported() {
     for result in [
         ctx.storage_get("documents", "file.txt", None).await.map(drop),
         ctx.storage_put("documents", "f.txt", b"y", "text/plain", None).await,
+        ctx.storage_download_url(&crate::host::DownloadUrlRequest {
+            bucket:          "documents".to_owned(),
+            key:             "f.txt".to_owned(),
+            expires_in_secs: 60,
+            tenant:          None,
+            filename:        None,
+        })
+        .await
+        .map(drop),
     ] {
         assert!(
             matches!(result, Err(fraiseql_error::FraiseQLError::Unsupported { .. })),

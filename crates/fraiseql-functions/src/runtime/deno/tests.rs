@@ -103,6 +103,13 @@ impl crate::host::dyn_context::DynHostContext for ReusedStreamHost {
         Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }
 
+    fn storage_download_url<'a>(
+        &'a self,
+        _request: &'a crate::host::DownloadUrlRequest,
+    ) -> crate::host::dyn_context::BoxFuture<'a, fraiseql_error::Result<String>> {
+        Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
+    }
+
     fn auth_context(&self) -> fraiseql_error::Result<serde_json::Value> {
         Err(fraiseql_error::FraiseQLError::validation("not wired"))
     }
@@ -709,6 +716,13 @@ impl crate::host::dyn_context::DynHostContext for PendingOpHost {
                 message: "not configured".to_string(),
             })
         })
+    }
+
+    fn storage_download_url<'a>(
+        &'a self,
+        _request: &'a crate::host::DownloadUrlRequest,
+    ) -> crate::host::dyn_context::BoxFuture<'a, fraiseql_error::Result<String>> {
+        Box::pin(async { Err(fraiseql_error::FraiseQLError::validation("not wired")) })
     }
 
     fn auth_context(&self) -> fraiseql_error::Result<serde_json::Value> {

@@ -156,7 +156,11 @@ impl ScheduledPoller {
         let mut host = LiveHostContext::new(payload, self.host_config.clone());
         // No write triggered a firing, so no tenant narrows the identity.
         if let Some(storage) = self.storage.as_ref() {
-            host = host.with_storage(storage.for_invocation(Some(&self.identity), None));
+            host = host.with_storage(storage.for_invocation(
+                &self.module.name,
+                Some(&self.identity),
+                None,
+            ));
         }
         let host = match &self.kind {
             ScheduledKind::Cron { .. } => host,

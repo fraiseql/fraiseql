@@ -408,6 +408,13 @@ impl HostContext for LiveHostContext {
         self.storage()?.put(bucket, key, body, content_type, tenant).await
     }
 
+    async fn storage_download_url(
+        &self,
+        request: &crate::host::DownloadUrlRequest,
+    ) -> Result<String> {
+        self.storage()?.download_url(request).await
+    }
+
     async fn send_email(
         &self,
         request: &crate::outbound::SendEmailRequest,
