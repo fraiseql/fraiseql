@@ -1598,6 +1598,25 @@ pub struct StorageSectionConfig {
     /// `?watermark_text=` by name.
     #[serde(default)]
     pub watermark_font: Option<String>,
+
+    /// The functions that may mint a download link to this bucket's objects, by name.
+    /// A named function's own check decides who gets a link; the bucket's read rule is
+    /// not applied to the mint. Unset or empty: every mint is refused.
+    ///
+    /// ```toml
+    /// [storage.reports]
+    /// backend = "s3"
+    /// bucket = "acme-reports"
+    /// link_functions = ["reportDownload"]
+    /// link_max_secs = 600
+    /// ```
+    #[serde(default)]
+    pub link_functions: Option<Vec<String>>,
+
+    /// The longest a minted download link may live, in seconds (default 300). A value
+    /// above 3600, or 0, is a startup error rather than clamped.
+    #[serde(default)]
+    pub link_max_secs: Option<u64>,
 }
 
 impl std::fmt::Debug for StorageSectionConfig {
@@ -1619,6 +1638,8 @@ impl std::fmt::Debug for StorageSectionConfig {
         s.field("transform_presets", &self.transform_presets);
         s.field("default_resize_mode", &self.default_resize_mode);
         s.field("watermark_font", &self.watermark_font);
+        s.field("link_functions", &self.link_functions);
+        s.field("link_max_secs", &self.link_max_secs);
         s.finish()
     }
 }

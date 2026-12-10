@@ -90,6 +90,18 @@ pub enum StorageRefusal {
     },
     /// The metadata store or the backend failed.
     Backend(FraiseQLError),
+    /// The bucket does not name the function asking for a download link.
+    LinkNotGranted,
+    /// The link's requested lifetime is zero or longer than the bucket allows.
+    LinkExpiry {
+        /// The lifetime asked for, in seconds.
+        requested: u64,
+        /// The longest the bucket allows, in seconds.
+        max_secs:  u64,
+    },
+    /// The download filename cannot be carried in a `Content-Disposition` header; the
+    /// message says why.
+    InvalidFilename(String),
 }
 
 impl StorageState {

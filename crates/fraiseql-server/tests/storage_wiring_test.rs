@@ -57,6 +57,8 @@ async fn build_storage_state_wires_local_backend_from_config() {
             transform_presets:   None,
             default_resize_mode: None,
             watermark_font:      None,
+            link_functions:      None,
+            link_max_secs:       None,
         },
     );
 

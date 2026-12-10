@@ -23,6 +23,7 @@
 
 pub mod backend;
 pub mod config;
+pub mod link;
 pub mod metadata;
 pub mod migrations;
 pub mod policy;
@@ -60,6 +61,7 @@ pub use config::{BucketAccess, BucketConfig, StorageConfig};
 /// The `image` this crate's public API is built against (#1198).
 #[cfg(feature = "transforms")]
 pub use image;
+pub use link::{DEFAULT_LINK_MAX_SECS, DownloadLink, LINK_MAX_SECS_CEILING};
 pub use metadata::{NewStorageObject, StorageMetadataRepo, StorageMetadataRow};
 pub use policy::{
     BucketPolicy, ClaimValues, MAX_METADATA_KEY_LEN, MAX_METADATA_KEYS, MAX_METADATA_VALUE_LEN,

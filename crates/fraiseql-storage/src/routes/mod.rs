@@ -669,6 +669,12 @@ fn refusal_response(refusal: StorageRefusal, step: &'static str) -> Response {
             Ok(held_by),
             step,
         ),
+        // A download link is minted for a function, never by these doors.
+        StorageRefusal::LinkNotGranted
+        | StorageRefusal::LinkExpiry { .. }
+        | StorageRefusal::InvalidFilename(_) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_request", "Request refused")
+        },
     }
 }
 

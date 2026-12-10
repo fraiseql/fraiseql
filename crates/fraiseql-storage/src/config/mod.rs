@@ -125,6 +125,19 @@ pub struct BucketConfig {
     /// and reaped: its staged bytes are discarded and, when creation reserved
     /// the key, the reservation is released.
     pub upload_ttl_secs: Option<u64>,
+
+    /// The functions that may mint a download link to this bucket's objects, by name.
+    ///
+    /// A function's own check decides who gets a link; the bucket's read rule is not
+    /// applied to the mint, which is why the bucket names the functions it trusts to
+    /// decide. Empty means none may: a mint is refused. See [`crate::link`].
+    pub link_functions: Vec<String>,
+
+    /// The longest a minted download link may live, in seconds. `None` means
+    /// [`DEFAULT_LINK_MAX_SECS`](crate::link::DEFAULT_LINK_MAX_SECS); the server refuses
+    /// a value above [`LINK_MAX_SECS_CEILING`](crate::link::LINK_MAX_SECS_CEILING) at
+    /// boot.
+    pub link_max_secs: Option<u64>,
 }
 
 /// Storage configuration (from fraiseql-server config).

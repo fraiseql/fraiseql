@@ -171,6 +171,22 @@ fn resolve_from_map(
         ),
     };
 
+    // A link's lifetime cap above the ceiling is refused here rather than clamped: an
+    // operator who wrote a day would otherwise get an hour without being told.
+    let link_max_secs = match section.link_max_secs {
+        Some(0) => {
+            return Err(format!("[storage.{name}] link_max_secs must be at least 1"));
+        },
+        Some(secs) if secs > fraiseql_storage::LINK_MAX_SECS_CEILING => {
+            return Err(format!(
+                "[storage.{name}] link_max_secs = {secs} is longer than the {} seconds a \
+                 download link may live",
+                fraiseql_storage::LINK_MAX_SECS_CEILING
+            ));
+        },
+        other => other,
+    };
+
     let bucket = BucketConfig {
         name: name.clone(),
         max_object_bytes: section.max_object_bytes,
@@ -182,6 +198,8 @@ fn resolve_from_map(
         upload_ttl_secs: section.upload_ttl_secs,
         default_resize_mode: section.default_resize_mode.clone(),
         watermark_font,
+        link_functions: section.link_functions.clone().unwrap_or_default(),
+        link_max_secs,
     };
 
     Ok(Some(ResolvedStorage { backend, bucket }))

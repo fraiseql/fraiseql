@@ -756,6 +756,54 @@ fn resolve_storage_section_honors_public_read_and_policy_fields() {
     assert!(resolved.bucket.serve_inline);
 }
 
+/// The download-link keys reach the bucket; unset, no function may mint and the cap is
+/// left to the default.
+#[test]
+fn resolve_storage_section_maps_the_download_link_keys() {
+    let unset: ServerConfig = toml::from_str(
+        r#"
+        [storage.reports]
+        backend = "local"
+        path = "/tmp/reports"
+    "#,
+    )
+    .unwrap();
+    let set: ServerConfig = toml::from_str(
+        r#"
+        [storage.reports]
+        backend = "local"
+        path = "/tmp/reports"
+        link_functions = ["reportDownload"]
+        link_max_secs = 3600
+    "#,
+    )
+    .unwrap();
+
+    let unset = resolve_storage_section(&unset).unwrap().unwrap().bucket;
+    let set = resolve_storage_section(&set).unwrap().unwrap().bucket;
+
+    assert_eq!(unset.link_functions, Vec::<String>::new());
+    assert_eq!(unset.link_max_secs, None);
+    assert_eq!(set.link_functions, ["reportDownload"]);
+    assert_eq!(set.link_max_secs, Some(3600));
+}
+
+/// A link cap above the ceiling, or of zero, refuses to start rather than being clamped.
+#[test]
+fn resolve_storage_section_refuses_a_link_cap_past_the_ceiling_or_zero() {
+    for (secs, says) in [(3601, "longer than the 3600 seconds"), (0, "at least 1")] {
+        let config: ServerConfig = toml::from_str(&format!(
+            "[storage.reports]\nbackend = \"local\"\npath = \"/tmp/r\"\nlink_max_secs = {secs}\n"
+        ))
+        .unwrap();
+        let Err(refusal) = resolve_storage_section(&config) else {
+            panic!("link_max_secs = {secs} was accepted");
+        };
+        assert!(refusal.contains("[storage.reports] link_max_secs"), "{refusal}");
+        assert!(refusal.contains(says), "{secs}: {refusal}");
+    }
+}
+
 /// #369/#370: the two per-bucket keys the resumable-upload and render
 /// surfaces read must actually reach `BucketConfig` — a key the runtime never
 /// sees is the P06 defect.

@@ -242,6 +242,41 @@ Two consequences worth planning for:
   bucket+key. Restrict presigning to trusted callers, re-validate afterwards, or route uploads
   through `PUT /storage/v1/object/...` instead.
 
+### Download links minted by a function
+
+A function can hand a caller a short-lived link to one object
+(`storage_download_url` in the function host). The function decides with its own
+check, run as the caller (typically a read through `fraiseql_query`), whether the
+caller may have the object. **The bucket's read rule is not applied to the mint.**
+This is deliberate: the object is often written by a job and read by someone who is
+neither its owner nor a storage admin, such as a tenant admin downloading a report a
+cron function produced, and the bucket's read rule would refuse exactly that caller.
+
+Because the function's check is the decision, the bucket says which functions it
+trusts to make it, and the mint is confined:
+
+```toml
+# server.toml
+[storage.reports]
+backend = "s3"
+bucket = "acme-reports"
+link_functions = ["reportDownload"]   # unset or empty: every mint is refused
+link_max_secs = 600                   # default 300; above 3600 is a startup error
+```
+
+- A function the bucket does not name is refused, naming the op.
+- A link lives at most `link_max_secs`. A longer request is refused, not shortened, and so is a
+  `link_max_secs` above 3600 or of 0 at startup.
+- The object is in the invoking identity's tenant, under the same rules as the function's
+  `storage_get`: a tenant-pinned caller cannot name another tenant.
+- The link always answers `Content-Disposition: attachment`, optionally naming a filename.
+- Nothing is read: a link to a missing object is minted and answers not-found at the store.
+- Only the S3-compatible backends sign links. Local, GCS and Azure refuse the mint as
+  unsupported.
+
+Every mint is logged at `info` (function, caller, tenant, bucket, key, lifetime; never
+the URL) and counted.
+
 ## Bucket policies
 
 A bucket's `access` mode covers two coarse shapes. For anything else, attach a

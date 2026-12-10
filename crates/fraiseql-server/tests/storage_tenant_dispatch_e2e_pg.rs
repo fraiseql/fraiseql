@@ -127,6 +127,8 @@ fn storage(dir: &std::path::Path) -> HashMap<String, StorageSectionConfig> {
             transform_presets:   None,
             default_resize_mode: None,
             watermark_font:      None,
+            link_functions:      None,
+            link_max_secs:       None,
         },
     )])
 }

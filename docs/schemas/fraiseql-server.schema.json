@@ -2596,6 +2596,27 @@
             "null"
           ],
           "default": null
+        },
+        "link_functions": {
+          "description": "The functions that may mint a download link to this bucket's objects, by name.\nA named function's own check decides who gets a link; the bucket's read rule is\nnot applied to the mint. Unset or empty: every mint is refused.\n\n```toml\n[storage.reports]\nbackend = \"s3\"\nbucket = \"acme-reports\"\nlink_functions = [\"reportDownload\"]\nlink_max_secs = 600\n```",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "link_max_secs": {
+          "description": "The longest a minted download link may live, in seconds (default 300). A value\nabove 3600, or 0, is a startup error rather than clamped.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
         }
       },
       "additionalProperties": false,

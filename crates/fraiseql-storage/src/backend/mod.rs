@@ -6,9 +6,7 @@
 
 use std::time::Duration;
 
-#[cfg(feature = "aws-s3")]
-use fraiseql_error::FraiseQLError;
-use fraiseql_error::{FileError, Result};
+use fraiseql_error::{FileError, FraiseQLError, Result};
 use fraiseql_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -303,6 +301,40 @@ impl StorageBackend {
             _ => Err(FraiseQLError::File(FileError::Unsupported {
                 message: "presigned PUT not supported by this backend".to_string(),
             })),
+        }
+    }
+
+    /// A presigned GET for downloading `key`, answered with `content_disposition` as its
+    /// `Content-Disposition` when given.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FraiseQLError::File` if the backend does not presign, as only the
+    /// S3-compatible ones do, or if signing fails.
+    // Reason: without an S3-compatible backend compiled in, every backend refuses from
+    // memory, but the signature is the one every caller awaits.
+    #[allow(unknown_lints, clippy::unused_async_trait_impl)]
+    pub async fn presign_download(
+        &self,
+        key: &str,
+        expires_in: Duration,
+        content_disposition: Option<&str>,
+    ) -> Result<PresignedUrl> {
+        match self {
+            #[cfg(feature = "aws-s3")]
+            Self::S3(b)
+            | Self::Hetzner(b)
+            | Self::Scaleway(b)
+            | Self::Ovh(b)
+            | Self::Exoscale(b)
+            | Self::Backblaze(b)
+            | Self::R2(b) => b.presign_download(key, expires_in, content_disposition).await,
+            _ => {
+                let _ = (key, expires_in, content_disposition);
+                Err(FraiseQLError::File(FileError::Unsupported {
+                    message: "download links need an S3-compatible storage backend".to_string(),
+                }))
+            },
         }
     }
 

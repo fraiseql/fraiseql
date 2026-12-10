@@ -441,6 +441,42 @@ impl super::PresignCapable for S3Backend {
     }
 
     async fn presign_get(&self, key: &str, expires_in: Duration) -> Result<super::PresignedUrl> {
+        self.presign_download(key, expires_in, None).await
+    }
+}
+
+impl S3Backend {
+    /// A backend that signs with fixed credentials against `endpoint`, for tests that
+    /// sign without reaching a store.
+    #[cfg(test)]
+    pub(crate) fn signing_only(endpoint: &str, bucket: &str) -> Self {
+        let config = aws_sdk_s3::config::Builder::new()
+            .behavior_version_latest()
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                "signing", "signing", None, None, "signing",
+            ))
+            .endpoint_url(endpoint)
+            .force_path_style(true)
+            .build();
+        Self {
+            client: Client::from_conf(config),
+            bucket: bucket.to_owned(),
+        }
+    }
+
+    /// A presigned GET for `key`, valid for `expires_in`, which makes the store answer
+    /// with `content_disposition` as the response's `Content-Disposition` when given.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FraiseQLError::File` if the key is unsafe or signing fails.
+    pub async fn presign_download(
+        &self,
+        key: &str,
+        expires_in: Duration,
+        content_disposition: Option<&str>,
+    ) -> Result<super::PresignedUrl> {
         validate_key(key)?;
 
         let presigning_config = aws_sdk_s3::presigning::PresigningConfig::expires_in(expires_in)
@@ -451,6 +487,7 @@ impl super::PresignCapable for S3Backend {
             .get_object()
             .bucket(&self.bucket)
             .key(key)
+            .set_response_content_disposition(content_disposition.map(str::to_owned))
             .presigned(presigning_config)
             .await
             .map_err(|e| storage_err_src("presigned GET URL", e))?;
