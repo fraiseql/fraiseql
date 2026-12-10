@@ -12,6 +12,7 @@
 //! - **Config**: Bucket configuration with size limits, MIME type restrictions
 //! - **Metadata**: SQL repository for object metadata (Postgres-only)
 //! - **RLS**: Row-level security enforcement for access control
+//! - **Service**: storing and fetching one object under the storage rules, for any caller
 //! - **Routes**: HTTP handlers for `PUT`, `GET`, `DELETE`, `LIST`
 
 #![warn(missing_docs)]
@@ -27,6 +28,7 @@ pub mod migrations;
 pub mod policy;
 pub mod rls;
 pub mod routes;
+pub mod service;
 pub mod tenant;
 pub mod transforms;
 pub mod uploads;
@@ -71,6 +73,7 @@ pub use routes::{
 };
 /// The `serde_json` this crate's public API is built against (#1198).
 pub use serde_json;
+pub use service::{FetchedObject, PutObject, StorageRefusal};
 /// The `sqlx` this crate's public API is built against (#1198).
 pub use sqlx;
 pub use tenant::{AnotherTenants, ObjectTenant};

@@ -38,9 +38,10 @@ use crate::PresignedUrl;
 use crate::{
     backend::StorageBackend,
     config::BucketConfig,
-    metadata::{NewStorageObject, StorageMetadataRepo, StorageMetadataRow},
+    metadata::{StorageMetadataRepo, StorageMetadataRow},
     policy::{BucketPolicy, MetadataValues, StoragePolicyStore, validate_metadata},
     rls::StorageRlsEvaluator,
+    service::{PutObject, StorageRefusal},
     tenant::{AnotherTenants, ObjectTenant},
     uploads::UploadSessionRepo,
 };
@@ -543,7 +544,7 @@ fn authorise_upload_metadata(
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// Upload an object.
+/// Upload an object: [`StorageState::put_object`], answered over HTTP.
 #[tracing::instrument(skip(state, user, headers, body), fields(bucket = %bucket_name, key = %key))]
 async fn put_handler(
     State(state): State<StorageState>,
@@ -553,141 +554,31 @@ async fn put_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(rejection) = reject_unsafe_key(&key) {
-        return rejection;
-    }
-
-    // Snapshot the bucket map for the whole request: a policy pushed over the
-    // admin API mid-request must not decide half of it (#974).
-    let buckets = state.buckets.load();
-    let Some(bucket) = buckets.get(&bucket_name) else {
-        return error_response(StatusCode::NOT_FOUND, "bucket_not_found", "Bucket not found");
-    };
-
     let user = user.map_or_default(|Extension(u)| u);
-
-    // Load any existing object so an overwrite is gated on ownership, not just on the
-    // bucket-level write permission (H9 overwrite IDOR). Done before any backend work.
-    let existing = match state.metadata.get(&tenant, &bucket_name, &key).await {
-        Ok(existing) => existing,
-        Err(e) => return storage_error_response(&e),
-    };
-
-    // RLS: create requires authentication; overwrite requires owner or admin.
-    if !state
-        .rls
-        .can_write_object(&user.caller(Timestamp::now()), bucket, &key, existing.as_ref())
-    {
-        tracing::warn!(
-            bucket = %bucket_name,
-            key = %key,
-            user_id = ?user.user_id,
-            overwrite = existing.is_some(),
-            "Storage upload denied"
-        );
-        // Anonymous callers always get 401 (no existence oracle); an authenticated
-        // non-owner attempting an overwrite gets 403.
-        return if user.user_id.is_none() {
-            error_response(StatusCode::UNAUTHORIZED, "unauthorized", "Authentication required")
-        } else {
-            error_response(StatusCode::FORBIDDEN, "forbidden", "Access denied")
-        };
-    }
-
-    // #1099: metadata supplied on the upload needs its own grant. Decided here,
-    // beside the write gate and before any backend work, so a refusal costs no
-    // upload and leaves no object.
-    let supplied_metadata =
-        match authorise_upload_metadata(&state, &user, bucket, &key, existing.as_ref(), &headers) {
-            Ok(metadata) => metadata,
-            Err(response) => return *response,
-        };
-
-    // Validate size
-    if let Some(max_bytes) = bucket.max_object_bytes {
-        if body.len() as u64 > max_bytes {
-            tracing::warn!(
-                bucket = %bucket_name,
-                key = %key,
-                size = body.len(),
-                max_bytes = max_bytes,
-                "Storage upload rejected: payload too large"
-            );
-            return error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload_too_large",
-                "Object exceeds maximum size",
-            );
-        }
-    }
-
-    // Determine content type
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream");
-
-    // Validate MIME type against the bucket's single policy (#876).
-    if !bucket.allows_mime(content_type) {
-        tracing::warn!(
-            bucket = %bucket_name,
-            key = %key,
-            content_type = %content_type,
-            "Storage upload rejected: MIME type not allowed"
-        );
-        return error_response(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "mime_type_rejected",
-            "Content type not allowed for this bucket",
-        );
-    }
-
-    // Upload to backend. #336: scope the backend key by bucket so two buckets
-    // cannot collide on the same object key.
-    let object_key = tenant.backend_key(&bucket_name, &key);
-    if let Err(e) = state.backend.upload(&object_key, &body, content_type).await {
-        return storage_error_response(&e);
-    }
-    // The etag names the content, whatever the backend: the same hash a read computes
-    // for an object that reached the backend without passing through here.
-    let etag = object_etag(&body);
-
-    // Record metadata
-    let new_obj = NewStorageObject {
-        bucket: bucket_name,
-        key,
-        content_type: content_type.to_string(),
-        // Reason: body length is bounded by max_object_bytes config (set elsewhere); i64
-        // capacity is 9.2 EB so wrap is unreachable.
-        #[allow(clippy::cast_possible_wrap)]
-        size_bytes: body.len() as i64,
-        etag: Some(etag.clone()),
-        owner_id: user.user_id,
+    let put = PutObject {
+        bucket: &bucket_name,
+        key: &key,
+        body: &body,
+        content_type,
+        metadata: metadata_from_headers(&headers),
     };
-    if let Err(e) = state.metadata.upsert(&tenant, &new_obj).await {
-        return storage_error_response(&e);
+    match state.put_object(&tenant, &user, put).await {
+        Ok(etag) => {
+            let mut headers = HeaderMap::new();
+            if let Ok(val) = etag.parse() {
+                headers.insert(header::ETAG, val);
+            }
+            (StatusCode::OK, headers).into_response()
+        },
+        Err(refusal) => refusal_response(refusal, "write"),
     }
-    // Applied after the row exists, and only when supplied: an upload that
-    // sends no metadata headers leaves whatever the object already carried,
-    // rather than silently clearing it on every overwrite.
-    if let Some(metadata) = supplied_metadata {
-        if let Err(e) = state
-            .metadata
-            .set_metadata(&tenant, &new_obj.bucket, &new_obj.key, &metadata)
-            .await
-        {
-            return storage_error_response(&e);
-        }
-    }
-
-    let mut headers = HeaderMap::new();
-    if let Ok(val) = etag.parse() {
-        headers.insert(header::ETAG, val);
-    }
-    (StatusCode::OK, headers).into_response()
 }
 
-/// Download an object.
+/// Download an object: [`StorageState::get_object`], answered over HTTP.
 #[tracing::instrument(skip(state, user), fields(bucket = %bucket_name, key = %key))]
 async fn get_handler(
     State(state): State<StorageState>,
@@ -695,108 +586,89 @@ async fn get_handler(
     user: Option<Extension<StorageUser>>,
     Path((bucket_name, key)): Path<(String, String)>,
 ) -> Response {
-    if let Some(rejection) = reject_unsafe_key(&key) {
-        return rejection;
-    }
-
-    // Snapshot the bucket map for the whole request: a policy pushed over the
-    // admin API mid-request must not decide half of it (#974).
-    let buckets = state.buckets.load();
-    let Some(bucket) = buckets.get(&bucket_name) else {
-        return error_response(StatusCode::NOT_FOUND, "bucket_not_found", "Bucket not found");
-    };
-
     let user = user.map_or_default(|Extension(u)| u);
-
-    // Look up metadata for RLS check. Missing and not-yours are the same
-    // answer (#876), so neither reveals which one it was.
-    let row = match state.metadata.get(&tenant, &bucket_name, &key).await {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            let missing = object_not_visible(bucket, &user);
-            return not_held(&state, &tenant, &bucket_name, &key, "read", missing).await;
-        },
-        Err(e) => return storage_error_response(&e),
+    let object = match state.get_object(&tenant, &user, &bucket_name, &key).await {
+        Ok(object) => object,
+        Err(refusal) => return refusal_response(refusal, "read"),
     };
 
-    if !state.rls.can_read(&user.caller(Timestamp::now()), bucket, &row) {
-        tracing::warn!(
-            bucket = %bucket_name,
-            key = %key,
-            user_id = ?user.user_id,
-            "Storage download denied: access forbidden"
-        );
-        return object_not_visible(bucket, &user);
+    let mut headers = HeaderMap::new();
+    if let Ok(ct) = object.content_type.parse() {
+        headers.insert(header::CONTENT_TYPE, ct);
     }
+    if let Some(ref etag) = object.etag {
+        if let Ok(val) = etag.parse() {
+            headers.insert(header::ETAG, val);
+        }
+    }
+    // #608: branch the cache directive on the bucket's access mode. A
+    // `Private` object's per-request RLS decision (`can_read`) is
+    // per-row, so a URL-keyed shared cache (CDN/reverse/forward proxy)
+    // cannot represent the boundary — advertising `public` would let it
+    // store the private object and serve it to unauthenticated third
+    // parties, and would delay revocation for up to `max-age`. `no-store`
+    // is the conservative directive; `PublicRead` stays publicly cacheable.
+    let cache_control = match object.access {
+        crate::config::BucketAccess::Private => "private, no-store",
+        crate::config::BucketAccess::PublicRead => "public, max-age=3600",
+    };
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    // #337: defang stored content. `nosniff` stops browsers from
+    // MIME-sniffing the body into an executable type. The default
+    // `attachment` disposition forces a download rather than inline
+    // rendering; a bucket may opt into inline rendering, but content
+    // types that can execute as active content stay attachments.
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    let disposition = if object.serve_inline && !is_inline_unsafe(&object.content_type) {
+        "inline"
+    } else {
+        "attachment"
+    };
+    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static(disposition));
+    (StatusCode::OK, headers, Body::from(object.data)).into_response()
+}
 
-    // Download from backend (#336: bucket-scoped key).
-    match state.backend.download(&tenant.backend_key(&bucket_name, &key)).await {
-        Ok(data) => {
-            // #866: a presigned upload wrote these bytes straight to the
-            // backend, so the reservation made at signing time carries
-            // placeholder size/etag. This is the first point at which the
-            // server has the object, so settle the row here rather than serve
-            // metadata that contradicts the body.
-            let etag = if row.pending {
-                let etag = object_etag(&data);
-                // Reason: `data.len()` is bounded by the bucket's max_object_bytes and by
-                // the route body limit; i64 capacity is 9.2 EB, so the cast cannot wrap.
-                #[allow(clippy::cast_possible_wrap)]
-                let size = data.len() as i64;
-                if let Err(e) =
-                    state.metadata.confirm(row.pk_storage_object, size, Some(&etag)).await
-                {
-                    return storage_error_response(&e);
-                }
-                Some(etag)
-            } else if let Some(etag) = row.etag.clone() {
-                Some(etag)
-            } else {
-                // The migration clears a stored etag that was the object's key; this
-                // read has the bytes, so it records their hash.
-                let etag = object_etag(&data);
-                if let Err(e) = state.metadata.settle_etag(row.pk_storage_object, &etag).await {
-                    return storage_error_response(&e);
-                }
-                Some(etag)
-            };
-
-            let mut headers = HeaderMap::new();
-            if let Ok(ct) = row.content_type.parse() {
-                headers.insert(header::CONTENT_TYPE, ct);
-            }
-            if let Some(ref etag) = etag {
-                if let Ok(val) = etag.parse() {
-                    headers.insert(header::ETAG, val);
-                }
-            }
-            // #608: branch the cache directive on the bucket's access mode. A
-            // `Private` object's per-request RLS decision (`can_read`, above) is
-            // per-row, so a URL-keyed shared cache (CDN/reverse/forward proxy)
-            // cannot represent the boundary — advertising `public` would let it
-            // store the private object and serve it to unauthenticated third
-            // parties, and would delay revocation for up to `max-age`. `no-store`
-            // is the conservative directive; `PublicRead` stays publicly cacheable.
-            let cache_control = match bucket.access {
-                crate::config::BucketAccess::Private => "private, no-store",
-                crate::config::BucketAccess::PublicRead => "public, max-age=3600",
-            };
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
-            // #337: defang stored content. `nosniff` stops browsers from
-            // MIME-sniffing the body into an executable type. The default
-            // `attachment` disposition forces a download rather than inline
-            // rendering; a bucket may opt into inline rendering, but content
-            // types that can execute as active content stay attachments.
-            headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            let disposition = if bucket.serve_inline && !is_inline_unsafe(&row.content_type) {
-                "inline"
-            } else {
-                "attachment"
-            };
-            headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static(disposition));
-            (StatusCode::OK, headers, Body::from(data)).into_response()
+/// The HTTP answer to a [`StorageRefusal`] from the door that answers at `step`.
+///
+/// A [`NotFound`](StorageRefusal::NotFound) another tenant holds the key of carries
+/// [`AnotherTenants`] for the server to record; its bytes are those of a key no tenant
+/// holds.
+fn refusal_response(refusal: StorageRefusal, step: &'static str) -> Response {
+    match refusal {
+        StorageRefusal::InvalidKey(e) | StorageRefusal::Backend(e) => storage_error_response(&e),
+        StorageRefusal::BucketNotFound => {
+            error_response(StatusCode::NOT_FOUND, "bucket_not_found", "Bucket not found")
         },
-        Err(e) => storage_error_response(&e),
+        StorageRefusal::Unauthenticated => {
+            error_response(StatusCode::UNAUTHORIZED, "unauthorized", "Authentication required")
+        },
+        StorageRefusal::Forbidden => {
+            error_response(StatusCode::FORBIDDEN, "forbidden", "Access denied")
+        },
+        StorageRefusal::InvalidMetadata(message) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_metadata", &message)
+        },
+        StorageRefusal::MetadataNotGranted => error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Setting object metadata requires the set_metadata permission, which write does \
+             not imply",
+        ),
+        StorageRefusal::TooLarge { .. } => error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "Object exceeds maximum size",
+        ),
+        StorageRefusal::MimeTypeRejected => error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "mime_type_rejected",
+            "Content type not allowed for this bucket",
+        ),
+        StorageRefusal::NotFound { held_by } => held_elsewhere(
+            error_response(StatusCode::NOT_FOUND, "not_found", "Object not found"),
+            Ok(held_by),
+            step,
+        ),
     }
 }
 
@@ -1113,7 +985,7 @@ async fn presign_handler(
             // the owner can be recorded — and without a row `can_write_object`
             // reads the next caller as a creator, voiding the H9/B4 overwrite
             // gate for exactly the door it is named after.
-            let claim = NewStorageObject {
+            let claim = crate::metadata::NewStorageObject {
                 bucket:       bucket_name.clone(),
                 key:          key.clone(),
                 content_type: content_type.clone(),
@@ -1505,40 +1377,12 @@ fn object_not_visible(bucket: &BucketConfig, user: &StorageUser) -> Response {
 }
 
 /// Reject a client-supplied object key that is unsafe or aliasing, before any
-/// metadata or backend work.
-///
-/// #813: the backends validate the *composed* `"{bucket}/{key}"` deep inside
-/// their I/O methods, which leaves the handlers' own metadata lookups — keyed
-/// on the raw string — reachable with a key the backend would later refuse.
-/// `GET`/`DELETE` answered `404` from the metadata probe and `presign` signed
-/// (or 501'd) without ever consulting the validator. Validating the raw key
-/// here means the metadata key and the backend key are the same canonical
-/// string on every path, and an unusable key costs one 400 instead of a
-/// partially-applied request.
+/// metadata or backend work: [`check_key`](crate::service::check_key), answered over
+/// HTTP.
 fn reject_unsafe_key(key: &str) -> Option<Response> {
-    match crate::backend::validate_key(key) {
-        Ok(()) => None,
-        Err(e) => {
-            tracing::warn!(key = %key, error = %e, "Storage request rejected: unsafe object key");
-            Some(storage_error_response(&e))
-        },
-    }
-}
-
-/// The etag of an object: a hash of its content, quoted as an entity-tag.
-///
-/// A PUT computes it from the bytes it stores (#2130). A presign-uploaded object's
-/// bytes never passed through the server, so its first read computes it from the
-/// object it served, which is the thing the etag has to identify.
-fn object_etag(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(data);
-    // The first 16 bytes of the digest: plenty for an entity tag, and short
-    // enough to read. `get` rather than a slice so the crate-wide
-    // `indexing_slicing` deny holds; SHA-256 is always 32 bytes, so the
-    // fallback is unreachable.
-    let truncated = digest.get(..16).unwrap_or(&digest);
-    format!("\"{}\"", hex::encode(truncated))
+    crate::service::check_key(key)
+        .err()
+        .map(|refusal| refusal_response(refusal, "key"))
 }
 
 /// Content types a browser may execute as active content when rendered

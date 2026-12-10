@@ -3592,7 +3592,7 @@ async fn put_etag_is_the_content_hash_and_changes_with_the_content() {
             .unwrap();
         assert_eq!(put.status(), StatusCode::OK);
         let written = served_etag(&put);
-        assert_eq!(written, super::object_etag(body), "PUT served another tag");
+        assert_eq!(written, crate::service::object_etag(body), "PUT served another tag");
         let get = authenticated_router(state.clone())
             .oneshot(get_req("docs", "a.txt"))
             .await
@@ -3649,7 +3649,7 @@ async fn a_key_shaped_stored_etag_settles_to_the_content_hash_on_read() {
         assert_eq!(get.status(), StatusCode::OK);
         assert_eq!(
             served_etag(&get),
-            super::object_etag(b"body"),
+            crate::service::object_etag(b"body"),
             "{key}: the read served the old tag"
         );
         let stored: Option<String> = sqlx::query_scalar(
@@ -3659,7 +3659,11 @@ async fn a_key_shaped_stored_etag_settles_to_the_content_hash_on_read() {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(stored, Some(super::object_etag(b"body")), "{key}: the row was not settled");
+        assert_eq!(
+            stored,
+            Some(crate::service::object_etag(b"body")),
+            "{key}: the row was not settled"
+        );
     }
 }
 
