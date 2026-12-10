@@ -565,7 +565,7 @@ id = "dispatch.graphql"
 file = "crates/fraiseql-server/src/routes/graphql/handler.rs"
 function = "execute_admitted"
 anchor = "    let dispatch = tenant\n        .dispatch(&state)"
-mutant = "    let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(&state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() })\n        .dispatch(&state)"
+mutant = "    let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(&state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() })\n        .dispatch(&state)"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
@@ -574,7 +574,7 @@ id = "dispatch.stream.setup"
 file = "crates/fraiseql-server/src/routes/graphql/handler/sse.rs"
 function = "handle_sse"
 anchor = "        let dispatch = tenant\n            .dispatch(&state)"
-mutant = "        let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(&state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() })\n            .dispatch(&state)"
+mutant = "        let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(&state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() })\n            .dispatch(&state)"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 joint = "stream"
@@ -584,7 +584,7 @@ id = "dispatch.stream.batch"
 file = "crates/fraiseql-server/src/routes/graphql/handler/sse.rs"
 function = "run_batch"
 anchor = "let dispatch = tenant.dispatch(state).map_err(|refusal| super::admission_error(&refusal))?;"
-mutant = "let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() }).dispatch(state).map_err(|refusal| super::admission_error(&refusal))?;"
+mutant = "let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() }).dispatch(state).map_err(|refusal| super::admission_error(&refusal))?;"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 joint = "stream"
@@ -594,7 +594,7 @@ id = "dispatch.rest.scope"
 file = "crates/fraiseql-server/src/routes/rest/router/mod.rs"
 function = "scope"
 anchor = "        let dispatch = tenant\n            .dispatch(&self.app)"
-mutant = "        let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(&self.app, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() })\n            .dispatch(&self.app)"
+mutant = "        let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(&self.app, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() })\n            .dispatch(&self.app)"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 joint = "rest"
@@ -604,7 +604,7 @@ id = "dispatch.rest.executor"
 file = "crates/fraiseql-server/src/routes/rest/router/mod.rs"
 function = "from_request_parts"
 anchor = "            let require_auth = tenant\n                .executor(&state.app)"
-mutant = "            let require_auth = ({ let _ = &tenant; crate::admission::Tenant::of(&state.app, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() })\n                .executor(&state.app)"
+mutant = "            let require_auth = ({ let _ = &tenant; crate::admission::Tenant::of(&state.app, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() })\n                .executor(&state.app)"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 joint = "rest"
@@ -614,7 +614,7 @@ id = "dispatch.mcp"
 file = "crates/fraiseql-server/src/mcp/handler.rs"
 function = "call_tool_from"
 anchor = "match tenant.dispatch(&self.state) {"
-mutant = "match ({ let _ = &tenant; crate::admission::Tenant::of(&self.state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() }).dispatch(&self.state) {"
+mutant = "match ({ let _ = &tenant; crate::admission::Tenant::of(&self.state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() }).dispatch(&self.state) {"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
@@ -623,7 +623,7 @@ id = "dispatch.storage"
 file = "crates/fraiseql-server/src/server/routing/extensions.rs"
 function = "admit_storage_request"
 anchor = "let dispatch = tenant.dispatch(state).map_err(|refusal| Box::new(storage_refusal(refusal)))?;"
-mutant = "let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::default()).unwrap() }).dispatch(state).map_err(|refusal| Box::new(storage_refusal(refusal)))?;"
+mutant = "let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() }).dispatch(state).map_err(|refusal| Box::new(storage_refusal(refusal)))?;"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
@@ -4710,7 +4710,7 @@ id = "schema-gates.tenant-isolation"
 file = "crates/fraiseql-server/src/server/schema_gates.rs"
 function = "check_static"
 anchor = 'initialization::tenant_isolation_declaration_check(schema, ctx.cache_enabled)?;'
-mutant = 'let _ = ctx.cache_enabled;'
+mutant = 'let _ = (initialization::tenant_isolation_declaration_check, ctx.cache_enabled);'
 killers = ["a_cached_multi_tenant_schema_without_rls_is_refused"]
 shard = "server-lib-schema-gates"
 
