@@ -2991,6 +2991,10 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **`/ws` refuses a subscription whose fragment names an unknown type, or whose fields
+  cannot merge, as `/graphql` does.** Each is refused with the message `/graphql` sends,
+  before the subscription is established.
+
 - **A schema reload applies the checks boot applies.** A hot reload ran some of the
   checks a compiled schema must pass before it is served; it now runs every one boot
   runs, under the running server's cache and against its database.
