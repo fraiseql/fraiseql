@@ -610,7 +610,9 @@ deployments need no change.
 
 The object-safety properties above are gated by
 `crates/fraiseql-server/tests/storage_minio_integration_test.rs`, which drives
-the router over MinIO plus a real metadata table. In CI it is the
+the router over MinIO plus a real metadata table, and, built with
+`functions-runtime-deno`, a Deno function minting a download link its caller then
+fetches from MinIO. In CI it is the
 `server-storage` integration suite (`dagger call test-integration
 --suite=server-storage`), which binds both services. Locally:
 
@@ -620,7 +622,7 @@ docker run -d -p 9000:9000 -e MINIO_ROOT_USER=minioadmin \
 export MINIO_ENDPOINT=http://127.0.0.1:9000 DATABASE_URL=postgres://…
 export AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin \
        AWS_DEFAULT_REGION=us-east-1
-cargo test -p fraiseql-server --features aws-s3 \
+cargo test -p fraiseql-server --features aws-s3,functions-runtime-deno \
     --test storage_minio_integration_test -- --test-threads=1
 ```
 

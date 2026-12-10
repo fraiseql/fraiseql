@@ -2728,7 +2728,9 @@ func (m *FraiseqlCi) fakeGcsService() *dagger.Service {
 //   - the storage object-safety gate (storage_minio_integration_test), which drives the
 //     `fraiseql-storage` HTTP router end to end over MinIO + a real metadata table: the
 //     presigned-upload ownership record (#866), the cross-owner overwrite refusal, the
-//     orphan-object refusal, and the key-aliasing rejection (#813); and
+//     orphan-object refusal, and the key-aliasing rejection (#813), and, built with
+//     functions-runtime-deno, a Deno function answering a query field minting a download link
+//     its caller fetches from MinIO (#1861); and
 //   - fraiseql-storage's own backend::s3 unit tests (audit #440), previously triple-gated
 //     (aws-s3 not in any CI feature set, #[ignore], skip-if-no-S3_ENDPOINT) and therefore
 //     never executed in CI — this is what let H40 (S3 NotFound detection) survive. Those
@@ -2745,8 +2747,8 @@ func (m *FraiseqlCi) integrationServerStorage(ctx context.Context, source *dagge
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
 		"echo '### integration: server-storage (Dagger-bound MinIO + Postgres; tests read MINIO_ENDPOINT / DATABASE_URL)'",
-		"bash tools/ci-target-canary.sh -- test -p fraiseql-server --features aws-s3 --test storage_minio_integration_test", // #880 canary
-		"cargo test -p fraiseql-server --features aws-s3 --test storage_minio_integration_test -- --test-threads=1",
+		"bash tools/ci-target-canary.sh -- test -p fraiseql-server --features aws-s3,functions-runtime-deno --test storage_minio_integration_test", // #880 canary
+		"cargo test -p fraiseql-server --features aws-s3,functions-runtime-deno --test storage_minio_integration_test -- --test-threads=1",
 		"echo '### integration: storage backend::s3 unit tests (audit #440; read MINIO_ENDPOINT)'",
 		"cargo test -p fraiseql-storage --features aws-s3 backend::s3 -- --include-ignored --test-threads=1",
 		"echo 'test-integration OK: server-storage suite passed'",

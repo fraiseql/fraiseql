@@ -9,7 +9,10 @@
 //!   cannot be taken over by another user (#866);
 //! - object bytes with no metadata row are not served (#866);
 //! - keys that alias onto one stored object are refused (#813);
-//! - the upload/download/delete round-trip and the presigned-download fetch still work.
+//! - the upload/download/delete round-trip and the presigned-download fetch still work;
+//! - a function answering a query mints a download link for the caller its own check admits, and
+//!   the link serves the object, as an attachment, for as long as it was minted for (#1861; built
+//!   with `functions-runtime-deno`).
 //!
 //! Before #813/#866 this file tested a *second* storage stack — a metadata-less
 //! router under `fraiseql_server::storage` with no per-object ownership, which
@@ -53,7 +56,7 @@ mod minio_tests {
     /// The logical bucket name in the URL path. Distinct from the S3 bucket:
     /// the router prefixes it onto the backend key, so objects land at
     /// `s3://fraiseql-test/docs/<key>`.
-    const LOGICAL_BUCKET: &str = "docs";
+    pub const LOGICAL_BUCKET: &str = "docs";
 
     /// Create the test bucket, tolerating "already exists" so the tests can share
     /// one Dagger-bound MinIO service (they run with --test-threads=1).
@@ -85,7 +88,7 @@ mod minio_tests {
     /// Returns `None` (with a printed reason) when either service is absent, so
     /// the suite skips rather than fails outside the provisioned leg. The
     /// service guards are returned alongside and must be held for the test.
-    async fn storage_state() -> Option<(StorageState, impl std::any::Any)> {
+    pub async fn storage_state() -> Option<(StorageState, impl std::any::Any)> {
         let Some(minio) = fraiseql_test_support::minio().await else {
             eprintln!("SKIP: no MINIO_ENDPOINT");
             return None;
@@ -146,6 +149,8 @@ mod minio_tests {
                 serve_inline: false,
                 policies: None,
                 upload_ttl_secs: None,
+                // The functions the download-link cells declare; no other test mints.
+                link_functions: vec!["reportDownload".to_string(), "openLink".to_string()],
                 ..BucketConfig::default()
             },
         );
@@ -601,5 +606,319 @@ mod minio_tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+/// #1861: a function answering a query hands its caller a download link.
+///
+/// The whole path a client takes, short of HTTP: a GraphQL field backed by a Deno function
+/// that checks its caller, the request:query host, the storage service minting on MinIO,
+/// and the link fetched as a client would fetch it.
+#[cfg(all(feature = "aws-s3", feature = "functions-runtime-deno"))]
+mod download_links {
+    use std::{collections::HashMap, sync::Arc};
+
+    use fraiseql_core::{
+        runtime::{Executor, RuntimeConfig},
+        schema::{
+            ArgumentDefinition, CompiledSchema, FieldDefinition, FieldType, QueryDefinition,
+            TypeDefinition,
+        },
+        security::SecurityContext,
+    };
+    use fraiseql_functions::{
+        FunctionModule, FunctionObserver, RuntimeType, TriggerRegistry,
+        runtime::deno::{DenoConfig, DenoRuntime},
+    };
+    use fraiseql_server::{
+        function_storage::FunctionStorageService,
+        query_bridge::ExecutorSource,
+        routes::{graphql::AppState, query_function::FunctionQueryResolver},
+        subsystems::BeforeMutationHooks,
+    };
+    use fraiseql_storage::{ObjectTenant, PutObject, StorageState, StorageUser};
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    const KEY: &str = "team-x/march.pdf";
+    const REPORT: &[u8] = b"%PDF march figures";
+
+    /// Mints a link to its team's report for an admin whose scopes name the team, and
+    /// answers null to anyone else: the function's own check.
+    const REPORT_DOWNLOAD: &str = r"
+export default async (event) => {
+    const auth = JSON.parse(Deno.core.ops.fraiseql_auth_context());
+    const team = event.team;
+    if (!auth.roles.includes('admin') || !auth.scopes.includes('team:' + team)) {
+        return null;
+    }
+    const url = await Deno.core.ops.fraiseql_storage_download_url(
+        'docs', team + '/march.pdf', 120, { filename: 'march.pdf' });
+    return { url };
+};
+";
+
+    /// Mints for anyone, with the lifetime and tenant it is asked for: the store's own
+    /// confinement is all that stands between it and a link.
+    const OPEN_LINK: &str = r"
+export default async (event) => {
+    const options = event.tenant ? { tenant: event.tenant } : undefined;
+    const url = await Deno.core.ops.fraiseql_storage_download_url(
+        'docs', 'team-x/march.pdf', event.secs, options);
+    return { url };
+};
+";
+
+    fn schema() -> CompiledSchema {
+        let mut schema = CompiledSchema::new();
+        schema.types.push(TypeDefinition {
+            fields: vec![FieldDefinition::new("url", FieldType::String)],
+            ..TypeDefinition::new("Link", "")
+        });
+        let mut report = QueryDefinition::new("reportLink", "Link").with_function("reportDownload");
+        report.nullable = true;
+        report.arguments.push(ArgumentDefinition::new("team", FieldType::String));
+        let mut open = QueryDefinition::new("openLink", "Link").with_function("openLink");
+        open.nullable = true;
+        open.arguments.push(ArgumentDefinition::new("secs", FieldType::Int));
+        open.arguments.push(ArgumentDefinition::optional("tenant", FieldType::String));
+        let mut rogue = QueryDefinition::new("rogueLink", "Link").with_function("rogueLink");
+        rogue.nullable = true;
+        rogue.arguments.push(ArgumentDefinition::new("secs", FieldType::Int));
+        schema.queries.extend([report, open, rogue]);
+        schema.build_indexes();
+        schema
+    }
+
+    /// The executor answering the three fields, and what must outlive it: the storage
+    /// service holds the executor source weakly.
+    fn executor(state: &StorageState) -> (Arc<Executor>, impl std::any::Any) {
+        let mut observer = FunctionObserver::new();
+        observer
+            .register_runtime(RuntimeType::Deno, DenoRuntime::new(&DenoConfig::default()).unwrap());
+        let modules: HashMap<String, FunctionModule> = [
+            ("reportDownload", REPORT_DOWNLOAD),
+            ("openLink", OPEN_LINK),
+            ("rogueLink", OPEN_LINK),
+        ]
+        .into_iter()
+        .map(|(name, source)| {
+            let module = FunctionModule::from_source(
+                name.to_string(),
+                source.to_string(),
+                RuntimeType::Deno,
+            );
+            (name.to_string(), module)
+        })
+        .collect();
+        let service = Arc::new(FunctionStorageService::new(state.clone()));
+        let hooks = BeforeMutationHooks::new(TriggerRegistry::new(), modules, Arc::new(observer))
+            .with_storage(Arc::clone(&service));
+        let resolver = FunctionQueryResolver::new(Arc::new(hooks));
+        let executor = Arc::new(Executor::with_config(
+            schema(),
+            Arc::new(FailingAdapter::new()),
+            RuntimeConfig::default().with_query_function_resolver(Arc::new(resolver)),
+        ));
+        let app = AppState::new(Arc::clone(&executor));
+        let source = ExecutorSource::of(&app);
+        service.bind_tenants(&source);
+        (executor, (app, source))
+    }
+
+    /// An admin of `tenant` whose scopes name `team`.
+    fn admin(name: &str, tenant: &str, team: &str) -> SecurityContext {
+        SecurityContext::service_account(
+            name,
+            "req-1861",
+            vec!["admin".to_string()],
+            vec![format!("team:{team}")],
+            Some(tenant.into()),
+        )
+    }
+
+    /// The nightly job's report, stored in `acme` as the job: the admins who download it
+    /// are neither its owner nor storage admins.
+    async fn store_the_report(state: &StorageState) {
+        let job = StorageUser {
+            user_id: Some("system_job:nightly".to_string()),
+            roles:   Vec::new(),
+            claims:  fraiseql_storage::ClaimValues::new(),
+        };
+        let put = PutObject {
+            bucket:       super::minio_tests::LOGICAL_BUCKET,
+            key:          KEY,
+            body:         REPORT,
+            content_type: "application/pdf",
+            metadata:     None,
+        };
+        state
+            .put_object(&ObjectTenant::new(Some("acme")).unwrap(), &job, put)
+            .await
+            .expect("the job stores its report");
+    }
+
+    /// The `url` a field answered, or `None` when it answered null.
+    fn url(answer: &serde_json::Value, field: &str) -> Option<String> {
+        answer["data"][field]["url"].as_str().map(str::to_owned)
+    }
+
+    #[tokio::test]
+    async fn a_scoped_admin_downloads_their_teams_report_which_the_read_rule_would_refuse() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        store_the_report(&state).await;
+        let (executor, _keep_source) = executor(&state);
+        let ada = admin("ada", "acme", "team-x");
+
+        // The bucket's read rule refuses her: she neither owns the report nor administers
+        // storage. The link is the function's decision, not that rule's.
+        let reader = StorageUser {
+            user_id: Some("service_account:ada".to_string()),
+            roles:   vec!["admin".to_string()],
+            claims:  fraiseql_storage::ClaimValues::new(),
+        };
+        let direct = state
+            .get_object(&ObjectTenant::new(Some("acme")).unwrap(), &reader, "docs", KEY)
+            .await;
+        assert!(direct.is_err(), "the read rule let her read it directly");
+
+        let answer = executor
+            .execute_with_security(r#"{ reportLink(team: "team-x") { url } }"#, None, &ada)
+            .await
+            .unwrap();
+        let link = url(&answer, "reportLink");
+        assert!(link.is_some(), "no link: {answer}");
+        let link = link.unwrap();
+        let fetched = reqwest::get(&link).await.unwrap();
+
+        assert_eq!(fetched.status(), 200, "{link}");
+        assert_eq!(fetched.headers()["content-disposition"], "attachment; filename=\"march.pdf\"");
+        assert_eq!(fetched.bytes().await.unwrap().as_ref(), REPORT);
+    }
+
+    #[tokio::test]
+    async fn an_admin_scoped_to_another_team_gets_null() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        store_the_report(&state).await;
+        let (executor, _keep_source) = executor(&state);
+
+        let answer = executor
+            .execute_with_security(
+                r#"{ reportLink(team: "team-x") { url } }"#,
+                None,
+                &admin("ada", "acme", "team-y"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answer["data"]["reportLink"], serde_json::Value::Null, "{answer}");
+    }
+
+    /// Another tenant's admin, even scoped to the same team, gets a link into their own
+    /// tenant, where the report is not.
+    #[tokio::test]
+    async fn another_tenants_admin_gets_a_link_to_nothing() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        store_the_report(&state).await;
+        let (executor, _keep_source) = executor(&state);
+
+        let answer = executor
+            .execute_with_security(
+                r#"{ reportLink(team: "team-x") { url } }"#,
+                None,
+                &admin("gil", "globex", "team-x"),
+            )
+            .await
+            .unwrap();
+        let link = url(&answer, "reportLink");
+        assert!(link.is_some(), "no link: {answer}");
+        let link = link.unwrap();
+
+        assert_eq!(reqwest::get(&link).await.unwrap().status(), 404, "{link}");
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_caller_gets_no_link() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        let (executor, _keep_source) = executor(&state);
+
+        let refused = executor.execute("{ openLink(secs: 60) { url } }", None).await;
+
+        let message = format!("{refused:?}");
+        assert!(refused.is_err(), "{message}");
+        assert!(message.contains("storage_download_url"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_function_the_bucket_does_not_name_gets_no_link() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        let (executor, _keep_source) = executor(&state);
+
+        let refused = executor
+            .execute_with_security(
+                "{ rogueLink(secs: 60) { url } }",
+                None,
+                &admin("ada", "acme", "team-x"),
+            )
+            .await;
+
+        let message = format!("{refused:?}");
+        assert!(message.contains("link_functions"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_caller_pinned_to_a_tenant_cannot_name_one() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        let (executor, _keep_source) = executor(&state);
+
+        let refused = executor
+            .execute_with_security(
+                r#"{ openLink(secs: 60, tenant: "globex") { url } }"#,
+                None,
+                &admin("ada", "acme", "team-x"),
+            )
+            .await;
+
+        let message = format!("{refused:?}");
+        assert!(message.contains("cannot name a tenant"), "{message}");
+    }
+
+    /// A link lives at most the bucket's cap, and no longer than it was minted for.
+    #[tokio::test]
+    async fn a_link_lives_no_longer_than_minted_for_and_the_cap() {
+        let Some((state, _keep)) = super::minio_tests::storage_state().await else {
+            return;
+        };
+        store_the_report(&state).await;
+        let (executor, _keep_source) = executor(&state);
+        let ada = admin("ada", "acme", "team-x");
+
+        let past_the_cap = executor
+            .execute_with_security("{ openLink(secs: 301) { url } }", None, &ada)
+            .await;
+        let answer = executor
+            .execute_with_security("{ openLink(secs: 1) { url } }", None, &ada)
+            .await
+            .unwrap();
+        let link = url(&answer, "openLink");
+        assert!(link.is_some(), "no link: {answer}");
+        let link = link.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let expired = reqwest::get(&link).await.unwrap().status();
+
+        let message = format!("{past_the_cap:?}");
+        assert!(message.contains("1 to 300 seconds"), "{message}");
+        assert_eq!(expired, 403, "{link}");
     }
 }
