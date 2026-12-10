@@ -43,6 +43,23 @@ fn emits_host_ops_and_typed_events() {
     // The schema-independent host-op surface, augmenting the ambient Deno namespace
     // from inside a `declare global` (the file is a module).
     assert!(dts.contains("export interface FraiseqlHostOps {"), "declares the host ops");
+    // Every interface the host ops name is exported, under its own doc comment.
+    for (doc, interface) in [
+        (
+            "/** The tenant a storage call's object is in. Omitted: the identity's own, or the default. */",
+            "FraiseqlStorageOptions",
+        ),
+        ("/** An HTTP response from `fraiseql_http_request`. */", "FraiseqlHttpResponse"),
+        (
+            "/** The FraiseQL host operations, reached as `Deno.core.ops.fraiseql_*`. */",
+            "FraiseqlHostOps",
+        ),
+    ] {
+        assert!(
+            dts.contains(&format!("{doc}\nexport interface {interface} {{")),
+            "exports {interface} under its own doc comment"
+        );
+    }
     assert!(dts.contains("fraiseql_query(graphql: string, variables: string): Promise<string>;"));
     assert!(dts.contains("declare global {"), "host ops augment the ambient Deno namespace");
     assert!(dts.contains("const ops: FraiseqlHostOps;"));

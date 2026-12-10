@@ -70,13 +70,13 @@ pub struct FunctionTypeSpec {
 /// project); mirrors `examples/native-functions/fraiseql-host.d.ts`. Emitted with a
 /// `declare global` so it augments the ambient `Deno` namespace even though the file
 /// is a module (it exports the per-function event interfaces).
-const HOST_OPS: &str = r"/** An HTTP response from `fraiseql_http_request`. */
-export /** The tenant a storage call's object is in. Omitted: the identity's own, or the default. */
-interface FraiseqlStorageOptions {
+const HOST_OPS: &str = r"/** The tenant a storage call's object is in. Omitted: the identity's own, or the default. */
+export interface FraiseqlStorageOptions {
   tenant?: string;
 }
 
-interface FraiseqlHttpResponse {
+/** An HTTP response from `fraiseql_http_request`. */
+export interface FraiseqlHttpResponse {
   status: number;
   headers: Array<[string, string]>;
   body: Uint8Array;
