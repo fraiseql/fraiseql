@@ -9,6 +9,8 @@
 //! The adapter returns fixed rows and does no I/O, so what is measured is the engine:
 //! parsing, validation, planning, projection and response shaping. Each shape runs once
 //! in setup first, so the measured call is a warm one (parse cache, lazily built state).
+//! Teardown, outside the measured call too, checks the measured call sent the bytes the
+//! warm-up call did: a count that drops because the call answered less fails there.
 //!
 //! Shapes: a root list, a by-id read, and a list with a nested list, each over lean rows
 //! (about 200 bytes) and fat rows (about 4.5 KB).
@@ -55,6 +57,8 @@ struct Fixture {
     runtime:  tokio::runtime::Runtime,
     executor: Executor,
     query:    &'static str,
+    /// The bytes the warm-up call sent, which teardown checks the measured call sent too.
+    sent:     Vec<u8>,
 }
 
 fn fixture(query: &'static str, fat: bool) -> Fixture {
@@ -71,6 +75,7 @@ fn fixture(query: &'static str, fat: bool) -> Fixture {
         runtime,
         executor,
         query,
+        sent: serde_json::to_vec(&warm).expect("value serializes"),
     }
 }
 
@@ -79,9 +84,16 @@ const BY_ID: &str =
     r#"{ user(id: "00000000-0000-4000-8000-000000000000") { id name email bio createdAt } }"#;
 const NESTED: &str = "{ users(limit: 20) { id name posts { id title published } } }";
 
-/// Drops the fixture and the response outside the measured call.
-fn teardown(done: (Fixture, Value)) {
-    drop(done);
+/// Checks the measured call answered what the warm-up call did, then drops the fixture and
+/// the response, all outside the measured call.
+fn teardown((f, out): (Fixture, Value)) {
+    let sent = serde_json::to_vec(&out).expect("value serializes");
+    assert!(
+        sent == f.sent,
+        "the measured call must answer what the warm-up call did: {} bytes, not {}",
+        sent.len(),
+        f.sent.len()
+    );
 }
 
 #[library_benchmark]
@@ -126,21 +138,29 @@ fn text_fixture_of(schema: CompiledSchema, adapter: FixedRows, query: &'static s
         .block_on(executor.execute_operation_body(query, None, None))
         .expect("warm-up call succeeds");
     assert!(body.is_raw(), "bench query must be answered raw: {query}");
+    let sent = serde_json::to_vec(&value).expect("value serializes");
     assert_eq!(
         body.into_bytes().expect("raw body"),
-        serde_json::to_vec(&value).expect("value serializes"),
+        sent,
         "the two paths must send the same bytes"
     );
     Fixture {
         runtime,
         executor,
         query,
+        sent,
     }
 }
 
-/// Drops the fixture and the body outside the measured call.
-fn teardown_bytes(done: (Fixture, Vec<u8>)) {
-    drop(done);
+/// Checks the measured call sent the bytes the warm-up call did, on either path, then drops
+/// the fixture and the body, all outside the measured call.
+fn teardown_bytes((f, sent): (Fixture, Vec<u8>)) {
+    assert!(
+        sent == f.sent,
+        "the measured call must send what the warm-up call did: {} bytes, not {}",
+        sent.len(),
+        f.sent.len()
+    );
 }
 
 #[library_benchmark]
