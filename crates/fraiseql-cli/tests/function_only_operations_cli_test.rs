@@ -166,3 +166,32 @@ expose = "functions"
     assert_eq!(audience("mutations", "settleDue"), "functions");
     assert_eq!(audience("queries", "items"), serde_json::Value::Null);
 }
+
+/// A function running as a global identity that declares a public mutation compiles,
+/// and the compile report warns, naming the function and the mutation.
+#[test]
+fn compile_warns_when_a_global_identity_calls_a_public_mutation() {
+    let schema = r#"{
+    "types": [{"name": "Item", "fields": [{"name": "id", "type": "ID", "nullable": false}]}],
+    "queries": [
+        {"name": "items", "return_type": "Item", "returns_list": true, "sql_source": "v_item"}
+    ],
+    "mutations": [
+        {"name": "enqueueDueInvoices", "return_type": "Item", "sql_source": "fn_enqueue",
+         "operation": "insert", "arguments": []}
+    ],
+    "functions": [
+        {"name": "nightly_invoices", "trigger": "cron:0 3 * * *", "runtime": "Deno",
+         "run_as": {"roles": ["billing"]}, "operations": ["enqueueDueInvoices"]}
+    ]
+}"#;
+    let (ok, log, _, _dir) = compile(schema);
+    assert!(ok, "a warning must not fail the compile:\n{log}");
+    assert!(
+        log.contains(
+            "function \"nightly_invoices\" runs as a global identity and calls mutation \
+             \"enqueueDueInvoices\", which clients can also call"
+        ),
+        "{log}"
+    );
+}

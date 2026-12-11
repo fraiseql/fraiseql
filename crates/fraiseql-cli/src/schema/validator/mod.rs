@@ -2,6 +2,7 @@
 //!
 //! Provides detailed validation error reporting with line numbers and context.
 
+mod function_warnings;
 pub mod schema_validator;
 pub mod sql_identifier;
 pub mod types;

@@ -634,6 +634,8 @@ impl SchemaValidator {
             }
         }
 
+        report.errors.extend(super::function_warnings::global_run_as(schema));
+
         info!(
             "Validation complete: {} errors, {} warnings",
             report.error_count(),
