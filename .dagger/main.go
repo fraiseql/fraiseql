@@ -2449,6 +2449,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// `#![cfg(feature = "functions-runtime-deno")]`: without the feature the binary is
 		// empty and reports "0 passed".
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test function_tenant_dispatch_e2e_pg -- --test-threads=1",
+		// #1861: a file an after:mutation function stores is its caller's to download, and
+		// no one else's. File-level `#![cfg(all(feature = "functions-runtime-deno", feature =
+		// "auth"))]`; one booted server with a V8 isolate → serial.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test function_generated_file_e2e_pg -- --test-threads=1",
 		// #1876: a write's variables are held to their declarations over HTTP and through a
 		// function's bridge. One booted server with a V8 isolate → serial.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test variable_usage_e2e_pg -- --test-threads=1",

@@ -713,6 +713,58 @@ unapplied `retry` as a delivery guarantee.
 `timeout_ms` applies to every kind (see [Timeouts](#timeouts)), and `timezone` only to
 `cron:`.
 
+### Delivering a generated file (#1861)
+
+An export, an invoice or a report a function renders for someone reaches them in one of
+two ways. Each keeps the function's `run_as` as it is: the function never needs a wider
+grant to hand a file over.
+
+**The caller owns the file their write generated.** A user calls a mutation, and the
+`after:mutation` function it triggers renders the file and stores it with
+`storage_put`. The function's storage acts as the caller whose write triggered it, so
+the object is that caller's, and they download it through the storage API:
+
+```typescript
+// renderExport.ts — after:mutation:ExportRequest
+export default async (event) => {
+  const csv = renderCsv(event.new); // the file's bytes, a Uint8Array
+  await Deno.core.ops.fraiseql_storage_put(
+    "exports", `requests/${event.new.id}.csv`, csv, "text/csv");
+};
+```
+
+The caller reads `GET /storage/v1/object/exports/requests/<id>.csv` with their own
+token. In a `private` bucket another user is answered as for a key that does not exist,
+and an anonymous request is refused. The function's queries still run under its
+`run_as`, so the caller gains the file and nothing else of the function's authority. The
+function cannot choose the owner: `storage_put` takes none, and an `owner` option is
+refused. The edges:
+
+- The caller owns the file only on a dispatch a caller's write triggered. A dispatch with
+  no caller (a write with no identity, a `cron:` job) stores as the function's `run_as`
+  identity: its `user_id`, else `system_job:<function>`. That identity is never handed to
+  a user as an owner.
+- A durable replay acts for the caller only while they could still act: a caller whose
+  token has expired or been revoked since is not acted for, and the dispatch is
+  dead-lettered (see [Durable After-Mutation Dispatch](#durable-after-mutation-dispatch)).
+- The bucket's read rule decides the download. A `public_read` bucket serves the file to
+  anyone, and a bucket policy can widen or narrow who reads it.
+
+**Someone the application decides may have it gets a link.** When the file is not one
+user's, such as a nightly report for each team that any admin of that team may download,
+a `request:query` function runs the application's own check as its caller and mints a
+short-lived link with `storage_download_url` (see the host surface above). The GraphQL
+field that lists the reports then hands out the download, with the access decision the
+schema already makes:
+
+```graphql
+{ teamReport(team: "x") { url } }   # null for a caller the function's check refuses
+```
+
+A file is not returned inside a GraphQL response (as base64 from a `request:query`
+field, for instance): that runs into the read path's time, memory and response-size
+limits.
+
 ## Observability (#598)
 
 Function dispatch is observable on `/metrics` (Prometheus facade; exported when the
