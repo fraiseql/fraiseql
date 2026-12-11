@@ -2129,8 +2129,9 @@ disagreed, and the promise was the part that was wrong.
   bucket}`. Deno guests call `fraiseql_storage_download_url(bucket, key, expiresInSecs,
   { tenant, filename }?)`; WASM guests import `storage-download-url` from
   `fraiseql:host/io@0.2.0`. A response with a function-backed root field answers
-  `Cache-Control: no-store`. See [Functions](docs/architecture/functions.md) and
-  [Storage](docs/architecture/storage.md).
+  `Cache-Control: no-store`. `fraiseql functions invoke` records a mint and answers a
+  placeholder link in the `.invalid` domain. See [Functions](docs/architecture/functions.md)
+  and [Storage](docs/architecture/storage.md).
 
 - **Operations only functions call: `expose = "functions"` on a query or a mutation
   (#3176).** The operation is in the schema the server runs and absent from the one it

@@ -542,6 +542,28 @@ impl HostContext for RecordingHost {
         Ok(())
     }
 
+    /// Records the mint and answers a placeholder link in the reserved `.invalid`
+    /// domain, so a guest that hands the link on runs to completion and the link
+    /// can never reach a real store.
+    async fn storage_download_url(
+        &self,
+        request: &fraiseql_functions::host::DownloadUrlRequest,
+    ) -> fraiseql_error::Result<String> {
+        let mut summary = format!(
+            "{}, for {} s",
+            storage_target(&request.bucket, &request.key, request.tenant.as_deref()),
+            request.expires_in_secs
+        );
+        if let Some(filename) = &request.filename {
+            summary.push_str(&format!(", as {filename}"));
+        }
+        self.record("storage_download_url", summary);
+        Ok(format!(
+            "https://storage.invalid/{}/{}?expires_in={}",
+            request.bucket, request.key, request.expires_in_secs
+        ))
+    }
+
     async fn send_email(
         &self,
         request: &fraiseql_functions::outbound::SendEmailRequest,

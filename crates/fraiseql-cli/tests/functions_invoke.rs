@@ -526,3 +526,55 @@ fn a_non_object_before_mutation_fixture_is_a_config_error() {
         "the error must say what was expected and what was found:\n{stderr}"
     );
 }
+
+// ── A download link is recorded and answered with a placeholder ──────────────
+
+/// A function that mints a download link runs under the harness: the call is
+/// recorded with its bucket, key, tenant, lifetime and filename, and the guest gets
+/// a placeholder link that names no real store.
+#[test]
+fn a_download_link_is_recorded_and_answered_with_a_placeholder() {
+    let dir = TempDir::new().unwrap();
+    let schema = write_schema_declaring(
+        &dir,
+        &serde_json::json!([{
+            "name": "report_link",
+            "trigger": "after:mutation:Order:update",
+            "runtime": "Deno"
+        }]),
+    );
+    let payload = write_json(
+        &dir,
+        "payload.json",
+        &serde_json::json!({
+            "event_kind": "update",
+            "old": { "id": "o-1", "status": "pending" },
+            "new": { "id": "o-1", "status": "approved" }
+        }),
+    );
+
+    let out = cli()
+        .args(["functions", "invoke", "report_link", "--json"])
+        .arg("--payload")
+        .arg(&payload)
+        .arg("--schema")
+        .arg(&schema)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "the link is minted (exit 0):\n{stdout}");
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(
+        report["result"]["url"], "https://storage.invalid/reports/orders/o-1.pdf?expires_in=300",
+        "{stdout}"
+    );
+    assert_eq!(
+        report["host_ops"],
+        serde_json::json!([{
+            "op": "storage_download_url",
+            "summary": "reports/orders/o-1.pdf in tenant acme, for 300 s, as report.pdf"
+        }]),
+        "{stdout}"
+    );
+}

@@ -1156,8 +1156,11 @@ guest error). A `--mock-query` entry is `{query_contains?, variables?, response}
 `query_contains` matches a substring of the query text, and `variables` matches only a
 call bound with exactly those variables, so a mock for one customer does not answer the
 read of another. Other ops return benign defaults so a first run reveals which ops a
-function calls before its mocks are written. `--idempotency-token` injects the token
-the guest reads via the host op.
+function calls before its mocks are written: `fraiseql_storage_download_url` answers a
+placeholder link in the reserved `.invalid` domain,
+`https://storage.invalid/<bucket>/<key>?expires_in=<secs>`, and records the tenant and
+filename the guest named. `--idempotency-token` injects the token the guest reads via
+the host op.
 
 **Payload fixtures** are validated against the trigger kind — an `after:mutation` /
 `after:capture` fixture is `{ "event_kind": "update", "old": {…}, "new": {…} }` (a
