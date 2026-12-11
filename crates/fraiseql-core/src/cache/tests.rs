@@ -2315,6 +2315,48 @@ mod result_tests {
         assert_eq!(after, 0, "memory_bytes should be zero after clear()");
     }
 
+    /// The memory counter stays at zero once moka has delivered the removals a clear
+    /// caused: the eviction listener's per-entry decrement must not run on a counter the
+    /// clear already reset, or the counter wraps.
+    #[test]
+    fn memory_bytes_is_zero_after_a_clear_and_its_removal_notifications() {
+        let cache = QueryResultCache::new(CacheConfig::enabled());
+        for key in 0_u64..10 {
+            cache
+                .put(key, test_result(), vec!["v_user".to_string()], None, None, None)
+                .unwrap();
+        }
+        cache.run_pending_tasks();
+
+        cache.clear();
+        cache.run_pending_tasks();
+
+        assert_eq!(cache.metrics().unwrap().memory_bytes, 0);
+    }
+
+    /// A byte budget that admitted entries before a clear admits them after it: a hot
+    /// reload clears the cache, and the cache must go on caching.
+    #[test]
+    fn a_byte_budget_admits_entries_after_a_clear() {
+        let cache = QueryResultCache::new(CacheConfig {
+            max_total_bytes: Some(1 << 20),
+            ..CacheConfig::enabled()
+        });
+        for key in 0_u64..10 {
+            cache
+                .put(key, test_result(), vec!["v_user".to_string()], None, None, None)
+                .unwrap();
+        }
+        cache.run_pending_tasks();
+        cache.clear();
+        cache.run_pending_tasks();
+
+        cache
+            .put(100_u64, test_result(), vec!["v_user".to_string()], None, None, None)
+            .unwrap();
+        assert!(cache.get(100_u64).unwrap().is_some(), "a put after a clear is stored");
+    }
+
     // ========================================================================
     // Concurrency regression test (#185)
     // ========================================================================

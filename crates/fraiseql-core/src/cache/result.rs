@@ -1093,9 +1093,10 @@ impl QueryResultCache {
 
     /// Clear all cache entries.
     ///
-    /// Resets the store, reverse indexes, and `memory_bytes` synchronously.
-    /// The eviction listener will still fire asynchronously for each evicted entry,
-    /// but its index-cleanup operations will be no-ops on the already-cleared maps.
+    /// Resets the store and the reverse indexes, and returns once moka has delivered the
+    /// removal of every entry. `memory_bytes` is kept by the eviction listener alone, one
+    /// decrement per entry a `put` counted, so it reaches zero here without being reset: a
+    /// reset before those removals would let each later decrement wrap the counter.
     ///
     /// # Example
     ///
@@ -1109,10 +1110,9 @@ impl QueryResultCache {
         // Stamp first (#1079): a read in flight across a clear must not repopulate it.
         self.fence.stamp_everything();
         self.store.invalidate_all();
-        // Reset indexes and memory counter synchronously — don't rely on the
-        // async eviction listener to do this.
         self.rows.clear();
-        self.memory_bytes.store(0, Ordering::Relaxed);
+        // Deliver the removals now: the listener decrements `memory_bytes` per entry.
+        self.store.run_pending_tasks();
     }
 
     /// Clear every entry, and store nothing until [`resume`](Self::resume) (#1577).
