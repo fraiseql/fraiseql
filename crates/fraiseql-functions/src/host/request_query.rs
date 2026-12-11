@@ -63,6 +63,10 @@ pub struct RequestQueryHost {
     /// The caller's store, used only to mint download links. `None` refuses the mint:
     /// the server has no storage.
     storage:       Option<Arc<dyn crate::host::live::storage::FunctionStorage>>,
+    /// The operations the function declares it calls. Every document goes through
+    /// [`DeclaredOperations::admit`](crate::host::declared_operations::DeclaredOperations::admit)
+    /// before the bridge sees it; the default admits any operation.
+    operations:    crate::host::declared_operations::DeclaredOperations,
 }
 
 impl RequestQueryHost {
@@ -81,7 +85,18 @@ impl RequestQueryHost {
             http,
             http_client: None,
             storage: None,
+            operations: crate::host::declared_operations::DeclaredOperations::default(),
         }
+    }
+
+    /// Admit through `query` only the operations the function declares.
+    #[must_use]
+    pub fn with_declared_operations(
+        mut self,
+        operations: crate::host::declared_operations::DeclaredOperations,
+    ) -> Self {
+        self.operations = operations;
+        self
     }
 
     /// Mint download links through `storage`, the store acting as the caller.
@@ -130,6 +145,7 @@ impl HostContext for RequestQueryHost {
         graphql: &str,
         variables: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        self.operations.admit(graphql)?;
         let reader = self.reader.as_ref().ok_or_else(|| FraiseQLError::Unsupported {
             message: "no read bridge is wired on this request:query host — the engine supplies \
                       one for every invocation"

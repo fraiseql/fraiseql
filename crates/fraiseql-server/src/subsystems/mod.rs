@@ -115,6 +115,12 @@ pub struct BeforeMutationHooks {
     #[cfg(feature = "functions-runtime")]
     pub run_as: std::collections::HashMap<String, fraiseql_functions::RunAs>,
 
+    /// Per-function declared `operations`, keyed by function name. A function absent
+    /// from the map declares none, so its `fraiseql_query` reaches any operation.
+    /// Read through [`declared_operations`](Self::declared_operations).
+    #[cfg(feature = "functions-runtime")]
+    pub operations: std::collections::HashMap<String, Vec<String>>,
+
     /// Per-function resource limits (#1627), keyed by function name, each derived by
     /// [`ResourceLimits::for_function`](fraiseql_functions::ResourceLimits::for_function)
     /// from the function's definition. Read through [`limits_for`](Self::limits_for).
@@ -168,6 +174,8 @@ impl BeforeMutationHooks {
             #[cfg(feature = "functions-runtime")]
             run_as: std::collections::HashMap::new(),
             #[cfg(feature = "functions-runtime")]
+            operations: std::collections::HashMap::new(),
+            #[cfg(feature = "functions-runtime")]
             function_limits: std::collections::HashMap::new(),
             #[cfg(feature = "functions-runtime")]
             storage: None,
@@ -182,6 +190,20 @@ impl BeforeMutationHooks {
     #[must_use]
     pub fn limits_for(&self, function: &str) -> fraiseql_functions::ResourceLimits {
         self.function_limits.get(function).cloned().unwrap_or_default()
+    }
+
+    /// The operations `function` declares it calls, ready for its host to admit
+    /// documents against: any operation when it declares none.
+    #[cfg(feature = "functions-runtime")]
+    #[must_use]
+    pub fn declared_operations(
+        &self,
+        function: &str,
+    ) -> fraiseql_functions::host::declared_operations::DeclaredOperations {
+        fraiseql_functions::host::declared_operations::DeclaredOperations::new(
+            function,
+            self.operations.get(function).cloned(),
+        )
     }
 
     /// Attach the HMAC subkey that signs the per-dispatch idempotency token.
@@ -281,6 +303,15 @@ impl FunctionsSubsystem {
             .filter_map(|def| def.run_as.clone().map(|ceiling| (def.name.clone(), ceiling)))
             .collect();
 
+        // Each function's declared operations, keyed by name. A function that
+        // declares none is absent, and reaches any operation.
+        let operations = self
+            .config
+            .definitions
+            .iter()
+            .filter_map(|def| def.operations.clone().map(|ops| (def.name.clone(), ops)))
+            .collect();
+
         // #1329: the declared ceilings for request-serving functions. Collected here
         // rather than looked up from the trigger registry at invocation time because
         // the registry records names, not definitions, and re-parsing every trigger
@@ -316,6 +347,7 @@ impl FunctionsSubsystem {
             idempotency_key: None,
             egress: std::sync::Arc::from([]),
             run_as,
+            operations,
             function_limits,
             storage: None,
         }

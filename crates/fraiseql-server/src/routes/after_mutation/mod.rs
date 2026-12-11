@@ -860,6 +860,9 @@ struct DurableDispatcher {
     /// under an anonymous `system_job` identity and RLS/field-authz deny writes.
     /// Resolved per-plan from the function definition at spawn time.
     run_as:                 Option<fraiseql_functions::RunAs>,
+    /// The operations this function declares it calls: the dispatched host admits
+    /// those only. Resolved per-plan from the function definition at spawn time.
+    operations:             fraiseql_functions::host::declared_operations::DeclaredOperations,
     /// The authenticated caller whose request triggered this dispatch (#803).
     /// `Some` on the request-driven after:mutation path; `None` on background
     /// paths (after:ingest, after:capture). The dispatched host's
@@ -936,7 +939,8 @@ impl DurableDispatcher {
         let host_identity = self.caller.clone().unwrap_or_else(|| run_as_identity.clone());
         let mut live =
             fraiseql_functions::host::live::LiveHostContext::new(payload, self.host_config.clone())
-                .with_idempotency_token(idempotency_token);
+                .with_idempotency_token(idempotency_token)
+                .with_declared_operations(self.operations.clone());
         // The object store acts as the host identity, within the tenant whose write
         // triggered the function when that identity is pinned to none, as the bridge below
         // writes within it.
@@ -1489,6 +1493,7 @@ fn base_dispatcher(
         query_executor_factory,
         // Set per-plan by `plan_dispatcher`, from the function's definition.
         run_as: None,
+        operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(),
         caller,
         tenant,
         lease,
@@ -1513,6 +1518,7 @@ fn plan_dispatcher(
 ) -> (DurableDispatcher, FunctionDispatchSetting) {
     let mut dispatcher = base.clone();
     dispatcher.run_as = hooks.run_as.get(&plan.module.name).cloned();
+    dispatcher.operations = hooks.declared_operations(&plan.module.name);
     dispatcher.limits = hooks.limits_for(&plan.module.name);
     let setting = hooks.dispatch_settings.get(&plan.module.name).cloned().unwrap_or_default();
     (dispatcher, setting)

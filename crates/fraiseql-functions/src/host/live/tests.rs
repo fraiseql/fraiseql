@@ -1318,3 +1318,51 @@ async fn without_a_store_storage_is_unsupported() {
         );
     }
 }
+
+/// Records the documents it executes.
+struct RecordingQueryExecutor {
+    executed: std::sync::Mutex<Vec<String>>,
+}
+
+impl QueryExecutor for RecordingQueryExecutor {
+    fn execute_query(
+        &self,
+        query: &str,
+        _variables: Option<&serde_json::Value>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value>> + Send + '_>>
+    {
+        self.executed.lock().unwrap().push(query.to_string());
+        Box::pin(async { Ok(serde_json::json!({ "data": {} })) })
+    }
+}
+
+/// A function that declares its operations reaches the bridge with those only: any
+/// other root field gets the unknown-field answer and is never executed.
+#[tokio::test]
+async fn an_undeclared_operation_is_never_executed() {
+    let payload = EventPayload {
+        trigger_type: "cron".to_string(),
+        entity:       "nightly".to_string(),
+        event_kind:   "tick".to_string(),
+        data:         serde_json::json!({}),
+        timestamp:    fraiseql_time::Timestamp::now(),
+    };
+    let executor = Arc::new(RecordingQueryExecutor {
+        executed: std::sync::Mutex::new(Vec::new()),
+    });
+    let ctx = LiveHostContext::new(payload, HostContextConfig::default())
+        .with_executor(Arc::clone(&executor) as Arc<dyn QueryExecutor>)
+        .with_declared_operations(crate::host::declared_operations::DeclaredOperations::new(
+            "nightly",
+            Some(vec!["invoicesDue".to_string()]),
+        ));
+
+    let refused = ctx.query("mutation { settleDue { id } }", serde_json::json!({})).await;
+    assert!(
+        matches!(&refused, Err(fraiseql_error::FraiseQLError::Validation { message, path: None })
+            if message == "Mutation 'settleDue' not found in schema"),
+        "{refused:?}"
+    );
+    ctx.query("{ invoicesDue { id } }", serde_json::json!({})).await.unwrap();
+    assert_eq!(*executor.executed.lock().unwrap(), vec!["{ invoicesDue { id } }".to_string()]);
+}

@@ -201,3 +201,27 @@ fn a_guest_that_returns_nothing_answers_null() {
         serde_json::json!({"id": "q-1"})
     );
 }
+
+/// A function that declares its operations reaches the bridge with those only: any
+/// other root field gets the unknown-field answer and never reaches the bridge.
+#[tokio::test]
+async fn an_undeclared_operation_never_reaches_the_bridge() {
+    let reader = Arc::new(RecordingReader {
+        seen: Mutex::new(Vec::new()),
+    });
+    let host = host_with(Some(Arc::clone(&reader) as Arc<dyn GuestQueryBridge>), None)
+        .with_declared_operations(crate::host::declared_operations::DeclaredOperations::new(
+            "quote_preview",
+            Some(vec!["rows".to_string()]),
+        ));
+
+    let refused = host.query("{ hidden { id } }", serde_json::Value::Null).await.unwrap_err();
+    assert!(
+        matches!(&refused, FraiseQLError::Validation { message, path: None }
+            if message == "Query 'hidden' not found in schema"),
+        "{refused:?}"
+    );
+    host.query("{ rows { id } }", serde_json::Value::Null).await.unwrap();
+    let seen: Vec<String> = reader.seen.lock().unwrap().iter().map(|(d, _)| d.clone()).collect();
+    assert_eq!(seen, vec!["{ rows { id } }".to_string()]);
+}

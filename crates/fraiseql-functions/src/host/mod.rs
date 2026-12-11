@@ -10,6 +10,9 @@ use crate::types::{EventPayload, LogEntry, LogLevel};
 pub mod before_mutation;
 
 #[cfg(feature = "host-live")]
+pub mod declared_operations;
+
+#[cfg(feature = "host-live")]
 pub mod live;
 // Gated with `live` because both read `HostContextConfig` (the SSRF allowlist and
 // the timeouts) out of it, and `request_query` additionally names `fraiseql-core`'s

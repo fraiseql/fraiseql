@@ -49,6 +49,42 @@ fn into_before_mutation_hooks_resolves_dispatch_settings() {
     assert!(!hooks.dispatch_settings["chargeCard"].re_runnable);
 }
 
+/// The hooks carry each function's declared operations, so every host the server
+/// builds for it admits those only; a function declaring none reaches any operation.
+#[cfg(feature = "functions-runtime")]
+#[test]
+fn into_before_mutation_hooks_carries_each_functions_declared_operations() {
+    let config = FunctionsConfig {
+        module_dir:  "/functions".into(),
+        shared_dir:  None,
+        dlq_store:   None,
+        definitions: vec![
+            FunctionDefinition::new("nightly", "cron:0 3 * * *", RuntimeType::Wasm)
+                .with_operations(vec!["invoicesDue".to_string()]),
+            FunctionDefinition::new("scoreDeal", "after:mutation:Deal:insert", RuntimeType::Wasm),
+        ],
+    };
+    let trigger_registry = TriggerRegistry::load_from_definitions(&config.definitions).unwrap();
+    let subsystem = FunctionsSubsystem {
+        observer: Arc::new(FunctionObserver::new()),
+        trigger_registry,
+        config,
+        module_registry: std::collections::HashMap::new(),
+    };
+
+    let hooks = subsystem.into_before_mutation_hooks();
+
+    let nightly = hooks.declared_operations("nightly");
+    assert!(nightly.admit("{ invoicesDue { id } }").is_ok());
+    assert!(nightly.admit("mutation { settleDue { id } }").is_err());
+    assert!(
+        hooks
+            .declared_operations("scoreDeal")
+            .admit("mutation { settleDue { id } }")
+            .is_ok()
+    );
+}
+
 #[cfg(feature = "functions-runtime")]
 #[test]
 fn with_email_attaches_sender_resolver_and_transport() {

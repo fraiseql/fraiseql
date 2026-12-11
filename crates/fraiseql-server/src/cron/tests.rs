@@ -440,3 +440,111 @@ async fn a_replica_killed_before_recording_hands_its_window_to_the_next() {
         .execute(&pool)
         .await;
 }
+
+/// The host a firing of the every-minute cron function `function` builds, as
+/// `build_cron_pollers` builds it, on an executor whose schema holds `users` and, when
+/// `with_hidden`, `hidden`.
+async fn cron_host(
+    pool: &sqlx::PgPool,
+    function: &str,
+    operations: Option<Vec<String>>,
+    with_hidden: bool,
+) -> std::sync::Arc<dyn fraiseql_functions::host::dyn_context::DynHostContext> {
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
+    use fraiseql_core::{
+        runtime::Executor,
+        schema::{CompiledSchema, QueryDefinition},
+    };
+    use fraiseql_functions::{
+        FunctionDefinition, FunctionModule, FunctionObserver, RuntimeType, TriggerRegistry,
+        host::live::HostContextConfig,
+    };
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    use crate::{
+        query_bridge::ExecutorSource, schema::loader::FunctionsConfig,
+        subsystems::FunctionsSubsystem,
+    };
+
+    let mut definition = FunctionDefinition::new(function, "cron:* * * * *", RuntimeType::Wasm);
+    definition.operations = operations;
+    let definitions = vec![definition];
+    let hooks = FunctionsSubsystem {
+        observer:         Arc::new(FunctionObserver::new()),
+        trigger_registry: TriggerRegistry::load_from_definitions(&definitions).unwrap(),
+        module_registry:  std::collections::HashMap::from([(
+            function.to_string(),
+            FunctionModule::from_source(function.to_string(), String::new(), RuntimeType::Wasm),
+        )]),
+        config:           FunctionsConfig {
+            module_dir: "/functions".into(),
+            shared_dir: None,
+            dlq_store: None,
+            definitions,
+        },
+    }
+    .into_before_mutation_hooks();
+    let mut schema = CompiledSchema::default();
+    schema.queries.push(QueryDefinition::new("users", "User"));
+    if with_hidden {
+        schema.queries.push(QueryDefinition::new("hidden", "User"));
+    }
+    let executor = Arc::new(Executor::read_only(schema, Arc::new(FailingAdapter::new())));
+    let source = ExecutorSource::single(Arc::new(ArcSwap::from(executor)));
+
+    let pollers = super::build_cron_pollers(pool, &source, &hooks, &HostContextConfig::default())
+        .await
+        .unwrap();
+    let poller = pollers.first().expect("one poller was built");
+    poller.build_host(poller.payload(fraiseql_time::Timestamp::now()), "token")
+}
+
+/// The host a cron firing builds admits only the operations its function declares:
+/// `hidden` is in the schema but not declared, so it gets the unknown-field answer,
+/// while the declared `users` reaches the executor.
+#[tokio::test]
+async fn a_cron_functions_host_admits_only_the_declared_operations() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping cron declared-operations test: no DATABASE_URL");
+        return;
+    };
+    PgCronState::new(pool.clone()).init().await.expect("cron state DDL");
+    let function = format!("nightly_ops_{}", std::process::id());
+    let host = cron_host(&pool, &function, Some(vec!["users".to_string()]), true).await;
+
+    let refused = host.query("{ hidden { id } }", serde_json::Value::Null).await;
+    assert!(
+        matches!(&refused, Err(fraiseql_error::FraiseQLError::Validation { message, path: None })
+            if message == "Query 'hidden' not found in schema"),
+        "{refused:?}"
+    );
+    let declared = host.query("{ users { id } }", serde_json::Value::Null).await;
+    assert!(
+        !matches!(&declared, Err(fraiseql_error::FraiseQLError::Validation { message, .. })
+            if message.contains("not found in schema")),
+        "the declared operation must reach the executor: {declared:?}"
+    );
+}
+
+/// An undeclared operation is answered exactly as one the schema does not have: the
+/// refusal a function declaring `users` gets for `hidden` equals the answer a function
+/// declaring nothing gets for it from a schema with `hidden` deleted.
+#[tokio::test]
+async fn an_undeclared_operation_is_answered_as_one_that_does_not_exist() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping cron declared-operations test: no DATABASE_URL");
+        return;
+    };
+    PgCronState::new(pool.clone()).init().await.expect("cron state DDL");
+    let pid = std::process::id();
+    let declaring =
+        cron_host(&pool, &format!("declaring_{pid}"), Some(vec!["users".to_string()]), true).await;
+    let without = cron_host(&pool, &format!("without_{pid}"), None, false).await;
+
+    let refused = declaring.query("{ hidden { id } }", serde_json::Value::Null).await;
+    let missing = without.query("{ hidden { id } }", serde_json::Value::Null).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(format!("{refused:?}"), format!("{missing:?}"));
+}

@@ -58,6 +58,8 @@ impl ScheduledPoller {
             // The durable cursor is the resume point, so a restart needs no window state.
             state: CronExecutionState::new(),
             storage: None,
+            operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(
+            ),
         }
     }
 }

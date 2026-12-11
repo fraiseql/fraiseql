@@ -83,6 +83,10 @@ pub struct ScheduledPoller {
     /// The object store the module reaches, as its `run_as` identity. `None` → the
     /// server has no `[storage]`. Set via [`with_storage`](Self::with_storage).
     pub(crate) storage:         Option<Arc<crate::function_storage::FunctionStorageService>>,
+    /// The operations a cron function declares it calls: its host admits those only.
+    /// A source declares none. Set via
+    /// [`with_declared_operations`](Self::with_declared_operations).
+    pub(crate) operations:      fraiseql_functions::host::declared_operations::DeclaredOperations,
 }
 
 impl ScheduledPoller {
@@ -93,6 +97,16 @@ impl ScheduledPoller {
         storage: Option<Arc<crate::function_storage::FunctionStorageService>>,
     ) -> Self {
         self.storage = storage;
+        self
+    }
+
+    /// Admit through the host's `query` only the operations the function declares.
+    #[must_use]
+    pub fn with_declared_operations(
+        mut self,
+        operations: fraiseql_functions::host::declared_operations::DeclaredOperations,
+    ) -> Self {
+        self.operations = operations;
         self
     }
 
@@ -173,6 +187,7 @@ impl ScheduledPoller {
         };
         Arc::new(
             host.with_executor(Arc::clone(&self.executor))
+                .with_declared_operations(self.operations.clone())
                 .with_idempotency_token(idempotency_token.to_string())
                 .with_security_context(self.identity.clone()),
         )

@@ -498,6 +498,67 @@ export default async () => {
         assert_eq!(err.status_code(), 400);
     }
 
+    /// A read bridge that answers every read.
+    struct Answering;
+
+    impl GuestQueryBridge for Answering {
+        fn query<'a>(
+            &'a self,
+            _graphql: &'a str,
+            _variables: Option<&'a serde_json::Value>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = fraiseql_core::error::Result<serde_json::Value>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Ok(serde_json::json!({ "data": { "users": [] } })) })
+        }
+    }
+
+    /// A hook that aborts the write with its read's error, and lets it through when the
+    /// read answers.
+    const ABORT_WITH_THE_READS_ERROR: &str = r"
+export default async () => {
+    try {
+        await Deno.core.ops.fraiseql_query('{ users { id } }', '{}');
+        return {};
+    } catch (e) {
+        return { abort: String(e) };
+    }
+};
+";
+
+    /// The outcome of `guarded` when its hook declares `operations`.
+    async fn adjudicate_declaring(operations: Vec<String>) -> BeforeMutationOutcome {
+        let mut gate = gate(ABORT_WITH_THE_READS_ERROR);
+        let mut hooks = Arc::try_unwrap(gate.hooks).ok().unwrap();
+        hooks.operations.insert("guard_guarded".to_string(), operations);
+        gate.hooks = Arc::new(hooks);
+        let arguments = serde_json::json!({ "id": 1 });
+        let request = BeforeMutationRequest::new(None, "guarded", "guarded", &arguments)
+            .with_reader(Arc::new(Answering));
+        gate.before_mutation(&request).await.expect("the hook ran")
+    }
+
+    /// A hook that declares its operations reads those only: one it does not declare
+    /// gets the unknown-field answer.
+    #[tokio::test]
+    async fn a_hook_reads_only_the_operations_it_declares() {
+        let outcome = adjudicate_declaring(Vec::new()).await;
+        assert!(
+            matches!(&outcome, BeforeMutationOutcome::Abort { reason }
+                if reason.contains("Query 'users' not found in schema")),
+            "{outcome:?}"
+        );
+        let outcome = adjudicate_declaring(vec!["users".to_string()]).await;
+        assert!(
+            !matches!(outcome, BeforeMutationOutcome::Abort { .. }),
+            "a declared read is admitted: {outcome:?}"
+        );
+    }
+
     /// A hook that writes a refusal's text itself, with its read never refused, does not
     /// refuse the write as a refusal: it fails as any hook failure does.
     #[tokio::test]

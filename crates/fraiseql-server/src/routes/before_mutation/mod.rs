@@ -175,26 +175,30 @@ impl FunctionChainGate {
         request: &BeforeMutationRequest<'_>,
     ) -> Result<fraiseql_functions::BeforeMutationResult> {
         let input = request.arguments.clone();
-        let host = fraiseql_functions::host::before_mutation::BeforeMutationHost::new(
-            fraiseql_functions::EventPayload {
-                trigger_type: format!("before:mutation:{}", request.mutation),
-                entity:       request.mutation.to_string(),
-                event_kind:   "before".to_string(),
-                data:         input.clone(),
-                timestamp:    fraiseql_time::Timestamp::now(),
-            },
-            request.reader.clone(),
-            request.principal,
-        );
+        let payload = fraiseql_functions::EventPayload {
+            trigger_type: format!("before:mutation:{}", request.mutation),
+            entity:       request.mutation.to_string(),
+            event_kind:   "before".to_string(),
+            data:         input.clone(),
+            timestamp:    fraiseql_time::Timestamp::now(),
+        };
+        // One host per hook: each admits only the operations its own function declares.
+        let host =
+            |function: &str| -> Arc<dyn fraiseql_functions::host::dyn_context::DynHostContext> {
+                Arc::new(
+                    fraiseql_functions::host::before_mutation::BeforeMutationHost::new(
+                        payload.clone(),
+                        request.reader.clone(),
+                        request.principal,
+                    )
+                    .with_declared_operations(self.hooks.declared_operations(function)),
+                )
+            };
 
         chain
-            .execute(
-                input,
-                &self.hooks.module_registry,
-                &self.hooks.observer,
-                Arc::new(host),
-                |function| self.hook_limits(function),
-            )
+            .execute(input, &self.hooks.module_registry, &self.hooks.observer, host, |function| {
+                self.hook_limits(function)
+            })
             .await
     }
 

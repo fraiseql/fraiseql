@@ -254,3 +254,25 @@ async fn a_hook_is_neither_a_dispatch_nor_a_source() {
     assert!(host.cursor().await.unwrap().is_none());
     assert!(host.advance_cursor(serde_json::json!(1)).await.is_err());
 }
+
+/// A hook that declares its operations reaches the bridge with those only: any other
+/// root field gets the unknown-field answer and never reaches the bridge.
+#[tokio::test]
+async fn an_undeclared_operation_never_reaches_the_bridge() {
+    let (host, reader) = host_with_reader();
+    let host =
+        host.with_declared_operations(crate::host::declared_operations::DeclaredOperations::new(
+            "authorize",
+            Some(vec!["credit".to_string()]),
+        ));
+
+    let refused = host.query("{ hidden { id } }", serde_json::Value::Null).await.unwrap_err();
+    assert!(
+        matches!(&refused, fraiseql_error::FraiseQLError::Validation { message, path: None }
+            if message == "Query 'hidden' not found in schema"),
+        "{refused:?}"
+    );
+    host.query("{ credit { remaining } }", serde_json::Value::Null).await.unwrap();
+    let asked: Vec<String> = reader.asked.lock().unwrap().iter().map(|(d, _)| d.clone()).collect();
+    assert_eq!(asked, vec!["{ credit { remaining } }".to_string()]);
+}

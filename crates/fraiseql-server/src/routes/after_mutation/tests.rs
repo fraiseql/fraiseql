@@ -359,6 +359,8 @@ mod durable_dispatch {
             idempotency_key,
             query_executor_factory: None,
             run_as: None,
+            operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(
+            ),
             caller: None,
             tenant: None,
             lease: None,
@@ -684,6 +686,8 @@ mod query_bridge_wiring {
             idempotency_key: None,
             query_executor_factory,
             run_as,
+            operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(
+            ),
             caller: None,
             tenant: None,
             lease: None,
@@ -1391,6 +1395,42 @@ mod declared_limits {
             FunctionDefinition::new("onOrder", "after:mutation:Order:insert", RuntimeType::Wasm);
         assert_eq!(dispatched_max_duration(def), Duration::from_secs(5));
     }
+
+    /// The host a dispatch builds admits only the operations its function declares: any
+    /// other root field gets the unknown-field answer, and a declared one goes on to the
+    /// bridge (unwired here, so it answers that no executor is configured).
+    #[tokio::test]
+    async fn the_dispatched_host_admits_only_the_declared_operations() {
+        use fraiseql_functions::HostContext;
+
+        let def =
+            FunctionDefinition::new("onOrder", "after:mutation:Order:insert", RuntimeType::Wasm)
+                .with_operations(vec!["orders".to_string()]);
+        let hooks = hooks_from(vec![def]);
+        let plans = plan(&hooks, "Order", &insert("tb_order"), &json!({ "id": 1 }));
+        let base = base_dispatcher(
+            &hooks,
+            fraiseql_observers::DispatchSource::AfterMutation,
+            None,
+            None,
+            None,
+            None,
+        );
+        let (dispatcher, _setting) = plan_dispatcher(&base, &hooks, &plans[0]);
+        let host = dispatcher.build_host("onOrder", plans[0].payload.clone(), "token");
+
+        let refused = host.query("{ hidden { id } }", serde_json::Value::Null).await;
+        assert!(
+            matches!(&refused, Err(fraiseql_error::FraiseQLError::Validation { message, path: None })
+                if message == "Query 'hidden' not found in schema"),
+            "{refused:?}"
+        );
+        let declared = host.query("{ orders { id } }", serde_json::Value::Null).await;
+        assert!(
+            matches!(declared, Err(fraiseql_error::FraiseQLError::Unsupported { .. })),
+            "the declared operation must reach the bridge: {declared:?}"
+        );
+    }
 }
 
 // ── The bridge charges a tenant's cost budgets ───────────────────────────────
@@ -1481,6 +1521,8 @@ mod bridge_cost_budget {
                 registry,
             ))),
             run_as: Some(run_as),
+            operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(
+            ),
             caller,
             tenant: tenant.map(str::to_string),
             lease: None,
@@ -1709,6 +1751,8 @@ export default async () => {
             idempotency_key: None,
             query_executor_factory: Some(script.factory()),
             run_as: None,
+            operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(
+            ),
             caller: None,
             tenant: None,
             lease,

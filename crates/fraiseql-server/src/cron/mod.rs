@@ -199,6 +199,8 @@ impl ScheduledPoller {
             idempotency_key,
             state: initial_state,
             storage: None,
+            operations: fraiseql_functions::host::declared_operations::DeclaredOperations::default(
+            ),
         }
     }
 }
@@ -280,6 +282,7 @@ pub async fn build_cron_pollers(
         // when absent); the request-id correlates the function in the audit
         // envelope, matching the sources pattern.
         let run_as = hooks.run_as.get(&trigger.function_name).cloned().unwrap_or_default();
+        let operations = hooks.declared_operations(&trigger.function_name);
         let identity = run_as.identity(&trigger.function_name, &trigger.function_name);
         let query_executor: Arc<dyn QueryExecutor> =
             Arc::new(RunAsQueryExecutor::new(executor.clone(), identity.clone()));
@@ -307,7 +310,8 @@ pub async fn build_cron_pollers(
                 hooks.idempotency_key.clone(),
                 initial_state,
             )
-            .with_storage(hooks.storage.clone()),
+            .with_storage(hooks.storage.clone())
+            .with_declared_operations(operations),
         );
     }
     Ok(pollers)

@@ -179,7 +179,8 @@ impl FunctionQueryResolver {
             Some(Arc::clone(&request.reader)),
             request.principal,
             super::after_mutation::host_context_config(&self.hooks.egress),
-        );
+        )
+        .with_declared_operations(self.hooks.declared_operations(request.function));
         // The store acts as the caller, in the caller's tenant, and only mints links: the
         // host refuses every other storage op. An anonymous caller has no identity, so
         // the mint is refused.

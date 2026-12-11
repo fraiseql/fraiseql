@@ -49,6 +49,10 @@ pub struct BeforeMutationHost {
     reader:        Option<Arc<dyn GuestQueryBridge>>,
     /// The principal that issued the write, or `None` when it was anonymous.
     principal:     Option<SecurityContext>,
+    /// The operations the function declares it calls. Every document goes through
+    /// [`DeclaredOperations::admit`](crate::host::declared_operations::DeclaredOperations::admit)
+    /// before the bridge sees it; the default admits any operation.
+    operations:    crate::host::declared_operations::DeclaredOperations,
 }
 
 impl BeforeMutationHost {
@@ -63,7 +67,18 @@ impl BeforeMutationHost {
             event_payload,
             reader,
             principal: principal.cloned(),
+            operations: crate::host::declared_operations::DeclaredOperations::default(),
         }
+    }
+
+    /// Admit through `query` only the operations the function declares.
+    #[must_use]
+    pub fn with_declared_operations(
+        mut self,
+        operations: crate::host::declared_operations::DeclaredOperations,
+    ) -> Self {
+        self.operations = operations;
+        self
     }
 
     /// The refusal every op outside the surface answers with.
@@ -95,6 +110,7 @@ impl HostContext for BeforeMutationHost {
         graphql: &str,
         variables: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        self.operations.admit(graphql)?;
         let reader = self.reader.as_ref().ok_or_else(|| FraiseQLError::Unsupported {
             message: "no read bridge is wired on this before:mutation host — the engine \
                       supplies one for every adjudicated write"

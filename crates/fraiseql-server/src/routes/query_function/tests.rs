@@ -310,6 +310,16 @@ export default async () => {
     /// `{ preview { id } }`, answered by `preview_users` running `source` on Deno, in a
     /// request whose meter answers the function's reads with `refusal`.
     async fn query(source: &str, refusal: Option<fn() -> FraiseQLError>) -> FraiseQLError {
+        answer(source, refusal, None).await.expect_err("the function failed")
+    }
+
+    /// `{ preview { id } }`, answered by `preview_users` running `source` on Deno and
+    /// declaring `operations`, in a request whose meter answers its reads with `refusal`.
+    async fn answer(
+        source: &str,
+        refusal: Option<fn() -> FraiseQLError>,
+        operations: Option<Vec<String>>,
+    ) -> Result<serde_json::Value> {
         let mut observer = FunctionObserver::new();
         observer
             .register_runtime(RuntimeType::Deno, DenoRuntime::new(&DenoConfig::default()).unwrap());
@@ -326,6 +336,9 @@ export default async () => {
                 RuntimeType::Deno,
             ),
         );
+        if let Some(operations) = operations {
+            hooks.operations.insert("preview_users".to_string(), operations);
+        }
         let resolver = FunctionQueryResolver::new(Arc::new(hooks))
             .with_budget(QueryFunctionBudget::from_millis(0));
         let adapter = FailingAdapter::new().with_response(
@@ -344,7 +357,19 @@ export default async () => {
             executor.execute("{ preview { id } }", None),
         )
         .await
-        .expect_err("the function failed")
+    }
+
+    /// A function that declares its operations reads those only: one it does not declare
+    /// fails its field with the unknown-field answer.
+    #[tokio::test]
+    async fn a_function_reads_only_the_operations_it_declares() {
+        let err = answer(PROPAGATE, None, Some(Vec::new()))
+            .await
+            .expect_err("users is undeclared");
+        assert!(err.to_string().contains("Query 'users' not found in schema"), "{err:?}");
+        answer(PROPAGATE, None, Some(vec!["users".to_string()]))
+            .await
+            .expect("a declared read is admitted");
     }
 
     /// A spent window's refusal of the read fails the field as itself, with its wait.

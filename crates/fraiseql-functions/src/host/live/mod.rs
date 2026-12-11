@@ -152,6 +152,11 @@ pub struct LiveHostContext {
     /// Durable-cursor binding for a Model B scheduled source (#573). `None` on every
     /// non-source invocation, so `cursor()` / `advance_cursor()` are inert there.
     source_cursor: Option<SourceCursorBinding>,
+
+    /// The operations the function declares it calls. Every document goes through
+    /// [`DeclaredOperations::admit`](crate::host::declared_operations::DeclaredOperations::admit)
+    /// before the executor sees it; the default admits any operation.
+    operations: crate::host::declared_operations::DeclaredOperations,
 }
 
 /// Binds a [`LiveHostContext`] to exactly one source's durable cursor (Model B).
@@ -182,6 +187,7 @@ impl LiveHostContext {
             email_transport: None,
             idempotency_token: None,
             source_cursor: None,
+            operations: crate::host::declared_operations::DeclaredOperations::default(),
         }
     }
 
@@ -194,6 +200,16 @@ impl LiveHostContext {
     #[must_use]
     pub fn with_executor(mut self, executor: Arc<dyn QueryExecutor>) -> Self {
         self.query_executor = Some(executor);
+        self
+    }
+
+    /// Admit through `query` only the operations the function declares.
+    #[must_use]
+    pub fn with_declared_operations(
+        mut self,
+        operations: crate::host::declared_operations::DeclaredOperations,
+    ) -> Self {
+        self.operations = operations;
         self
     }
 
@@ -216,6 +232,7 @@ impl LiveHostContext {
             email_transport: None,
             idempotency_token: None,
             source_cursor: None,
+            operations: crate::host::declared_operations::DeclaredOperations::default(),
         }
     }
 
@@ -318,6 +335,7 @@ impl HostContext for LiveHostContext {
         graphql: &str,
         variables: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        self.operations.admit(graphql)?;
         // Check if query executor is available
         let executor = self.query_executor.as_ref().ok_or_else(|| {
             fraiseql_error::FraiseQLError::Unsupported {

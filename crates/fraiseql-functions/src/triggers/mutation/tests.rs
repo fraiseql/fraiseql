@@ -213,13 +213,9 @@ async fn test_before_mutation_chain_execute_empty_chain_proceeds() {
     };
 
     let result = chain
-        .execute(
-            input.clone(),
-            &modules,
-            &observer,
-            std::sync::Arc::new(NoopHostContext::new(event)),
-            |_| ResourceLimits::default(),
-        )
+        .execute(input.clone(), &modules, &observer, shared(NoopHostContext::new(event)), |_| {
+            ResourceLimits::default()
+        })
         .await
         .expect("execute");
 
@@ -268,13 +264,9 @@ async fn test_before_mutation_chain_execute_passthrough_proceeds() {
     };
 
     let result = chain
-        .execute(
-            input.clone(),
-            &modules,
-            &observer,
-            std::sync::Arc::new(NoopHostContext::new(event)),
-            |_| ResourceLimits::default(),
-        )
+        .execute(input.clone(), &modules, &observer, shared(NoopHostContext::new(event)), |_| {
+            ResourceLimits::default()
+        })
         .await
         .expect("execute");
 
@@ -324,13 +316,9 @@ async fn test_before_mutation_chain_execute_abort() {
     };
 
     let result = chain
-        .execute(
-            input,
-            &modules,
-            &observer,
-            std::sync::Arc::new(NoopHostContext::new(event)),
-            |_| ResourceLimits::default(),
-        )
+        .execute(input, &modules, &observer, shared(NoopHostContext::new(event)), |_| {
+            ResourceLimits::default()
+        })
         .await
         .expect("execute");
 
@@ -385,13 +373,9 @@ export default async (event) => ({
     };
 
     let result = chain
-        .execute(
-            input,
-            &modules,
-            &observer,
-            std::sync::Arc::new(NoopHostContext::new(event)),
-            |_| ResourceLimits::default(),
-        )
+        .execute(input, &modules, &observer, shared(NoopHostContext::new(event)), |_| {
+            ResourceLimits::default()
+        })
         .await
         .expect("execute");
 
@@ -455,13 +439,9 @@ async fn test_before_mutation_chain_execute_missing_module_returns_error() {
     };
 
     let result = chain
-        .execute(
-            input,
-            &modules,
-            &observer,
-            std::sync::Arc::new(NoopHostContext::new(event)),
-            |_| ResourceLimits::default(),
-        )
+        .execute(input, &modules, &observer, shared(NoopHostContext::new(event)), |_| {
+            ResourceLimits::default()
+        })
         .await;
 
     assert!(result.is_err(), "Expected error for missing module");
@@ -503,11 +483,57 @@ async fn the_chain_asks_each_hooks_limits_by_its_function_name() {
         input,
         &modules,
         &FunctionObserver::new(),
-        std::sync::Arc::new(NoopHostContext::new(event)),
+        shared(NoopHostContext::new(event)),
         |function| {
             asked.lock().unwrap().push(function.to_string());
             ResourceLimits::default()
         },
+    )
+    .await;
+
+    assert_eq!(*asked.lock().unwrap(), ["validateUser"]);
+}
+
+/// Each hook runs on the host built for its own function: a host admits only the
+/// operations that function declares.
+#[tokio::test]
+async fn the_chain_asks_each_hooks_host_by_its_function_name() {
+    use std::{collections::HashMap, sync::Mutex};
+
+    use crate::{
+        FunctionModule, FunctionObserver, ResourceLimits, RuntimeType, host::NoopHostContext,
+    };
+
+    let chain = BeforeMutationChain {
+        triggers: vec![BeforeMutationTrigger {
+            function_name: "validateUser".to_string(),
+            mutation_name: "createUser".to_string(),
+        }],
+    };
+    let modules: HashMap<String, FunctionModule> = HashMap::from([(
+        "validateUser".to_string(),
+        FunctionModule::from_source("validateUser".to_string(), String::new(), RuntimeType::Wasm),
+    )]);
+    let input = serde_json::json!({ "name": "Alice" });
+    let event = crate::types::EventPayload {
+        trigger_type: "before:mutation:createUser".to_string(),
+        entity:       "createUser".to_string(),
+        event_kind:   "before".to_string(),
+        data:         input.clone(),
+        timestamp:    fraiseql_time::Timestamp::now(),
+    };
+    let asked = Mutex::new(Vec::new());
+
+    let _ = BeforeMutationChain::execute(
+        &chain,
+        input,
+        &modules,
+        &FunctionObserver::new(),
+        |function: &str| -> std::sync::Arc<dyn crate::host::dyn_context::DynHostContext> {
+            asked.lock().unwrap().push(function.to_string());
+            std::sync::Arc::new(NoopHostContext::new(event.clone()))
+        },
+        |_| ResourceLimits::default(),
     )
     .await;
 
@@ -770,7 +796,7 @@ mod read_bridge {
         );
 
         let outcome = chain
-            .execute(input, &modules, &observer, Arc::new(host), |_| ResourceLimits::default())
+            .execute(input, &modules, &observer, shared(host), |_| ResourceLimits::default())
             .await
             .expect("the chain runs");
         let asked = reader.asked.lock().unwrap().clone();
@@ -808,4 +834,13 @@ mod read_bridge {
             other => panic!("the read said 600 > 100, so the rule must proceed: {other:?}"),
         }
     }
+}
+
+/// One host for every hook in a chain.
+fn shared(
+    host: impl crate::host::dyn_context::DynHostContext + 'static,
+) -> impl Fn(&str) -> std::sync::Arc<dyn crate::host::dyn_context::DynHostContext> {
+    let host: std::sync::Arc<dyn crate::host::dyn_context::DynHostContext> =
+        std::sync::Arc::new(host);
+    move |_| std::sync::Arc::clone(&host)
 }

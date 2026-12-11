@@ -31,7 +31,7 @@
 //!
 //! [`ResourceLimits::max_duration`]: crate::types::ResourceLimits::max_duration
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -363,14 +363,15 @@ impl BeforeMutationChain {
     /// Returns `Err` if a trigger's function name is not found in `modules`, or if
     /// function execution itself returns an error.
     ///
-    /// `limits` answers, per hook's function name, the limits that hook runs under:
-    /// each hook has its own declared `timeout_ms` (#1627).
+    /// `host` and `limits` answer, per hook's function name, the host that hook runs on
+    /// and the limits it runs under: each hook has its own declared operations and
+    /// its own declared `timeout_ms` (#1627).
     pub async fn execute(
         &self,
         input: serde_json::Value,
         modules: &std::collections::HashMap<String, crate::types::FunctionModule>,
         observer: &crate::observer::FunctionObserver,
-        host: std::sync::Arc<dyn crate::host::dyn_context::DynHostContext>,
+        host: impl Fn(&str) -> std::sync::Arc<dyn crate::host::dyn_context::DynHostContext>,
         limits: impl Fn(&str) -> crate::types::ResourceLimits,
     ) -> fraiseql_error::Result<BeforeMutationResult> {
         let mut current = input;
@@ -402,7 +403,7 @@ impl BeforeMutationChain {
                 .invoke_with_context(
                     module,
                     payload,
-                    Arc::clone(&host),
+                    host(&trigger.function_name),
                     limits(&trigger.function_name),
                 )
                 .await?;
