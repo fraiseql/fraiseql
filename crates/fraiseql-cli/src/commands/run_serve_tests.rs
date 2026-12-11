@@ -22,13 +22,22 @@ fn compiled_in(name: &str) -> bool {
     REGISTRY.iter().any(|entry| entry.meta.name == name && entry.compiled_in)
 }
 
+/// The database the suite binds, read under `temp_env`'s lock.
+///
+/// Sibling tests in this binary unset `DATABASE_URL` inside `temp_env` while they run. A
+/// read that does not take the same lock can land inside one of those windows, see the
+/// variable unset, and fail a run that binds a database.
+fn database_url() -> Option<String> {
+    temp_env::with_vars(Vec::<(&str, Option<&str>)>::new(), fraiseql_test_support::try_database_url)
+}
+
 #[tokio::test]
 async fn run_starts_a_compiled_in_observer_runtime() {
     if !compiled_in("observers") {
         eprintln!("SKIP run_starts_a_compiled_in_observer_runtime: observers not compiled in");
         return;
     }
-    let Some(url) = fraiseql_test_support::try_database_url() else {
+    let Some(url) = database_url() else {
         eprintln!("SKIP run_starts_a_compiled_in_observer_runtime: no DATABASE_URL");
         return;
     };
@@ -98,7 +107,7 @@ async fn run_refuses_observers_enabled_only_in_the_server_config() {
         return;
     }
     // The assembly connects before it builds the runtime, so the refusal needs a database.
-    let Some(url) = fraiseql_test_support::try_database_url() else {
+    let Some(url) = database_url() else {
         eprintln!("SKIP run_refuses_observers_enabled_only_in_the_server_config: no DATABASE_URL");
         return;
     };
@@ -325,7 +334,7 @@ async fn an_observer_declared_in_the_schema_fires_after_deploy_and_follows_a_red
         eprintln!("SKIP an_observer_declared_in_the_schema_fires: observers not compiled in");
         return;
     }
-    let Some(url) = fraiseql_test_support::try_database_url() else {
+    let Some(url) = database_url() else {
         eprintln!("SKIP an_observer_declared_in_the_schema_fires: no DATABASE_URL");
         return;
     };
@@ -351,7 +360,7 @@ async fn two_projects_on_one_database_each_keep_their_declared_observers() {
         eprintln!("SKIP two_projects_on_one_database: observers not compiled in");
         return;
     }
-    let Some(url) = fraiseql_test_support::try_database_url() else {
+    let Some(url) = database_url() else {
         eprintln!("SKIP two_projects_on_one_database: no DATABASE_URL");
         return;
     };
@@ -423,7 +432,7 @@ async fn serve_run(
 /// authenticated caller, as the server binary does on the same file.
 #[tokio::test]
 async fn run_serves_an_enabled_introspection_only_to_an_authenticated_caller() {
-    let Some(url) = fraiseql_test_support::try_database_url() else {
+    let Some(url) = database_url() else {
         eprintln!(
             "SKIP run_serves_an_enabled_introspection_only_to_an_authenticated_caller: no \
              DATABASE_URL"
@@ -451,7 +460,7 @@ async fn run_serves_an_enabled_introspection_only_to_an_authenticated_caller() {
 async fn run_without_authentication_keeps_its_subscription_endpoint() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let Some(url) = fraiseql_test_support::try_database_url() else {
+    let Some(url) = database_url() else {
         eprintln!(
             "SKIP run_without_authentication_keeps_its_subscription_endpoint: no DATABASE_URL"
         );
