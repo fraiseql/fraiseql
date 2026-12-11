@@ -229,6 +229,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test function_tenant_dispatch_e2e_pg -- --test-threads=1"
 
 [[shard]]
+name = "function-generated-file"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test function_generated_file_e2e_pg -- --test-threads=1"
+
+[[shard]]
 name = "server-lib-tenant-admin"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- tenant_admin_tests"
@@ -5334,3 +5339,26 @@ anchor = '.charge(&self.state, Some(security_context), estimated_cost)'
 mutant = '.key().map_or(Ok::<(), Refusal>(()), |_| Ok(())).and_then(|()| tenant_dispatch::charge_cost_budget(&self.state, tenant_key, Some(security_context), estimated_cost).map_err(Refusal::Cost))'
 killers = ["a_query_over_its_tenants_cost_budget_is_recorded_at_charge"]
 shard = "server-lib-flight-tenant-records"
+
+# ── A file a function stores for its caller is the caller's, and no one else's ─────────
+# An after:mutation function's storage acts as the caller whose write triggered it, so the
+# object it stores is that caller's (#1861); the private bucket's read rule then serves it
+# to its owner and to no other subject.
+
+[[site]]
+id = "storage-owner.function.caller"
+file = "crates/fraiseql-server/src/routes/after_mutation/mod.rs"
+function = "build_host"
+anchor = "let host_identity = self.caller.clone().unwrap_or_else(|| run_as_identity.clone());"
+mutant = "let host_identity = { let _ = &self.caller; run_as_identity.clone() };"
+killers = ["a_generated_file_is_its_callers_to_download_and_no_one_elses"]
+shard = "function-generated-file"
+
+[[site]]
+id = "storage-owner.read.private"
+file = "crates/fraiseql-storage/src/rls/mod.rs"
+function = "StorageRlsEvaluator::can_read"
+anchor = "BucketAccess::Private => is_admin(caller.roles) || is_owner(caller.user_id, object),"
+mutant = "BucketAccess::Private => is_admin(caller.roles) || (is_owner(caller.user_id, object) && object.key.is_empty()),"
+killers = ["a_generated_file_is_its_callers_to_download_and_no_one_elses"]
+shard = "function-generated-file"
