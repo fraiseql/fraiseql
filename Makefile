@@ -1992,6 +1992,7 @@ lint-audit-lockstep:
 .PHONY: shell-gates
 shell-gates: lint-tests-layout
 shell-gates: test-tests-layout-gate
+shell-gates: test-cargo-stderr-gate
 shell-gates: lint-unwrap
 shell-gates: lint-expect
 shell-gates: lint-async-trait
@@ -2958,6 +2959,14 @@ test-deny-flags-gate:
 .PHONY: lint-crypto-providers
 lint-crypto-providers:
 	bash tools/check-crypto-providers.sh
+
+# Red-capability pin: the gates that ask cargo for the dependency graph
+# (check-crypto-providers.sh, check-advisory-paths.sh) show cargo's own error when
+# cargo fails, and keep its warnings out of a good run. A stand-in cargo answers, so
+# it needs no toolchain.
+.PHONY: test-cargo-stderr-gate
+test-cargo-stderr-gate:
+	@bash tools/tests/cargo_stderr_test.sh
 
 # Full security checks: advisory scan + supply-chain policy gate.
 # Run before opening a PR to catch new advisories early.

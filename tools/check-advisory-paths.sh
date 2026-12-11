@@ -40,6 +40,10 @@ fi
 
 doc_file="${ADVISORY_PATHS_DOC:-docs/dependency-risk-policy.md}"
 
+# Where `cargo metadata` writes its JSON, so its stderr can be read apart from it.
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+
 if [ ! -f "$doc_file" ]; then
   echo "ERROR: policy document not found: $doc_file" >&2
   exit 1
@@ -112,8 +116,16 @@ enables() {
   # (`2.1.2+zstd.1.5.7`) must match themselves.
   local version="${spec#*@}" manifest pattern
   pattern="$(printf '%s' "${name}-${version}" | sed -E 's/[.+]/\\&/g')"
-  local metadata
-  metadata="$(cargo metadata --format-version 1 --all-features 2>/dev/null || true)"
+  local metadata rc
+  set +e
+  metadata="$(cargo metadata --format-version 1 --all-features 2>&1 >"$tmp_dir/metadata")"
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    printf 'error:cargo metadata exited %s: %s' "$rc" "$(sed -n '1,5p' <<< "$metadata" | tr '\n' ' ')"
+    return
+  fi
+  metadata="$(cat "$tmp_dir/metadata")"
   manifest="$(grep -oE "\"manifest_path\":\"[^\"]*/${pattern}/Cargo\.toml\"" <<< "$metadata" \
     | sed -nE '1s/^"manifest_path":"(.*)"$/\1/p' || true)"
   if [ -z "$manifest" ] || [ ! -f "$manifest" ]; then
@@ -137,7 +149,8 @@ enables() {
   set -e
   root="$(grep -m 1 -E "^${name} v[0-9]" <<< "$out" || true)"
   if [ "$rc" -ne 0 ] || [ -z "$root" ]; then
-    printf 'error:cargo tree exited %s for %s' "$rc" "$spec"
+    printf 'error:cargo tree exited %s for %s with no root line: %s' "$rc" "$spec" \
+      "$(sed -n '1,5p' <<< "$out" | tr '\n' ' ')"
     return
   fi
   case ",${root#*|}," in

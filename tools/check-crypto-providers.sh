@@ -19,8 +19,15 @@
 set -euo pipefail
 
 # Normal (non-dev, non-build) dependency closure of the server binary at default
-# features, flattened to one "name vX.Y.Z" per line.
-tree="$(cargo tree -p fraiseql-server -e normal --prefix none 2>/dev/null)"
+# features, flattened to one "name vX.Y.Z" per line. cargo's stderr is kept and shown
+# only when cargo fails, so a registry, lock or toolchain error is in the log.
+cargo_err="$(mktemp)"
+trap 'rm -f "$cargo_err"' EXIT
+if ! tree="$(cargo tree -p fraiseql-server -e normal --prefix none 2>"$cargo_err")"; then
+  echo "FAIL: 'cargo tree -p fraiseql-server' failed:" >&2
+  cat "$cargo_err" >&2
+  exit 1
+fi
 if [ -z "$tree" ]; then
   echo "FAIL: 'cargo tree -p fraiseql-server' produced no output (dependency resolution error?)." >&2
   exit 1
