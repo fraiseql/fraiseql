@@ -3095,8 +3095,8 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
-- **The result cache keeps caching after a clear.** Every hot reload clears it, and the
-  clear left `fraiseql_cache_memory_bytes` wrapped near 1.8 × 10¹⁹. With `max_total_bytes`
+- **The result cache keeps caching after a clear (#2880).** Every hot reload clears it, and
+  the clear left `fraiseql_cache_memory_bytes` wrapped near 1.8 × 10¹⁹. With `max_total_bytes`
   set, the cache then stored nothing until a restart. The counter now returns to zero.
 
 - **`/ws` refuses a subscription whose fragment names an unknown type, or whose fields
