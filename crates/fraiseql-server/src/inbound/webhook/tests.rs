@@ -1197,6 +1197,7 @@ mod the_event_is_what_the_scheme_authenticated {
             re_runnable: true,
             retry:       None,
             timezone:    None,
+            operations:  None,
         }];
         let module = fraiseql_functions::FunctionModule {
             name:        "classify".to_string(),

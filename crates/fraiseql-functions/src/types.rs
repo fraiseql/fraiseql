@@ -286,6 +286,19 @@ pub struct FunctionDefinition {
     /// would mean nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+
+    /// The root queries and mutations this function sends through `fraiseql_query`,
+    /// by name.
+    ///
+    /// - Absent: any operation.
+    /// - Empty: none, so every document is refused.
+    /// - A list: only the operations it names. A document with any other root field gets the
+    ///   answer an unknown field gets.
+    ///
+    /// `fraiseql compile` refuses a name that is no query or mutation, a name listed
+    /// twice, and a subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operations: Option<Vec<String>>,
 }
 
 impl FunctionDefinition {
@@ -302,7 +315,15 @@ impl FunctionDefinition {
             re_runnable: false,
             retry: None,
             timezone: None,
+            operations: None,
         }
+    }
+
+    /// Set the [`operations`](Self::operations) this function may call.
+    #[must_use]
+    pub fn with_operations(mut self, operations: Vec<String>) -> Self {
+        self.operations = Some(operations);
+        self
     }
 
     /// Set the [`run_as`](Self::run_as) authority ceiling (#594).

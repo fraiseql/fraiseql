@@ -862,12 +862,17 @@
           "field": "status",
           "changed_to": "approved"
         }
+      ],
+      "operations": [
+        "users",
+        "createUser"
       ]
     },
     {
       "name": "preview_quote",
       "trigger": "request:query",
-      "runtime": "Deno"
+      "runtime": "Deno",
+      "operations": []
     }
   ],
   "fact_tables": [

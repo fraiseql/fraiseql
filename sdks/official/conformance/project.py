@@ -301,6 +301,7 @@ CONSTRUCTS = (
     "exact_scalar_field",
     "exact_scalar_argument",
     "function_definition",
+    "function_operations",
     "function_backed_query",
     "observer_webhook",
     "observer_webhook_headers",
@@ -1009,6 +1010,16 @@ def project(compiled: dict[str, Any]) -> dict[str, Any]:
         }
         for definition in (function_section.get("definitions") or [])
         if isinstance(definition, dict) and "name" in definition
+    }
+
+    # The operations each function declares it calls. Absent and empty are opposites
+    # (any operation, and none), so the observation keeps the key only where the author
+    # wrote it: an SDK that drops an empty list compiles cleanly to a function allowed
+    # every operation, the one its author allowed none.
+    observations["function_operations"] = {
+        definition["name"]: definition["operations"]
+        for definition in (function_section.get("definitions") or [])
+        if isinstance(definition, dict) and "name" in definition and "operations" in definition
     }
 
     # The binding a function-backed root field declares (#1329), plus the function

@@ -68,6 +68,8 @@ pub fn validate_against_schema(
     let mut failures: Vec<String> = Vec::new();
 
     for definition in definitions {
+        failures.extend(undeclarable_operations(definition, schema));
+
         // `validate_definitions` above already proved every trigger parses.
         let Ok(parsed) = ParsedTrigger::parse(&definition.trigger) else {
             continue;
@@ -138,6 +140,50 @@ pub fn validate_against_schema(
         );
     }
     Ok(())
+}
+
+/// The `operations` a function declares name queries and mutations, once each.
+///
+/// The bridge admits a document only when every root field is in the list, so a name
+/// that is no operation is one the function is refused every time it sends it. A
+/// subscription is refused by name: a function sends one document and reads one
+/// answer, and cannot hold a stream open. The schema here is the whole one, so an
+/// operation only functions may call is found like any other.
+fn undeclarable_operations(
+    definition: &fraiseql_functions::FunctionDefinition,
+    schema: &CompiledSchema,
+) -> Vec<String> {
+    let Some(operations) = &definition.operations else {
+        return Vec::new();
+    };
+    let mut failures = Vec::new();
+    for (index, name) in operations.iter().enumerate() {
+        let declared = schema.queries.iter().any(|q| &q.name == name)
+            || schema.mutations.iter().any(|m| &m.name == name);
+        if operations[..index].contains(name) {
+            failures.push(format!(
+                "  function `{}`: operation `{name}` is listed twice in `operations`",
+                definition.name,
+            ));
+        } else if declared {
+            // A query or a mutation, of either audience.
+        } else if schema.subscriptions.iter().any(|s| &s.name == name) {
+            failures.push(format!(
+                "  function `{}`: operation `{name}` is a subscription. A function sends one \
+                 document and reads one answer; list queries and mutations only",
+                definition.name,
+            ));
+        } else {
+            failures.push(format!(
+                "  function `{}`: operation `{name}` names no query or mutation. Declared \
+                 queries are: {}; declared mutations are: {}",
+                definition.name,
+                name_list(schema.queries.iter().map(|q| q.name.as_str())),
+                name_list(schema.mutations.iter().map(|m| m.name.as_str())),
+            ));
+        }
+    }
+    failures
 }
 
 /// The `when` predicates name keys the triggering entity holds.

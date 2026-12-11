@@ -635,6 +635,7 @@ class SchemaRegistry:
         re_runnable: bool = False,
         retry: dict[str, Any] | None = None,
         timezone: str | None = None,
+        operations: list[str] | None = None,
     ) -> None:
         """Register a serverless function definition (#1325).
 
@@ -661,7 +662,22 @@ class SchemaRegistry:
             re_runnable: Fire-and-forget opt-out of durable dispatch (ADR 0015).
             retry: Optional per-function retry policy.
             timezone: The IANA timezone a ``cron:`` trigger is read in. Absent: UTC.
+            operations: The root queries and mutations the function calls, by name.
+                Absent: any. ``[]``: none.
+
+        Raises:
+            TypeError: If ``operations`` is not a list of strings.
+            ValueError: If the name is already registered.
         """
+        if operations is not None and (
+            isinstance(operations, str)
+            or not isinstance(operations, list | tuple)
+            or not all(isinstance(op, str) for op in operations)
+        ):
+            raise TypeError(
+                f"Function {name!r}: operations must be a list of operation names, "
+                f"got {operations!r}"
+            )
         if name in cls._functions:
             raise ValueError(
                 f"Function {name!r} is already registered. "
@@ -684,6 +700,8 @@ class SchemaRegistry:
             definition["retry"] = retry
         if timezone is not None:
             definition["timezone"] = timezone
+        if operations is not None:
+            definition["operations"] = list(operations)
         cls._functions[name] = definition
 
     @classmethod

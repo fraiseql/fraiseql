@@ -364,6 +364,13 @@
       "when": null
     }
   },
+  "function_operations": {
+    "notify_approved": [
+      "users",
+      "createUser"
+    ],
+    "preview_quote": []
+  },
   "input_types": {
     "CreateUserInput": {
       "fields": [

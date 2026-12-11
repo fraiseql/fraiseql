@@ -2163,6 +2163,7 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
     re_runnable: bool = False,
     retry: dict[str, Any] | None = None,
     timezone: str | None = None,
+    operations: list[str] | None = None,
 ) -> Callable[[F], F]:
     """Decorator to register a serverless function (#1325).
 
@@ -2198,6 +2199,10 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
         retry: Optional per-function retry policy.
         timezone: The IANA timezone a ``cron:`` trigger's schedule is read in (e.g.
             ``"Europe/Paris"``). Absent: UTC. Refused on any other trigger.
+        operations: The root queries and mutations the function sends through
+            ``fraiseql_query``, by name. Absent: any operation. ``[]``: none. A document
+            whose root field is not listed gets the answer an unknown field gets, and
+            ``fraiseql compile`` refuses a name that is no query or mutation.
 
     Returns:
         The original function (unmodified).
@@ -2222,6 +2227,7 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
             re_runnable=re_runnable,
             retry=retry,
             timezone=timezone,
+            operations=operations,
         )
         return f
 

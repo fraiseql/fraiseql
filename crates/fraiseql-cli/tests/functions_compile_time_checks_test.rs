@@ -574,3 +574,105 @@ fn run_as_on_a_before_mutation_hook_fails_the_compile() {
         "the refusal must name the function and the setting; got: {message}"
     );
 }
+
+// ── The operations a function declares it calls ─────────────────────────────
+
+/// `orders` is public, `dueOrders` is for functions, `updateOrder` is a mutation and
+/// `orderChanged` a subscription; the function declares `operations`.
+fn schema_with_operations(operations: Value) -> Value {
+    let mut schema = schema_with_function(json!({
+        "name": "nightly",
+        "trigger": "cron:0 3 * * *",
+        "runtime": "Deno"
+    }));
+    schema["functions"][0]["operations"] = operations;
+    schema["queries"] = json!([
+        {"name": "orders", "return_type": "Order", "returns_list": true, "sql_source": "v_order"},
+        {"name": "dueOrders", "return_type": "Order", "returns_list": true,
+         "sql_source": "v_order", "expose": "functions"}
+    ]);
+    schema["subscriptions"] = json!([{"name": "orderChanged", "return_type": "Order"}]);
+    schema
+}
+
+/// A name that is no query or mutation fails the compile, naming the function and the
+/// name: the function would be refused it at run time, every time.
+#[test]
+fn an_operation_naming_nothing_fails_the_compile() {
+    let message = refusal(schema_with_operations(json!(["ordres"])));
+    assert!(
+        message.contains("`nightly`") && message.contains("`ordres`"),
+        "the refusal must name the function and the operation; got: {message}"
+    );
+    assert!(message.contains("no query or mutation"), "{message}");
+}
+
+/// A name listed twice fails the compile: the list is a set, and a repeat is a typo
+/// for some other name.
+#[test]
+fn an_operation_listed_twice_fails_the_compile() {
+    let message = refusal(schema_with_operations(json!(["orders", "updateOrder", "orders"])));
+    assert!(
+        message.contains("`nightly`") && message.contains("`orders`") && message.contains("twice"),
+        "the refusal must name the function and the repeated operation; got: {message}"
+    );
+}
+
+/// A subscription fails the compile by name: a function sends one document and reads
+/// one answer, so it cannot hold a stream open.
+#[test]
+fn a_subscription_as_an_operation_fails_the_compile() {
+    let message = refusal(schema_with_operations(json!(["orderChanged"])));
+    assert!(
+        message.contains("`nightly`")
+            && message.contains("`orderChanged`")
+            && message.contains("subscription"),
+        "the refusal must name the function and the subscription; got: {message}"
+    );
+}
+
+/// All three faults in one declaration are reported by one compile.
+#[test]
+fn every_faulty_operation_is_reported_in_one_compile() {
+    let message =
+        refusal(schema_with_operations(json!(["ordres", "orderChanged", "orders", "orders"])));
+    for name in ["`ordres`", "`orderChanged`", "`orders`"] {
+        assert!(message.contains(name), "{name} is missing from: {message}");
+    }
+}
+
+/// Public and function-only queries and mutations all compile, and the compiled
+/// definition carries the list as declared.
+#[test]
+fn queries_and_mutations_of_either_audience_compile_as_declared() {
+    let functions = compile(schema_with_operations(json!(["orders", "dueOrders", "updateOrder"])))
+        .functions
+        .expect("the function is compiled");
+    assert_eq!(
+        functions.definitions[0].operations,
+        Some(vec![
+            "orders".to_string(),
+            "dueOrders".to_string(),
+            "updateOrder".to_string()
+        ])
+    );
+}
+
+/// An empty list compiles and stays an empty list: it means "no operation", which is
+/// the opposite of an absent list.
+#[test]
+fn an_empty_list_compiles_and_stays_distinct_from_absence() {
+    let functions = compile(schema_with_operations(json!([])))
+        .functions
+        .expect("the function is compiled");
+    assert_eq!(functions.definitions[0].operations, Some(Vec::new()));
+
+    let functions = compile(schema_with_function(json!({
+        "name": "nightly",
+        "trigger": "cron:0 3 * * *",
+        "runtime": "Deno"
+    })))
+    .functions
+    .expect("the function is compiled");
+    assert_eq!(functions.definitions[0].operations, None);
+}

@@ -31,6 +31,7 @@ fn hooks(triggers: &[(&str, &str)], modules: &[&str]) -> BeforeMutationHooks {
             re_runnable: false,
             retry:       None,
             timezone:    None,
+            operations:  None,
         })
         .collect();
     let trigger_registry =
@@ -561,6 +562,7 @@ mod dispatch_config {
             re_runnable,
             retry,
             timezone: None,
+            operations: None,
         }
     }
 

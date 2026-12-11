@@ -531,6 +531,7 @@ export interface FunctionDefinition {
   re_runnable?: boolean;
   retry?: Record<string, unknown>;
   timezone?: string;
+  operations?: string[];
 }
 
 /**

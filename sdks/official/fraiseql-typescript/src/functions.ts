@@ -59,6 +59,13 @@ interface FunctionConfig {
    * Absent: UTC. Refused on any other trigger.
    */
   timezone?: string;
+  /**
+   * The root queries and mutations the function sends through `fraiseql_query`, by
+   * name. Absent: any operation. `[]`: none. A document whose root field is not listed
+   * gets the answer an unknown field gets, and `fraiseql compile` refuses a name that is
+   * no query or mutation.
+   */
+  operations?: string[];
 }
 
 /**
@@ -79,6 +86,16 @@ export function FraiseFunction(config: FunctionConfig) {
     _descriptor?: PropertyDescriptor
   ): void {
     const name = decoratedMemberName(propertyKeyOrContext, "FraiseFunction");
+    const operations: unknown = config.operations;
+    if (
+      operations !== undefined &&
+      (!Array.isArray(operations) || !operations.every((op) => typeof op === "string"))
+    ) {
+      throw new TypeError(
+        `Function '${name}': operations must be a list of operation names, ` +
+          `got ${JSON.stringify(operations)}`
+      );
+    }
     SchemaRegistry.registerFunction({
       name,
       trigger: config.trigger,
@@ -89,6 +106,7 @@ export function FraiseFunction(config: FunctionConfig) {
       ...(config.reRunnable !== undefined ? { re_runnable: config.reRunnable } : {}),
       ...(config.retry !== undefined ? { retry: config.retry } : {}),
       ...(config.timezone !== undefined ? { timezone: config.timezone } : {}),
+      ...(config.operations !== undefined ? { operations: [...config.operations] } : {}),
     });
   };
 }

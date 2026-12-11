@@ -280,3 +280,27 @@ mod stored_time_format {
         assert_eq!(serde_json::to_value(&read).expect("it writes"), doc);
     }
 }
+
+/// The compiled schema keeps the three shapes of `operations` apart: absent (any
+/// operation), empty (none) and a list. Losing the difference between the first two
+/// would turn "none" into "any".
+#[test]
+fn function_definition_keeps_absent_empty_and_listed_operations_apart() {
+    let absent = FunctionDefinition::new("nightly", "cron:0 3 * * *", RuntimeType::Deno);
+    let json = serde_json::to_value(&absent).expect("serializes");
+    assert!(json.get("operations").is_none(), "absent is not written: {json}");
+    assert_eq!(
+        serde_json::from_value::<FunctionDefinition>(json)
+            .expect("deserializes")
+            .operations,
+        None
+    );
+
+    for operations in [Vec::new(), vec!["invoicesDue".to_string()]] {
+        let definition = absent.clone().with_operations(operations.clone());
+        let json = serde_json::to_value(&definition).expect("serializes");
+        assert_eq!(json["operations"], serde_json::json!(operations));
+        let back: FunctionDefinition = serde_json::from_value(json).expect("deserializes");
+        assert_eq!(back.operations, Some(operations));
+    }
+}

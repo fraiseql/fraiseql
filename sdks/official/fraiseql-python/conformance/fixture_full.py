@@ -420,6 +420,7 @@ def order_updated(order_id: ID | None = None) -> Order:
     trigger="after:mutation:Order:update",
     timeout_ms=2000,
     when=[{"field": "status", "changed_to": "approved"}],
+    operations=["users", "createUser"],
 )
 def notify_approved() -> None:
     pass
@@ -434,7 +435,7 @@ def notify_approved() -> None:
 # contract. Authoring it here is what turns the passthrough into one again: the compiled
 # value is compared, so a passthrough that stopped working fails this gate instead of
 # silently producing a field that resolves to nothing.
-@fraiseql.function(trigger="request:query")
+@fraiseql.function(trigger="request:query", operations=[])
 def preview_quote() -> None:
     pass
 

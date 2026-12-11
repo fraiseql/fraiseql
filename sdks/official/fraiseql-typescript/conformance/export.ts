@@ -586,6 +586,7 @@ function authorFull(): void {
       trigger: "after:mutation:Order:update",
       timeoutMs: 2000,
       when: [{ field: "status", changed_to: "approved" }],
+      operations: ["users", "createUser"],
     })
     // eslint-disable-next-line @typescript-eslint/naming-convention -- module file stem, not a GraphQL name
     notify_approved(): void {}
@@ -593,7 +594,7 @@ function authorFull(): void {
     // #1329: the function half of a function-backed root query field. The query
     // half is `quotePreview` above — the compiler refuses either alone, so they
     // are one declaration in two sections.
-    @FraiseFunction({ trigger: "request:query" })
+    @FraiseFunction({ trigger: "request:query", operations: [] })
     // eslint-disable-next-line @typescript-eslint/naming-convention -- module file stem, not a GraphQL name
     preview_quote(): void {}
   }
