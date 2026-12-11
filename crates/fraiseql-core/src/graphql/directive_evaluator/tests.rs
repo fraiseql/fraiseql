@@ -3,6 +3,7 @@
 mod directive_evaluator_tests {
 
     #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+    #![allow(clippy::disallowed_methods)] // Reason: the evaluator's own tests call it directly
 
     use std::collections::HashMap;
 

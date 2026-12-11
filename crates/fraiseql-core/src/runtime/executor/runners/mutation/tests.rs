@@ -6964,6 +6964,91 @@ mod before_mutation_enforcement {
         assert!(adapter.functions().is_empty(), "the refused write must not run: {err}");
         assert_eq!(gate.observed()[0], serde_json::Value::Null);
     }
+
+    // ── a root field `@skip`/`@include` leaves out is never executed (§ 6.3.2) ──
+
+    /// Runs `document` with `variables` against `harmless` and `guarded`, ungated, and
+    /// returns the response and the functions it called.
+    async fn run_roots(
+        document: &str,
+        variables: serde_json::Value,
+    ) -> (serde_json::Value, Vec<String>) {
+        let adapter = Arc::new(MutationCallLog::new());
+        let executor = Executor::new(two_mutations(), Arc::clone(&adapter));
+        let response = executor.execute(document, Some(&variables)).await.unwrap();
+        (response, adapter.functions())
+    }
+
+    /// The conditions that leave `guarded` out: a literal and a variable, through each
+    /// directive.
+    const LEAVE_OUT_GUARDED: [(&str, &str); 4] = [
+        ("@skip(if: true)", "{}"),
+        ("@include(if: false)", "{}"),
+        ("@skip(if: $c)", r#"{"c": true}"#),
+        ("@include(if: $c)", r#"{"c": false}"#),
+    ];
+
+    fn guarded_under(condition: &str) -> String {
+        let declares = if condition.contains("$c") {
+            "($c: Boolean!)"
+        } else {
+            ""
+        };
+        format!(
+            r#"mutation {declares} {{
+                harmless(input: {{ name: "H", email: "h@x.tld" }}) {{ id }}
+                guarded(input: {{ name: "G", email: "g@x.tld" }}) {condition} {{ id }}
+            }}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn a_root_left_out_by_a_directive_does_not_write() {
+        for (condition, variables) in LEAVE_OUT_GUARDED {
+            let (response, called) =
+                run_roots(&guarded_under(condition), serde_json::from_str(variables).unwrap())
+                    .await;
+            assert_eq!(called, vec!["fn_harmless".to_string()], "{condition}: {response}");
+            assert!(response["data"].get("guarded").is_none(), "{condition}: {response}");
+            assert!(response["data"].get("harmless").is_some(), "{condition}: {response}");
+        }
+    }
+
+    /// The single root of a mutation, left out, writes nothing and answers `data: {}`.
+    #[tokio::test]
+    async fn a_sole_root_left_out_writes_nothing() {
+        let (response, called) = run_roots(
+            r#"mutation { guarded(input: { name: "G", email: "g@x.tld" }) @skip(if: true) { id } }"#,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(called.is_empty(), "{response}");
+        assert_eq!(response["data"], serde_json::json!({}), "{response}");
+    }
+
+    /// A root a directive keeps runs: the condition is read, not the directive's presence.
+    #[tokio::test]
+    async fn a_root_a_directive_keeps_writes() {
+        let (response, called) =
+            run_roots(&guarded_under("@skip(if: $c)"), serde_json::json!({ "c": false })).await;
+        assert_eq!(called, vec!["fn_harmless".to_string(), "fn_guarded".to_string()], "{response}");
+    }
+
+    /// A root contributed by a fragment spread that a directive leaves out does not run.
+    #[tokio::test]
+    async fn a_root_spread_left_out_by_a_directive_does_not_write() {
+        let (response, called) = run_roots(
+            r#"mutation {
+                harmless(input: { name: "H", email: "h@x.tld" }) { id }
+                ...G @skip(if: true)
+            }
+            fragment G on Mutation { guarded(input: { name: "G", email: "g@x.tld" }) { id } }"#,
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(called, vec!["fn_harmless".to_string()], "{response}");
+        assert!(response["data"].get("guarded").is_none(), "{response}");
+    }
 }
 
 // ── mod before_mutation_read_bridge: #1328, the caller-scoped read ────────

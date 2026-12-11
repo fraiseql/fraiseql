@@ -82,10 +82,11 @@ pub fn resolve(
 ///
 /// Returns [`SelectionError::Directive`] if a condition references an undefined
 /// variable, or is not a boolean.
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, clippy::disallowed_methods)]
 // Reason: the variables map is built by the runtime with the default hasher; a
 // generic parameter here would leak into every caller for no benefit (same
-// treatment as `value_json::resolve_variables`).
+// treatment as `value_json::resolve_variables`). This is the one CollectFields
+// every runner reads, so it alone calls the directive evaluator.
 pub fn filter(
     selections: &[FieldSelection],
     variables: &HashMap<String, JsonValue>,
@@ -414,6 +415,7 @@ impl CollectedFields {
 /// Walk `selections` as [`DirectiveEvaluator::filter_selections`] does, evaluating the
 /// same directives in the same order and descending only into kept fields, and append
 /// each directive-bearing field's outcome. `None` once there are more than fit.
+#[allow(clippy::disallowed_methods)] // Reason: records the outcomes of filter's own walk, to key its cache
 fn record_outcomes(
     selections: &[FieldSelection],
     variables: &HashMap<String, JsonValue>,

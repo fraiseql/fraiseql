@@ -17,6 +17,7 @@ pub(super) mod node_selection;
 pub mod pipeline;
 pub(super) mod planning;
 pub(super) mod relay;
+pub(super) mod root_fields;
 pub(super) mod security;
 
 #[cfg(test)]

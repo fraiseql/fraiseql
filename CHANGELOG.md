@@ -3104,6 +3104,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A root field `@skip` or `@include` leaves out is not executed (#2879).** A mutation root
+  marked `@skip(if: true)`, or `@include(if: false)`, or left out through a variable, ran its
+  function and wrote. It now runs nothing and is absent from `data`; a mutation whose every
+  root is left out answers `{ "data": {} }`. The same holds for an aggregate, window or
+  `_entities` root, which was read and answered. Which roots execute is decided once per
+  request, and every kind of root reads that decision.
+
 - **The result cache keeps caching after a clear (#2880).** Every hot reload clears it, and
   the clear left `fraiseql_cache_memory_bytes` wrapped near 1.8 × 10¹⁹. With `max_total_bytes`
   set, the cache then stored nothing until a restart. The counter now returns to zero.

@@ -490,7 +490,7 @@ impl QueryRunner {
     /// fragments flattened. Returns `{ "data": { <key>: <object> } }` under the root's
     /// response key (its alias, or `node`), `null` there when no node is found, and the type
     /// the id resolved to when an object was read: completion holds the object to that
-    /// type. A root `@skip`/`@include` excludes answers `{ "data": {} }`.
+    /// type. The dispatch answers a root `@skip`/`@include` leaves out without calling it.
     ///
     /// # Errors
     ///
@@ -502,15 +502,6 @@ impl QueryRunner {
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
     ) -> Result<(serde_json::Value, Option<String>)> {
-        let vars = crate::graphql::selection_set::variables_map(variables);
-        let included = crate::graphql::DirectiveEvaluator::evaluate_directives(root, &vars)
-            .map_err(|e| FraiseQLError::Validation {
-                message: e.to_string(),
-                path:    Some("directives".to_string()),
-            })?;
-        if !included {
-            return Ok((serde_json::json!({ "data": {} }), None));
-        }
         let plan = self.plan_node(root, selections, variables, security_context).await?;
         let (value, type_name) = self.execute_planned_node(plan, security_context).await?;
         Ok((ResultProjector::wrap_in_data_envelope(value, root.response_key()), type_name))

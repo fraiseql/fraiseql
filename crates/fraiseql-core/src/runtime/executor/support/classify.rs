@@ -19,6 +19,7 @@ pub(in crate::runtime::executor) type Classification = (
     Vec<(String, serde_json::Value)>,
     Option<std::sync::Arc<CompletionTarget>>,
     DocumentVariables,
+    std::sync::Arc<super::root_fields::RootFields>,
 );
 
 /// The executed operation's variable definitions, the variables it references and the
@@ -318,8 +319,17 @@ impl Executor {
         });
         let variables =
             Self::document_variables(&parsed, self.max_query_depth(), self.ctx.config.suggestions)?;
+        let root_fields =
+            std::sync::Arc::new(super::root_fields::RootFields::of(&parsed.selections));
         let (query_type, parsed) = self.classify_parsed(parsed)?;
-        Ok((query_type, parsed.map(std::sync::Arc::new), defaults, completion, variables))
+        Ok((
+            query_type,
+            parsed.map(std::sync::Arc::new),
+            defaults,
+            completion,
+            variables,
+            root_fields,
+        ))
     }
 
     /// The executed operation's [`DocumentVariables`], refusing a reference to a variable it
@@ -419,8 +429,8 @@ impl Executor {
         // `node(id: $id) { id ...Container_data }` for every lookup, so that was
         // the canonical shape.
         //
-        // `@skip`/`@include` are evaluated later in `execute_node_query`, where
-        // the request variables are available — the same split as mutations, and
+        // Whether the root executes is decided per request, from its `@skip`/`@include`
+        // and the request's variables, by the dispatch's `RootFields`, as for every root:
         // what keeps this classification cacheable by query string alone.
         // Only where the schema publishes `node`: elsewhere it is a field like any other the
         // schema does not declare, refused by the matcher. Only as the document's one root: a
@@ -462,8 +472,9 @@ impl Executor {
         // set (inline fragments intact) so the projector can subset and recurse
         // exactly like the query path. Named fragment spreads are resolved here —
         // the same as the query matcher — using the document's fragment
-        // definitions; `@skip`/`@include` directives are evaluated later in
-        // `execute_mutation_impl`, where the request variables are available.
+        // definitions. Which roots execute is decided per request by the dispatch's
+        // `RootFields`; `@skip`/`@include` inside a root's selection set are evaluated
+        // in `execute_mutation_impl`, where the request variables are available.
         //
         // *Every* root is carried, not just the first: the spec requires all of a
         // mutation's root fields to execute, serially, in document order (#759).

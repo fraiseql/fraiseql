@@ -169,4 +169,6 @@ mod argument_uniqueness_tests;
 #[cfg(test)]
 mod arguments_tests;
 #[cfg(test)]
+mod directive_ban_tests;
+#[cfg(test)]
 mod document_rule_kind_tests;

@@ -999,6 +999,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Whether `@skip`/`@include` keep `sel`.
+    #[allow(clippy::disallowed_methods)] // Reason: completion walks the written nested selection; one normalised tree replaces it
     fn included(&self, sel: &FieldSelection) -> bool {
         if sel.directives.is_empty() {
             return true;

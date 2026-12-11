@@ -142,6 +142,31 @@ mod introspection {
         // Unknown type returns null
         assert!(result["data"]["__type"].is_null());
     }
+
+    /// An introspection root `@skip`/`@include` leaves out is omitted from `data`, and the
+    /// others are answered: a literal and a variable condition, through each directive.
+    #[tokio::test]
+    async fn an_introspection_root_left_out_by_a_directive_is_omitted() {
+        let executor = Executor::new(test_schema(), Arc::new(MockAdapter::new(vec![])));
+        for (condition, variables) in [
+            ("@skip(if: true)", serde_json::json!({})),
+            ("@include(if: false)", serde_json::json!({})),
+            ("@skip(if: $c)", serde_json::json!({ "c": true })),
+            ("@include(if: $c)", serde_json::json!({ "c": false })),
+        ] {
+            let declares = if condition.contains("$c") {
+                "query ($c: Boolean!)"
+            } else {
+                ""
+            };
+            let query = format!(
+                r#"{declares} {{ __schema {{ queryType {{ name }} }} t: __type(name: "Int") {condition} {{ name }} }}"#
+            );
+            let result = executor.execute(&query, Some(&variables)).await.unwrap();
+            assert!(result["data"].get("t").is_none(), "{condition}: {result}");
+            assert!(result["data"].get("__schema").is_some(), "{condition}: {result}");
+        }
+    }
 }
 
 // ── mod typename: root __typename meta-field (#450) ───────────────────────
@@ -668,6 +693,29 @@ mod entities_authz {
         assert!(
             adapter.captured_aggregate_sql().is_none(),
             "resolver must run no SQL when denied (fail closed)"
+        );
+    }
+
+    /// An `_entities` root `@skip`/`@include` leaves out is not resolved: `data` omits it,
+    /// and the gate that would refuse it, the role it requires, is never reached.
+    #[tokio::test]
+    async fn an_entities_root_left_out_by_a_directive_is_not_resolved() {
+        let executor = Executor::new(
+            entities_user_schema(Some("admin"), IndexMap::new()),
+            Arc::new(CapturingMockAdapter::new(mock_user_results())),
+        );
+        let entities = entities_query().trim_end_matches('}').trim_end();
+        for condition in ["@skip(if: true)", "@include(if: false)"] {
+            let (head, selection) = entities.split_once(") {").unwrap();
+            let query = format!("{head}) {condition} {{{selection} }}");
+            let response = executor.execute(&query, None).await.unwrap_or_else(|e| {
+                panic!("{query}: {e}");
+            });
+            assert_eq!(response, serde_json::json!({ "data": {} }), "{query}");
+        }
+        assert!(
+            executor.execute(entities_query(), None).await.is_err(),
+            "control: the root, kept, reaches its role gate"
         );
     }
 

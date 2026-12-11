@@ -57,6 +57,7 @@ impl DirectiveEvaluator {
     /// - Required directive argument is missing
     /// - Variable is undefined
     /// - Variable has wrong type
+    #[allow(clippy::disallowed_methods)] // Reason: the evaluator applies its own directives
     pub fn evaluate_directives(
         selection: &FieldSelection,
         variables: &HashMap<String, JsonValue>,
@@ -173,6 +174,7 @@ impl DirectiveEvaluator {
     ///
     /// # Errors
     /// Returns error if directive evaluation fails for any field.
+    #[allow(clippy::disallowed_methods)] // Reason: the evaluator's own walk, read through selection_set::filter
     pub fn filter_selections(
         selections: &[FieldSelection],
         variables: &HashMap<String, JsonValue>,

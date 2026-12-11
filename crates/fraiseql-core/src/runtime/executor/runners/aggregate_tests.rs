@@ -1325,6 +1325,25 @@ mod fact_table_roots {
         }
     }
 
+    /// A fact-table root `@skip`/`@include` leaves out is not read, through a variable
+    /// condition too, and `data` omits it.
+    #[tokio::test]
+    async fn a_root_left_out_by_a_directive_is_not_read() {
+        for document in [
+            format!(
+                "query ($s: Boolean!) {{ sales_aggregate({COUNT}) @skip(if: $s) {{ count }} }}"
+            ),
+            format!("query ($s: Boolean!) {{ sales_window({RANK}) @skip(if: $s) }}"),
+            format!("{{ w: sales_window({RANK}) @include(if: false) }}"),
+        ] {
+            let (res, sql) = run(&document, &serde_json::json!({ "s": true })).await;
+            assert!(res.is_ok(), "{document}: {res:?}");
+            let response = res.unwrap();
+            assert_eq!(response, serde_json::json!({ "data": {} }), "{document}");
+            assert!(sql.is_none(), "{document}: the root was read: {sql:?}");
+        }
+    }
+
     /// An aliased root answers under its alias, as every field does (§ 2.7).
     #[tokio::test]
     async fn an_aliased_root_answers_under_its_alias() {
@@ -1530,6 +1549,19 @@ mod row_projection {
         assert!(response.get("errors").is_none(), "{response}");
         let keys: Vec<&String> = response["data"]["s"][0].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["t", "count", "__typename", "revenue_sum", "again"], "document order");
+    }
+
+    /// A fact-table root `@skip`/`@include` leaves out is not read, and `data` omits it.
+    #[tokio::test]
+    async fn a_root_left_out_by_a_directive_is_not_read() {
+        for condition in ["@skip(if: true)", "@include(if: false)"] {
+            let document = format!("{{ sales_aggregate({ARGS}) {condition} {{ count }} }}");
+            let (res, sql) = run(&document, &[serde_json::json!({"count": 3})]).await;
+            assert!(res.is_ok(), "{document}: {res:?}");
+            let response = res.unwrap();
+            assert_eq!(response, serde_json::json!({ "data": {} }), "{document}");
+            assert!(sql.is_none(), "{document}: the root was read: {sql:?}");
+        }
     }
 
     /// Fragments on the row type apply, and `@skip`/`@include` drop what they exclude.

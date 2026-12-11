@@ -73,6 +73,10 @@ disallowed-methods = [
   { path = "fraiseql_db::traits::mutations::Writer::execute_writes", reason = "a write goes through the engine (Executor::execute*, which reaches execute_mutation_impl), where every gate on a mutation runs" },
   { path = "tracing::subscriber::with_default", reason = "use fraiseql_test_support::tracing_capture::with_default, which a parallel test cannot blind" },
   { path = "tracing::subscriber::set_default", reason = "use fraiseql_test_support::tracing_capture::set_default, which a parallel test cannot blind" },
+  { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::evaluate_directives", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
+  { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::evaluate_skip", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
+  { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::evaluate_include", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
+  { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::filter_selections", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
 ]
 
 # A client controls the GraphQL document, so the parser is attack surface: graphql-parser

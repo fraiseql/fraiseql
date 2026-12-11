@@ -9,11 +9,11 @@
   "targeted": 251
  },
  "metrics": {
-  "supported_agree": 3551,
+  "supported_agree": 3552,
   "supported_total": 4840,
   "invalid_executed": 218,
   "invalid_total": 3997,
-  "undocumented_divergences": 5285,
+  "undocumented_divergences": 5284,
   "documented_refusals": 0,
   "error_format_divergences": 4139,
   "introspection_diff_lines": 23,
@@ -3567,7 +3567,6 @@
   "acbf4218c8724bbb err-locations,err-toplevel-keys:code",
   "acc3c23f7951b57b err-locations,err-toplevel-keys:code",
   "acda7d5c19eb57b5 FQ-only-error,data",
-  "aceee78acd6e67fb data",
   "acfd245e34b1054a FQ-only-error,data-presence,data,err-toplevel-keys:code",
   "ad1d23e6d1cf87de err-locations,err-toplevel-keys:code",
   "ad2fea15d7e3b5ae err-locations",

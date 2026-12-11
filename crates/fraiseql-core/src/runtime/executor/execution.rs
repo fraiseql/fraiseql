@@ -249,6 +249,7 @@ impl Executor {
     fn execute_introspection(
         &self,
         parsed: &crate::graphql::ParsedQuery,
+        kept: &std::collections::HashSet<String>,
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
     ) -> Result<serde_json::Value> {
@@ -262,15 +263,7 @@ impl Executor {
         };
 
         let mut data = serde_json::Map::new();
-        for root in &parsed.selections {
-            let included = crate::graphql::DirectiveEvaluator::evaluate_directives(root, &vars)
-                .map_err(|e| FraiseQLError::Validation {
-                    message: e.to_string(),
-                    path:    Some("directives".to_string()),
-                })?;
-            if !included {
-                continue;
-            }
+        for root in parsed.selections.iter().filter(|root| kept.contains(root.response_key())) {
             let value = match root.name.as_str() {
                 "__schema" => self.project_introspection(
                     &format!("__schema\u{1}{view_key}"),
@@ -646,7 +639,7 @@ impl Executor {
         // `parse_graphql_document` again for `max_operation_cost`), so the
         // parser sees nothing it was not already going to see.
         let entry = self.classify_cached(query, operation_name, security_context)?;
-        let (query_type, maybe_parsed, variable_defaults, completion, document_variables) =
+        let (query_type, maybe_parsed, variable_defaults, completion, document_variables, roots) =
             &entry.classification;
 
         // GraphQL § 5.8.2 and § 5.8.4, per request: a declared type resolves against the
@@ -734,6 +727,13 @@ impl Executor {
                         .await
                 }
             },
+            // A fact-table or federation root is the operation's one root: when
+            // `@skip`/`@include` leave it out, nothing is planned or read.
+            QueryType::Aggregate(_) | QueryType::Window(_) | QueryType::Federation(_)
+                if roots.kept(variables)?.is_empty() =>
+            {
+                Ok(serde_json::json!({ "data": {} }))
+            },
             QueryType::Aggregate(query_name) => {
                 self.aggregate_runner()
                     .execute_aggregate_dispatch(
@@ -785,33 +785,56 @@ impl Executor {
                         .to_string(),
                     source:  None,
                 })?;
-                self.execute_introspection(parsed, variables, security_context)
+                self.execute_introspection(
+                    parsed,
+                    &roots.kept(variables)?,
+                    variables,
+                    security_context,
+                )
             },
-            QueryType::Mutation { roots } => {
+            QueryType::Mutation {
+                roots: mutation_roots,
+            } => {
                 self.check_mutation_variable_positions(
-                    roots,
+                    mutation_roots,
                     document_variables,
                     security_context,
                 )?;
-                let (response, answered) =
-                    self.execute_mutation_roots(roots, variables, security_context).await?;
-                resolved = answered;
-                Ok(response)
+                // A root `@skip`/`@include` leaves out is not executed, so it writes nothing.
+                let kept = roots.kept(variables)?;
+                let executed: Vec<super::MutationRoot> = mutation_roots
+                    .iter()
+                    .filter(|root| kept.contains(&root.response_key))
+                    .cloned()
+                    .collect();
+                if executed.is_empty() {
+                    Ok(serde_json::json!({ "data": {} }))
+                } else {
+                    let (response, answered) =
+                        self.execute_mutation_roots(&executed, variables, security_context).await?;
+                    resolved = answered;
+                    Ok(response)
+                }
             },
             QueryType::NodeQuery { root, selections } => {
-                // The node runner fails closed for any RLS/inject/role-gated type
-                // when `security_context` is `None` (H2 IDOR fix).
-                let (response, type_name) = self
-                    .query_runner()
-                    .execute_node_query(root, selections, variables, security_context)
-                    .await?;
-                if let Some(type_name) = type_name {
-                    resolved = crate::runtime::completion::ResolvedTypes::root(
-                        root.response_key(),
-                        &type_name,
-                    );
+                if roots.kept(variables)?.contains(root.response_key()) {
+                    // The node runner fails closed for any RLS/inject/role-gated type
+                    // when `security_context` is `None` (H2 IDOR fix).
+                    let (response, type_name) = self
+                        .query_runner()
+                        .execute_node_query(root, selections, variables, security_context)
+                        .await?;
+                    if let Some(type_name) = type_name {
+                        resolved = crate::runtime::completion::ResolvedTypes::root(
+                            root.response_key(),
+                            &type_name,
+                        );
+                    }
+                    Ok(response)
+                } else {
+                    // A root `@skip`/`@include` leaves out reads nothing.
+                    Ok(serde_json::json!({ "data": {} }))
                 }
-                Ok(response)
             },
             QueryType::TypeName {
                 selection,
@@ -819,22 +842,10 @@ impl Executor {
             } => {
                 // Root `__typename` meta-field: resolve to the operation's root
                 // type name with no DB round-trip (spec §"Type Name Introspection").
-                // Honour `@skip`/`@include` on the field — a skipped meta-field is
-                // omitted from `data`, exactly like any other skipped field.
-                let vars: std::collections::HashMap<String, serde_json::Value> = match variables {
-                    Some(serde_json::Value::Object(map)) => {
-                        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-                    },
-                    _ => std::collections::HashMap::new(),
-                };
-                let included =
-                    crate::graphql::DirectiveEvaluator::evaluate_directives(selection, &vars)
-                        .map_err(|e| FraiseQLError::Validation {
-                            message: e.to_string(),
-                            path:    Some("directives".to_string()),
-                        })?;
+                // A root `@skip`/`@include` leaves out is omitted from `data`, as every
+                // root is.
                 let mut data = serde_json::Map::new();
-                if included {
+                if roots.kept(variables)?.contains(selection.response_key()) {
                     data.insert(
                         selection.response_key().to_string(),
                         serde_json::Value::String(root_type_name(operation_type).to_string()),
