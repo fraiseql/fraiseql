@@ -2167,6 +2167,12 @@ disagreed, and the promise was the part that was wrong.
   the request named. A lookup of another tenant's async operation is recorded the same
   way and still answered as an absent one.
 
+- **A gRPC call refused for its credential or its identity is recorded in the audit
+  trail**, as an HTTP request is: `auth_failure` for a missing, malformed, invalid or
+  expired token, a token whose session was ended and a denied identity;
+  `admission_refused` for an identity source that cannot answer. The record names the
+  client address the call's rate limit keys it by.
+
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
   service-account secret says so. `SecretType` is `#[non_exhaustive]`.

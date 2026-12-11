@@ -21,7 +21,19 @@ use prost_reflect::DescriptorPool;
 use tonic::{body::Body as TonicBody, server::NamedService};
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
-use crate::{middleware::RateLimiter, routes::graphql::tenant_registry::TenantExecutorRegistry};
+use crate::{
+    admission::{Origin, Refusal, audit},
+    middleware::{
+        RateLimiter,
+        oidc_auth::{ABSENT, MALFORMED, STEP as AUTHENTICATE},
+    },
+    routes::graphql::tenant_registry::TenantExecutorRegistry,
+};
+
+/// The step an identity refusal is recorded at: the admission step that resolves
+/// identities on every other transport.
+#[cfg(feature = "auth")]
+const IDENTIFY: &str = "identify";
 
 // ---------------------------------------------------------------------------
 // Service bundle returned by `GrpcServiceBuilder::build()`
@@ -152,19 +164,12 @@ impl DynamicGrpcService {
             .unwrap_or("grpc")
             .to_string();
 
-        // The client IP by the HTTP transports' rule (#1638): proxy headers count only
-        // when the limiter trusts them, and the peer otherwise.
-        let client_ip = self.rate_limiter.as_ref().map(|limiter| {
-            crate::middleware::rate_limit::extract_real_ip(
-                req.headers(),
-                limiter.config().trust_proxy_headers,
-                &limiter.config().trusted_proxy_cidrs,
-                peer_ip(&req),
-            )
-        });
+        // The client this call comes from, read once: its rate-limit bucket and the record
+        // of a refusal name this one value.
+        let client_ip = self.client_address(&req);
 
         let security_context: Option<SecurityContext> =
-            match self.authenticate(auth_header, request_id).await {
+            match self.authenticate(auth_header, request_id, &client_ip).await {
                 Ok(ctx) => ctx,
                 Err(resp) => return resp,
             };
@@ -175,13 +180,12 @@ impl DynamicGrpcService {
         }
 
         // ── Rate limiting ─────────────────────────────────────────────
-        if let (Some(limiter), Some(client_ip)) = (self.rate_limiter.as_ref(), client_ip.as_deref())
-        {
+        if let Some(limiter) = self.rate_limiter.as_ref() {
             // Per-user limit if authenticated, per-IP otherwise.
             let result = if let Some(ref ctx) = security_context {
                 limiter.check_user_limit(ctx.user_id.as_str()).await
             } else {
-                limiter.check_ip_limit(client_ip).await
+                limiter.check_ip_limit(&client_ip).await
             };
 
             if !result.allowed {
@@ -489,15 +493,19 @@ impl DynamicGrpcService {
         &self,
         auth_header: Option<String>,
         request_id: String,
+        client_ip: &str,
     ) -> std::result::Result<Option<SecurityContext>, http::Response<TonicBody>> {
         let Some(validator) = self.oidc_validator.as_ref() else {
             return Ok(None); // Auth not configured — allow anonymous access.
         };
+        // Who the call came from, as a refusal's record names them: no principal yet.
+        let origin = Origin::new(client_ip.to_string(), None);
 
         let token = match auth_header.as_deref().map(fraiseql_core::security::bearer_credential) {
             Some(Some(token)) => token.to_string(),
             Some(None) => {
                 debug!("gRPC request has invalid Authorization header format");
+                audit::record(audit::Kind::AuthFailure, MALFORMED, &origin, AUTHENTICATE, None);
                 return Err(grpc_error_response(
                     tonic::Code::Unauthenticated,
                     "Invalid Authorization header format",
@@ -506,6 +514,7 @@ impl DynamicGrpcService {
             None => {
                 if validator.is_required() {
                     debug!("gRPC request missing required Authorization header");
+                    audit::record(audit::Kind::AuthFailure, ABSENT, &origin, AUTHENTICATE, None);
                     return Err(grpc_error_response(
                         tonic::Code::Unauthenticated,
                         "Authentication required",
@@ -515,7 +524,8 @@ impl DynamicGrpcService {
             },
         };
 
-        let user = Self::validate_bearer(validator, self.revocation.as_ref(), &token).await?;
+        let user =
+            Self::validate_bearer(validator, self.revocation.as_ref(), &token, &origin).await?;
         debug!(user_id = %user.user_id, "gRPC user authenticated");
         Self::principal_from_user(
             #[cfg(feature = "auth")]
@@ -523,6 +533,8 @@ impl DynamicGrpcService {
             &user,
             request_id,
             self.executor.public_schema().tenant_claim(),
+            #[cfg(feature = "auth")]
+            client_ip,
         )
         .await
         .map(Some)
@@ -538,19 +550,22 @@ impl DynamicGrpcService {
     ///
     /// # Errors
     ///
-    /// `UNAUTHENTICATED` when the token is invalid, expired or revoked.
+    /// `UNAUTHENTICATED` when the token is invalid, expired or revoked, each refusal
+    /// recorded as `origin`'s.
     // Reason: the `Err` variant is the gRPC response itself, as on `authenticate`.
     #[allow(clippy::result_large_err)]
     async fn validate_bearer(
         validator: &OidcValidator,
         revocation: Option<&Arc<crate::token_revocation::TokenRevocationManager>>,
         token: &str,
+        origin: &Origin,
     ) -> std::result::Result<fraiseql_core::security::AuthenticatedUser, http::Response<TonicBody>>
     {
         let refused =
             || grpc_error_response(tonic::Code::Unauthenticated, "Invalid or expired token");
         let user = validator.validate_token(token).await.map_err(|e| {
             warn!(error = %e, "gRPC token validation failed");
+            audit::refused(&Refusal::from_token_error(&e), origin, AUTHENTICATE, None);
             refused()
         })?;
         if crate::middleware::oidc_auth::check_revocation(revocation, &user, token)
@@ -558,6 +573,7 @@ impl DynamicGrpcService {
             .is_err()
         {
             debug!(user_id = %user.user_id, "gRPC token is revoked");
+            audit::refused(&Refusal::TokenRevoked, origin, AUTHENTICATE, None);
             return Err(refused());
         }
         Ok(user)
@@ -586,13 +602,15 @@ impl DynamicGrpcService {
     ///
     /// `PERMISSION_DENIED` when the identity is denied, `UNAVAILABLE` when resolution
     /// fails transiently — the gRPC spellings of the same two answers every other
-    /// transport gives, with the same generic bodies.
+    /// transport gives, with the same generic bodies. Each is recorded as the principal's,
+    /// from `client_ip`, at the step admission resolves identities at.
     #[cfg_attr(not(feature = "auth"), allow(clippy::unused_async_trait_impl))] // Reason: the `auth` arm awaits identity resolution
     async fn principal_from_user(
         #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
         user: &fraiseql_core::security::AuthenticatedUser,
         request_id: String,
         tenant_claim: &str,
+        #[cfg(feature = "auth")] client_ip: &str,
     ) -> std::result::Result<SecurityContext, Box<http::Response<TonicBody>>> {
         let ctx = fraiseql_core::security::SecurityContext::from_token_claims(
             user,
@@ -609,12 +627,16 @@ impl DynamicGrpcService {
             match crate::identity::resolve_request_identity(identity, Some(&mut ctx)).await {
                 crate::identity::EnrichmentOutcome::Proceed => ctx,
                 crate::identity::EnrichmentOutcome::Denied => {
+                    let origin = Origin::new(client_ip.to_string(), Some(&ctx));
+                    audit::refused(&Refusal::IdentityDenied, &origin, IDENTIFY, None);
                     return Err(Box::new(grpc_error_response(
                         tonic::Code::PermissionDenied,
                         crate::identity::EnrichmentOutcome::DENIED_MESSAGE,
                     )));
                 },
                 crate::identity::EnrichmentOutcome::Unavailable => {
+                    let origin = Origin::new(client_ip.to_string(), Some(&ctx));
+                    audit::refused(&Refusal::IdentityUnavailable, &origin, IDENTIFY, None);
                     return Err(Box::new(grpc_error_response(
                         tonic::Code::Unavailable,
                         crate::identity::EnrichmentOutcome::UNAVAILABLE_MESSAGE,
@@ -656,6 +678,22 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
 }
 
 impl DynamicGrpcService {
+    /// The client `req` comes from, by the HTTP transports' rule: the forwarded
+    /// client when the lent limiter trusts the proxy it came through, the transport peer
+    /// otherwise, `unknown` when there is no peer.
+    fn client_address<B>(&self, req: &http::Request<B>) -> String {
+        let (trust_proxy, trusted_cidrs) =
+            self.rate_limiter.as_ref().map_or((false, &[][..]), |limiter| {
+                (limiter.config().trust_proxy_headers, &limiter.config().trusted_proxy_cidrs[..])
+            });
+        crate::middleware::rate_limit::extract_real_ip(
+            req.headers(),
+            trust_proxy,
+            trusted_cidrs,
+            peer_ip(req),
+        )
+    }
+
     /// The meter a call is charged to, beside `per_request_max`: the cost budgets of the
     /// caller's tenant when a registry was lent and holds one. The tenant is the
     /// authenticated principal's claim, and nothing else: a tenant named in request

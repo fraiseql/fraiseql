@@ -102,6 +102,8 @@ enum Audit {
     Record(&'static str),
     /// No refusal record, and why.
     None(&'static str),
+    /// Pinned in the transport's own suite: `file::module::test`.
+    PinnedBy(&'static str),
     /// Not recorded yet.
     Held,
 }
@@ -474,8 +476,12 @@ const ROWS: &[Row] = &[
             PendingHeld,
         ],
         audit:     [
-            Audit::Held,
-            Audit::Held,
+            Audit::PinnedBy(
+                "grpc_transport_e2e_test::refusal_cells::a_call_with_no_credential_is_recorded",
+            ),
+            Audit::PinnedBy(
+                "grpc_transport_e2e_test::refusal_cells::a_token_whose_session_was_ended_is_recorded",
+            ),
             Audit::None(TENANT_NOT_DISPATCHED),
             RATE_LIMITED,
             Audit::None(TENANT_NOT_DISPATCHED),
@@ -640,7 +646,7 @@ fn every_cell_that_is_not_a_refusal_says_why() {
                     !matches!(cell, NotApplicable(_) | OwnRowsOnly | OmittedField | KnownGap(..)),
                     "{at}: a `{kind}` record for a request that is not refused"
                 ),
-                Audit::Held => {},
+                Audit::PinnedBy(_) | Audit::Held => {},
             }
         }
     }
@@ -721,6 +727,34 @@ impl Pinned {
     }
 }
 
+/// The tests a row's cells are pinned by in other suites: its status cells' and its
+/// audit cells'.
+fn pinned_elsewhere(row: &Row) -> Vec<&'static str> {
+    let cells = row.cells.iter().filter_map(|cell| match cell {
+        PinnedBy(path) | KnownGap(_, path) => Some(*path),
+        _ => None,
+    });
+    let audit = row.audit.iter().filter_map(|audit| match audit {
+        Audit::PinnedBy(path) => Some(*path),
+        _ => None,
+    });
+    cells.chain(audit).collect()
+}
+
+/// An audit cell pinned in another suite is checked as a status cell is: the gRPC row's
+/// audit pins are among the tests its row is pinned by.
+#[test]
+fn an_audit_cell_pinned_elsewhere_is_checked() {
+    let grpc = ROWS.iter().find(|row| row.transport == "grpc").unwrap();
+    let pinned = pinned_elsewhere(grpc);
+    for audit in grpc.audit {
+        if let Audit::PinnedBy(path) = audit {
+            assert!(pinned.contains(&path), "`{path}` is not checked");
+        }
+    }
+    assert!(grpc.audit.iter().any(|audit| matches!(audit, Audit::PinnedBy(_))));
+}
+
 /// Every cell pinned in another suite names a test that exists there, in a file a CI
 /// leg runs.
 #[test]
@@ -731,11 +765,7 @@ fn every_cell_pinned_elsewhere_names_a_test_a_leg_runs() {
     let mut checked = 0;
     let mut missing = Vec::new();
     for row in ROWS {
-        let cells = row.cells.iter().filter_map(|cell| match cell {
-            PinnedBy(path) | KnownGap(_, path) => Some(*path),
-            _ => None,
-        });
-        for path in cells {
+        for path in pinned_elsewhere(row) {
             if let Some(why) = Pinned::parse(path).missing(&tests, &legs) {
                 missing.push(format!("{} {:?}: `{path}`: {why}", row.transport, row.door));
             }
@@ -1217,7 +1247,7 @@ fn check_audit(row: &Row, case: usize, naming: &[&str], failures: &mut Vec<Strin
                 failures.push(format!("{at}: want no record, the ledger holds {kinds:?}"));
             }
         },
-        Audit::Held => {},
+        Audit::PinnedBy(_) | Audit::Held => {},
     }
 }
 

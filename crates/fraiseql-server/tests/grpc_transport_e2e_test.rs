@@ -41,6 +41,48 @@ const SERVICE_NAME: &str = "fraiseql.v1.FraiseqlService";
 // Helper: build a CompiledSchema with gRPC enabled and a single User type
 // ---------------------------------------------------------------------------
 
+/// The records the process's audit logger was given: every service this binary builds
+/// starts at [`builder`], which installs it first, so no call can write a record before it
+/// is the logger (the logger is set once, by whichever writes first).
+#[cfg(feature = "auth")]
+struct Ledger {
+    entries: std::sync::Mutex<Vec<fraiseql_auth::audit::logger::AuditEntry>>,
+}
+
+#[cfg(feature = "auth")]
+impl fraiseql_auth::audit::logger::AuditLogger for Ledger {
+    fn log_entry(&self, entry: fraiseql_auth::audit::logger::AuditEntry) {
+        self.entries.lock().unwrap().push(entry);
+    }
+}
+
+#[cfg(feature = "auth")]
+static LEDGER: std::sync::LazyLock<Arc<Ledger>> = std::sync::LazyLock::new(|| {
+    let ledger = Arc::new(Ledger {
+        entries: std::sync::Mutex::new(Vec::new()),
+    });
+    fraiseql_auth::audit::logger::init_audit_logger(ledger.clone());
+    ledger
+});
+
+/// The builder every service in this binary starts from, once the audit ledger is the
+/// process's logger.
+#[cfg_attr(not(feature = "auth"), allow(clippy::missing_const_for_fn))] // Reason: with `auth` the body installs the ledger, which a const fn cannot
+fn builder(
+    executor: Arc<Executor>,
+    #[cfg(feature = "auth")] identity: fraiseql_server::identity::RequestIdentity,
+    error_sanitizer: Arc<fraiseql_server::config::ErrorSanitizer>,
+) -> grpc::GrpcServiceBuilder {
+    #[cfg(feature = "auth")]
+    std::sync::LazyLock::force(&LEDGER);
+    grpc::GrpcServiceBuilder::new(
+        executor,
+        #[cfg(feature = "auth")]
+        identity,
+        error_sanitizer,
+    )
+}
+
 /// The service over `executor`, with an empty identity under `auth`.
 ///
 /// #1336 gave the constructor a required identity argument — required rather than a
@@ -67,7 +109,7 @@ fn service_sanitizing(
     rate_limiter: Option<Arc<fraiseql_server::middleware::RateLimiter>>,
     error_sanitizer: fraiseql_server::config::ErrorSanitizer,
 ) -> Result<Option<grpc::GrpcServices>, fraiseql_core::error::FraiseQLError> {
-    let mut builder = grpc::GrpcServiceBuilder::new(
+    let mut builder = builder(
         executor,
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
@@ -2948,6 +2990,13 @@ mod refusal_cells {
 
     impl Seam {
         async fn start() -> Self {
+            Self::start_limited(None).await
+        }
+
+        /// The seam, its calls rate-limited by `limiter` when one is lent.
+        async fn start_limited(
+            limiter: Option<Arc<fraiseql_server::middleware::RateLimiter>>,
+        ) -> Self {
             let issuer = TestIssuer::start().await;
             let validator = OidcValidator::new(OidcConfig {
                 issuer: Some(issuer.issuer().to_string()),
@@ -2964,13 +3013,17 @@ mod refusal_cells {
             let schema = Arc::new(build_grpc_schema(&write_descriptor(tmp.path())));
             let adapter =
                 Arc::new(FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]));
-            let svc = grpc::GrpcServiceBuilder::new(
+            let svc = builder(
                 Arc::new(Executor::new((*schema).clone(), adapter)),
                 fraiseql_server::identity::RequestIdentity::default(),
                 Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
             )
             .oidc_validator(Arc::new(validator))
-            .revocation(Arc::clone(&sessions))
+            .revocation(Arc::clone(&sessions));
+            let svc = match limiter {
+                Some(limiter) => svc.rate_limiter(limiter),
+                None => svc,
+            }
             .build()
             .unwrap()
             .unwrap()
@@ -2988,6 +3041,15 @@ mod refusal_cells {
 
         /// The `grpc-status` of a `GetUser` call with `headers`, and whether the row came back.
         async fn get_user(&self, headers: &[(&str, String)]) -> (Option<String>, bool) {
+            self.get_user_from(None, headers).await
+        }
+
+        /// [`get_user`](Self::get_user), sent from the transport peer `peer_ip` when named.
+        async fn get_user_from(
+            &self,
+            peer_ip: Option<&str>,
+            headers: &[(&str, String)],
+        ) -> (Option<String>, bool) {
             let fds = build_descriptor_set();
             let pool =
                 prost_reflect::DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
@@ -3000,6 +3062,13 @@ mod refusal_cells {
                 request.headers_mut().insert(
                     http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
                     http::HeaderValue::from_str(value).unwrap(),
+                );
+            }
+            if let Some(peer_ip) = peer_ip {
+                request.extensions_mut().insert(
+                    axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                        format!("{peer_ip}:40000").parse().unwrap(),
+                    ),
                 );
             }
             let response = self.svc.clone().oneshot(request).await.expect("service call");
@@ -3044,6 +3113,185 @@ mod refusal_cells {
             ])
             .await;
         assert_eq!((status.as_deref(), served), (Some("0"), true), "#1550 closed? update cell 5");
+    }
+
+    // ── The record of each refusal ───────────────────────────────────────────────
+    //
+    // Each cell sends from its own transport peer and reads only the records naming it,
+    // so cells running in parallel never read each other's. Each refusal cell finds exactly
+    // one record, which also shows the ledger is the logger these calls write to.
+
+    /// The refusal records whose client is `peer_ip`.
+    fn records_from(peer_ip: &str) -> Vec<fraiseql_auth::audit::logger::AuditEntry> {
+        let named = format!("peer_ip=\"{peer_ip}\"");
+        super::LEDGER
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                !entry.success
+                    && entry
+                        .context
+                        .as_deref()
+                        .is_some_and(|context| context.split("; ").any(|field| field == named))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The one record naming `peer_ip`, as `(event, step, reason, subject)`, after checking
+    /// that no byte of `secrets` is in it.
+    fn the_record_from(
+        peer_ip: &str,
+        secrets: &[&str],
+    ) -> (String, String, Option<String>, Option<String>) {
+        let records = records_from(peer_ip);
+        assert_eq!(records.len(), 1, "one record names {peer_ip}: {records:?}");
+        let record = &records[0];
+        let serialized = serde_json::to_string(record).unwrap();
+        for secret in secrets {
+            assert!(!serialized.contains(secret), "the record carries `{secret}`: {serialized}");
+        }
+        (
+            record.event_type.as_str().to_string(),
+            record.operation.clone(),
+            record.error_message.clone(),
+            record.subject.clone(),
+        )
+    }
+
+    /// A call with no credential, where one is required, is recorded as an
+    /// authentication failure naming its client.
+    #[tokio::test]
+    async fn a_call_with_no_credential_is_recorded() {
+        let seam = Seam::start().await;
+        let (status, _) = seam.get_user_from(Some("203.0.113.31"), &[]).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        let (event, step, reason, subject) = the_record_from("203.0.113.31", &[]);
+        assert_eq!(
+            (event.as_str(), step.as_str(), reason.as_deref(), subject),
+            ("auth_failure", "authenticate", Some("Authentication required"), None)
+        );
+    }
+
+    /// An `Authorization` header that is not a bearer credential is recorded, and the
+    /// record carries none of the header's bytes.
+    #[tokio::test]
+    async fn a_header_that_is_not_a_bearer_credential_is_recorded() {
+        const MARKER: &str = "p3c-marker-basic-credential";
+        let seam = Seam::start().await;
+        let header = format!("Basic {MARKER}");
+        let (status, _) =
+            seam.get_user_from(Some("203.0.113.32"), &[("authorization", header)]).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        let (event, step, reason, subject) = the_record_from("203.0.113.32", &[MARKER]);
+        assert_eq!(
+            (event.as_str(), step.as_str(), reason.as_deref(), subject),
+            (
+                "auth_failure",
+                "authenticate",
+                Some("Invalid Authorization header format"),
+                None
+            )
+        );
+    }
+
+    /// A bearer credential that is not a token is recorded, without its bytes.
+    #[tokio::test]
+    async fn a_credential_that_is_not_a_token_is_recorded() {
+        const MARKER: &str = "p3c-marker-not-a-token";
+        let seam = Seam::start().await;
+        let header = format!("Bearer {MARKER}");
+        let (status, _) =
+            seam.get_user_from(Some("203.0.113.33"), &[("authorization", header)]).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        let (event, step, _, subject) = the_record_from("203.0.113.33", &[MARKER]);
+        assert_eq!(
+            (event.as_str(), step.as_str(), subject),
+            ("auth_failure", "authenticate", None)
+        );
+    }
+
+    /// An expired token is recorded, and the record carries no part of the token: not
+    /// the whole, not its signature, not the marker in its claims.
+    #[tokio::test]
+    async fn an_expired_token_is_recorded() {
+        const MARKER: &str = "p3c-marker-expired-jti";
+        let seam = Seam::start().await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = seam.issuer.mint(
+            &seam
+                .issuer
+                .claims()
+                .set("sub", "u-p3c-expired")
+                .set("jti", MARKER)
+                .set("iat", now - 7200)
+                .set("nbf", now - 7200)
+                .set("exp", now - 3600),
+        );
+        let signature = token.rsplit('.').next().unwrap().to_string();
+        let header = format!("Bearer {token}");
+        let (status, _) =
+            seam.get_user_from(Some("203.0.113.34"), &[("authorization", header)]).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        let (event, step, _, subject) =
+            the_record_from("203.0.113.34", &[MARKER, &token, &signature, "u-p3c-expired"]);
+        assert_eq!(
+            (event.as_str(), step.as_str(), subject),
+            ("auth_failure", "authenticate", None)
+        );
+    }
+
+    /// A token whose session was ended is recorded once ended, and the same token,
+    /// admitted from the same client before, wrote no record.
+    #[tokio::test]
+    async fn a_token_whose_session_was_ended_is_recorded() {
+        let seam = Seam::start().await;
+        let token = seam.token("u-p3c-ended", "ta");
+        let signature = token.rsplit('.').next().unwrap().to_string();
+        let header = format!("Bearer {token}");
+        let (status, served) = seam
+            .get_user_from(Some("203.0.113.35"), &[("authorization", header.clone())])
+            .await;
+        assert_eq!((status.as_deref(), served), (Some("0"), true), "served before it ended");
+        assert!(records_from("203.0.113.35").is_empty(), "an admitted call writes no record");
+        seam.sessions.revoke_all_for_user("u-p3c-ended").await.unwrap();
+        let (status, _) =
+            seam.get_user_from(Some("203.0.113.35"), &[("authorization", header)]).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        let (event, step, _, subject) = the_record_from("203.0.113.35", &[&token, &signature]);
+        assert_eq!(
+            (event.as_str(), step.as_str(), subject),
+            ("auth_failure", "authenticate", None)
+        );
+    }
+
+    /// Behind a proxy the limiter trusts, the record names the forwarded client the
+    /// limiter keys the call by, and not the proxy.
+    #[tokio::test]
+    async fn behind_a_trusted_proxy_the_record_names_the_forwarded_client() {
+        let seam = Seam::start_limited(Some(super::one_request_limiter(true))).await;
+        let forwarded = [("x-forwarded-for", "192.0.2.36".to_string())];
+        let (status, _) = seam.get_user_from(Some("203.0.113.36"), &forwarded).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        the_record_from("192.0.2.36", &[]);
+        assert!(records_from("203.0.113.36").is_empty(), "the proxy is not the client");
+    }
+
+    /// The control: from a peer the limiter does not trust, the record names the peer,
+    /// whatever `X-Forwarded-For` claims.
+    #[tokio::test]
+    async fn from_an_untrusted_peer_the_record_names_the_peer() {
+        let seam = Seam::start_limited(Some(super::one_request_limiter(false))).await;
+        let forwarded = [("x-forwarded-for", "192.0.2.37".to_string())];
+        let (status, _) = seam.get_user_from(Some("203.0.113.37"), &forwarded).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        the_record_from("203.0.113.37", &[]);
+        assert!(records_from("192.0.2.37").is_empty(), "a claimed address is not the client");
     }
 }
 
@@ -3149,7 +3397,7 @@ mod cost_budgets {
                     },
                 );
             }
-            let svc = grpc::GrpcServiceBuilder::new(
+            let svc = builder(
                 Arc::clone(&executor),
                 fraiseql_server::identity::RequestIdentity::default(),
                 Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
@@ -3485,7 +3733,7 @@ mod cost_budgets {
         let tmp = tempfile::tempdir().unwrap();
         let schema = Arc::new(schema(tmp.path(), Some(1)));
         let adapter = Arc::new(FailingAdapter::new());
-        let built = grpc::GrpcServiceBuilder::new(
+        let built = builder(
             Arc::new(Executor::new((*schema).clone(), adapter)),
             fraiseql_server::identity::RequestIdentity::default(),
             Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),

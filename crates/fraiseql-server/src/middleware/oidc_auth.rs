@@ -24,12 +24,12 @@ use crate::{
 };
 
 /// The step a refusal made here is recorded at.
-const STEP: &str = "authenticate";
+pub(crate) const STEP: &str = "authenticate";
 
 /// The record of a request with an `Authorization` header that is not a bearer credential.
-const MALFORMED: &str = "Invalid Authorization header format";
+pub(crate) const MALFORMED: &str = "Invalid Authorization header format";
 /// The record of a request that carries no credential where one is required.
-const ABSENT: &str = "Authentication required";
+pub(crate) const ABSENT: &str = "Authentication required";
 /// The record of a token the access cookie may not carry on this mount.
 const REFUSED_IN_COOKIE: &str = "token refused in the access cookie";
 

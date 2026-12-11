@@ -194,6 +194,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test function_only_operations"
 
 [[shard]]
+name = "server-lib-grpc-principal"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features grpc,auth --lib -- routes::grpc::tests::principal_production"
+
+[[shard]]
 name = "bridge"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test tenant_rest_dispatch_e2e_pg function_writes -- --test-threads=1"
@@ -5082,3 +5087,69 @@ killers = [
   "function_only_sources::a_tenant_registered_with_a_function_only_definer_source_is_refused",
 ]
 shard = "examples-rls"
+
+[[site]]
+id = "audit.grpc.address"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "handle_request"
+anchor = "match self.authenticate(auth_header, request_id, &client_ip).await {"
+mutant = "match self.authenticate(auth_header, request_id, &crate::middleware::rate_limit::extract_real_ip(req.headers(), false, &[], peer_ip(&req))).await {"
+killers = ["behind_a_trusted_proxy_the_record_names_the_forwarded_client"]
+shard = "grpc"
+
+[[site]]
+id = "audit.grpc.malformed"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "authenticate"
+anchor = "audit::record(audit::Kind::AuthFailure, MALFORMED, &origin, AUTHENTICATE, None);"
+mutant = "let _ = (MALFORMED, &origin);"
+killers = ["a_header_that_is_not_a_bearer_credential_is_recorded"]
+shard = "grpc"
+
+[[site]]
+id = "audit.grpc.absent"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "authenticate"
+anchor = "audit::record(audit::Kind::AuthFailure, ABSENT, &origin, AUTHENTICATE, None);"
+mutant = "let _ = (ABSENT, &origin);"
+killers = ["a_call_with_no_credential_is_recorded"]
+shard = "grpc"
+
+[[site]]
+id = "audit.grpc.token"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "validate_bearer"
+anchor = "audit::refused(&Refusal::from_token_error(&e), origin, AUTHENTICATE, None);"
+mutant = "let _ = (&e, origin);"
+killers = [
+  "a_credential_that_is_not_a_token_is_recorded",
+  "an_expired_token_is_recorded",
+]
+shard = "grpc"
+
+[[site]]
+id = "audit.grpc.session"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "validate_bearer"
+anchor = "audit::refused(&Refusal::TokenRevoked, origin, AUTHENTICATE, None);"
+mutant = "let _ = origin;"
+killers = ["a_token_whose_session_was_ended_is_recorded"]
+shard = "grpc"
+
+[[site]]
+id = "audit.grpc.identity-denied"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "principal_from_user"
+anchor = "audit::refused(&Refusal::IdentityDenied, &origin, IDENTIFY, None);"
+mutant = "let _ = origin;"
+killers = ["an_unknown_subject_is_recorded"]
+shard = "server-lib-grpc-principal"
+
+[[site]]
+id = "audit.grpc.identity-unavailable"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "principal_from_user"
+anchor = "audit::refused(&Refusal::IdentityUnavailable, &origin, IDENTIFY, None);"
+mutant = "let _ = origin;"
+killers = ["a_resolver_outage_is_recorded"]
+shard = "server-lib-grpc-principal"

@@ -991,6 +991,7 @@ mod revocation {
             &idp.validator(true),
             Some(&manager),
             &idp.token("alice", jti),
+            &crate::admission::Origin::new("198.51.100.9".to_string(), None),
         )
         .await
         .is_ok()
@@ -1056,6 +1057,7 @@ mod principal_production {
             &user(),
             "req-1".to_string(),
             "org_id",
+            "198.51.100.9",
         )
         .await
         .expect("no resolver configured — nothing to refuse");
@@ -1088,6 +1090,7 @@ mod principal_production {
             &user(),
             "req-2".to_string(),
             "org_id",
+            "198.51.100.9",
         )
         .await
         .expect("a subject the actor table knows must proceed");
@@ -1116,6 +1119,7 @@ mod principal_production {
             &user(),
             "req-3".to_string(),
             "org_id",
+            "198.51.100.9",
         )
         .await
         .expect_err("a subject the actor table does not know must be refused");
@@ -1138,6 +1142,7 @@ mod principal_production {
             &user(),
             "req-4".to_string(),
             "org_id",
+            "198.51.100.9",
         )
         .await
         .expect_err("a resolver outage must never fall through to an unscoped query");
@@ -1148,6 +1153,86 @@ mod principal_production {
             "UNAVAILABLE — distinct from PERMISSION_DENIED (7), which is what a \
              collapsed mapping would send"
         );
+    }
+
+    /// The one record `principal_from_user` wrote on this thread, as
+    /// `(event, step, subject, context)`.
+    fn the_record() -> (String, String, Option<String>, Option<String>) {
+        let mut records = crate::admission::audit::captured::take_entries();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = records.remove(0);
+        (
+            record.event_type.as_str().to_string(),
+            record.operation,
+            record.subject,
+            record.context,
+        )
+    }
+
+    /// A denied identity is recorded as the principal's authentication failure, naming
+    /// the client and the principal's tenant.
+    #[tokio::test]
+    async fn an_unknown_subject_is_recorded() {
+        let refused = Svc::principal_from_user(
+            &with_resolver(identity_fixtures::resolver_returning(&[])),
+            &user(),
+            "req-5".to_string(),
+            "org_id",
+            "198.51.100.15",
+        )
+        .await;
+        assert!(refused.is_err(), "a subject the actor table does not know is refused");
+        assert_eq!(
+            the_record(),
+            (
+                "auth_failure".to_string(),
+                "identify".to_string(),
+                Some("u1".to_string()),
+                Some(r#"peer_ip="198.51.100.15"; tenant="tenant-a""#.to_string()),
+            )
+        );
+    }
+
+    /// An identity that cannot be resolved is recorded as a refused admission, not as a
+    /// failed authentication: the credential was good.
+    #[tokio::test]
+    async fn a_resolver_outage_is_recorded() {
+        let refused = Svc::principal_from_user(
+            &with_resolver(identity_fixtures::resolver_unavailable()),
+            &user(),
+            "req-6".to_string(),
+            "org_id",
+            "198.51.100.16",
+        )
+        .await;
+        assert!(refused.is_err(), "a resolver outage is refused");
+        assert_eq!(
+            the_record(),
+            (
+                "admission_refused".to_string(),
+                "identify".to_string(),
+                Some("u1".to_string()),
+                Some(r#"peer_ip="198.51.100.16"; tenant="tenant-a""#.to_string()),
+            )
+        );
+    }
+
+    /// The control: a resolved subject writes no record.
+    #[tokio::test]
+    async fn a_resolved_subject_writes_no_record() {
+        let resolved = Svc::principal_from_user(
+            &with_resolver(identity_fixtures::resolver_returning(&[
+                ("actor_id", json!("a-1")),
+                ("actor_role", json!("admin")),
+            ])),
+            &user(),
+            "req-7".to_string(),
+            "org_id",
+            "198.51.100.17",
+        )
+        .await;
+        assert!(resolved.is_ok());
+        assert!(crate::admission::audit::captured::take_entries().is_empty());
     }
 }
 
