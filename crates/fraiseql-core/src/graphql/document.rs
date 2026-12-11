@@ -14,6 +14,8 @@
 //! #976; cynic-parser 0.11 on the same, on an integer literal beyond `i64` and on a NUL in a
 //! block string) ran 8.3 million inputs without a panic.
 
+use std::collections::HashMap;
+
 use apollo_parser::cst::{self, CstNode as _};
 
 use crate::graphql::{
@@ -81,11 +83,31 @@ pub struct Operation {
 
 /// Why a document was refused, with where.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocumentError(String);
+pub struct DocumentError {
+    message: String,
+    invalid: bool,
+}
+
+impl DocumentError {
+    const fn syntax(message: String) -> Self {
+        Self {
+            message,
+            invalid: false,
+        }
+    }
+
+    /// Whether the document parses and is refused for breaking a validation rule
+    /// (GraphQL § 5), rather than for not parsing. The client sees a validation error
+    /// for the first and a parse error for the second.
+    #[must_use]
+    pub const fn is_invalid(&self) -> bool {
+        self.invalid
+    }
+}
 
 impl std::fmt::Display for DocumentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -118,6 +140,7 @@ pub fn parse(source: &str) -> Result<Document, DocumentError> {
         scored:     std::sync::OnceLock::new(),
     };
     let reader = Reader { at: &at };
+    let mut fragment_offsets: HashMap<String, usize> = HashMap::new();
     for definition in tree.document().definitions() {
         match definition {
             cst::Definition::OperationDefinition(op) => {
@@ -125,19 +148,23 @@ pub fn parse(source: &str) -> Result<Document, DocumentError> {
             },
             cst::Definition::FragmentDefinition(fragment) => {
                 // § 5.5.1.1: a name defined twice is refused, never resolved to either.
-                document
-                    .fragments
-                    .try_push(reader.fragment(&fragment)?)
-                    .map_err(|e| at.error(offset(fragment.syntax()), &e.to_string()))?;
+                let here = offset(fragment.syntax());
+                let read = reader.fragment(&fragment)?;
+                let name = read.name.clone();
+                document.fragments.try_push(read).map_err(|e| {
+                    let first = fragment_offsets.get(&e.name).copied().unwrap_or(here);
+                    at.invalid(&[first, here], &format!("{e} (GraphQL § 5.5.1.1)"))
+                })?;
+                fragment_offsets.insert(name, here);
             },
             other => {
                 let text = other.syntax().text().to_string();
                 let head = text.split(['{', '(', '\n']).next().unwrap_or("").trim().to_string();
-                return Err(at.error(
-                    offset(other.syntax()),
+                return Err(at.invalid(
+                    &[offset(other.syntax())],
                     &format!(
                         "`{head}` is a type-system definition; a request document holds \
-                         operations and fragments only"
+                     operations and fragments only (GraphQL § 5.1.1)"
                     ),
                 ));
             },
@@ -179,7 +206,7 @@ pub fn page_streamed_root(
         Some(name) => operations.find(|op| named(op).as_deref() == Some(name)),
         None => operations.next().filter(|_| operations.next().is_none()),
     }
-    .ok_or_else(|| DocumentError("no single operation to page".to_string()))?;
+    .ok_or_else(|| DocumentError::syntax("no single operation to page".to_string()))?;
 
     let declared = op
         .variable_definitions()
@@ -213,7 +240,7 @@ pub fn page_streamed_root(
                 .any(|d| d.name().is_some_and(|n| n.text() == "stream"));
             key.as_deref() == Some(response_key) && streams
         })
-        .ok_or_else(|| DocumentError(format!("no streamed root field `{response_key}`")))?;
+        .ok_or_else(|| DocumentError::syntax(format!("no streamed root field `{response_key}`")))?;
 
     // Edits as (byte range, replacement), applied from the end of the document backwards so
     // each range still addresses the source as written.
@@ -362,7 +389,24 @@ impl<'s> Locator<'s> {
 
     fn error(&self, offset: usize, message: &str) -> DocumentError {
         let (line, column) = self.position(offset);
-        DocumentError(format!("{message} at {line}:{column}"))
+        DocumentError::syntax(format!("{message} at {line}:{column}"))
+    }
+
+    /// A refusal of a document that parses, naming every place `message` concerns: both
+    /// occurrences of a name written twice, in the order they were written.
+    fn invalid(&self, offsets: &[usize], message: &str) -> DocumentError {
+        let places = offsets
+            .iter()
+            .map(|&offset| {
+                let (line, column) = self.position(offset);
+                format!("{line}:{column}")
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        DocumentError {
+            message: format!("{message} at {places}"),
+            invalid: true,
+        }
     }
 }
 
@@ -570,9 +614,11 @@ impl Reader<'_, '_> {
     ) -> Result<Arguments, DocumentError> {
         let mut read: Vec<GraphQLArgument> = Vec::new();
         let mut offsets = Vec::new();
+        let mut names = Vec::new();
         for argument in arguments.into_iter().flat_map(|args| args.arguments()) {
             let name = self.name(argument.name(), argument.syntax(), "argument")?;
             offsets.push(offset(argument.syntax()));
+            names.push(name.clone());
             let value = argument
                 .value()
                 .ok_or_else(|| self.incomplete(argument.syntax(), "argument value"))?;
@@ -583,8 +629,9 @@ impl Reader<'_, '_> {
             });
         }
         Arguments::try_from(read).map_err(|repeat| {
-            self.at.error(
-                offsets[repeat.index],
+            let first = names.iter().position(|n| *n == repeat.name).unwrap_or(repeat.index);
+            self.at.invalid(
+                &[offsets[first], offsets[repeat.index]],
                 &format!(
                     "`{owner}` names the argument `{}` twice; the arguments of a field or a \
                      directive have unique names (GraphQL § 5.4.2)",
@@ -610,8 +657,11 @@ impl Reader<'_, '_> {
     }
 
     fn literal(&self, value: &cst::Value) -> Result<String, DocumentError> {
-        value_json::encode_literal(value)
-            .map_err(|LiteralError { at, message }| self.at.error(at, &message))
+        value_json::encode_literal(value).map_err(|LiteralError { at, first, message }| match first
+        {
+            Some(first) => self.at.invalid(&[first, at], &message),
+            None => self.at.error(at, &message),
+        })
     }
 }
 

@@ -758,6 +758,30 @@ mod document_validation {
         );
     }
 
+    /// A subscription that parses but writes a name twice where names are unique, or a
+    /// type-system definition, is refused as a validation error, as `/graphql` refuses it.
+    #[test]
+    fn a_document_breaking_a_rule_the_parse_enforces_is_a_validation_error() {
+        for (query, rule) in [
+            ("subscription { orderUpdated(id: 1, id: 2) { id } }", "5.4.2"),
+            ("subscription { orderUpdated(where: {id: 1, id: 2}) { id } }", "5.6.3"),
+            (
+                "subscription { orderUpdated { ...F } } fragment F on Order { id } \
+                 fragment F on Order { id }",
+                "5.5.1.1",
+            ),
+            ("subscription { orderUpdated { id } } scalar S", "5.1.1"),
+        ] {
+            let err = extract_subscription_root(
+                &crate::trusted_documents::AdmittedDocument::unchecked(query),
+            )
+            .map(|_| ())
+            .expect_err("must be refused");
+            assert_eq!(err.code(), "VALIDATION_ERROR", "for: {query}");
+            assert!(err.message().contains(rule), "for: {query}: {}", err.message());
+        }
+    }
+
     /// The structural guards keep reporting a **parse** error: a document one
     /// connection operation cannot serve is not a schema disagreement.
     #[test]

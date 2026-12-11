@@ -225,6 +225,53 @@ mod parse_once {
         );
         assert_eq!(parses, 1, "the error is not re-derived by a second parse");
     }
+
+    /// A document that parses but breaks a validation rule the document reader enforces
+    /// is refused as a validation error, naming the rule and where it is broken.
+    async fn assert_refused_as_invalid(query: &str, rule: &str, positions: &[&str]) {
+        let (body, _) = post_counting(router(), json!({ "query": query })).await;
+        assert_eq!(body["errors"][0]["code"], "VALIDATION_ERROR", "{query}: {body}");
+        let message = body["errors"][0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(rule), "{query}: names {rule}: {message}");
+        for position in positions {
+            assert!(message.contains(position), "{query}: names {position}: {message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_argument_given_twice_is_a_validation_error_naming_both() {
+        assert_refused_as_invalid(
+            "{ users(limit: 1, limit: 2) { id } }",
+            "5.4.2",
+            &["1:9", "1:19"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_input_field_given_twice_is_a_validation_error_naming_both() {
+        assert_refused_as_invalid(
+            "{ users(where: {id: 1, id: 2}) { id } }",
+            "5.6.3",
+            &["1:17", "1:24"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_fragment_defined_twice_is_a_validation_error_naming_both() {
+        assert_refused_as_invalid(
+            "{ users { ...F } } fragment F on User { id } fragment F on User { id }",
+            "5.5.1.1",
+            &["1:20", "1:46"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_type_system_definition_is_a_validation_error() {
+        assert_refused_as_invalid("{ users { id } } type T { a: Int }", "5.1.1", &["1:18"]).await;
+    }
 }
 
 // #1564: APQ over GET, and the Cache-Control a /graphql response carries.

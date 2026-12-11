@@ -39,6 +39,9 @@ pub const MAX_DEPTH: usize = 64;
 #[derive(Debug)]
 pub(crate) struct LiteralError {
     pub(crate) at:      usize,
+    /// Where the literal wrote the same thing first, for a refusal of a repetition: the
+    /// document parses, and breaks a validation rule.
+    pub(crate) first:   Option<usize>,
     pub(crate) message: String,
 }
 
@@ -66,6 +69,7 @@ fn at(node: &apollo_parser::SyntaxNode) -> usize {
 fn literal_to_json(value: &cst::Value, depth: usize) -> std::result::Result<Value, LiteralError> {
     let refuse = |node: &apollo_parser::SyntaxNode, message: String| LiteralError {
         at: at(node),
+        first: None,
         message,
     };
     if depth > MAX_DEPTH {
@@ -117,6 +121,7 @@ fn literal_to_json(value: &cst::Value, depth: usize) -> std::result::Result<Valu
         ),
         cst::Value::ObjectValue(object) => {
             let mut map = Map::new();
+            let mut written_at = std::collections::HashMap::new();
             for field in object.object_fields() {
                 let key = field.name().map_or_default(|n| n.text().to_string());
                 let Some(item) = field.value() else {
@@ -124,14 +129,18 @@ fn literal_to_json(value: &cst::Value, depth: usize) -> std::result::Result<Valu
                 };
                 let item = literal_to_json(&item, depth + 1)?;
                 if map.insert(key.clone(), item).is_some() {
-                    return Err(refuse(
-                        field.syntax(),
-                        format!(
-                            "the input object names `{key}` twice; an input object's field \
-                             names are unique (GraphQL § 5.6.3)"
-                        ),
-                    ));
+                    return Err(LiteralError {
+                        first: written_at.get(&key).copied(),
+                        ..refuse(
+                            field.syntax(),
+                            format!(
+                                "the input object names `{key}` twice; an input object's \
+                                 field names are unique (GraphQL § 5.6.3)"
+                            ),
+                        )
+                    });
                 }
+                written_at.insert(key, at(field.syntax()));
             }
             Value::Object(map)
         },

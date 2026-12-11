@@ -115,11 +115,11 @@ fn one_name_on_different_fields_and_directives_parses() {
     }
 }
 
-/// The refusal names where the second occurrence is written.
+/// The refusal names where both occurrences are written, the first one first.
 #[test]
-fn the_refusal_points_at_the_second_occurrence() {
+fn the_refusal_points_at_both_occurrences() {
     let error = parse_query("{ users(limit: 1,\n  limit: 2) { id } }").unwrap_err().to_string();
-    assert!(error.ends_with(" at 2:3"), "{error}");
+    assert!(error.ends_with(" at 1:9 and 2:3"), "{error}");
 }
 
 /// A field of many distinct arguments parses: the uniqueness check is a lookup per

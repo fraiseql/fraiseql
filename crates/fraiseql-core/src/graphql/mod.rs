@@ -168,3 +168,5 @@ mod fragment_uniqueness_tests;
 mod argument_uniqueness_tests;
 #[cfg(test)]
 mod arguments_tests;
+#[cfg(test)]
+mod document_rule_kind_tests;

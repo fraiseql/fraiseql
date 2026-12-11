@@ -323,6 +323,9 @@ pub fn document_refusal(
                 metrics.parse_errors_total.fetch_add(1, Ordering::Relaxed);
                 GraphQLError::parse(msg)
             },
+            crate::validation::ComplexityValidationError::InvalidDocument(msg) => {
+                GraphQLError::validation(msg)
+            },
             crate::validation::ComplexityValidationError::InvalidVariables(msg) => {
                 GraphQLError::request(msg)
             },

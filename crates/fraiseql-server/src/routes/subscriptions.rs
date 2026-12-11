@@ -2133,8 +2133,14 @@ pub(crate) fn extract_subscription_root(
 
     // Through the request's shared parse, the one entry point to the parser.
     let query = document.text();
-    let doc = fraiseql_core::graphql::complexity::parse_graphql_document(query)
-        .map_err(|e| parse_err(&e.to_string()))?;
+    let doc = fraiseql_core::graphql::complexity::parse_graphql_document(query).map_err(|e| {
+        if let fraiseql_core::graphql::complexity::ComplexityValidationError::InvalidDocument(m) = e
+        {
+            SubscriptionDocumentError::Validation(m)
+        } else {
+            parse_err(&e.to_string())
+        }
+    })?;
 
     let mut sub_ops = doc.operations.iter().filter(|op| op.kind == OperationKind::Subscription);
     let sub = sub_ops

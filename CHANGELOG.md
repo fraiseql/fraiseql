@@ -2721,6 +2721,15 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **Four refusals of a document that parses are now `VALIDATION_ERROR`, not `PARSE_ERROR`.**
+  An argument given twice on one field or directive (GraphQL § 5.4.2), an input object
+  naming a field twice (§ 5.6.3), a fragment name defined twice (§ 5.5.1.1), and a
+  type-system definition in a request document (§ 5.1.1). The document is well formed; it
+  breaks a validation rule, as graphql-js reports it. A client that matched `PARSE_ERROR`
+  for these sees `VALIDATION_ERROR`. The message now names where both occurrences of a
+  repeated name are written (`at 1:9 and 1:19`), and the section it breaks. The positions
+  are in the message only; `locations` is not filled.
+
 - **An admission record names the default tenant `(default)`.** The `tenant` field names
   the tenant the principal runs as: its key, or `(default)` for a principal bound to no
   tenant. `requested_tenant` names `(default)` for a request resolved to the default

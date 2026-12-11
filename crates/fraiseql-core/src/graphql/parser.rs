@@ -42,6 +42,10 @@ pub enum GraphQLParseError {
     /// than the operation's root type, not defined, or spreading itself.
     #[error("{0}")]
     RootFragment(String),
+
+    /// A document that parses and breaks a validation rule the parse enforces (GraphQL § 5).
+    #[error("{0}")]
+    InvalidDocument(String),
 }
 
 impl GraphQLParseError {
@@ -110,8 +114,12 @@ pub fn parse_query_with_operation_name(
     operation_name: Option<&str>,
 ) -> Result<ParsedQuery, GraphQLParseError> {
     // Through the request's shared parse: one document per request, whichever stage asks.
-    let doc = crate::graphql::complexity::parse_graphql_document(source)
-        .map_err(|e| GraphQLParseError::Syntax(e.to_string()))?;
+    let doc = crate::graphql::complexity::parse_graphql_document(source).map_err(|e| match e {
+        crate::graphql::complexity::ComplexityValidationError::InvalidDocument(message) => {
+            GraphQLParseError::InvalidDocument(message)
+        },
+        other => GraphQLParseError::Syntax(other.to_string()),
+    })?;
 
     let operation = select_operation(&doc, operation_name)?;
     parse_selected_operation(operation, &doc, source)
@@ -199,8 +207,11 @@ pub fn parse_selected_operation(
 /// *validation* error: the syntax is fine, the request is wrong.
 #[must_use]
 pub fn operation_selection_error(e: &GraphQLParseError) -> crate::error::FraiseQLError {
-    if let GraphQLParseError::RootFragment(message) = e {
-        // The document parses: it selects what its root cannot hold (§ 5.5.2.3).
+    if let GraphQLParseError::RootFragment(message) | GraphQLParseError::InvalidDocument(message) =
+        e
+    {
+        // The document parses: it selects what its root cannot hold (§ 5.5.2.3), or breaks
+        // another rule the parse enforces.
         crate::error::FraiseQLError::Validation {
             message: message.clone(),
             path:    None,

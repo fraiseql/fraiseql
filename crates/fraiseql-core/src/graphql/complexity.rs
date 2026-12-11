@@ -214,7 +214,13 @@ fn parse_uncached(query: &str) -> Result<Document, ComplexityValidationError> {
     // libFuzzer's panic hook aborts before unwinding, so this hides nothing from the fuzz
     // target, which calls the parser directly.
     match std::panic::catch_unwind(|| crate::graphql::document::parse(query)) {
-        Ok(result) => result.map_err(|e| ComplexityValidationError::MalformedQuery(e.to_string())),
+        Ok(result) => result.map_err(|e| {
+            if e.is_invalid() {
+                ComplexityValidationError::InvalidDocument(e.to_string())
+            } else {
+                ComplexityValidationError::MalformedQuery(e.to_string())
+            }
+        }),
         Err(_) => Err(ComplexityValidationError::MalformedQuery(
             "the GraphQL parser failed on this document".to_string(),
         )),
@@ -330,6 +336,11 @@ pub enum ComplexityValidationError {
     /// Malformed GraphQL query.
     #[error("Malformed GraphQL query: {0}")]
     MalformedQuery(String),
+
+    /// A document that parses and breaks a validation rule the parse enforces (GraphQL
+    /// § 5): a name written twice where names are unique, or a type-system definition.
+    #[error("{0}")]
+    InvalidDocument(String),
 }
 
 /// AST-based GraphQL request validator.
