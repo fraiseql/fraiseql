@@ -477,6 +477,7 @@ trigger and runs in a WASM or Deno sandbox.
 | `when` | `FunctionPredicate[]?` | no | Conjunction evaluated before firing (#597) |
 | `re_runnable` | `boolean?` | no | Opt out of durable dispatch (ADR 0015) |
 | `retry` | `object?` | no | Per-function retry policy |
+| `operations` | `string[]?` | no | The root queries and mutations it sends through `fraiseql_query` (#3176); absent ⇒ any, `[]` ⇒ none |
 
 Unknown keys are **refused**: `FunctionDefinition` denies them, so `timeout_msec` fails
 the compile naming the key rather than compiling to the trigger default.

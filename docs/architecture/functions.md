@@ -646,6 +646,54 @@ The identity a function-only operation runs as is the caller's `run_as` ceiling:
 function or source with none runs anonymously and is refused what it is not granted. A
 service account (ADR-0018) is an external client, so it is served the public view.
 
+### The operations a function calls — `operations` (#3176)
+
+A function may list the root queries and mutations it sends through `fraiseql_query`:
+
+```python
+@fraiseql.function(
+    trigger="cron:0 3 * * *",
+    run_as={"roles": ["billing"]},
+    operations=["dueInvoices", "settleInvoice"],
+)
+def nightly_invoices() -> None:
+    pass
+```
+
+TypeScript takes the same option, `operations: ["dueInvoices", "settleInvoice"]`.
+
+- **The host admits those only.** Every document the function sends is checked before
+  the engine sees it, on every trigger kind: `cron:`, `after:mutation`, `after:ingest`,
+  `after:capture`, `before:mutation` and `request:query`. Each root field of each
+  operation in it must be listed, read by name (an alias does not rename it) and through
+  fragment spreads and inline fragments. `__typename` is always admitted; `__schema` and
+  `__type` are root fields like any other, so a function that lists its operations is
+  refused them.
+- **Anything else is answered as unknown.** A root field the function did not list gets
+  the answer a root field the schema does not have gets (`Query 'auditLog' not found in
+  schema`), and a debug log names the function and the operation. A document that does
+  not parse gets the engine's own parse error.
+- **Absent is any; empty is none.** A function that declares no `operations` reaches
+  every operation its `run_as` grants, as before. `operations = []` reaches none.
+- **The compiler checks the names.** A name that is no query or mutation, a name listed
+  twice and a subscription fail `fraiseql compile`, naming the function and the
+  operation. Operations for functions only (`expose = "functions"`) are found like any
+  other.
+
+**The compile warnings for a global identity.** A `run_as` with no `tenant` is a
+global identity: its writes are not confined to one tenant. For a function dispatched
+through the bridge (`cron:`, `after:mutation`, `after:ingest`, `after:capture`), the
+compile report warns in two cases, and the compile still succeeds:
+
+| Case | Warning |
+|---|---|
+| it lists a mutation clients can also call | `function "nightly_invoices" runs as a global identity and calls mutation "settleInvoice", which clients can also call; declare it expose = "functions" if only functions should` |
+| it lists no `operations`, and the schema has a mutation clients can call | `function "nightly_invoices" runs as a global identity and does not declare the operations it calls, so compile cannot check that it calls no client-callable mutation; declare operations = [...]` |
+
+A function that lists only queries, or only mutations for functions, a `run_as` pinned to
+a tenant, a function with no `run_as`, a `request:query` function and a scheduled source
+do not warn.
+
 ### Which settings each trigger kind applies (#1869)
 
 A dispatch setting is applied by the trigger kinds that have the thing it configures,
@@ -824,6 +872,7 @@ A bad declaration fails `fraiseql compile`, not server boot:
 | no setting a trigger kind does not apply | `run_as` on a `before:mutation` hook, `retry` on a `cron:` function — see [the table](#which-settings-each-trigger-kind-applies-1869) |
 | nothing that lowers into SQL beside a `function` | `relay`, `count`, `inject_params`, `pagination_order`, `auto_params`, `rest_stream`, `jsonb_column`, `read_routing`, `cache_ttl_seconds`, `additional_views`, a `rest` override |
 | `function` on a **nested** field | root fields only — see below |
+| `operations` names a declared query or mutation, each once | `operations = ["ordres"]`, a name listed twice, or a subscription — see [`operations`](#the-operations-a-function-calls--operations-3176) |
 
 The last one runs only when `module_dir` exists at compile time. The compiler is then
 looking at the real project layout and a missing module is a typo it can name; when the

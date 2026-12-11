@@ -2085,6 +2085,17 @@ disagreed, and the promise was the part that was wrong.
   `fraiseql-core` (#3176).** A struct literal that lists every field must add it
   (`expose: OperationAudience::Public` keeps the operation public).
 
+- **`BeforeMutationChain::execute` takes the host per hook's function name (#3176).**
+  Its `host` argument is a `Fn(&str) -> Arc<dyn DynHostContext>`, called with each hook's
+  function name, as `limits` already was: each hook runs on a host carrying its own
+  declared operations. A caller with one host for every hook passes
+  `move |_| Arc::clone(&host)`.
+
+- **New public field `operations` on `FunctionDefinition`, and on
+  `BeforeMutationHooks` in `fraiseql-server` (#3176).** A struct literal that lists every
+  field must add it: `operations: None` on a function keeps it reaching any operation,
+  and `operations: HashMap::new()` on the hooks declares none for any function.
+
 ### Added
 
 - **Functions store and fetch objects.** `storage_get` and `storage_put` reach the
@@ -2130,6 +2141,23 @@ disagreed, and the promise was the part that was wrong.
   `Executor::for_functions` is the executor that serves it. `fraiseql generate-client`,
   `fraiseql federation sdl`, `fraiseql federation check` and `fraiseql validate-documents`
   read the public view. See [Functions](docs/architecture/functions.md).
+
+- **A function declares the operations it calls: `operations` (#3176).** A function
+  that lists the root queries and mutations it sends through `fraiseql_query` is
+  admitted those only, on every trigger kind. Any other root field, including
+  `__schema` and `__type`, gets the answer a root field the schema does not have gets,
+  and a debug log names the function and the operation. Root fields are read by name,
+  through aliases and fragments. Absent, a function reaches any operation; an empty list
+  reaches none. `fraiseql compile` refuses a name that is no query or mutation, a name
+  listed twice and a subscription, naming the function and the operation. Python takes
+  `@fraiseql.function(operations=[...])` and TypeScript `operations: [...]`. See
+  [Functions](docs/architecture/functions.md).
+
+- **`fraiseql compile` warns when a function running as a global identity may write as
+  a client could (#3176).** For a `cron:`, `after:mutation`, `after:ingest` or
+  `after:capture` function whose `run_as` names no tenant, the compile report names
+  each mutation it declares that clients can also call, and warns when it declares no
+  `operations` while the schema has such a mutation. Warnings never fail the compile.
 
 - **A request refused at admission is recorded in the audit trail.** Each admission step
   that refuses a request writes one record: `auth_failure` for a credential it does not
