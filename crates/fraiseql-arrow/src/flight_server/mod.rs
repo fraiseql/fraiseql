@@ -167,6 +167,7 @@ pub trait QueryExecutor: Send + Sync {
     /// * `query` - GraphQL query string
     /// * `variables` - Optional GraphQL variables as JSON
     /// * `security_context` - Security context from `fraiseql_core` for RLS policy evaluation
+    /// * `caller` - The client the call came from, as a refusal's record names it
     ///
     /// # Returns
     /// * `Ok(serde_json::Value)` - JSON result from query execution
@@ -190,6 +191,7 @@ pub trait QueryExecutor: Send + Sync {
         query: &str,
         variables: Option<&serde_json::Value>,
         security_context: &fraiseql_core::security::SecurityContext,
+        caller: &CallerAddress,
     ) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError>;
 }
 

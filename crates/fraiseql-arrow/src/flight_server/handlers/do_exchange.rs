@@ -28,16 +28,18 @@ async fn handle_query(
     tx: &Sender<Result<FlightData, Status>>,
     executor: &Option<Arc<dyn QueryExecutor>>,
     security_context: &fraiseql_core::security::SecurityContext,
-    user_id: &str,
+    caller: &super::super::CallerAddress,
     correlation_id: &str,
     query: String,
     variables: Option<serde_json::Value>,
 ) {
+    let user_id = security_context.user_id.0.as_str();
     info!(user_id, correlation_id, "Executing exchange query");
 
     let result = match executor {
         Some(exec) => {
-            exec.execute_with_security(&query, variables.as_ref(), security_context).await
+            exec.execute_with_security(&query, variables.as_ref(), security_context, caller)
+                .await
         },
         // A server mounted without an executor is a deployment fault, not the
         // caller's — `Configuration` classifies as 500 / `INTERNAL` (#1201).
@@ -319,7 +321,7 @@ pub(super) async fn handle(
                                 &tx,
                                 &executor,
                                 &security_context,
-                                &user_id,
+                                &gate.caller(),
                                 &correlation_id,
                                 query,
                                 variables,

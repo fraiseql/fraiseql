@@ -28,6 +28,7 @@ impl QueryExecutor for DummyExecutor {
         _query: &str,
         _variables: Option<&serde_json::Value>,
         _security_context: &fraiseql_core::security::SecurityContext,
+        _caller: &super::CallerAddress,
     ) -> std::result::Result<serde_json::Value, fraiseql_core::error::FraiseQLError> {
         Ok(serde_json::json!({"data": {"test": "ok"}}))
     }
@@ -743,6 +744,7 @@ mod principal_parity {
             _query: &str,
             _variables: Option<&serde_json::Value>,
             ctx: &SecurityContext,
+            _caller: &crate::flight_server::CallerAddress,
         ) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> {
             *self.0.lock().unwrap() = Some(ctx.clone());
             Ok(serde_json::json!({ "data": { "orders": [] } }))

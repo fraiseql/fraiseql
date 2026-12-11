@@ -92,7 +92,12 @@ async fn an_adhoc_document_is_refused_by_the_persisted_only_policy() {
     let seam = PolicyGatedExecutor::new(server.build_app_state());
 
     let error = seam
-        .execute_with_security(ADHOC_DOC, None, &flight_session_context())
+        .execute_with_security(
+            ADHOC_DOC,
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("persisted-only mode must refuse an ad-hoc document over Flight too");
 
@@ -131,7 +136,12 @@ async fn under_persisted_only_even_the_allow_listed_text_is_refused_over_flight(
     let seam = PolicyGatedExecutor::new(server.build_app_state());
 
     let error = seam
-        .execute_with_security(PERSISTED_DOC, None, &flight_session_context())
+        .execute_with_security(
+            PERSISTED_DOC,
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("strict mode resolves by document ID; matching text is not a substitute");
 
@@ -167,7 +177,14 @@ async fn without_a_trusted_document_store_the_query_reaches_execution() {
     .expect("Server::new should succeed without trusted documents");
     let seam = PolicyGatedExecutor::new(server.build_app_state());
 
-    let outcome = seam.execute_with_security(PERSISTED_DOC, None, &flight_session_context()).await;
+    let outcome = seam
+        .execute_with_security(
+            PERSISTED_DOC,
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
+        .await;
 
     if let Err(error) = outcome {
         let message = error.to_string();
@@ -259,7 +276,12 @@ async fn failing_server_naming(sanitised: bool, relation: &str) -> Server {
 async fn a_database_error_over_flight_is_sanitised_as_graphql_sanitises_it() {
     let seam = PolicyGatedExecutor::new(failing_server(true).await.build_app_state());
     let error = seam
-        .execute_with_security("{ users { id } }", None, &flight_session_context())
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("the adapter fails");
     assert!(
@@ -278,7 +300,12 @@ async fn a_database_error_over_flight_is_sanitised_as_graphql_sanitises_it() {
 async fn an_unsanitised_database_error_over_flight_keeps_its_text() {
     let seam = PolicyGatedExecutor::new(failing_server(false).await.build_app_state());
     let error = seam
-        .execute_with_security("{ users { id } }", None, &flight_session_context())
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("the adapter fails");
     assert!(error.to_string().contains("internal_audit_shadow"), "{error}");
@@ -298,7 +325,12 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
     let mut bound = flight_session_context();
     bound.tenant_id = Some(fraiseql_core::prelude::TenantId::from("tenant-never-registered"));
     let refused = seam
-        .execute_with_security("{ users { id } }", None, &bound)
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &bound,
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("an unregistered tenant is refused");
     assert!(
@@ -307,7 +339,12 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
     );
 
     let unbound = seam
-        .execute_with_security("{ users { id } }", None, &flight_session_context())
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("the default executor's adapter fails");
     assert!(unbound.to_string().contains("internal_audit_shadow"), "{unbound}");
@@ -329,7 +366,12 @@ async fn a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor() {
     let mut bound = flight_session_context();
     bound.tenant_id = Some(fraiseql_core::prelude::TenantId::from("tenant-registered"));
     let served = seam
-        .execute_with_security("{ users { id } }", None, &bound)
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &bound,
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("the tenant's adapter fails");
     assert!(
@@ -342,7 +384,12 @@ async fn a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor() {
     );
 
     let unbound = seam
-        .execute_with_security("{ users { id } }", None, &flight_session_context())
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("the default executor's adapter fails");
     assert!(unbound.to_string().contains("internal_audit_shadow"), "{unbound}");
@@ -363,7 +410,12 @@ async fn a_flight_refusal_of_adhoc_text_is_the_one_graphql_gives() {
     let seam = PolicyGatedExecutor::new(state);
 
     let error = seam
-        .execute_with_security(ADHOC_DOC, None, &flight_session_context())
+        .execute_with_security(
+            ADHOC_DOC,
+            None,
+            &flight_session_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("Flight refuses it too");
 
@@ -376,4 +428,144 @@ async fn a_flight_refusal_of_adhoc_text_is_the_one_graphql_gives() {
         crate::trusted_documents::rejected_total() > rejected_before,
         "the refusal is counted as a rejected document"
     );
+}
+
+/// Each tenant refusal over Flight leaves one record, as `/graphql`'s does: at the step
+/// that refused, naming the client the call came from, the principal and the tenant the
+/// session asked for. A session its tenant admits leaves none.
+#[cfg(feature = "auth")]
+mod tenant_records {
+    use std::sync::Arc;
+
+    use fraiseql_arrow::{CallerAddress, QueryExecutor};
+
+    use super::{
+        PolicyGatedExecutor, failing_server, failing_server_naming, flight_session_context,
+    };
+    use crate::{
+        admission::audit::captured,
+        routes::graphql::tenant_registry::{TenantExecutorRegistry, TenantQuota},
+    };
+
+    /// The seam over a registry holding tenant `t-flight` under `quota`, with `adjust`
+    /// applied to the registry.
+    async fn seam(
+        quota: TenantQuota,
+        adjust: impl FnOnce(&TenantExecutorRegistry),
+    ) -> PolicyGatedExecutor {
+        let state = failing_server(false).await.build_app_state();
+        let registry = TenantExecutorRegistry::new(state.executor.clone());
+        let tenant = failing_server_naming(false, "tenant_flight_shadow").await.build_app_state();
+        registry.upsert_with_quota("t-flight", tenant.executor.load_full(), quota);
+        adjust(&registry);
+        PolicyGatedExecutor::new(state.with_tenant_registry(Arc::new(registry)))
+    }
+
+    /// Run `{ users { id } }` as a session bound to `tenant`, from `address`.
+    async fn run(seam: &PolicyGatedExecutor, tenant: &str, address: &str) -> String {
+        let mut bound = flight_session_context();
+        bound.tenant_id = Some(fraiseql_core::prelude::TenantId::from(tenant));
+        captured::take_entries();
+        seam.execute_with_security(
+            "{ users { id } }",
+            None,
+            &bound,
+            &CallerAddress(address.to_string()),
+        )
+        .await
+        .expect_err("refused, or failed by the tenant's adapter")
+        .to_string()
+    }
+
+    /// The one record written, as `(event, step, reason, context)`.
+    fn the_record() -> (String, String, Option<String>, Option<String>) {
+        let entries = captured::take_entries();
+        assert_eq!(entries.len(), 1, "one record: {entries:?}");
+        let entry = &entries[0];
+        (
+            entry.event_type.as_str().to_string(),
+            entry.operation.clone(),
+            entry.error_message.clone(),
+            entry.context.clone(),
+        )
+    }
+
+    fn refused_at(
+        step: &str,
+        reason: &str,
+        address: &str,
+        tenant: &str,
+    ) -> (String, String, Option<String>, Option<String>) {
+        (
+            "admission_refused".to_string(),
+            step.to_string(),
+            Some(reason.to_string()),
+            Some(format!(
+                r#"peer_ip="{address}"; tenant="{tenant}"; requested_tenant="{tenant}""#
+            )),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_session_bound_to_an_unregistered_tenant_is_recorded_at_dispatch() {
+        let seam = seam(TenantQuota::default(), |_| {}).await;
+        run(&seam, "t-never-registered", "192.0.2.81").await;
+        assert_eq!(
+            the_record(),
+            refused_at("dispatch", "tenant not served", "192.0.2.81", "t-never-registered")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_bound_to_a_suspended_tenant_is_recorded_at_dispatch() {
+        let seam =
+            seam(TenantQuota::default(), |registry| registry.suspend("t-flight").unwrap()).await;
+        run(&seam, "t-flight", "192.0.2.82").await;
+        assert_eq!(
+            the_record(),
+            refused_at("dispatch", "tenant suspended", "192.0.2.82", "t-flight")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_over_its_tenants_cost_budget_is_recorded_at_charge() {
+        let quota = TenantQuota {
+            cost_budget: Some(0),
+            ..TenantQuota::default()
+        };
+        let seam = seam(quota, |_| {}).await;
+        run(&seam, "t-flight", "192.0.2.83").await;
+        assert_eq!(
+            the_record(),
+            refused_at("charge", "cost budget exceeded", "192.0.2.83", "t-flight")
+        );
+    }
+
+    /// A tenant served but over its request rate is refused when dispatched, after its
+    /// executor was read: the second of two calls inside the second.
+    #[tokio::test]
+    async fn a_session_over_its_tenants_request_rate_is_recorded_at_dispatch() {
+        let quota = TenantQuota {
+            max_requests_per_sec: Some(1),
+            ..TenantQuota::default()
+        };
+        let seam = seam(quota, |_| {}).await;
+        let served = run(&seam, "t-flight", "192.0.2.85").await;
+        assert!(served.contains("tenant_flight_shadow"), "the first is served: {served}");
+        run(&seam, "t-flight", "192.0.2.85").await;
+        assert_eq!(
+            the_record(),
+            refused_at("dispatch", "tenant quota exhausted", "192.0.2.85", "t-flight")
+        );
+    }
+
+    /// The control: a session its tenant admits reaches the tenant's adapter and is
+    /// recorded nowhere.
+    #[tokio::test]
+    async fn a_session_its_tenant_admits_writes_no_record() {
+        let seam = seam(TenantQuota::default(), |_| {}).await;
+        let failed = run(&seam, "t-flight", "192.0.2.84").await;
+        assert!(failed.contains("tenant_flight_shadow"), "{failed}");
+        assert_eq!(captured::take_entries().len(), 0);
+    }
 }

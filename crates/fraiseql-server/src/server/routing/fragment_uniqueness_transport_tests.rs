@@ -96,7 +96,12 @@ async fn flight_refuses_a_repeated_fragment_name() {
     };
     let context = SecurityContext::from_user(&user, "req-flight-fragment".to_string());
     let error = seam
-        .execute_with_security(REPEATED, None, &context)
+        .execute_with_security(
+            REPEATED,
+            None,
+            &context,
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("Flight refuses a repeated fragment name");
     assert!(error.to_string().contains(REFUSAL), "Flight answered: {error}");

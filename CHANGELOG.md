@@ -41,6 +41,11 @@ disagreed, and the promise was the part that was wrong.
   `StorageSectionConfig` gains the same two keys: a struct literal without
   `..Default::default()` names them.
 
+- **`fraiseql_arrow::QueryExecutor::execute_with_security` takes the call's
+  `&CallerAddress` as a fourth argument**: the client address the Flight listener read
+  for the call. An implementor adds the parameter; the server's executor names that
+  client in the record of a tenant it refuses.
+
 - **A GraphQL list read without a page argument reads the default page size.** A root
   list written without `limit` reads `[validation] max_page_size` rows (1000 by default),
   and a nested list its first `max_page_size` elements. Pass `limit` and `offset` to read
@@ -2179,6 +2184,11 @@ disagreed, and the promise was the part that was wrong.
   unresolvable identity. The record names the client address the Flight listener reads
   once per call, by the HTTP rule, and its address rate limit charges; a request an
   exchange carries is recorded as from the client that opened it.
+
+- **A Flight query its tenant refuses is recorded in the audit trail**, as a
+  `/graphql` request is: an unregistered or suspended tenant and an exhausted request
+  quota at `dispatch`, an exhausted cost budget at `charge`, each naming the client the
+  call came from.
 
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a

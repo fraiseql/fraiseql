@@ -19,11 +19,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use fraiseql_arrow::QueryExecutor;
+use fraiseql_arrow::{CallerAddress, QueryExecutor};
 use fraiseql_core::security::SecurityContext;
 use http::HeaderMap;
 
-use crate::routes::graphql::{app_state::AppState, handler::stages, tenant_dispatch};
+use crate::{
+    admission::{Origin, Refusal, Tenant},
+    routes::graphql::{app_state::AppState, handler::stages, tenant_dispatch},
+};
 
 /// A [`QueryExecutor`] that enforces the transport-independent policy before it
 /// executes anything.
@@ -38,6 +41,16 @@ impl PolicyGatedExecutor {
     #[must_use]
     pub const fn new(state: AppState) -> Self {
         Self { state }
+    }
+}
+
+/// An admission refusal, in the Flight protocol's error channel: the error it carries, which
+/// keeps its class. Admission recorded it when it refused.
+fn admission_refusal(refusal: Refusal) -> fraiseql_core::error::FraiseQLError {
+    match refusal {
+        Refusal::Tenant(error) | Refusal::Dispatch(error) | Refusal::Cost(error) => error,
+        // Tenant admission refuses with none of the others.
+        other => fraiseql_core::error::FraiseQLError::internal(other.audit_reason()),
     }
 }
 
@@ -79,6 +92,7 @@ impl QueryExecutor for PolicyGatedExecutor {
         query: &str,
         variables: Option<&serde_json::Value>,
         security_context: &SecurityContext,
+        caller: &CallerAddress,
     ) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> {
         // 1. Trusted documents / `persisted_queries_only`. Flight carries no `documentId`, so every
         //    Flight GraphQL request is ad-hoc text by construction — which is exactly what a store
@@ -108,12 +122,13 @@ impl QueryExecutor for PolicyGatedExecutor {
         //    headers at this point, so resolution rests on the session's `SecurityContext` alone;
         //    when the schema declares RLS the resolver is strict and an unresolvable tenant is
         //    refused rather than defaulted. The lookup charges none of the tenant's quotas.
-        let tenant_key = tenant_dispatch::resolve_tenant_key(
-            &self.state,
-            Some(security_context),
-            &HeaderMap::new(),
-        )?;
-        let scored_by = self.state.executor_for_tenant(tenant_key.as_deref())?;
+        //    Admitted as `/graphql` admits a tenant, so each refusal here and below is recorded as
+        //    `/graphql` records it, as from the client the call came from.
+        let origin = Origin::new(caller.0.clone(), Some(security_context));
+        let tenant = Tenant::of(&self.state, Some(security_context), &HeaderMap::new(), origin)
+            .map_err(admission_refusal)?;
+        let tenant_key = tenant.key();
+        let scored_by = tenant.executor(&self.state).map_err(admission_refusal)?;
         stages::document_refusal(&self.state, &scored_by, query, variables, None)
             .map_err(|refusal| fraiseql_core::error::FraiseQLError::validation(refusal.message))?;
         drop(scored_by);
@@ -122,18 +137,15 @@ impl QueryExecutor for PolicyGatedExecutor {
         //    holds the concurrency permit for the rest of this call and releases it on drop. An
         //    unregistered key errors here — never a silent fallback to the default executor, which
         //    would serve another tenant's data.
-        let dispatch = tenant_dispatch::dispatch_to_tenant(&self.state, tenant_key.as_deref())?;
+        let dispatch = tenant.dispatch(&self.state).map_err(admission_refusal)?;
         let executor = &dispatch.executor;
 
         // 4. Per-tenant cost budget, charged at the same chokepoint as the other quotas and from
         //    the same estimate.
         let estimated_cost = tenant_dispatch::estimate_request_cost(query, variables, executor);
-        tenant_dispatch::charge_cost_budget(
-            &self.state,
-            tenant_key.as_deref(),
-            Some(security_context),
-            estimated_cost,
-        )?;
+        tenant
+            .charge(&self.state, Some(security_context), estimated_cost)
+            .map_err(admission_refusal)?;
 
         // 5. Execute on the *tenant's* executor, not the default one. The error goes out through
         //    the server's sanitiser, as `/graphql`'s does: Flight hands its text to the client, and
@@ -149,7 +161,7 @@ impl QueryExecutor for PolicyGatedExecutor {
         )?;
         let request_reads = tenant_dispatch::admitted_request_read_meter(
             &self.state,
-            tenant_key.as_deref(),
+            tenant_key,
             Some(security_context),
             estimated_cost,
         );

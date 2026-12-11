@@ -209,6 +209,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test flight_refusal_audit_e2e_pg -- --test-threads=1"
 
 [[shard]]
+name = "server-lib-flight-tenant-records"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features arrow,auth --lib -- arrow::policy_seam_tests::tenant_records"
+
+[[shard]]
 name = "bridge"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test tenant_rest_dispatch_e2e_pg function_writes -- --test-threads=1"
@@ -2478,8 +2483,8 @@ shard = "tenant-rest"
 id = "tenant-dispatch.flight"
 file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
 function = "PolicyGatedExecutor::execute_with_security"
-anchor = "dispatch_to_tenant(&self.state, tenant_key.as_deref())"
-mutant = "dispatch_to_tenant(&self.state, { let _ = tenant_key.as_deref(); None })"
+anchor = "Tenant::of(&self.state, Some(security_context), &HeaderMap::new(), origin)"
+mutant = "Tenant::of(&self.state, { let _ = security_context; None }, &HeaderMap::new(), origin)"
 killers = [
   "a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_default",
   "a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor",
@@ -5290,3 +5295,42 @@ killers = [
   "behind_a_trusted_proxy_the_record_and_the_charge_name_the_forwarded_client",
 ]
 shard = "flight-audit"
+
+[[site]]
+id = "audit.flight.tenant-origin"
+file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
+function = "PolicyGatedExecutor::execute_with_security"
+anchor = 'let origin = Origin::new(caller.0.clone(), Some(security_context));'
+mutant = 'let origin = Origin::new(String::new(), Some(security_context)); let _ = caller;'
+killers = ["a_session_bound_to_an_unregistered_tenant_is_recorded_at_dispatch"]
+shard = "server-lib-flight-tenant-records"
+
+[[site]]
+id = "audit.flight.tenant-executor"
+file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
+function = "PolicyGatedExecutor::execute_with_security"
+anchor = 'let scored_by = tenant.executor(&self.state).map_err(admission_refusal)?;'
+mutant = 'let scored_by = self.state.executor_for_tenant(tenant_key)?;'
+killers = [
+  "a_session_bound_to_an_unregistered_tenant_is_recorded_at_dispatch",
+  "a_session_bound_to_a_suspended_tenant_is_recorded_at_dispatch",
+]
+shard = "server-lib-flight-tenant-records"
+
+[[site]]
+id = "audit.flight.tenant-dispatch"
+file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
+function = "PolicyGatedExecutor::execute_with_security"
+anchor = 'let dispatch = tenant.dispatch(&self.state).map_err(admission_refusal)?;'
+mutant = 'let dispatch = tenant_dispatch::dispatch_to_tenant(&self.state, tenant_key)?;'
+killers = ["a_session_over_its_tenants_request_rate_is_recorded_at_dispatch"]
+shard = "server-lib-flight-tenant-records"
+
+[[site]]
+id = "audit.flight.tenant-charge"
+file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
+function = "PolicyGatedExecutor::execute_with_security"
+anchor = '.charge(&self.state, Some(security_context), estimated_cost)'
+mutant = '.key().map_or(Ok::<(), Refusal>(()), |_| Ok(())).and_then(|()| tenant_dispatch::charge_cost_budget(&self.state, tenant_key, Some(security_context), estimated_cost).map_err(Refusal::Cost))'
+killers = ["a_query_over_its_tenants_cost_budget_is_recorded_at_charge"]
+shard = "server-lib-flight-tenant-records"

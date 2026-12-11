@@ -104,7 +104,12 @@ async fn flight_refuses_an_argument_given_twice() {
     let context = SecurityContext::from_user(&user, "req-flight-argument".to_string());
     for (query, refusal) in REPEATED.into_iter().zip(REFUSAL) {
         let error = seam
-            .execute_with_security(query, None, &context)
+            .execute_with_security(
+                query,
+                None,
+                &context,
+                &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+            )
             .await
             .expect_err("Flight refuses an argument given twice");
         assert!(error.to_string().contains(refusal), "Flight answered {query}: {error}");

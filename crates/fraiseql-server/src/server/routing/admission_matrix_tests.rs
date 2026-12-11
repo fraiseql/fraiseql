@@ -698,9 +698,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
                 ".admit_principal",
             )),
             ResultRead => NotApplicable(NO_STORED_RESULT),
-            TenantCostBudget => {
-                Applied(at(FLIGHT, "execute_with_security", "tenant_dispatch::charge_cost_budget"))
-            },
+            TenantCostBudget => Applied(at(FLIGHT, "execute_with_security", ".charge")),
             HookReadCost | FunctionQueryReadCost => Applied(at(
                 FLIGHT,
                 "execute_with_security",
@@ -987,7 +985,7 @@ const TENANT_BEFORE_LIMITS: &[(Surface, &str, &str, &str, &str)] = &[
         Surface::Flight,
         "fraiseql-server/src/arrow/policy_seam.rs",
         "execute_with_security",
-        ".executor_for_tenant",
+        ".executor",
         "stages::document_refusal",
     ),
 ];

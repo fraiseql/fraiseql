@@ -49,7 +49,9 @@ pub(super) async fn handle(
     match ticket {
         FlightTicket::GraphQLQuery { query, variables } => {
             // Pass security_context to execute_graphql_query for RLS
-            let stream = svc.execute_graphql_query(&query, variables, &security_context).await?;
+            let stream = svc
+                .execute_graphql_query(&query, variables, &security_context, &gate.caller())
+                .await?;
             Ok(Response::new(Box::pin(stream)))
         },
         FlightTicket::OptimizedView {

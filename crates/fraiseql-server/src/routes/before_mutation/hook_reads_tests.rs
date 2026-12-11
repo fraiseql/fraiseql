@@ -338,7 +338,14 @@ mod flight {
         let witness = Arc::new(Witness::default());
         let seam = PolicyGatedExecutor::new(state(&executor(schema(), &witness), 1_000));
 
-        let _ = seam.execute_with_security(WRITE, None, &principal()).await;
+        let _ = seam
+            .execute_with_security(
+                WRITE,
+                None,
+                &principal(),
+                &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+            )
+            .await;
 
         assert_eq!(witness.scopes(), [RequestReadScope::Metered]);
     }

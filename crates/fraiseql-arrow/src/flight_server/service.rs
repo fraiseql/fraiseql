@@ -534,7 +534,7 @@ impl FraiseQLFlightService {
     /// # struct MyExecutor;
     /// # #[async_trait::async_trait]
     /// # impl QueryExecutor for MyExecutor {
-    /// #     async fn execute_with_security(&self, _query: &str, _variables: Option<&serde_json::Value>, _ctx: &SecurityContext) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> { panic!("example stub") }
+    /// #     async fn execute_with_security(&self, _query: &str, _variables: Option<&serde_json::Value>, _ctx: &SecurityContext, _caller: &fraiseql_arrow::CallerAddress) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> { panic!("example stub") }
     /// # }
     /// let executor: Arc<dyn QueryExecutor> = Arc::new(MyExecutor);
     /// service.set_executor(executor);
@@ -733,6 +733,7 @@ impl FraiseQLFlightService {
         query: &str,
         variables: Option<serde_json::Value>,
         security_context: &fraiseql_core::security::SecurityContext,
+        caller: &super::CallerAddress,
     ) -> std::result::Result<impl Stream<Item = std::result::Result<FlightData, Status>>, Status>
     {
         info!(
@@ -745,7 +746,7 @@ impl FraiseQLFlightService {
         if let Some(executor) = self.executor() {
             // Call executor.execute_with_security() to get JSON result with RLS applied
             let parsed = executor
-                .execute_with_security(query, variables.as_ref(), security_context)
+                .execute_with_security(query, variables.as_ref(), security_context, caller)
                 .await
                 // #1201: the classification the HTTP transport already routes on,
                 // rather than a blanket INTERNAL that tells every gRPC client to

@@ -321,7 +321,12 @@ mod flight {
     async fn a_functions_read_moves_the_tickets_window() {
         let charge = the_reads_charge(|state| async move {
             let _ = PolicyGatedExecutor::new(state)
-                .execute_with_security(QUERY, None, &principal())
+                .execute_with_security(
+                    QUERY,
+                    None,
+                    &principal(),
+                    &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+                )
                 .await;
         })
         .await;

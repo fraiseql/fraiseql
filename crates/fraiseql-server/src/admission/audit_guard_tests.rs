@@ -269,12 +269,6 @@ const TENANT_CALLS: &[&str] = &[
 /// `src/`, and why each may.
 const TENANT_CALLERS: &[(&str, &str, &str)] = &[
     (
-        "arrow/policy_seam.rs",
-        "execute_with_security",
-        "Arrow Flight admits a ticket through its own seam; the transport matrix holds its \
-         audit cells for the Flight suite",
-    ),
-    (
         "function_storage.rs",
         "object_tenant",
         "checks the tenant a function's storage call names is registered and active; it \

@@ -528,7 +528,15 @@ const ROWS: &[Row] = &[
         transport: "arrow_flight",
         door:      Door::ArrowFlight,
         mounted:   Mounted::OwnListener,
-        cells:     [PendingHeld; 7],
+        cells:     [
+            PendingHeld,
+            PendingHeld,
+            PendingHeld,
+            PendingHeld,
+            NotApplicable(FLIGHT_NAMES_NO_TENANT),
+            PendingHeld,
+            PendingHeld,
+        ],
         audit:     [
             Audit::PinnedBy(
                 "flight_refusal_audit_e2e_pg::each_handshake_refusal_is_recorded_once_naming_its_client",
@@ -536,15 +544,21 @@ const ROWS: &[Row] = &[
             Audit::PinnedBy(
                 "flight_refusal_audit_e2e_pg::each_session_refusal_is_recorded_once_naming_its_client",
             ),
+            // Held until the matrix drives Flight through its own door; the policy seam's
+            // lib cells record a suspended tenant at `dispatch` meanwhile.
             Audit::Held,
             RATE_LIMITED,
-            Audit::Held,
+            Audit::None(FLIGHT_NAMES_NO_TENANT),
+            // Held until the matrix drives Flight through its own door.
             Audit::Held,
             Audit::Held,
         ],
     },
 ];
 
+const FLIGHT_NAMES_NO_TENANT: &str = "a Flight call names no tenant: the tenant is resolved \
+                                      from the session's principal alone, with no request \
+                                      hints, so a token of one tenant cannot ask for another";
 const TENANT_NAMESPACES: &str = "disjoint tenant namespaces: a tenant administrator's tenant is \
                                  an RBAC UUID, a runtime tenant's key is [A-Za-z0-9_], so \
                                  suspending one cannot name the other";
@@ -656,7 +670,10 @@ fn every_cell_that_is_not_a_refusal_says_why() {
     }
     for held in ["subscriptions", "arrow_flight"] {
         let row = ROWS.iter().find(|row| row.transport == held).unwrap();
-        assert!(row.cells.iter().all(|cell| matches!(cell, PendingHeld)), "{held}");
+        assert!(
+            row.cells.iter().all(|cell| matches!(cell, PendingHeld | NotApplicable(_))),
+            "{held}"
+        );
     }
 }
 

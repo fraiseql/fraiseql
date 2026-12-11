@@ -97,7 +97,12 @@ async fn assert_parity_with(
         .unwrap_or_else(|| panic!("{row}: /graphql served the document"));
     assert!(expected.contains(reason), "{row}: /graphql said {expected:?}");
     let flight = PolicyGatedExecutor::new(state)
-        .execute_with_security(query, variables, &flight_context())
+        .execute_with_security(
+            query,
+            variables,
+            &flight_context(),
+            &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+        )
         .await
         .expect_err("Flight refuses what /graphql refuses");
     assert!(
@@ -220,7 +225,12 @@ mod tenant_scoring {
     /// Flight's answer to [`DOCUMENT`] as tenant [`TENANT`]: its error text, or `None`.
     async fn refusal(state: AppState) -> Option<String> {
         PolicyGatedExecutor::new(state)
-            .execute_with_security(DOCUMENT, None, &principal())
+            .execute_with_security(
+                DOCUMENT,
+                None,
+                &principal(),
+                &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
+            )
             .await
             .err()
             .map(|e| e.to_string())

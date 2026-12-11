@@ -249,6 +249,11 @@ impl SessionGate {
         }
     }
 
+    /// The client this call came from, as the executor's refusals name it.
+    pub(super) fn caller(&self) -> super::CallerAddress {
+        super::CallerAddress(self.address.clone())
+    }
+
     /// Record `refusal` of this call, by `principal` once it is known.
     pub(super) fn record(
         &self,
