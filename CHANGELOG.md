@@ -2191,6 +2191,15 @@ disagreed, and the promise was the part that was wrong.
   quota at `dispatch`, an exhausted cost budget at `charge`, each naming the client the
   call came from.
 
+- **An async operation or a replayed function dispatch refused when it runs is recorded
+  in the audit trail**, as a request is: a caller whose token expired or was revoked, or
+  whose service account changed, as `auth_failure` at `check_revocation`; a denied
+  identity as `auth_failure` and an identity source that cannot answer as
+  `admission_refused`, at `identify`; and for an async operation, a tenant it can no
+  longer be dispatched to at `dispatch`. Neither has a client of its own: the record
+  names `(async worker)` or `(function)` as its address, with the stored caller and
+  tenant.
+
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
   service-account secret says so. `SecretType` is `#[non_exhaustive]`.

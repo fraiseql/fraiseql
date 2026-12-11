@@ -8,7 +8,10 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, warn};
 
 use super::{AsyncOperationsRuntime, store::ClaimedOperation};
-use crate::routes::graphql::{AppState, tenant_dispatch};
+use crate::{
+    admission::{Refusal, Tenant, audit},
+    routes::graphql::{AppState, tenant_dispatch},
+};
 
 /// Run one worker loop until the task is aborted (graceful shutdown).
 ///
@@ -79,12 +82,13 @@ pub(crate) async fn execute_claimed(
     .await
     {
         Ok(ctx) => ctx,
-        Err(reason) => {
+        Err(refusal) => {
+            refusal.record(&op.security_context, audit::ASYNC_WORKER, op.tenant_key.as_deref());
             record_failure(
                 &store,
                 op.op_id,
                 claim_token,
-                &format!("the submitter is not admitted to run the operation: {reason}"),
+                &format!("the submitter is not admitted to run the operation: {refusal}"),
                 None,
             )
             .await;
@@ -95,11 +99,26 @@ pub(crate) async fn execute_claimed(
     // Dispatch through the SAME tenant seam as /graphql and MCP (#858): the
     // tenant key persisted at submission picks the executor, so recovery can
     // never replay an operation against the wrong database (P19 mode 5).
-    let dispatch = match tenant_dispatch::dispatch_to_tenant(state, op.tenant_key.as_deref()) {
+    let tenant = Tenant::stored(
+        op.tenant_key.clone(),
+        audit::Origin::new(audit::ASYNC_WORKER.to_string(), Some(&ctx)),
+    );
+    let dispatch = match tenant.dispatch(state) {
         Ok(d) => d,
-        Err(e) => {
-            record_failure(&store, op.op_id, claim_token, &format!("tenant dispatch: {e}"), None)
-                .await;
+        Err(refusal) => {
+            // Admission recorded the refusal; the operation fails with the registry's words.
+            let reason = match &refusal {
+                Refusal::Dispatch(e) => e.to_string(),
+                other => other.audit_reason().to_string(),
+            };
+            record_failure(
+                &store,
+                op.op_id,
+                claim_token,
+                &format!("tenant dispatch: {reason}"),
+                None,
+            )
+            .await;
             return;
         },
     };

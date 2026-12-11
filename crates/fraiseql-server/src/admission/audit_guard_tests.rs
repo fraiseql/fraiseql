@@ -286,12 +286,6 @@ const TENANT_CALLERS: &[(&str, &str, &str)] = &[
         "the bridge's executor source, called only by `execute_query`",
     ),
     (
-        "async_operations/worker.rs",
-        "execute_claimed",
-        "runs an operation admitted at submission; a refusal here fails the stored \
-         operation, there is no request to refuse",
-    ),
-    (
         "function_dispatch.rs",
         "sweep_executors",
         "a background sweep: a tenant it cannot dispatch to is skipped until it resumes",

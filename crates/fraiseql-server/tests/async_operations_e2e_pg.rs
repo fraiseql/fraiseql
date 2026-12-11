@@ -49,6 +49,52 @@ use uuid::Uuid;
 
 const SCHEMA: &str = "p29_async";
 
+/// The audit records written in this process, kept: installed by every rig before it
+/// serves or runs a worker, so it is the process's logger.
+#[cfg(feature = "auth")]
+mod ledger {
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use fraiseql_auth::audit::logger::{
+        AuditEntry, AuditLogger, get_audit_logger, init_audit_logger,
+    };
+
+    pub struct Ledger(Mutex<Vec<AuditEntry>>);
+
+    impl AuditLogger for Ledger {
+        fn log_entry(&self, entry: AuditEntry) {
+            self.0.lock().unwrap().push(entry);
+        }
+    }
+
+    static LEDGER: LazyLock<Arc<Ledger>> = LazyLock::new(|| {
+        let ledger = Arc::new(Ledger(Mutex::new(Vec::new())));
+        init_audit_logger(ledger.clone());
+        ledger
+    });
+
+    /// Install the ledger, and check it is the logger records are written to: a cell that
+    /// asserts no record would otherwise pass on a logger that keeps none.
+    pub fn install() {
+        let ledger = Arc::clone(&LEDGER);
+        let logger = get_audit_logger();
+        assert!(
+            std::ptr::addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&ledger)),
+            "the ledger is the process's audit logger"
+        );
+    }
+
+    /// The records naming `subject` written since the last call for it, taken.
+    pub fn take_for(subject: &str) -> Vec<AuditEntry> {
+        install();
+        let mut entries = LEDGER.0.lock().unwrap();
+        let (taken, kept) =
+            entries.drain(..).partition(|entry| entry.subject.as_deref() == Some(subject));
+        *entries = kept;
+        taken
+    }
+}
+
 async fn exec(adapter: &PostgresAdapter, sql: &str) {
     let _: Vec<std::collections::HashMap<String, Value>> = adapter
         .execute_raw_query(sql)
@@ -174,6 +220,8 @@ async fn boot() -> Option<Rig> {
 /// `boot`, serving `schema`.
 async fn boot_over(schema: CompiledSchema) -> Option<Rig> {
     let url = try_database_url()?;
+    #[cfg(feature = "auth")]
+    ledger::install();
     let adapter = PostgresAdapter::new(&url).await.expect("adapter");
     provision(&adapter).await;
     let pool = PgPoolOptions::new().max_connections(4).connect(&url).await.expect("pool");
@@ -286,6 +334,8 @@ struct StoreRig {
 /// A [`StoreRig`] over a fresh `_system.async_operations`.
 async fn store_rig() -> Option<StoreRig> {
     let url = try_database_url()?;
+    #[cfg(feature = "auth")]
+    ledger::install();
     let pool = PgPoolOptions::new().max_connections(4).connect(&url).await.expect("pool");
     let rig = StoreRig::over(pool);
     rig.store.init().await.expect("init _system.async_operations");
@@ -776,6 +826,109 @@ async fn the_worker_runs_an_operation_in_its_stored_tenant() {
     );
 }
 
+/// An operation whose stored tenant is suspended when the worker runs it fails at dispatch,
+/// and the refusal is recorded once, as admission records a request's: from the worker,
+/// naming the submitter and the tenant it asked for. The operation submitted with no tenant
+/// beside it runs and writes no record.
+#[cfg(feature = "auth")]
+#[tokio::test]
+async fn a_tenant_suspended_before_the_worker_runs_its_operation_is_recorded_at_dispatch() {
+    const PAUSED: &str = "submitter-paused";
+    const SERVED: &str = "submitter-served";
+    let Some(url) = try_database_url() else {
+        eprintln!("SKIP a_tenant_suspended_before_the_worker_runs: no DATABASE_URL");
+        return;
+    };
+    let adapter = PostgresAdapter::new(&url).await.expect("adapter");
+    provision(&adapter).await;
+    let Some(rig) = store_rig().await else { return };
+
+    let caller = |subject: &str| {
+        stored_bearer(SecurityContext {
+            user_id:          UserId::from(subject),
+            roles:            vec![],
+            tenant_id:        None,
+            scopes:           vec![],
+            attributes:       std::collections::HashMap::new(),
+            request_id:       format!("req-{subject}"),
+            ip_address:       None,
+            authenticated_at: fraiseql_core::fraiseql_time::Timestamp::now(),
+            expires_at:       fraiseql_core::fraiseql_time::Timestamp::now()
+                + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+            issuer:           None,
+            audience:         None,
+            email:            None,
+            display_name:     None,
+        })
+    };
+    let submit = |tenant: Option<&'static str>, subject: &'static str| {
+        let (store, caller) = (&rig.store, caller(subject));
+        async move {
+            store
+                .submit(
+                    tenant,
+                    subject,
+                    "createItem",
+                    r#"mutation { createItem(label: "x") { id } }"#,
+                    None,
+                    &caller,
+                    &RequestScope::default(),
+                    1,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let paused = submit(Some("t_paused"), PAUSED).await;
+    let served = submit(None, SERVED).await;
+
+    let default = Arc::new(Executor::new(schema(), Arc::new(adapter)));
+    let registry =
+        Arc::new(TenantExecutorRegistry::new(Arc::new(arc_swap::ArcSwap::from(default.clone()))));
+    registry.upsert("t_paused", default.clone());
+    registry.suspend("t_paused").expect("suspend");
+    let state = AppState::new(default).with_tenant_registry(registry);
+    let runtime = AsyncOperationsRuntime {
+        store:  Arc::new(AsyncOperationStore::new(rig.pool.clone())),
+        config: Arc::new(AsyncOperationsConfig {
+            operations: vec!["createItem".to_string()],
+            poll_interval_ms: 20,
+            ..AsyncOperationsConfig::default()
+        }),
+    };
+    ledger::take_for(PAUSED);
+    ledger::take_for(SERVED);
+    let worker = tokio::spawn(worker::run(runtime, state));
+    let (paused_state, error) = row_outcome(&rig.pool, paused).await;
+    let (served_state, _) = row_outcome(&rig.pool, served).await;
+    worker.abort();
+
+    assert_eq!((paused_state.as_str(), served_state.as_str()), ("failed", "succeeded"));
+    assert!(
+        error.as_deref().is_some_and(|e| e.starts_with("tenant dispatch:")),
+        "refused at dispatch, got {error:?}"
+    );
+    let records = ledger::take_for(PAUSED);
+    assert_eq!(records.len(), 1, "one record: {records:?}");
+    let record = &records[0];
+    assert_eq!(
+        (
+            record.event_type.as_str(),
+            record.operation.as_str(),
+            record.error_message.as_deref(),
+            record.context.as_deref(),
+        ),
+        (
+            "admission_refused",
+            "dispatch",
+            Some("tenant suspended"),
+            Some(r#"peer_ip="(async worker)"; tenant="(default)"; requested_tenant="t_paused""#),
+        ),
+    );
+    let served_records = ledger::take_for(SERVED);
+    assert!(served_records.is_empty(), "{served_records:?}");
+}
+
 /// `principal` recorded as a submission records its caller: the principal as a bearer
 /// token authenticated it, and no service-account credential.
 fn stored_bearer(mut principal: SecurityContext) -> Value {
@@ -884,6 +1037,7 @@ async fn row_outcome(pool: &PgPool, op_id: Uuid) -> (String, Option<String>) {
 /// it. `guardedItem` requires the `writer` role, which only the actor row grants.
 #[cfg(feature = "auth")]
 mod standing_changed_after_submission {
+    use fraiseql_auth::audit::logger::AuditEntry;
     use fraiseql_core::schema::RoleDefinition;
     use fraiseql_server::token_revocation::{
         InMemoryRevocationStore, RevocationStore, TokenRevocationManager,
@@ -967,13 +1121,15 @@ mod standing_changed_after_submission {
 
     /// Submit `guardedItem` as the writer through a server that will not run it, apply
     /// `change` (to the database, and to the revocation store), and run it on a second
-    /// server. The row's final state and error, whether the item was written, and what
-    /// `/graphql` on the second server now answers the same token.
+    /// server. The row's final state and error, whether the item was written, what
+    /// `/graphql` on the second server now answers the same token, and the records the
+    /// worker wrote naming the submitter, none of which holds the token.
     async fn run_after(
         label: &str,
         change: impl AsyncFnOnce(&PgPool, &InMemoryRevocationStore),
-    ) -> Option<(String, Option<String>, i64, Value)> {
+    ) -> Option<(String, Option<String>, i64, Value, Vec<AuditEntry>)> {
         let url = try_database_url()?;
+        super::ledger::install();
         let adapter = PostgresAdapter::new(&url).await.expect("adapter");
         provision(&adapter).await;
         exec(&adapter, &format!("CREATE TABLE {ACTOR} (sub text PRIMARY KEY, role text[])")).await;
@@ -1016,8 +1172,13 @@ mod standing_changed_after_submission {
         .unwrap();
         assert_eq!(queued, "queued", "the operation waited for the change");
 
+        super::ledger::take_for(WRITER);
         let (running, _run) = serve(&url, &issuer, &revoked, POLL_INTERVAL_MS).await;
         let (state, error) = row_outcome(&pool, op_id).await;
+        let records = super::ledger::take_for(WRITER);
+        for record in &records {
+            assert!(!format!("{record:?}").contains(&token), "no record holds the token");
+        }
         // Reason: test SQL built from names and values this test defines.
         let written: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {SCHEMA}.tb_item WHERE label = '{label}'"
@@ -1033,24 +1194,46 @@ mod standing_changed_after_submission {
             .await
             .expect("graphql");
         let graphql = json!({ "status": graphql.status().as_u16(), "body": graphql.json::<Value>().await.unwrap_or(Value::Null) });
-        Some((state, error, written, graphql))
+        Some((state, error, written, graphql, records))
     }
+
+    /// The one record in `records`, as `(event, step, reason, context)`.
+    fn the_record(records: &[AuditEntry]) -> (&str, &str, Option<&str>, Option<&str>) {
+        assert_eq!(records.len(), 1, "one record: {records:?}");
+        let record = &records[0];
+        (
+            record.event_type.as_str(),
+            record.operation.as_str(),
+            record.error_message.as_deref(),
+            record.context.as_deref(),
+        )
+    }
+
+    /// A refusal of the writer's credential when the worker admits it again, as recorded.
+    const fn credential_refused(reason: &str) -> (&str, &str, Option<&str>, Option<&str>) {
+        ("auth_failure", "check_revocation", Some(reason), Some(FROM_THE_WORKER))
+    }
+
+    /// The context of a record the worker writes for the writer, in the default tenant.
+    const FROM_THE_WORKER: &str =
+        r#"peer_ip="(async worker)"; tenant="(default)"; requested_tenant="(default)""#;
 
     /// The control: nothing changed, the operation runs as the writer.
     #[tokio::test]
     async fn an_unchanged_submitter_runs_the_operation() {
-        let Some((state, error, written, _)) =
+        let Some((state, error, written, _, records)) =
             run_after("unchanged", async |_: &PgPool, _: &InMemoryRevocationStore| {}).await
         else {
             eprintln!("SKIP an_unchanged_submitter_runs_the_operation: no DATABASE_URL");
             return;
         };
         assert_eq!((state.as_str(), written), ("succeeded", 1), "{error:?}");
+        assert!(records.is_empty(), "an admitted submitter writes no record: {records:?}");
     }
 
     #[tokio::test]
     async fn a_role_withdrawn_after_submission_is_not_held_by_the_operation() {
-        let Some((state, error, written, graphql)) =
+        let Some((state, error, written, graphql, _)) =
             run_after("withdrawn", async |pool: &PgPool, _: &InMemoryRevocationStore| {
                 // Reason: test SQL built from names and values this test defines.
                 sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1071,7 +1254,7 @@ mod standing_changed_after_submission {
 
     #[tokio::test]
     async fn a_subject_deprovisioned_after_submission_is_not_admitted() {
-        let Some((state, error, written, _)) =
+        let Some((state, error, written, _, records)) =
             run_after("deprovisioned", async |pool: &PgPool, _: &InMemoryRevocationStore| {
                 // Reason: test SQL built from names and values this test defines.
                 sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1088,11 +1271,15 @@ mod standing_changed_after_submission {
         };
         assert_eq!((state.as_str(), written), ("failed", 0), "{error:?}");
         assert!(error.as_deref().is_some_and(|e| e.contains("Access denied")), "{error:?}");
+        assert_eq!(
+            the_record(&records),
+            ("auth_failure", "identify", Some("Access denied"), Some(FROM_THE_WORKER)),
+        );
     }
 
     #[tokio::test]
     async fn a_token_revoked_after_submission_is_not_admitted() {
-        let Some((state, error, written, _)) =
+        let Some((state, error, written, _, records)) =
             run_after("revoked", async |_: &PgPool, revoked: &InMemoryRevocationStore| {
                 revoked.revoke("j-revoked", 3600).await.unwrap();
             })
@@ -1103,11 +1290,12 @@ mod standing_changed_after_submission {
         };
         assert_eq!((state.as_str(), written), ("failed", 0), "{error:?}");
         assert!(error.as_deref().is_some_and(|e| e.contains("revocation")), "{error:?}");
+        assert_eq!(the_record(&records), credential_refused("Token has been revoked"));
     }
 
     #[tokio::test]
     async fn a_subject_wide_revocation_after_submission_is_honoured() {
-        let Some((state, error, written, _)) = run_after(
+        let Some((state, error, written, _, records)) = run_after(
             "subject-wide revocation",
             async |_: &PgPool, revoked: &InMemoryRevocationStore| {
                 revoked.revoke_all_for_user(WRITER, 3600).await.unwrap();
@@ -1120,6 +1308,7 @@ mod standing_changed_after_submission {
         };
         assert_eq!((state.as_str(), written), ("failed", 0), "{error:?}");
         assert!(error.as_deref().is_some_and(|e| e.contains("revocation")), "{error:?}");
+        assert_eq!(the_record(&records), credential_refused("Token has been revoked"));
     }
 }
 

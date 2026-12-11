@@ -346,6 +346,15 @@ impl Tenant {
         }
     }
 
+    /// The tenant work stored under `key` runs in, for work that runs after the request that
+    /// stored it, as from `origin`: `None` is the default tenant.
+    ///
+    /// It reads no headers: the key was resolved from the request that stored the work when
+    /// that request was admitted, and nothing the work carries may name another tenant.
+    pub(crate) const fn stored(key: Option<String>, origin: Origin) -> Self {
+        Self { key, origin }
+    }
+
     /// A tenant named by `key`, for a unit test of what runs after admission.
     #[cfg(all(test, feature = "rest"))]
     pub(crate) fn named(key: &str) -> Self {

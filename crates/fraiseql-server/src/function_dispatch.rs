@@ -173,14 +173,16 @@ impl Replay {
 
 /// The principal a recorded dispatch acts for when it runs again: its stored caller,
 /// admitted again as `/graphql` would admit that principal now, or `None` when none was
-/// recorded and the dispatch runs as its function's `run_as` identity.
+/// recorded and the dispatch runs as its function's `run_as` identity. The dispatch runs in
+/// `tenant`, `None` for the default one.
 ///
 /// # Errors
 ///
-/// Why the caller is not acted for: the row is dead-lettered with it.
+/// Why the caller is not acted for, recorded: the row is dead-lettered with it.
 pub(crate) async fn replayed_caller(
     replay: &Replay,
     recorded: Option<&serde_json::Value>,
+    tenant: Option<&str>,
 ) -> Result<Option<fraiseql_core::security::SecurityContext>, String> {
     let Some(recorded) = recorded else {
         return Ok(None);
@@ -194,6 +196,10 @@ pub(crate) async fn replayed_caller(
     )
     .await
     .map(Some)
+    .map_err(|refusal| {
+        refusal.record(recorded, crate::admission::audit::FUNCTION, tenant);
+        refusal.to_string()
+    })
 }
 
 async fn replay_one(

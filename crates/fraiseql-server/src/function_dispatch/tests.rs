@@ -81,7 +81,7 @@ fn replay(now: RequestIdentity) -> Replay {
 }
 
 async fn roles_on_replay(recorded: &serde_json::Value, now: RequestIdentity) -> Vec<String> {
-    let mut roles = replayed_caller(&replay(now), Some(recorded))
+    let mut roles = replayed_caller(&replay(now), Some(recorded), None)
         .await
         .unwrap()
         .expect("the caller is acted for")
@@ -127,5 +127,62 @@ async fn a_token_claim_naming_the_enrichment_roles_record_does_not_set_it() {
 
 #[tokio::test]
 async fn a_dispatch_with_no_caller_runs_as_its_function() {
-    assert!(replayed_caller(&replay(granting(&[])), None).await.unwrap().is_none());
+    assert!(replayed_caller(&replay(granting(&[])), None, None).await.unwrap().is_none());
+}
+
+/// A replayed dispatch whose stored caller no longer admits it writes one record of the
+/// refusal, as a request's would be: from the function, naming the caller and the tenant
+/// the dispatch runs in.
+mod refusal_records {
+    use fraiseql_core::fraiseql_time::jiff::SignedDuration;
+    use fraiseql_time::Timestamp;
+
+    use super::{bearer, granting, recorded, replay};
+    use crate::{
+        admission::{TOKEN_EXPIRED, audit::captured},
+        function_dispatch::replayed_caller,
+    };
+
+    #[tokio::test]
+    async fn a_replayed_caller_whose_token_expired_is_recorded_from_the_function() {
+        let mut principal = bearer(&["editor"]);
+        principal.expires_at = Timestamp::now() - SignedDuration::from_secs(1);
+        let caller = recorded(principal, &granting(&[])).await;
+        captured::take_entries();
+
+        let reason = replayed_caller(&replay(granting(&[])), Some(&caller), Some("t_replay"))
+            .await
+            .expect_err("an expired caller is not acted for");
+
+        assert!(reason.contains("expired"), "the dead-letter reason is unchanged: {reason}");
+        let entries = captured::take_entries();
+        assert_eq!(entries.len(), 1, "one record: {entries:?}");
+        let entry = &entries[0];
+        assert_eq!(
+            (
+                entry.event_type.as_str(),
+                entry.operation.as_str(),
+                entry.error_message.as_deref(),
+                entry.subject.as_deref(),
+            ),
+            ("auth_failure", "check_revocation", Some(TOKEN_EXPIRED), Some("user-1")),
+        );
+        assert_eq!(
+            entry.context.as_deref(),
+            Some(r#"peer_ip="(function)"; tenant="(default)"; requested_tenant="t_replay""#),
+        );
+    }
+
+    /// The control: a caller still admitted is acted for, and nothing is recorded.
+    #[tokio::test]
+    async fn a_replayed_caller_still_admitted_writes_no_record() {
+        let caller = recorded(bearer(&["editor"]), &granting(&[])).await;
+        captured::take_entries();
+        let replayed = replayed_caller(&replay(granting(&[])), Some(&caller), Some("t_replay"))
+            .await
+            .expect("acted for");
+        assert!(replayed.is_some());
+        let entries = captured::take_entries();
+        assert!(entries.is_empty(), "{entries:?}");
+    }
 }

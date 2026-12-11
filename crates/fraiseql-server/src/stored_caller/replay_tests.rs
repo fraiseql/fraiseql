@@ -89,6 +89,7 @@ async fn refused(caller: &Value, checks: CallerChecks<'_>) -> String {
     replay_caller(Some(caller), checks, fraiseql_core::fraiseql_time::Timestamp::now())
         .await
         .unwrap_err()
+        .to_string()
 }
 
 // ── Shape of what is stored ──────────────────────────────────────────────────────────────
@@ -180,7 +181,8 @@ async fn a_bearer_caller_whose_token_expired_is_not_acted_for() {
         + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(2);
     let reason = replay_caller(Some(&stored(&live_token())), with_revocation(&revocation), later)
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(reason.contains("expired"), "{reason}");
 }
 
@@ -311,7 +313,9 @@ async fn replay_service_account(
         revocation:       None,
         service_accounts: Some(now),
     };
-    replay_caller(Some(recorded), checks, fraiseql_core::fraiseql_time::Timestamp::now()).await
+    replay_caller(Some(recorded), checks, fraiseql_core::fraiseql_time::Timestamp::now())
+        .await
+        .map_err(|refusal| refusal.to_string())
 }
 
 #[test]

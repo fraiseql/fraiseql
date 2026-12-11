@@ -354,6 +354,16 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- token_revocation_tests"
 
 [[shard]]
+name = "mcp-tenant-dispatch"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test mcp_tenant_dispatch_e2e_pg -- --test-threads=1"
+
+[[shard]]
+name = "server-lib-function-dispatch"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --lib -- function_dispatch::"
+
+[[shard]]
 name = "async-operations"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test async_operations_e2e_pg -- --test-threads=1"
@@ -2500,10 +2510,53 @@ shard = "server-lib-flight-seam"
 id = "tenant-dispatch.async-worker"
 file = "crates/fraiseql-server/src/async_operations/worker.rs"
 function = "execute_claimed"
-anchor = "dispatch_to_tenant(state, op.tenant_key.as_deref())"
-mutant = "dispatch_to_tenant(state, None)"
+anchor = "op.tenant_key.clone(),"
+mutant = "{ let _ = &op.tenant_key; None },"
 killers = ["the_worker_runs_an_operation_in_its_stored_tenant"]
 shard = "async-operations"
+
+[[site]]
+id = "audit.async-worker.dispatch"
+file = "crates/fraiseql-server/src/async_operations/worker.rs"
+function = "execute_claimed"
+anchor = "let dispatch = match tenant.dispatch(state) {"
+mutant = "let dispatch = match tenant_dispatch::dispatch_to_tenant(state, tenant.key()).map_err(Refusal::Dispatch) {"
+killers = [
+  "a_tenant_suspended_before_the_worker_runs_its_operation_is_recorded_at_dispatch",
+]
+shard = "async-operations"
+
+[[site]]
+id = "audit.async-worker.readmit"
+file = "crates/fraiseql-server/src/async_operations/worker.rs"
+function = "execute_claimed"
+anchor = "refusal.record(&op.security_context, audit::ASYNC_WORKER, op.tenant_key.as_deref());"
+mutant = "let _ = &refusal;"
+killers = [
+  "standing_changed_after_submission::a_token_revoked_after_submission_is_not_admitted",
+  "standing_changed_after_submission::a_subject_deprovisioned_after_submission_is_not_admitted",
+]
+shard = "async-operations"
+
+[[site]]
+id = "audit.function.replay"
+file = "crates/fraiseql-server/src/function_dispatch.rs"
+function = "replayed_caller"
+anchor = "refusal.record(recorded, crate::admission::audit::FUNCTION, tenant);"
+mutant = "let _ = (recorded, tenant);"
+killers = [
+  "function_dispatch::tests::refusal_records::a_replayed_caller_whose_token_expired_is_recorded_from_the_function",
+]
+shard = "server-lib-function-dispatch"
+
+[[site]]
+id = "audit.mcp.charge"
+file = "crates/fraiseql-server/src/mcp/handler.rs"
+function = "call_tool_from"
+anchor = "tenant.charge(state, security_context, cost).map_err(|refusal| match refusal {"
+mutant = "crate::routes::graphql::tenant_dispatch::charge_cost_budget(state, tenant.key(), security_context, cost).map_err(Refusal::Cost).map_err(|refusal| match refusal {"
+killers = ["a_tenants_mcp_tool_calls_are_charged_to_its_cost_window"]
+shard = "mcp-tenant-dispatch"
 
 # The observer event filter (family `event-filter`): the tenant arm of the rule, and each
 # transport's call to it. The mutant admits every event.

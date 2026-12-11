@@ -93,6 +93,14 @@ impl Origin {
 /// alphabet (`[a-zA-Z0-9_]`), so no tenant key can equal it.
 pub const DEFAULT_TENANT_NAME: &str = "(default)";
 
+/// The address a refusal by the async-operations worker is recorded from: it runs an
+/// operation after the request that submitted it, with no client of its own.
+pub const ASYNC_WORKER: &str = "(async worker)";
+
+/// The address a refusal of a function's own work is recorded from: a dispatched
+/// function's query, or a dispatch the ledger replays, has no client of its own.
+pub const FUNCTION: &str = "(function)";
+
 /// The tenant a request's headers name, if any: `X-Tenant-ID`, else `Host`.
 #[must_use]
 pub fn requested_tenant(headers: &HeaderMap) -> Option<String> {

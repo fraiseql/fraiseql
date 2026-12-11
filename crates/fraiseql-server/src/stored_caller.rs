@@ -73,21 +73,25 @@ async fn replay_caller(
     caller: Option<&serde_json::Value>,
     checks: CallerChecks<'_>,
     now: fraiseql_time::Timestamp,
-) -> Result<Option<SecurityContext>, String> {
+) -> Result<Option<SecurityContext>, CallerRefusal> {
     let Some(caller) = caller else {
         return Ok(None);
     };
     let StoredCaller {
         principal,
         credential,
-    } = serde_json::from_value(caller.clone())
-        .map_err(|_| "the recorded caller is not in a form this server reads".to_string())?;
+    } = serde_json::from_value(caller.clone()).map_err(|_| {
+        CallerRefusal::credential(
+            NOT_REVERIFIABLE,
+            "the recorded caller is not in a form this server reads".to_string(),
+        )
+    })?;
     match principal.provenance() {
         Some(Provenance::BearerToken) => {
             if principal.expires_at <= now {
-                return Err(format!(
-                    "the caller's bearer token expired at {}",
-                    principal.expires_at
+                return Err(CallerRefusal::credential(
+                    crate::admission::TOKEN_EXPIRED,
+                    format!("the caller's bearer token expired at {}", principal.expires_at),
                 ));
             }
             if let Some(revocation) = checks.revocation {
@@ -95,8 +99,11 @@ async fn replay_caller(
                 let iat = principal.attributes.get("iat").and_then(serde_json::Value::as_i64);
                 revocation.check_token(jti, principal.user_id.as_str(), iat).await.map_err(
                     |_| {
-                        "the caller's bearer token no longer passes the revocation check"
-                            .to_string()
+                        CallerRefusal::credential(
+                            crate::admission::TOKEN_REVOKED,
+                            "the caller's bearer token no longer passes the revocation check"
+                                .to_string(),
+                        )
                     },
                 )?;
             }
@@ -104,16 +111,25 @@ async fn replay_caller(
         Some(Provenance::ServiceAccount) => {
             checks
                 .service_accounts
-                .ok_or_else(|| "no service accounts are configured now".to_string())?
-                .still_grants(&principal, credential.as_deref())?;
+                .ok_or_else(|| "no service accounts are configured now".to_string())
+                .and_then(|accounts| accounts.still_grants(&principal, credential.as_deref()))
+                .map_err(|reason| CallerRefusal::credential(ACCOUNT_CHANGED, reason))?;
         },
         Some(other) => {
-            return Err(format!(
-                "the caller was authenticated by {}, which is not re-verified to act again",
-                other.describe()
+            return Err(CallerRefusal::credential(
+                NOT_REVERIFIABLE,
+                format!(
+                    "the caller was authenticated by {}, which is not re-verified to act again",
+                    other.describe()
+                ),
             ));
         },
-        None => return Err("the caller's authenticator is not recorded".to_string()),
+        None => {
+            return Err(CallerRefusal::credential(
+                NOT_REVERIFIABLE,
+                "the caller's authenticator is not recorded".to_string(),
+            ));
+        },
     }
     Ok(Some(principal))
 }
@@ -123,6 +139,99 @@ async fn replay_caller(
 /// it is refused as a revoked token is.
 pub(crate) const UNCHECKABLE_CALLER: &str = "the recorded caller cannot be checked against token \
                                              revocation; resubmit with a live credential";
+
+/// What a credential refusal of a stored caller is recorded as when it cannot be checked
+/// again: an unreadable record, or an authenticator that is not re-verified.
+const NOT_REVERIFIABLE: &str = "caller not re-verifiable";
+
+/// What a credential refusal of a stored service account is recorded as: it is no longer
+/// configured, or no longer with the ceiling and secret it was stored with.
+const ACCOUNT_CHANGED: &str = "service account changed";
+
+/// Why a stored caller is not acted for again. Its words, [`Display`](std::fmt::Display),
+/// are what the deferred work fails with; [`record`](Self::record) writes its record.
+#[derive(Debug)]
+pub(crate) enum CallerRefusal {
+    /// The caller's credential no longer admits it, or cannot be checked again.
+    Credential {
+        /// What the record says: the refusal's class, never the credential.
+        class:  &'static str,
+        /// What the deferred work fails with.
+        reason: String,
+    },
+    /// Identity resolution denied the caller.
+    #[cfg(feature = "auth")]
+    IdentityDenied,
+    /// Identity resolution could not reach its source.
+    #[cfg(feature = "auth")]
+    IdentityUnavailable,
+}
+
+impl CallerRefusal {
+    const fn credential(class: &'static str, reason: String) -> Self {
+        Self::Credential { class, reason }
+    }
+
+    /// Record this refusal of the caller stored as `caller`, by the work that runs for it
+    /// from `address`, in tenant `requested`: a credential's an authentication failure at
+    /// `check_revocation`, identity's at `identify`, as admission records them for a
+    /// request.
+    pub(crate) fn record(
+        &self,
+        caller: &serde_json::Value,
+        address: &str,
+        requested: Option<&str>,
+    ) {
+        use crate::admission::audit;
+        let principal = serde_json::from_value::<StoredCaller>(caller.clone())
+            .map(|stored| stored.principal)
+            .or_else(|_| serde_json::from_value::<SecurityContext>(caller.clone()))
+            .ok();
+        let origin = audit::Origin::new(address.to_string(), principal.as_ref());
+        let requested = Some(requested.unwrap_or(audit::DEFAULT_TENANT_NAME));
+        match self {
+            Self::Credential { class, .. } => audit::record(
+                audit::Kind::AuthFailure,
+                class,
+                &origin,
+                "check_revocation",
+                requested,
+            ),
+            #[cfg(feature = "auth")]
+            Self::IdentityDenied => {
+                audit::refused(
+                    &crate::admission::Refusal::IdentityDenied,
+                    &origin,
+                    audit::IDENTIFY,
+                    requested,
+                );
+            },
+            #[cfg(feature = "auth")]
+            Self::IdentityUnavailable => {
+                audit::refused(
+                    &crate::admission::Refusal::IdentityUnavailable,
+                    &origin,
+                    audit::IDENTIFY,
+                    requested,
+                );
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for CallerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Credential { reason, .. } => f.write_str(reason),
+            #[cfg(feature = "auth")]
+            Self::IdentityDenied => f.write_str(crate::identity::EnrichmentOutcome::DENIED_MESSAGE),
+            #[cfg(feature = "auth")]
+            Self::IdentityUnavailable => {
+                f.write_str(crate::identity::EnrichmentOutcome::UNAVAILABLE_MESSAGE)
+            },
+        }
+    }
+}
 
 /// Admit a stored caller again, as `/graphql` would admit that principal now, before the
 /// work recorded with it runs:
@@ -139,19 +248,19 @@ pub(crate) const UNCHECKABLE_CALLER: &str = "the recorded caller cannot be check
 ///
 /// # Errors
 ///
-/// Why the caller is not acted for.
+/// Why the caller is not acted for, which [`CallerRefusal::record`] records.
 pub(crate) async fn readmit_stored_caller(
     caller: &serde_json::Value,
     checks: CallerChecks<'_>,
     #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
     now: fraiseql_time::Timestamp,
-) -> Result<SecurityContext, String> {
+) -> Result<SecurityContext, CallerRefusal> {
+    let uncheckable =
+        || CallerRefusal::credential(NOT_REVERIFIABLE, UNCHECKABLE_CALLER.to_string());
     if serde_json::from_value::<StoredCaller>(caller.clone()).is_err() {
-        return Err(UNCHECKABLE_CALLER.to_string());
+        return Err(uncheckable());
     }
-    let mut principal = replay_caller(Some(caller), checks, now)
-        .await?
-        .ok_or_else(|| UNCHECKABLE_CALLER.to_string())?;
+    let mut principal = replay_caller(Some(caller), checks, now).await?.ok_or_else(uncheckable)?;
     if principal.provenance() == Some(Provenance::BearerToken) {
         clear_enrichment(&mut principal);
     }
@@ -160,10 +269,8 @@ pub(crate) async fn readmit_stored_caller(
         use crate::identity::EnrichmentOutcome;
         match crate::identity::resolve_request_identity(identity, Some(&mut principal)).await {
             EnrichmentOutcome::Proceed => {},
-            EnrichmentOutcome::Denied => return Err(EnrichmentOutcome::DENIED_MESSAGE.to_string()),
-            EnrichmentOutcome::Unavailable => {
-                return Err(EnrichmentOutcome::UNAVAILABLE_MESSAGE.to_string());
-            },
+            EnrichmentOutcome::Denied => return Err(CallerRefusal::IdentityDenied),
+            EnrichmentOutcome::Unavailable => return Err(CallerRefusal::IdentityUnavailable),
         }
     }
     Ok(principal)

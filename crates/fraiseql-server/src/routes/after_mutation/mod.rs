@@ -432,7 +432,8 @@ pub async fn replay_recorded(
         .ok_or_else(|| format!("function `{}` is no longer loaded", due.function_name))?;
     let payload: EventPayload = serde_json::from_value(due.payload.clone())
         .map_err(|e| format!("the recorded payload cannot be read: {e}"))?;
-    let caller = crate::function_dispatch::replayed_caller(replay, due.caller.as_ref()).await?;
+    let caller =
+        crate::function_dispatch::replayed_caller(replay, due.caller.as_ref(), tenant).await?;
     let base = base_dispatcher(
         hooks,
         source,

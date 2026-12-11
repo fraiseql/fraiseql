@@ -69,7 +69,9 @@ async fn readmit(
     checks: CallerChecks<'_>,
     identity: &RequestIdentity,
 ) -> Result<SecurityContext, String> {
-    readmit_stored_caller(caller, checks, identity, Timestamp::now()).await
+    readmit_stored_caller(caller, checks, identity, Timestamp::now())
+        .await
+        .map_err(|refusal| refusal.to_string())
 }
 
 const fn revocation(manager: &TokenRevocationManager) -> CallerChecks<'_> {
