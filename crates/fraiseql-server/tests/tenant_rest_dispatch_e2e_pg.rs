@@ -43,6 +43,53 @@ use tower::ServiceExt as _;
 #[path = "tenant_rest_dispatch_e2e_pg/enrichment_consumer.rs"]
 mod enrichment_consumer;
 
+/// The audit records written in this process, kept: installed by [`setup_with`] before any
+/// request, so it is the process's logger.
+#[cfg(feature = "auth")]
+mod ledger {
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use fraiseql_auth::audit::logger::{
+        AuditEntry, AuditLogger, get_audit_logger, init_audit_logger,
+    };
+
+    pub struct Ledger(Mutex<Vec<AuditEntry>>);
+
+    impl AuditLogger for Ledger {
+        fn log_entry(&self, entry: AuditEntry) {
+            self.0.lock().unwrap().push(entry);
+        }
+    }
+
+    static LEDGER: LazyLock<Arc<Ledger>> = LazyLock::new(|| {
+        let ledger = Arc::new(Ledger(Mutex::new(Vec::new())));
+        init_audit_logger(ledger.clone());
+        ledger
+    });
+
+    /// Install the ledger, and check it is the logger records are written to: a cell that
+    /// asserts no record would otherwise pass on a logger that keeps none.
+    pub fn install() {
+        let ledger = Arc::clone(&LEDGER);
+        let logger = get_audit_logger();
+        assert!(
+            std::ptr::addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&ledger)),
+            "the ledger is the process's audit logger"
+        );
+    }
+
+    /// The records naming `subject` written since the last call for it, taken.
+    #[cfg(feature = "functions-runtime")]
+    pub fn take_for(subject: &str) -> Vec<AuditEntry> {
+        install();
+        let mut entries = LEDGER.0.lock().unwrap();
+        let (taken, kept) =
+            entries.drain(..).partition(|entry| entry.subject.as_deref() == Some(subject));
+        *entries = kept;
+        taken
+    }
+}
+
 const TENANT: &str = "p1550rest";
 const TENANT_ROW: &str = "TENANT-ROW";
 const PUBLIC_DECOY: &str = "PUBLIC-DECOY";
@@ -192,6 +239,8 @@ async fn setup_with(
     adjust: impl FnOnce(&mut TenantRegistrationRequest),
 ) -> Option<(PostgresAdapter, AppState)> {
     let url = try_database_url()?;
+    #[cfg(feature = "auth")]
+    ledger::install();
     let admin = PostgresAdapter::new(&url).await.expect("connect to the test database");
     let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
     tokio::spawn(connection);
@@ -738,6 +787,117 @@ mod function_writes {
             "suspended: {refused:?}"
         );
         assert_eq!(labels_in(&admin, "public").await, [PUBLIC_DECOY], "nothing reached public");
+    }
+
+    /// The subject a function's records name: its `run_as` job.
+    #[cfg(feature = "auth")]
+    const JOB: &str = "system_job:p1550_fn";
+
+    /// The one record in `records`, as `(event, step, reason, context)`.
+    #[cfg(feature = "auth")]
+    fn the_record(
+        records: &[fraiseql_auth::audit::logger::AuditEntry],
+    ) -> (&str, &str, Option<&str>, Option<&str>) {
+        assert_eq!(records.len(), 1, "one record: {records:?}");
+        let record = &records[0];
+        (
+            record.event_type.as_str(),
+            record.operation.as_str(),
+            record.error_message.as_deref(),
+            record.context.as_deref(),
+        )
+    }
+
+    /// An unregistered or suspended tenant's refused write is recorded once each, as
+    /// admission records a request's: at `dispatch`, from the function, naming the tenant.
+    /// A write its tenant serves writes none.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn an_unregistered_or_suspended_tenants_function_write_is_recorded_at_dispatch() {
+        let Some((_admin, state)) = setup().await else {
+            return;
+        };
+        ledger::take_for(JOB);
+        let served = RunAsQueryExecutor::new(ExecutorSource::of(&state), run_as(Some(TENANT)));
+        served.execute_query(WRITE, None).await.expect("the write runs");
+        let records = ledger::take_for(JOB);
+        assert!(records.is_empty(), "a served write writes none: {records:?}");
+
+        let unknown =
+            RunAsQueryExecutor::new(ExecutorSource::of(&state), run_as(Some("p1550nobody")));
+        unknown.execute_query(WRITE, None).await.expect_err("unregistered");
+        assert_eq!(
+            the_record(&ledger::take_for(JOB)),
+            (
+                "admission_refused",
+                "dispatch",
+                Some("tenant not served"),
+                Some(
+                    r#"peer_ip="(function)"; tenant="p1550nobody"; requested_tenant="p1550nobody""#
+                ),
+            ),
+        );
+
+        state.tenant_registry().unwrap().suspend(TENANT).unwrap();
+        served.execute_query(WRITE, None).await.expect_err("suspended");
+        assert_eq!(
+            the_record(&ledger::take_for(JOB)),
+            (
+                "admission_refused",
+                "dispatch",
+                Some("tenant suspended"),
+                Some(r#"peer_ip="(function)"; tenant="p1550rest"; requested_tenant="p1550rest""#),
+            ),
+        );
+    }
+
+    /// A function's write over its tenant's cost budget is refused and recorded at
+    /// `charge`, once per refusal, from the function.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_function_write_over_its_tenants_cost_budget_is_recorded_at_charge() {
+        let Some((_admin, state)) = setup().await else {
+            return;
+        };
+        let registry = state.tenant_registry().unwrap();
+        let executor = Arc::clone(&*registry.executor_for(Some(TENANT)).unwrap());
+        registry.upsert_with_quota(
+            TENANT,
+            executor,
+            fraiseql_server::routes::graphql::tenant_registry::TenantQuota {
+                cost_budget_per_minute: Some(1),
+                ..Default::default()
+            },
+        );
+        ledger::take_for(JOB);
+        let bridge = RunAsQueryExecutor::new(ExecutorSource::of(&state), run_as(Some(TENANT)));
+        let mut refused = 0;
+        for _ in 0..3 {
+            if bridge.execute_query(WRITE, None).await.is_err() {
+                refused += 1;
+            }
+        }
+        assert!(refused > 0, "three writes against a window of 1 were all served");
+        let records = ledger::take_for(JOB);
+        assert_eq!(records.len(), refused, "{records:?}");
+        for record in &records {
+            assert_eq!(
+                (
+                    record.event_type.as_str(),
+                    record.operation.as_str(),
+                    record.error_message.as_deref(),
+                    record.context.as_deref(),
+                ),
+                (
+                    "admission_refused",
+                    "charge",
+                    Some("cost budget exceeded"),
+                    Some(
+                        r#"peer_ip="(function)"; tenant="p1550rest"; requested_tenant="p1550rest""#
+                    ),
+                ),
+            );
+        }
     }
 
     /// A multi-tenant source's per-message tenant reaches the tenant's executor too.

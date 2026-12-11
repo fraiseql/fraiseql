@@ -81,7 +81,10 @@ enum Source {
     Tenants(Arc<TenantExecutorRegistry>),
 }
 
-use crate::routes::graphql::tenant_registry::TenantExecutorRegistry;
+use crate::{
+    admission::{Origin, Refusal, audit},
+    routes::graphql::tenant_registry::TenantExecutorRegistry,
+};
 
 impl ExecutorSource {
     /// The source the server's request path uses.
@@ -275,6 +278,21 @@ fn split_tenant_override(variables: Option<&Value>) -> (Option<Value>, Option<St
     (Some(Value::Object(map)), tenant)
 }
 
+/// Record `refusal` of a function's query, made at admission step `step` for tenant
+/// `requested` (`None`, the default tenant), and return the error the query fails with.
+fn refused(
+    refusal: Refusal,
+    origin: &Origin,
+    step: &'static str,
+    requested: Option<&str>,
+) -> fraiseql_error::FraiseQLError {
+    audit::refused(&refusal, origin, step, Some(requested.unwrap_or(audit::DEFAULT_TENANT_NAME)));
+    match refusal {
+        Refusal::Dispatch(error) | Refusal::Cost(error) | Refusal::Tenant(error) => error,
+        other => fraiseql_error::FraiseQLError::internal(format!("{other:?}")),
+    }
+}
+
 impl QueryExecutor for RunAsQueryExecutor {
     fn execute_query(
         &self,
@@ -286,7 +304,13 @@ impl QueryExecutor for RunAsQueryExecutor {
         let (variables, tenant) = split_tenant_override(variables);
         let tenant = tenant.filter(|_| self.per_message_tenant);
         let identity = resolve_identity(&self.identity, tenant.as_deref());
-        let serving = self.source.executor_for(identity.tenant_id.as_ref().map(|t| t.0.as_str()));
+        // A refusal is recorded as admission records a request's, from the function.
+        let origin = Origin::new(audit::FUNCTION.to_string(), Some(&identity));
+        let runs_in = identity.tenant_id.as_ref().map(|t| t.0.as_str());
+        let serving = self
+            .source
+            .executor_for(runs_in)
+            .map_err(|error| refused(Refusal::Dispatch(error), &origin, "dispatch", runs_in));
         // A function names the whole schema, the operations only functions may call
         // included: the serving executor's functions view. The one call of it.
         let executor = serving.map(|serving| serving.for_functions());
@@ -314,7 +338,10 @@ impl QueryExecutor for RunAsQueryExecutor {
                             key,
                             Some(identity.actor_type()),
                             cost,
-                        ),
+                        )
+                        .map_err(|error| {
+                            refused(Refusal::Cost(error), &origin, "charge", Some(key))
+                        }),
                         crate::routes::graphql::tenant_dispatch::registry_admitted_request_read_meter(
                             registry,
                             key,

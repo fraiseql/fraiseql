@@ -514,9 +514,16 @@ const ROWS: &[Row] = &[
         audit:     [
             Audit::None(NO_CALLER_CREDENTIAL),
             Audit::None(NO_CALLER_CREDENTIAL),
-            Audit::Held,
+            Audit::PinnedBy(
+                "tenant_rest_dispatch_e2e_pg::function_writes::\
+                 an_unregistered_or_suspended_tenants_function_write_is_recorded_at_dispatch",
+            ),
             Audit::None(NO_CALLER_ADDRESS),
-            Audit::Held,
+            Audit::None(
+                "a tenant-bound function's write runs on its own tenant: nothing is refused \
+                 (tenant_rest_dispatch_e2e_pg::function_writes::\
+                 a_tenant_bound_function_cannot_be_steered_to_another_tenant)",
+            ),
             Audit::None(
                 "a function reads on its own tenant's executor (5a), and each executor \
                  holds its own cache",

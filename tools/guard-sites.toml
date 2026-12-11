@@ -838,8 +838,8 @@ shard = "matrix"
 id = "tenancy.bridge.run"
 file = "crates/fraiseql-server/src/query_bridge.rs"
 function = "execute_query"
-anchor = "self.source.executor_for(identity.tenant_id.as_ref().map(|t| t.0.as_str()))"
-mutant = "self.source.executor_for({ let _ = &identity; None })"
+anchor = ".executor_for(runs_in)"
+mutant = ".executor_for({ let _ = runs_in; None })"
 killers = [
   "function_writes::a_tenants_function_write_lands_in_its_own_schema",
   "function_writes::a_per_message_tenant_reaches_its_own_executor",
@@ -2548,6 +2548,28 @@ killers = [
   "function_dispatch::tests::refusal_records::a_replayed_caller_whose_token_expired_is_recorded_from_the_function",
 ]
 shard = "server-lib-function-dispatch"
+
+[[site]]
+id = "audit.bridge.dispatch"
+file = "crates/fraiseql-server/src/query_bridge.rs"
+function = "execute_query"
+anchor = '.map_err(|error| refused(Refusal::Dispatch(error), &origin, "dispatch", runs_in));'
+mutant = ".map_err(|error| { let _ = (&origin, runs_in); error });"
+killers = [
+  "function_writes::an_unregistered_or_suspended_tenants_function_write_is_recorded_at_dispatch",
+]
+shard = "bridge"
+
+[[site]]
+id = "audit.bridge.charge"
+file = "crates/fraiseql-server/src/query_bridge.rs"
+function = "execute_query"
+anchor = 'refused(Refusal::Cost(error), &origin, "charge", Some(key))'
+mutant = "{ let _ = &origin; error }"
+killers = [
+  "function_writes::a_function_write_over_its_tenants_cost_budget_is_recorded_at_charge",
+]
+shard = "bridge"
 
 [[site]]
 id = "audit.mcp.charge"

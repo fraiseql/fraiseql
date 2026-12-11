@@ -278,7 +278,8 @@ const TENANT_CALLERS: &[(&str, &str, &str)] = &[
         "query_bridge.rs",
         "execute_query",
         "a function's query runs as the function's declared identity, admitted when the \
-         function was; the matrix holds its audit cells for the bridge suite",
+         function was; it records a tenant it cannot dispatch to or charge, from the \
+         function",
     ),
     (
         "query_bridge.rs",

@@ -2200,6 +2200,11 @@ disagreed, and the promise was the part that was wrong.
   names `(async worker)` or `(function)` as its address, with the stored caller and
   tenant.
 
+- **A function's query refused for its tenant is recorded in the audit trail**, as a
+  request is: an unregistered or suspended tenant at `dispatch`, an exhausted cost
+  budget at `charge`, each naming `(function)` as its address and the identity the
+  function runs as.
+
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
   service-account secret says so. `SecretType` is `#[non_exhaustive]`.
