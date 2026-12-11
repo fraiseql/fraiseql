@@ -2462,6 +2462,35 @@ mod reload_enrichment_readers {
         assert!(Arc::ptr_eq(&running, &state.executor()), "the reload kept the executor");
     }
 
+    /// A reload that makes a public query one only functions call applies from the first
+    /// request after the swap: clients are answered as if it did not exist, and functions
+    /// still run it.
+    #[tokio::test]
+    async fn a_reload_hiding_a_public_query_hides_it_from_clients_and_keeps_it_for_functions() {
+        use fraiseql_core::schema::OperationAudience;
+
+        let (state, _dir, path) = state(with_function_only_cached_query(false));
+        let document = "{ items { id } }";
+        let answered = state.executor().execute(document, None).await;
+        assert!(answered.is_ok(), "items is public before the reload: {answered:?}");
+
+        let mut next = with_function_only_cached_query(false);
+        next.queries.iter_mut().find(|q| q.name == "items").unwrap().expose =
+            OperationAudience::Functions;
+        next.build_indexes();
+        reload(&state, &path, &next).await.expect("a change of audience reloads");
+
+        let refused = state.executor().execute(document, None).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("Query 'items' not found in schema")),
+            "a client still reaches a query the reload hid: {refused:?}"
+        );
+        let run = state.executor().for_functions().execute(document, None).await;
+        assert_eq!(run.map_err(|e| e.to_string()), answered.map_err(|e| e.to_string()));
+    }
+
     /// The boot gates a reload runs read the whole next schema: a reload whose only reader
     /// of the enriched identity is a query only functions call is refused, as it would be
     /// were the query public, and the current schema keeps serving.

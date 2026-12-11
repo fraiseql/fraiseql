@@ -4971,6 +4971,18 @@ killers = [
 shard = "bridge"
 
 [[site]]
+id = "audience.reader.public-view"
+file = "crates/fraiseql-core/src/runtime/executor/support/hook_reader.rs"
+function = "new"
+anchor = "let ctx = ctx.public.clone().unwrap_or(ctx);"
+mutant = "let ctx = { let _ = &ctx.public; ctx };"
+killers = [
+  "a_request_path_reader_built_on_the_functions_view_reads_the_public_view",
+  "a_request_path_reader_is_refused_a_function_only_query_from_either_view",
+]
+shard = "core-lib-gates"
+
+[[site]]
 id = "audience.rebuild.functions-runtime"
 file = "crates/fraiseql-server/src/server/functions_setup.rs"
 function = "install_function_seams"

@@ -450,18 +450,36 @@ async fn cron_host(
     operations: Option<Vec<String>>,
     with_hidden: bool,
 ) -> std::sync::Arc<dyn fraiseql_functions::host::dyn_context::DynHostContext> {
-    use std::sync::Arc;
-
-    use arc_swap::ArcSwap;
     use fraiseql_core::{
         runtime::Executor,
         schema::{CompiledSchema, QueryDefinition},
     };
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    let mut schema = CompiledSchema::default();
+    schema.queries.push(QueryDefinition::new("users", "User"));
+    if with_hidden {
+        schema.queries.push(QueryDefinition::new("hidden", "User"));
+    }
+    let executor = Executor::read_only(schema, std::sync::Arc::new(FailingAdapter::new()));
+    cron_host_over(pool, function, executor, |definition| definition.operations = operations).await
+}
+
+/// The host a firing of the every-minute cron function `function`, its definition shaped by
+/// `with`, builds over `executor`, as `build_cron_pollers` builds it.
+async fn cron_host_over(
+    pool: &sqlx::PgPool,
+    function: &str,
+    executor: fraiseql_core::runtime::Executor,
+    with: impl FnOnce(&mut fraiseql_functions::FunctionDefinition),
+) -> std::sync::Arc<dyn fraiseql_functions::host::dyn_context::DynHostContext> {
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
     use fraiseql_functions::{
         FunctionDefinition, FunctionModule, FunctionObserver, RuntimeType, TriggerRegistry,
         host::live::HostContextConfig,
     };
-    use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
     use crate::{
         query_bridge::ExecutorSource, schema::loader::FunctionsConfig,
@@ -469,7 +487,7 @@ async fn cron_host(
     };
 
     let mut definition = FunctionDefinition::new(function, "cron:* * * * *", RuntimeType::Wasm);
-    definition.operations = operations;
+    with(&mut definition);
     let definitions = vec![definition];
     let hooks = FunctionsSubsystem {
         observer:         Arc::new(FunctionObserver::new()),
@@ -486,19 +504,72 @@ async fn cron_host(
         },
     }
     .into_before_mutation_hooks();
-    let mut schema = CompiledSchema::default();
-    schema.queries.push(QueryDefinition::new("users", "User"));
-    if with_hidden {
-        schema.queries.push(QueryDefinition::new("hidden", "User"));
-    }
-    let executor = Arc::new(Executor::read_only(schema, Arc::new(FailingAdapter::new())));
-    let source = ExecutorSource::single(Arc::new(ArcSwap::from(executor)));
+    let source = ExecutorSource::single(Arc::new(ArcSwap::from(Arc::new(executor))));
 
     let pollers = super::build_cron_pollers(pool, &source, &hooks, &HostContextConfig::default())
         .await
         .unwrap();
     let poller = pollers.first().expect("one poller was built");
     poller.build_host(poller.payload(fraiseql_time::Timestamp::now()), "token")
+}
+
+/// Issue acceptance: a cron function under a global `run_as` (no tenant) writes through a
+/// mutation only functions call, which a request under the same identity is refused as
+/// one the schema does not have.
+#[tokio::test]
+async fn a_cron_function_under_a_global_identity_writes_through_a_function_only_mutation() {
+    use fraiseql_core::{runtime::Executor, schema::CompiledSchema};
+    use fraiseql_functions::types::RunAs;
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+    use serde_json::json;
+
+    let Some(pool) = pool().await else {
+        eprintln!("skipping cron function-only write test: no DATABASE_URL");
+        return;
+    };
+    PgCronState::new(pool.clone()).init().await.expect("cron state DDL");
+    let document = json!({
+        "types": [{ "name": "Report", "sql_source": "v_report",
+                    "fields": [{ "name": "id", "field_type": "ID" }] }],
+        "mutations": [{ "name": "closeDay", "return_type": "Report",
+                        "sql_source": "fn_close_day", "arguments": [], "expose": "functions" }]
+    })
+    .to_string();
+    let schema = CompiledSchema::from_json_with_function_operations(&document, false).unwrap();
+    let row = std::collections::HashMap::from([
+        ("succeeded".to_string(), json!(true)),
+        ("state_changed".to_string(), json!(true)),
+        ("entity".to_string(), json!({ "id": "day-1" })),
+        ("entity_type".to_string(), json!("Report")),
+        ("cascade".to_string(), serde_json::Value::Null),
+    ]);
+    let adapter = FailingAdapter::new().with_function_response("fn_close_day", vec![row]);
+    let executor = Executor::new(schema, std::sync::Arc::new(adapter));
+    let run_as = RunAs {
+        roles: vec!["closer".to_string()],
+        user_id: Some("svc-closer".to_string()),
+        ..RunAs::default()
+    };
+    let identity = run_as.identity("nightly_close", "nightly_close");
+    let mutation = "mutation { closeDay { id } }";
+    let refused = executor.execute_with_security(mutation, None, &identity).await;
+
+    let function = format!("nightly_close_{}", std::process::id());
+    let host = cron_host_over(&pool, &function, executor, |definition| {
+        definition.run_as = Some(run_as);
+    })
+    .await;
+    let written = host.query(mutation, serde_json::Value::Null).await;
+    assert_eq!(
+        written.map_err(|e| e.to_string()),
+        Ok(json!({ "data": { "closeDay": { "id": "day-1" } } }))
+    );
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("Mutation 'closeDay' not found in schema")),
+        "a request reached a mutation only functions call: {refused:?}"
+    );
 }
 
 /// The host a cron firing builds admits only the operations its function declares:

@@ -199,6 +199,26 @@ async fn a_request_path_reader_built_on_the_functions_view_reads_the_public_view
     );
 }
 
+/// A request-path function cannot read a query only functions call: a `before:mutation`
+/// hook or a function-backed query is answered as a client is, from either view.
+#[tokio::test]
+async fn a_request_path_reader_is_refused_a_function_only_query_from_either_view() {
+    let executor = Executor::new(full(true), adapter());
+    for ctx in [
+        Arc::clone(&executor.ctx),
+        Arc::clone(&executor.for_functions().ctx),
+    ] {
+        let reader = CallerScopedReader::new(ctx, Some(&caller()));
+        let answer = reader.query("{ hiddenReport { id } }", None).await;
+        assert!(
+            answer
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("Query 'hiddenReport' not found in schema")),
+            "a request-path reader read a function-only query: {answer:?}"
+        );
+    }
+}
+
 /// Each view names the same two schemas: the public one, which every client is served,
 /// and the whole one, which internal readers (reload checks, admin tools) compare against.
 #[test]
@@ -235,6 +255,58 @@ async fn the_functions_view_runs_a_typed_function_only_write() {
     assert!(refused.contains("hideItem"), "{refused}");
     let written = written.unwrap();
     assert_eq!(written["data"]["hideItem"]["id"], json!("h1"), "{written}");
+}
+
+/// A function-only write evicts what it changed from the result cache clients read from:
+/// a client's cached `items` is read afresh after a function restocks an item.
+#[tokio::test]
+async fn a_function_only_write_evicts_a_clients_cached_read() {
+    use crate::cache::{CacheConfig, CachedDatabaseAdapter, QueryResultCache};
+
+    let mut document = document(true);
+    document["mutations"].as_array_mut().unwrap().push(json!({
+        "name": "restockItem", "return_type": "Item", "sql_source": "fn_restock_item",
+        "arguments": [], "expose": "functions"
+    }));
+    let schema =
+        CompiledSchema::from_json_with_function_operations(&document.to_string(), false).unwrap();
+    let row = HashMap::from([
+        ("succeeded".to_string(), json!(true)),
+        ("state_changed".to_string(), json!(true)),
+        ("entity".to_string(), json!({"id": "2"})),
+        ("entity_type".to_string(), json!("Item")),
+        ("cascade".to_string(), Value::Null),
+    ]);
+    let inner = fraiseql_test_utils::failing_adapter::FailingAdapter::new()
+        .with_response("v_item", vec![JsonbValue::new(json!({"id": "1"}))])
+        .with_function_response("fn_restock_item", vec![row]);
+    let adapter = Arc::new(CachedDatabaseAdapter::new(
+        inner,
+        QueryResultCache::new(CacheConfig::enabled()),
+        "1".into(),
+    ));
+    let executor = Executor::new(schema, Arc::clone(&adapter));
+    let read = || answer(&executor, "{ items { id } }");
+
+    assert_eq!(read().await, json!({"data": {"items": [{"id": "1"}]}}));
+    adapter.inner().set_response(
+        "v_item",
+        vec![
+            JsonbValue::new(json!({"id": "1"})),
+            JsonbValue::new(json!({"id": "2"})),
+        ],
+    );
+    assert_eq!(
+        read().await,
+        json!({"data": {"items": [{"id": "1"}]}}),
+        "the second read is the cached one, or this cell proves nothing"
+    );
+    executor
+        .for_functions()
+        .execute_mutation_with_security("restockItem", &json!({}), Some(&caller()))
+        .await
+        .unwrap();
+    assert_eq!(read().await, json!({"data": {"items": [{"id": "1"}, {"id": "2"}]}}));
 }
 
 /// A batch of a function-only write through the functions view selects the mutation's

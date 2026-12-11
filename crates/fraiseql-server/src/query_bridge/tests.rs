@@ -204,3 +204,151 @@ async fn a_bridge_reaches_a_function_only_mutation_a_request_cannot() {
     let refused_without = executor(false).execute(mutation, None).await.unwrap_err().to_string();
     assert_eq!(refused, refused_without);
 }
+
+/// Gates on a function-only operation, reached through a function's bridge.
+///
+/// `expose` decides who can name an operation, not what it may do once named: each gate a
+/// public operation applies to a request, a function-only one applies to a function's
+/// bridge, with the same answer. Each cell sends the same document twice, under the same
+/// identity: through the bridge to the operation declared for functions only, and as a
+/// request to the same operation declared public.
+mod gates_on_a_function_only_operation {
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
+    use fraiseql_core::{runtime::Executor, schema::CompiledSchema, security::SecurityContext};
+    use fraiseql_functions::host::live::QueryExecutor as _;
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+    use serde_json::{Value, json};
+
+    /// `closeOrder`, a write, declared with `audience` and shaped by `with`; its result
+    /// type `Order` has an `id` and a `secret` readable with the `read:Order.secret` scope,
+    /// which the `auditor` role grants.
+    fn executor(audience: &str, with: &(dyn Fn(&mut Value) + Sync)) -> Arc<Executor> {
+        let mut mutation = json!({
+            "name": "closeOrder", "return_type": "Order", "sql_source": "fn_close_order",
+            "operation": { "Update": { "table": "tb_order" } }, "arguments": [],
+            "expose": audience
+        });
+        with(&mut mutation);
+        let document = json!({
+            "types": [{
+                "name": "Order",
+                "sql_source": "v_order",
+                "fields": [
+                    { "name": "id", "field_type": "ID" },
+                    { "name": "secret", "field_type": "String",
+                      "requires_scope": "read:Order.secret" }
+                ]
+            }],
+            "mutations": [mutation],
+            "security": {
+                "role_definitions": [{ "name": "auditor", "scopes": ["read:Order.secret"] }]
+            }
+        })
+        .to_string();
+        let schema = CompiledSchema::from_json_with_function_operations(&document, false).unwrap();
+        let row = std::collections::HashMap::from([
+            ("succeeded".to_string(), json!(true)),
+            ("state_changed".to_string(), json!(true)),
+            ("entity".to_string(), json!({ "id": "o1", "secret": "s1" })),
+            ("entity_type".to_string(), json!("Order")),
+            ("cascade".to_string(), Value::Null),
+        ]);
+        let adapter = FailingAdapter::new().with_function_response("fn_close_order", vec![row]);
+        Arc::new(Executor::new(schema, Arc::new(adapter)))
+    }
+
+    /// A function's identity: global (no tenant), with `roles` and `scopes`.
+    fn identity(roles: &[&str], scopes: &[&str]) -> SecurityContext {
+        SecurityContext::system_job(
+            "closer",
+            "fire-1",
+            roles.iter().map(ToString::to_string).collect(),
+            scopes.iter().map(ToString::to_string).collect(),
+            None,
+        )
+    }
+
+    /// What the bridge answers for the function-only operation, and what a request under
+    /// the same identity is answered for the public one; an error as its message.
+    async fn answers(
+        document: &str,
+        identity: &SecurityContext,
+        with: &(dyn Fn(&mut Value) + Sync),
+    ) -> (Result<Value, String>, Result<Value, String>) {
+        let hidden = executor("functions", with);
+        let bridge = super::super::RunAsQueryExecutor::new(
+            super::super::ExecutorSource::single(Arc::new(ArcSwap::from(hidden))),
+            identity.clone(),
+        );
+        let through_the_bridge = bridge.execute_query(document, None).await;
+        let as_a_request =
+            executor("public", with).execute_with_security(document, None, identity).await;
+        (
+            through_the_bridge.map_err(|e| e.to_string()),
+            as_a_request.map_err(|e| e.to_string()),
+        )
+    }
+
+    fn requiring_billing(mutation: &mut Value) {
+        mutation["requires_role"] = json!("billing");
+    }
+
+    #[tokio::test]
+    async fn a_required_role_refuses_a_function_without_it_as_it_refuses_a_request() {
+        let (bridge, request) = answers(
+            "mutation { closeOrder { id } }",
+            &identity(&["reporter"], &[]),
+            &requiring_billing,
+        )
+        .await;
+        assert!(
+            bridge
+                .as_ref()
+                .is_err_and(|e| e.contains("Mutation 'closeOrder' not found in schema")),
+            "the bridge wrote without the role: {bridge:?}"
+        );
+        assert_eq!(bridge, request);
+    }
+
+    #[tokio::test]
+    async fn a_required_role_admits_a_function_holding_it() {
+        let (bridge, request) = answers(
+            "mutation { closeOrder { id } }",
+            &identity(&["billing"], &[]),
+            &requiring_billing,
+        )
+        .await;
+        assert_eq!(bridge, Ok(json!({ "data": { "closeOrder": { "id": "o1" } } })));
+        assert_eq!(bridge, request);
+    }
+
+    #[tokio::test]
+    async fn a_scoped_field_is_answered_to_a_function_without_the_scope_as_to_a_request() {
+        let document = "mutation { closeOrder { id secret } }";
+        let (without, request) = answers(document, &identity(&[], &[]), &|_| {}).await;
+        let (with, _) = answers(document, &identity(&["auditor"], &[]), &|_| {}).await;
+        assert!(
+            without.as_ref().is_err_and(|e| e.contains("requires a scope you do not have")),
+            "the bridge read a scoped field without the scope: {without:?}"
+        );
+        assert_eq!(without, request);
+        assert_eq!(with, Ok(json!({ "data": { "closeOrder": { "id": "o1", "secret": "s1" } } })));
+    }
+
+    #[tokio::test]
+    async fn a_tenant_inject_refuses_a_global_function_as_it_refuses_a_tenantless_request() {
+        let (bridge, request) =
+            answers("mutation { closeOrder { id } }", &identity(&[], &[]), &|mutation| {
+                mutation["inject_params"] =
+                    json!({ "tenant_id": { "source": "jwt", "claim": "tenant_id" } });
+            })
+            .await;
+        assert!(
+            bridge.as_ref().is_err_and(|e| e.contains("JWT claim 'tenant_id' not present")),
+            "a global identity wrote with a tenant inject: {bridge:?}"
+        );
+        assert_eq!(bridge, request);
+    }
+}
