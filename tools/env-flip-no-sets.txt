@@ -3,4 +3,3 @@
 # unless it is named here, and an entry that no longer describes its binary.
 fraiseql-server::test::observer_headers_env_e2e_pg each test sets a variable named for itself; no sibling reads it
 fraiseql-server::test::pool_size_pg sets built from a variable; every env read is pinned inside temp_env
-fraiseql-test-support::lib set through EnvGuard::set under the file's ENV_LOCK; the reader does not follow wrappers

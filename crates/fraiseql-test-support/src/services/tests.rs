@@ -1,42 +1,6 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
-#![allow(clippy::await_holding_lock)] // Reason: the env lock must span the awaited getter — that is what serializes env access
-
-use std::sync::Mutex;
 
 use super::{host_port, normalize, postgres, redis};
-
-/// Serializes the tests that mutate process env (env vars are process-global;
-/// two parallel env tests would race each other).
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-/// Locks [`ENV_LOCK`] even when a previous holder panicked — the guard's Drop
-/// restores env state, so a poisoned lock is still consistent.
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Sets an env var for the test's scope and restores the previous value on drop.
-struct EnvGuard {
-    name: &'static str,
-    prev: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        let prev = std::env::var(name).ok();
-        std::env::set_var(name, value);
-        Self { name, prev }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => std::env::set_var(self.name, v),
-            None => std::env::remove_var(self.name),
-        }
-    }
-}
 
 /// The port the unreachable-URL tests probe: port 0, which no socket listens on, because
 /// binding it binds an ephemeral port instead. A connection to it is refused on every run,
@@ -48,37 +12,47 @@ const fn unreachable_port() -> u16 {
 
 /// #879: "available" must mean *reachable*, not merely *configured*. A
 /// `DATABASE_URL` pointing at a closed port must read as no-database so the
-/// documented skip path skips instead of hard-failing in test setup.
+/// documented skip path skips instead of hard-failing in test setup. The skip path is the
+/// one a run that binds no database takes, so the switch saying it binds one is unset.
 #[tokio::test]
 async fn postgres_with_unreachable_url_reads_as_unavailable() {
-    let _lock = env_lock();
     let url = format!("postgresql://u:p@127.0.0.1:{}/db", unreachable_port());
-    let _guard = EnvGuard::set("DATABASE_URL", &url);
-    assert!(
-        postgres().await.is_none(),
-        "postgres() returned Some for an unreachable DATABASE_URL"
-    );
+    let found = temp_env::async_with_vars(
+        [
+            ("DATABASE_URL", Some(url.as_str())),
+            (crate::db::REQUIRE_POSTGRES_ENV, None),
+        ],
+        postgres(),
+    )
+    .await;
+    assert!(found.is_none(), "postgres() returned Some for an unreachable DATABASE_URL");
 }
 
 /// The positive direction: a URL whose host:port accepts TCP connections is
 /// returned as-is (the probe checks reachability, not protocol).
 #[tokio::test]
 async fn postgres_with_reachable_url_is_returned() {
-    let _lock = env_lock();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("postgresql://u:p@{}/db", listener.local_addr().unwrap());
-    let _guard = EnvGuard::set("DATABASE_URL", &url);
-    let svc = postgres().await.expect("reachable DATABASE_URL must resolve");
+    let found = temp_env::async_with_vars([("DATABASE_URL", Some(url.as_str()))], postgres()).await;
+    let svc = found.expect("reachable DATABASE_URL must resolve");
     assert_eq!(svc.url(), url);
 }
 
-/// The siblings share the policy: an unreachable `REDIS_URL` also skips.
+/// The siblings share the policy: an unreachable `REDIS_URL` also skips, in a run that
+/// does not say it binds Redis.
 #[tokio::test]
 async fn redis_with_unreachable_url_reads_as_unavailable() {
-    let _lock = env_lock();
     let url = format!("redis://127.0.0.1:{}", unreachable_port());
-    let _guard = EnvGuard::set("REDIS_URL", &url);
-    assert!(redis().await.is_none(), "redis() returned Some for an unreachable REDIS_URL");
+    let found = temp_env::async_with_vars(
+        [
+            ("REDIS_URL", Some(url.as_str())),
+            (super::REQUIRE_REDIS_ENV, None),
+        ],
+        redis(),
+    )
+    .await;
+    assert!(found.is_none(), "redis() returned Some for an unreachable REDIS_URL");
 }
 
 #[test]

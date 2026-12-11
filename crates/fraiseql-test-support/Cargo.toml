@@ -70,6 +70,9 @@ tokio = { workspace = true }
 # The fixture's self-test reads the served key set through the client every
 # validator uses. A dev-dependency only: the library still pulls no workspace crate.
 fraiseql-jwks = { workspace = true }
+# The service-URL tests set DATABASE_URL and REDIS_URL under temp_env's lock, which the
+# env-flip sweep reads.
+temp-env = { workspace = true }
 
 [[test]]
 name = "test_issuer_test"
