@@ -24,7 +24,6 @@ use fraiseql_core::{
     schema::{CompiledSchema, McpConfig, RestConfig},
 };
 use fraiseql_server::{
-    Server,
     mcp::handler::FraiseQLMcpService,
     routes::graphql::AppState,
     server_config::{AsyncOperationsConfig, ServerConfig},
@@ -161,15 +160,11 @@ async fn start_with(
         .unwrap();
     }
     // The pool backs `[identity.enrichment]` and async operations; inert otherwise.
-    let pool = Some(sqlx::PgPool::connect(&config.database_url).await.unwrap());
     tweak(&mut config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     // REST writes are mounted only on request (#865).
-    let server = Box::pin(Server::new(config, schema, adapter, pool))
-        .await
-        .unwrap()
-        .with_rest_write_surface();
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into())).await.unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -328,9 +323,7 @@ async fn an_enrichment_source_nothing_produces_refuses_to_boot() {
         "enrichment": { "enabled": true, "query": "SELECT 'x' AS locale", "map": {"locale": "user_locale"} }
     }))
     .unwrap();
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
-    let err = Box::pin(Server::new(config, schema, adapter, Some(pool)))
+    let err = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .err()
         .expect("must refuse to boot");
@@ -348,8 +341,7 @@ async fn an_enrichment_source_nothing_produces_refuses_to_boot() {
         cors_enabled: false,
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
-    let err = Box::pin(Server::new(config, schema, adapter, None))
+    let err = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .err()
         .expect("must refuse to boot without a resolver");
@@ -613,7 +605,7 @@ async fn a_federation_entity_lookup_runs_in_the_request_locale() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, None)).await.unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into())).await.unwrap();
     let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -967,8 +959,7 @@ async fn a_locale_without_a_collation_refuses_to_boot() {
         cors_enabled: false,
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
-    let err = Box::pin(Server::new(config, schema, adapter, None))
+    let err = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .err()
         .expect("a locale with no collation must not boot");

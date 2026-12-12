@@ -7,7 +7,7 @@
 //! 2. Compile via `fraiseql_cli::commands::compile::compile_to_schema()`
 //! 3. Connect to the harness PostgreSQL (Dagger-bound, or a local spawn)
 //! 4. Apply DDL (table + JSONB view matching `sql_source`)
-//! 5. Construct `PostgresAdapter` → `Server::new()`
+//! 5. Build the server with `fraiseql_server::build_server` over that database
 //! 6. Bind to port 0, spawn as background task
 //! 7. POST `{ users { id name } }` to `/graphql`
 //! 8. Assert the seeded row is present in the response
@@ -26,11 +26,10 @@
 #![allow(clippy::missing_errors_doc)] // Reason: test helpers
 #![allow(missing_docs)] // Reason: test file
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
-use fraiseql_core::db::postgres::PostgresAdapter;
-use fraiseql_server::{Server, ServerConfig};
+use fraiseql_server::ServerConfig;
 use reqwest::Client;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -140,27 +139,22 @@ impl TestPipeline {
         let schema =
             compile_to_schema(opts).await.expect("compile_to_schema must succeed").0.schema;
 
-        // ── 2. Build PostgresAdapter ───────────────────────────────────────
-        let adapter = Arc::new(
-            PostgresAdapter::new(db_url).await.expect("PostgresAdapter::new must succeed"),
-        );
-
-        // ── 3. Construct server ────────────────────────────────────────────
-        // #874: Server::new now runs ServerConfig::validate(); the default
-        // cors_enabled=true with empty origins is refused in production mode.
+        // ── 2. Build the server over the database ──────────────────────────
+        // The default cors_enabled=true with empty origins is refused in production mode.
         let config = ServerConfig {
             cors_enabled: false,
+            database_url: db_url.to_string(),
             ..ServerConfig::default()
         };
-        let server = Server::new(config, schema, adapter, None)
+        let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
             .await
-            .expect("Server::new must succeed");
+            .expect("the server builds");
 
-        // ── 4. Bind to ephemeral port ──────────────────────────────────────
+        // ── 3. Bind to ephemeral port ──────────────────────────────────────
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind to ephemeral port");
         let port = listener.local_addr().expect("local_addr").port();
 
-        // ── 5. Spawn server as background task ─────────────────────────────
+        // ── 4. Spawn server as background task ─────────────────────────────
         let (tx, rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
             server

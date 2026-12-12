@@ -681,13 +681,7 @@ async fn a_server_whose_role_owns_its_tables_without_force_refuses_to_boot() {
         ..fraiseql_server::server_config::ServerConfig::default()
     };
 
-    let booted = Box::pin(fraiseql_server::Server::new(
-        config,
-        schema.clone(),
-        Arc::new(adapter.clone()),
-        None,
-    ))
-    .await;
+    let booted = Box::pin(fraiseql_server::build_server(config, schema.clone().into())).await;
     let crossed = if booted.is_ok() {
         b_rows_seen_by_a(&Executor::new(schema, Arc::new(adapter))).await
     } else {
@@ -884,17 +878,16 @@ mod function_only_sources {
             return;
         };
         let admin = seeded(&url, DB_BOOT).await;
-        let adapter = application_adapter(&url, DB_BOOT).await;
+        // Precondition: the application role passes the row-level-security gate.
+        application_adapter(&url, DB_BOOT).await;
         let config = fraiseql_server::server_config::ServerConfig {
             cors_enabled: false,
             database_url: as_role(&url, DB_BOOT, "multitenant_app", "multitenant_app"),
             ..fraiseql_server::server_config::ServerConfig::default()
         };
-        let booted = Box::pin(fraiseql_server::Server::new(
+        let booted = Box::pin(fraiseql_server::build_server(
             config,
-            with_the_function_only_mutation(),
-            Arc::new(adapter),
-            None,
+            with_the_function_only_mutation().into(),
         ))
         .await;
         drop(admin);

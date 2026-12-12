@@ -31,10 +31,10 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 #![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -214,26 +214,15 @@ impl StudioServer {
             ..ServerConfig::default()
         };
 
-        let adapter =
-            Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
         let port = listener.local_addr().expect("local addr").port();
 
-        // The PostgreSQL runtime path installs this explicitly (boot does the same);
-        // it is `None` from `revocation_manager_from_schema` for the postgres backend.
-        let revocation = fraiseql_server::boot::postgres_revocation_manager(&config, &compiled)
+        // `build_server` installs the schema's `postgres` revocation backend, as the binary
+        // does.
+        let server = Box::pin(fraiseql_server::build_server(config, compiled.clone().into()))
             .await
-            .expect("the postgres manager");
-
-        let mut server =
-            Box::pin(Server::new(config, compiled.clone(), adapter, Some(pool.clone())))
-                .await
-                .expect("Server::new");
-        if let Some(manager) = revocation {
-            server = server.with_revocation_manager(manager);
-        }
+            .expect("the server builds");
 
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let handle = tokio::spawn(async move {

@@ -336,7 +336,7 @@ async fn start(authenticated: bool, schema: CompiledSchema) -> Option<Rig> {
             ..ServerConfig::default()
         }
     };
-    // Boxed: `Server::new`'s future trips `clippy::large_futures` when awaited inline.
+    // Boxed: the build's future trips `clippy::large_futures` when awaited inline.
     let server = Box::pin(TestServer::start_with_config(&url, config, schema)).await;
     Some(Rig { server, issuer })
 }
@@ -554,13 +554,11 @@ async fn a_relation_scoped_fact_table_its_relation_does_not_filter_is_refused_at
     seed(&adapter).await;
     let issuer = TestIssuer::start().await;
     let schema = build_unfiltered_relation_schema();
-    let booted = Box::pin(fraiseql_server::Server::new(
-        auth_config(&issuer),
-        schema.clone(),
-        Arc::new(adapter.clone()),
-        None,
-    ))
-    .await;
+    let config = ServerConfig {
+        database_url: url.clone(),
+        ..auth_config(&issuer)
+    };
+    let booted = Box::pin(fraiseql_server::build_server(config, schema.clone().into())).await;
     let Err(refusal) = booted else {
         let server =
             Box::pin(TestServer::start_with_config(&url, auth_config(&issuer), schema)).await;
