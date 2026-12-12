@@ -1,0 +1,12 @@
+cors_enabled = false
+
+[auth]
+issuer = "$RECEIVER_URL"
+audience = "fraiseql"
+
+# A Multi-Region Access Point ARN: its requests can only be signed with SigV4a.
+[storage.files]
+backend = "s3"
+bucket = "arn:aws:s3::123456789012:accesspoint/mfzwi23gnjvgw.mrap"
+region = "us-east-1"
+endpoint = "http://127.0.0.1:9"

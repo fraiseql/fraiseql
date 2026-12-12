@@ -1,0 +1,7 @@
+# An S3 bucket named by a Multi-Region Access Point ARN is refused at boot, before any
+# client is built: the S3 client cannot sign its requests.
+capability = "storage_s3"
+role = "hostile"
+
+[effect]
+refused = { message = "names an S3 Multi-Region Access Point" }

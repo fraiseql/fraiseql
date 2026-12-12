@@ -275,11 +275,30 @@ fn every_registration_names_a_real_feature() {
         .expect("fraiseql-server/Cargo.toml parses");
     let features = manifest["features"].as_table().expect("[features] table");
     for r in REGISTRY {
+        let Some(feature) = r.meta.feature else {
+            continue;
+        };
         assert!(
-            features.contains_key(r.meta.feature),
-            "`{}` names feature `{}`, which fraiseql-server/Cargo.toml does not declare",
+            features.contains_key(feature),
+            "`{}` names feature `{feature}`, which fraiseql-server/Cargo.toml does not declare",
             r.meta.name,
-            r.meta.feature
+        );
+    }
+}
+
+/// A capability every build compiles in is what its name says: published in every artifact
+/// (`Release::Default`), and gating no config key or compiled-schema section, which only a
+/// build without it could refuse.
+#[test]
+fn a_built_in_registration_ships_everywhere_and_gates_nothing() {
+    use fraiseql_core::capability::Release;
+    for r in REGISTRY.iter().filter(|r| r.meta.feature.is_none()) {
+        assert!(r.compiled_in, "`{}` names no feature but is not compiled in", r.meta.name);
+        assert_eq!(r.meta.release, Release::Default, "`{}` is built in", r.meta.name);
+        assert!(
+            r.meta.runtime_keys.is_empty() && r.meta.compiled_sections.is_empty(),
+            "`{}` is built in, so no build lacks the keys and sections it lists",
+            r.meta.name
         );
     }
 }
@@ -331,16 +350,19 @@ fn derived_lists_carry_each_registration_unchanged() {
     let mut expected_keys = Vec::new();
     let mut expected_sections = Vec::new();
     for r in REGISTRY {
+        let Some(feature) = r.meta.feature else {
+            continue;
+        };
         for key in r.meta.runtime_keys {
-            expected_keys.push((*key, r.meta.feature, r.compiled_in));
+            expected_keys.push((*key, feature, r.compiled_in));
         }
         for s in r.meta.compiled_sections {
             expected_sections.push(crate::schema::loader::GatedSection {
-                name:        s.key,
-                feature:     r.meta.feature,
+                name: s.key,
+                feature,
                 compiled_in: r.compiled_in,
-                remedy:      r.meta.remedy(),
-                activity:    s.activity,
+                remedy: r.meta.remedy(),
+                activity: s.activity,
             });
         }
     }
@@ -534,7 +556,8 @@ fn every_registration_ships_in_the_artifacts_its_release_names() {
     let full = server_feature_closure(&image_features("fraiseql-server-full"));
     let platform = server_feature_closure(&umbrella_forwards("release-full"));
     for r in REGISTRY {
-        let shipped = [&default, &full, &platform].map(|set| set.contains(r.meta.feature));
+        let shipped = [&default, &full, &platform]
+            .map(|set| r.meta.feature.is_none_or(|feature| set.contains(feature)));
         let expected = match r.meta.release {
             Release::Default => [true, true, true],
             Release::Full => [false, true, true],
@@ -544,7 +567,7 @@ fn every_registration_ships_in_the_artifacts_its_release_names() {
         };
         assert_eq!(
             shipped, expected,
-            "`{}` ({}) is registered as {:?}, but [default, -full, -platform] compile it as \
+            "`{}` ({:?}) is registered as {:?}, but [default, -full, -platform] compile it as \
              {shipped:?}",
             r.meta.name, r.meta.feature, r.meta.release
         );
@@ -569,11 +592,11 @@ fn every_stable_registration_is_forwarded_by_the_facade() {
         .collect();
     for r in REGISTRY {
         if r.meta.maturity == Maturity::Stable && r.meta.release != Release::Default {
+            let feature = r.meta.feature.unwrap_or_default();
             assert!(
-                forwarded.contains(r.meta.feature),
-                "`{}` is Stable but no `fraiseql` feature forwards `fraiseql-server?/{}`",
+                forwarded.contains(feature),
+                "`{}` is Stable but no `fraiseql` feature forwards `fraiseql-server?/{feature}`",
                 r.meta.name,
-                r.meta.feature
             );
         }
     }
@@ -632,9 +655,10 @@ fn render_matrix() -> String {
         );
         let _ = writeln!(
             out,
-            "| `{}` | `{}` | {} | {published} | {started_by} | {} | {} | {docs} |",
+            "| `{}` | {} | {} | {published} | {started_by} | {} | {} | {docs} |",
             m.name,
-            m.feature,
+            m.feature
+                .map_or_else(|| "built in".to_string(), |feature| format!("`{feature}`")),
             maturity.as_str().expect("string"),
             code(&mut m.runtime_keys.iter().copied()),
             code(&mut m.compiled_sections.iter().map(|s| s.key)),

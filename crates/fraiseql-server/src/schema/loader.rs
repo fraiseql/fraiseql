@@ -283,13 +283,14 @@ pub(crate) struct GatedSection {
 pub(crate) fn gated_sections() -> Vec<GatedSection> {
     crate::capability::REGISTRY
         .iter()
-        .flat_map(|r| {
-            r.meta.compiled_sections.iter().map(|section| GatedSection {
-                name:        section.key,
-                feature:     r.meta.feature,
+        .filter_map(|r| r.meta.feature.map(|feature| (r, feature)))
+        .flat_map(|(r, feature)| {
+            r.meta.compiled_sections.iter().map(move |section| GatedSection {
+                name: section.key,
+                feature,
                 compiled_in: r.compiled_in,
-                remedy:      r.meta.remedy(),
-                activity:    section.activity,
+                remedy: r.meta.remedy(),
+                activity: section.activity,
             })
         })
         .collect()

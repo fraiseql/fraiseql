@@ -18,6 +18,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Storage is in the capability registry, and `CapabilityMeta.feature` is an
+  `Option<&'static str>` (#3195).** A capability every build compiles in, such as the
+  `storage` core (its routes, the `local` backend and the object-key rules), registers
+  with `feature: None`; code that reads the field as a `&str` unwraps it.
+  `fraiseql capabilities --json` prints `"feature": null` for such an entry, and the
+  table prints `(built in)`. The registry and the generated Capabilities table in
+  `docs/features-compatibility-matrix.md` gain `storage` (Stable, every image),
+  `storage_s3`, `storage_gcs`, `storage_azure` and `storage_transforms` (each Preview,
+  built from source with its feature).
+
 - **WASM function components must be rebuilt: the host interface is
   `fraiseql:host@0.2.0`.** `storage-get` and `storage-put` in `fraiseql:host/io` take a
   trailing `tenant: option<string>`, and the package version is 0.2.0 (was 0.1.0) for

@@ -1,0 +1,10 @@
+cors_enabled = false
+
+[auth]
+issuer = "$RECEIVER_URL"
+audience = "fraiseql"
+
+# The local backend, under the server's own working directory.
+[storage.files]
+backend = "local"
+path = "objects"

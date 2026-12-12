@@ -43,7 +43,7 @@ pub fn run(json_mode: bool, quiet: bool) -> Result<()> {
             r.meta.name,
             maturity.as_str().unwrap_or_default(),
             if r.compiled_in { "yes" } else { "no" },
-            r.meta.feature,
+            r.meta.feature.unwrap_or("(built in)"),
             r.meta.docs.unwrap_or("-"),
         );
     }

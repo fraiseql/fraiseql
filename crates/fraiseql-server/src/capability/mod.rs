@@ -146,7 +146,31 @@ pub(crate) trait Capability: Send + Sync + std::fmt::Debug {
 
 /// Build a [`Registration`] whose `compiled_in` is the `cfg!` of the same feature
 /// literal as `meta.feature`, so the two cannot name different features.
+///
+/// `feature: built_in` registers a capability every build compiles in: it names no
+/// feature, and `compiled_in` is `true`.
 macro_rules! register {
+    (
+        capability: $capability:expr,name: $name:literal,feature: built_in,compiled_sections: $compiled:expr,runtime_keys:
+        $runtime:expr,docs: $docs:expr,maturity: $maturity:expr,release: $release:expr,entry_points:
+        $entry_points:expr,threat: $threat:expr $(,)?
+    ) => {
+        Registration {
+            meta:        CapabilityMeta {
+                name:              $name,
+                feature:           None,
+                compiled_sections: $compiled,
+                runtime_keys:      $runtime,
+                docs:              $docs,
+                maturity:          $maturity,
+                release:           $release,
+                entry_points:      $entry_points,
+            },
+            compiled_in: true,
+            capability:  &$capability,
+            threat:      $threat,
+        }
+    };
     (
         capability: $capability:expr,name: $name:literal,feature: $feature:literal,compiled_sections: $compiled:expr,runtime_keys:
         $runtime:expr,docs: $docs:expr,maturity: $maturity:expr,release: $release:expr,entry_points:
@@ -155,7 +179,7 @@ macro_rules! register {
         Registration {
             meta:        CapabilityMeta {
                 name:              $name,
-                feature:           $feature,
+                feature:           Some($feature),
                 compiled_sections: $compiled,
                 runtime_keys:      $runtime,
                 docs:              $docs,
@@ -174,7 +198,8 @@ const fn section(key: &'static str, activity: SectionActivity) -> CompiledSectio
     CompiledSection { key, activity }
 }
 
-/// Every optional capability, in the order `fraiseql capabilities` lists them.
+/// Every capability, in the order `fraiseql capabilities` lists them: each optional one, and
+/// each one every build has (`feature: built_in`).
 pub static REGISTRY: &[Registration] = &[
     register! {
         capability: impls::Functions,
@@ -469,6 +494,92 @@ pub static REGISTRY: &[Registration] = &[
             }],
         },
     },
+    register! {
+        capability: impls::Storage,
+        name: "storage",
+        feature: built_in,
+        compiled_sections: &[],
+        runtime_keys: &[],
+        docs: Some("docs/architecture/storage.md"),
+        maturity: Maturity::Stable,
+        release: Release::Default,
+        entry_points: EntryPoints::HTTP,
+        threat: ThreatModel {
+            assets:  &["the objects in every bucket, and the rows that record them", "the server's filesystem outside a local bucket's root"],
+            crosses: &["a client's object key and body into a storage backend"],
+            refuses: &[Refusal {
+                input:   "an object key that climbs out of its bucket",
+                fixture: "storage_refuses_a_traversing_key",
+            }],
+        },
+    },
+    register! {
+        capability: impls::StorageS3,
+        name: "storage_s3",
+        feature: "aws-s3",
+        compiled_sections: &[],
+        runtime_keys: &[],
+        docs: Some("docs/architecture/storage.md"),
+        maturity: Maturity::Preview,
+        release: Release::Source,
+        entry_points: EntryPoints::HTTP,
+        threat: ThreatModel {
+            assets:  &["the objects in an S3 bucket, and the credentials the server signs with"],
+            crosses: &["the server's signed requests into an S3-compatible service"],
+            refuses: &[Refusal {
+                input:   "a bucket named by a Multi-Region Access Point ARN",
+                fixture: "storage_s3_refuses_a_multi_region_access_point",
+            }],
+        },
+    },
+    register! {
+        capability: impls::StorageGcs,
+        name: "storage_gcs",
+        feature: "gcs",
+        compiled_sections: &[],
+        runtime_keys: &[],
+        docs: Some("docs/architecture/storage.md"),
+        maturity: Maturity::Preview,
+        release: Release::Source,
+        entry_points: EntryPoints::HTTP,
+        threat: ThreatModel {
+            assets:  &["the objects in a Google Cloud Storage bucket, and the service-account key the server signs with"],
+            crosses: &["the server's signed requests into Google Cloud Storage"],
+            refuses: &[],
+        },
+    },
+    register! {
+        capability: impls::StorageAzure,
+        name: "storage_azure",
+        feature: "azure-blob",
+        compiled_sections: &[],
+        runtime_keys: &[],
+        docs: Some("docs/architecture/storage.md"),
+        maturity: Maturity::Preview,
+        release: Release::Source,
+        entry_points: EntryPoints::HTTP,
+        threat: ThreatModel {
+            assets:  &["the objects in an Azure Blob Storage container, and the account key the server signs with"],
+            crosses: &["the server's signed requests into Azure Blob Storage"],
+            refuses: &[],
+        },
+    },
+    register! {
+        capability: impls::StorageTransforms,
+        name: "storage_transforms",
+        feature: "storage-transforms",
+        compiled_sections: &[],
+        runtime_keys: &[],
+        docs: Some("docs/architecture/storage.md"),
+        maturity: Maturity::Preview,
+        release: Release::Source,
+        entry_points: EntryPoints::HTTP,
+        threat: ThreatModel {
+            assets:  &["the server's memory and CPU, spent decoding and encoding an image", "a stored image's pixels, served to a caller who may read the object"],
+            crosses: &["a stored object's bytes and a caller's render parameters into the image decoder"],
+            refuses: &[],
+        },
+    },
 ];
 
 /// Every `ServerConfig` key that exists only under a Cargo feature, as
@@ -477,12 +588,16 @@ pub static REGISTRY: &[Registration] = &[
 /// With `deny_unknown_fields` (#839), a binary built without a feature refuses a config
 /// that declares the feature's section. serde's "unknown field" message cannot say *why*
 /// the field is unknown, so `ServerConfig::from_file` appends the build-feature hint for
-/// any of these keys found in the raw TOML.
+/// any of these keys found in the raw TOML. A capability every build compiles in gates no
+/// key.
 #[must_use]
 pub fn feature_gated_keys() -> Vec<(&'static str, &'static str, bool)> {
     REGISTRY
         .iter()
-        .flat_map(|r| r.meta.runtime_keys.iter().map(|key| (*key, r.meta.feature, r.compiled_in)))
+        .filter_map(|r| r.meta.feature.map(|feature| (r, feature)))
+        .flat_map(|(r, feature)| {
+            r.meta.runtime_keys.iter().map(move |key| (*key, feature, r.compiled_in))
+        })
         .collect()
 }
 

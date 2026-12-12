@@ -1,0 +1,8 @@
+# An image uploaded to a local-backend bucket renders through `/storage/v1/render`.
+capability = "storage_transforms"
+
+[[stimulus]]
+http = { method = "PUT", path = "/storage/v1/object/files/pixel.png", body_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", content_type = "image/png", auth = { oidc = { sub = "agent-1", aud = "fraiseql" } }, status = 200 }
+
+[effect]
+http = { path = "/storage/v1/render/files/pixel.png?w=1&format=png", auth = { oidc = { sub = "agent-1", aud = "fraiseql" } }, status = 200 }

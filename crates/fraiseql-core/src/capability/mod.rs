@@ -143,8 +143,9 @@ impl EntryPoints {
 pub struct CapabilityMeta {
     /// Stable identifier, as `fraiseql capabilities` prints it.
     pub name:              &'static str,
-    /// The `fraiseql-server` Cargo feature that compiles it in.
-    pub feature:           &'static str,
+    /// The `fraiseql-server` Cargo feature that compiles it in, or `None` for a capability
+    /// every build compiles in.
+    pub feature:           Option<&'static str>,
     /// The compiled-schema sections only this capability serves.
     pub compiled_sections: &'static [CompiledSection],
     /// The server config (`ServerConfig`) keys that exist only when it is compiled in.
@@ -163,7 +164,10 @@ impl CapabilityMeta {
     /// What an operator whose build lacks this capability should do to get it.
     #[must_use]
     pub fn remedy(&self) -> String {
-        let rebuild = format!("rebuild with `--features {}`", self.feature);
+        let Some(feature) = self.feature else {
+            return "every build has it already".to_owned();
+        };
+        let rebuild = format!("rebuild with `--features {feature}`");
         match self.release {
             Release::Default | Release::Source => rebuild,
             Release::Full => format!("pull the `-full` or `-platform` image tag, or {rebuild}"),

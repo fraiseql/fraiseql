@@ -2991,7 +2991,7 @@ mod run_tests {
         assert_eq!(entries.len(), registry.len());
         for (entry, r) in entries.iter().zip(registry) {
             assert_eq!(entry["name"], r.meta.name);
-            assert_eq!(entry["feature"], r.meta.feature);
+            assert_eq!(entry["feature"], serde_json::json!(r.meta.feature));
             assert_eq!(entry["compiled_in"], r.compiled_in);
             assert_eq!(entry["docs"], serde_json::json!(r.meta.docs));
             for field in ["maturity", "release"] {

@@ -1,0 +1,11 @@
+[project]
+name = "capability-storage-s3"
+
+[types.Note]
+sql_source = "app.v_note"
+fields.id = { type = "ID" }
+
+[queries.notes]
+return_type = "Note"
+return_array = true
+sql_source = "app.v_note"

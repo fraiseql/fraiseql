@@ -1,0 +1,11 @@
+# An upload whose key climbs out of the bucket (`..`, sent escaped so no client folds it
+# away) is refused before any backend writes, and nothing is recorded.
+capability = "storage"
+role = "hostile"
+
+[[stimulus]]
+http = { method = "PUT", path = "/storage/v1/object/files/..%2F..%2Fescaped.txt", body = '{"escaped":true}', auth = { oidc = { sub = "agent-1", aud = "fraiseql" } }, status = 400 }
+
+[effect]
+row = { query = "SELECT bucket, key FROM _fraiseql_storage_objects", expect = [
+] }

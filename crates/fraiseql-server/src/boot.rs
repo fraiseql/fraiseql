@@ -244,7 +244,7 @@ pub fn refuse_functions_this_build_cannot_run(
         "the schema declares functions this build cannot run ({}): it was built without the \
          `{}` feature, so none of them would ever fire. To run them, {}.",
         declared.join(", "),
-        entry.meta.feature,
+        entry.meta.feature.unwrap_or_default(),
         entry.meta.remedy()
     )
 }

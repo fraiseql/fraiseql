@@ -1,0 +1,13 @@
+# An authenticated upload to a local-backend bucket stores the object and records it.
+capability = "storage"
+
+[[stimulus]]
+http = { method = "PUT", path = "/storage/v1/object/files/notes/hello.txt", body = '{"hello":"storage"}', auth = { oidc = { sub = "agent-1", aud = "fraiseql" } }, status = 200 }
+
+[effect]
+row = { query = "SELECT bucket, key FROM _fraiseql_storage_objects", expect = [
+  [
+    "files",
+    "notes/hello.txt",
+  ],
+] }

@@ -52,6 +52,11 @@ every process, whichever entry point started it.
 | `saml` | `auth-saml` | preview | none: build from source | binary, `fraiseql run`, listener | `saml` | — | [auth/saml-sso.md](auth/saml-sso.md) |
 | `cdc_outbound` | `cdc-outbound` | stable | `-platform` | binary, `fraiseql run`, listener, MCP stdio | `cdc_outbound` | — | [features/cdc-outbound.md](features/cdc-outbound.md) |
 | `subscription_kafka` | `subscription-kafka` | preview | none: build from source | binary, `fraiseql run`, listener | `subscription_kafka` | — | [features/cdc-outbound.md](features/cdc-outbound.md) |
+| `storage` | built in | stable | every image and tarball | binary, `fraiseql run`, listener | — | — | [architecture/storage.md](architecture/storage.md) |
+| `storage_s3` | `aws-s3` | preview | none: build from source | binary, `fraiseql run`, listener | — | — | [architecture/storage.md](architecture/storage.md) |
+| `storage_gcs` | `gcs` | preview | none: build from source | binary, `fraiseql run`, listener | — | — | [architecture/storage.md](architecture/storage.md) |
+| `storage_azure` | `azure-blob` | preview | none: build from source | binary, `fraiseql run`, listener | — | — | [architecture/storage.md](architecture/storage.md) |
+| `storage_transforms` | `storage-transforms` | preview | none: build from source | binary, `fraiseql run`, listener | — | — | [architecture/storage.md](architecture/storage.md) |
 <!-- capabilities:end -->
 
 ## Crate Dependency Graph

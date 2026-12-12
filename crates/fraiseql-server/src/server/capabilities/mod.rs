@@ -19,6 +19,11 @@ mod rest;
 mod saml;
 mod session_state;
 mod sources;
+mod storage;
+mod storage_azure;
+mod storage_gcs;
+mod storage_s3;
+mod storage_transforms;
 mod subscription_kafka;
 
 pub use arrow_flight::ArrowFlight;
@@ -35,6 +40,11 @@ pub use rest::Rest;
 pub use saml::Saml;
 pub use session_state::SessionState;
 pub use sources::Sources;
+pub use storage::Storage;
+pub use storage_azure::StorageAzure;
+pub use storage_gcs::StorageGcs;
+pub use storage_s3::StorageS3;
+pub use storage_transforms::StorageTransforms;
 pub use subscription_kafka::SubscriptionKafka;
 
 use super::{Server, start::EntryPoint};

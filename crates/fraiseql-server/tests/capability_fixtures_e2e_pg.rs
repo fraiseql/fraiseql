@@ -274,21 +274,27 @@ impl Auth {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Stimulus {
     Http {
-        method: String,
-        path:   String,
+        method:       String,
+        path:         String,
         #[serde(default)]
-        body:   Option<String>,
+        body:         Option<String>,
+        /// A body of bytes, written in base64, such as an image: sent instead of `body`.
+        #[serde(default)]
+        body_base64:  Option<String>,
+        /// The `content-type` sent; `application/json` unless named.
+        #[serde(default)]
+        content_type: Option<String>,
         /// A bearer token sent as `Authorization`.
         #[serde(default)]
-        auth:   Option<Auth>,
+        auth:         Option<Auth>,
         /// An HMAC-SHA256 signature of `body`, sent in a header, as a webhook provider
         /// signs a delivery.
         #[serde(default)]
-        sign:   Option<Signature>,
+        sign:         Option<Signature>,
         /// The status the server must answer it with. Unset, any answer will do: the effect
         /// judges the fixture.
         #[serde(default)]
-        status: Option<u16>,
+        status:       Option<u16>,
     },
     /// One MCP `tools/call` over streamable HTTP, after the session handshake an agent
     /// client performs (`initialize`, then `notifications/initialized`).
@@ -1185,6 +1191,8 @@ async fn send(served: &Served, database_url: &str, stimulus: &Stimulus) -> Resul
             method,
             path,
             body,
+            body_base64,
+            content_type,
             auth,
             sign,
             status: want,
@@ -1193,7 +1201,7 @@ async fn send(served: &Served, database_url: &str, stimulus: &Stimulus) -> Resul
                 .map_err(|e| format!("method {method}: {e}"))?;
             let mut request = reqwest::Client::new()
                 .request(method, format!("{}{path}", served.base))
-                .header("content-type", "application/json");
+                .header("content-type", content_type.as_deref().unwrap_or("application/json"));
             if let Some(auth) = auth {
                 request = request.bearer_auth(auth.bearer(&served.receiver)?);
             }
@@ -1203,6 +1211,13 @@ async fn send(served: &Served, database_url: &str, stimulus: &Stimulus) -> Resul
             }
             if let Some(body) = body {
                 request = request.body(served.receiver.expand(body));
+            }
+            if let Some(encoded) = body_base64 {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|e| format!("{path}: body_base64: {e}"))?;
+                request = request.body(bytes);
             }
             let response = request.send().await.map_err(|e| format!("{path}: {e}"))?;
             let status = response.status();
@@ -1774,7 +1789,11 @@ async fn run_fixture_on(
 
 /// Registrations with no fixture yet, each with the issue that blocks it. Shrink-only: the
 /// gate below also fails when one of these gains a fixture, so the entry goes with it.
-const NO_FIXTURE_YET: &[(&str, &str)] = &[];
+const NO_FIXTURE_YET: &[(&str, &str)] = &[
+    // The fixture leg builds neither backend's feature and binds no emulator for either.
+    ("storage_gcs", "#3268"),
+    ("storage_azure", "#3268"),
+];
 
 /// The capability each fixture exercises, read from its `fixture.toml`.
 fn exercised_capabilities() -> Vec<String> {
@@ -1817,7 +1836,8 @@ fn every_registration_has_a_boot_to_effect_fixture() {
 
 /// Every entry point a capability declares drives at least one of its fixtures, or each of
 /// its fixtures is listed in [`NOT_DRIVEN_YET`] for it, so a capability cannot declare a
-/// serve path no fixture is served through. Needs no database.
+/// serve path no fixture is served through. A capability in [`NO_FIXTURE_YET`] has no
+/// fixture to drive, and the gate above holds it to that list instead. Needs no database.
 #[test]
 fn every_declared_entry_point_drives_a_fixture() {
     let fixtures: Vec<(String, Fixture)> = fixtures(&fixtures_dir())
@@ -1827,22 +1847,16 @@ fn every_declared_entry_point_drives_a_fixture() {
             (name, fixture)
         })
         .collect();
-    let mut failures = Vec::new();
-    for registration in REGISTRY {
-        let capability = registration.meta.name;
-        for entry in Entry::ALL.into_iter().filter(|entry| entry.declared_by(capability)) {
-            let carried = fixtures
-                .iter()
-                .any(|(_, f)| f.capability == capability && f.entries().contains(&entry));
-            if !carried {
-                failures.push(format!(
-                    "{capability} declares the {} entry point, and none of its fixtures can be \
-                     driven through it: add one whose stimuli and effect it carries",
-                    entry.name()
-                ));
-            }
-        }
-    }
+    let declared: Vec<(&str, Vec<Entry>)> = REGISTRY
+        .iter()
+        .map(|registration| {
+            let capability = registration.meta.name;
+            let entries =
+                Entry::ALL.into_iter().filter(|entry| entry.declared_by(capability)).collect();
+            (capability, entries)
+        })
+        .collect();
+    let mut failures = undriven_entry_points(&declared, &fixtures, NO_FIXTURE_YET);
     for (name, entry, issue) in NOT_DRIVEN_YET {
         match fixtures.iter().find(|(fixture, _)| fixture == name) {
             None => {
@@ -1857,6 +1871,35 @@ fn every_declared_entry_point_drives_a_fixture() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Each entry point a capability in `declared` names that none of its `fixtures` can be
+/// driven through, skipping the capabilities `no_fixture_yet` lists: they have no fixture
+/// to drive.
+fn undriven_entry_points(
+    declared: &[(&str, Vec<Entry>)],
+    fixtures: &[(String, Fixture)],
+    no_fixture_yet: &[(&str, &str)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (capability, entries) in declared {
+        if no_fixture_yet.iter().any(|(listed, _)| listed == capability) {
+            continue;
+        }
+        for entry in entries {
+            let carried = fixtures
+                .iter()
+                .any(|(_, f)| f.capability == *capability && f.entries().contains(entry));
+            if !carried {
+                failures.push(format!(
+                    "{capability} declares the {} entry point, and none of its fixtures can be \
+                     driven through it: add one whose stimuli and effect it carries",
+                    entry.name()
+                ));
+            }
+        }
+    }
+    failures
 }
 
 /// Every `none` effect is one a probe can be trusted on: its capability has a positive
@@ -1875,9 +1918,9 @@ fn every_none_effect_has_a_positive_twin() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The rules [`absence_verdict`], [`missing_twins`], [`answered`] and [`observe_row`]
-/// apply, on inputs written here: no fixture under `tests/capabilities/` exercises each
-/// case.
+/// The rules [`absence_verdict`], [`missing_twins`], [`undriven_entry_points`], [`answered`]
+/// and [`observe_row`] apply, on inputs written here: no fixture under `tests/capabilities/`
+/// exercises each case.
 mod harness_rules {
     use super::*;
 
@@ -1909,6 +1952,17 @@ mod harness_rules {
         let probe = || Err(Unmet::NotYet("no rows".to_owned()));
         assert!(absence_verdict(probe(), false).is_none());
         assert!(matches!(absence_verdict(probe(), true), Some(Ok(()))));
+    }
+
+    #[test]
+    fn a_capability_with_no_fixture_yet_is_not_held_to_its_entry_points() {
+        let declared = [("rest", vec![Entry::Binary])];
+        let none: Vec<(String, Fixture)> = Vec::new();
+
+        let unlisted = undriven_entry_points(&declared, &none, &[]);
+        assert_eq!(unlisted.len(), 1, "{unlisted:?}");
+        let listed = undriven_entry_points(&declared, &none, &[("rest", "#0")]);
+        assert!(listed.is_empty(), "{listed:?}");
     }
 
     #[test]
