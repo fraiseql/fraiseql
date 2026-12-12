@@ -1116,9 +1116,21 @@ mod structural_limits {
     }
 
     /// A subscription for a tenant suspended since the upgrade, with a document over the
-    /// cap, is refused for its tenant: the tenant is resolved before the document is scored.
+    /// cap, is refused for its tenant: the tenant is resolved before the document is scored,
+    /// and the one record is the tenant's. The control: the same subscription from a
+    /// registered tenant is refused for the document alone, which writes no record.
     #[tokio::test]
     async fn a_subscription_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal() {
+        let (app, _registry) = tenant_app(true, true);
+        let url = serve_app(app).await;
+        let answer = answer_with(&url, ITEMS, Some("acme"), || ()).await;
+        let message = refusal(&answer).unwrap_or_default();
+        assert!(message.contains("maximum complexity"), "{answer}");
+        #[cfg(feature = "auth")]
+        {
+            let records = crate::admission::audit::captured::take_entries();
+            assert!(records.is_empty(), "the document refusal writes none: {records:?}");
+        }
         let (app, registry) = tenant_app(true, true);
         let url = serve_app(app).await;
         let answer = answer_with(&url, ITEMS, Some("acme"), || {
@@ -1127,6 +1139,11 @@ mod structural_limits {
         .await;
         let message = refusal(&answer).unwrap_or_default();
         assert!(message.contains("is suspended"), "{answer}");
+        #[cfg(feature = "auth")]
+        {
+            let context = crate::admission::audit::captured::take_the_tenant_refusal("dispatch");
+            assert!(context.contains("requested_tenant=\"acme\""), "{context}");
+        }
     }
 
     /// A fragment on a type the serving schema does not define is refused over the socket,
@@ -1447,5 +1464,411 @@ mod recheck_scoping {
         assert_eq!(served.manager.subscription_count(), 1, "the operation still runs");
         let frames = publish(&served, &mut socket, &["mine-4"]).await;
         assert_eq!(frames.len(), 1, "still delivered once: {frames:?}");
+    }
+}
+
+/// An upgrade the handler refuses for want of a principal is recorded as the auth layer
+/// records a request with no credential where one is required: one `auth_failure` at
+/// `authenticate`, from the client's address.
+#[cfg(feature = "auth")]
+mod unauthenticated_upgrades {
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+    use super::*;
+    use crate::{
+        admission::audit::captured,
+        middleware::oidc_auth::{ABSENT, STEP},
+        routes::subscriptions::subscription_handler,
+        service_account::{ServiceAccountAuthenticator, ServiceAccountConfig},
+    };
+
+    /// `/ws` on an ephemeral port over `state`.
+    async fn serve(state: SubscriptionState) -> String {
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(subscription_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        format!("ws://{addr}/ws")
+    }
+
+    fn subscription_state() -> SubscriptionState {
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
+        SubscriptionState::new(manager)
+    }
+
+    /// One account, whose secret is `s3cret`, read from `x-api-key`.
+    fn service_accounts() -> Option<Arc<ServiceAccountAuthenticator>> {
+        let accounts = HashMap::from([(
+            "reconciler".to_string(),
+            ServiceAccountConfig {
+                secret_env:      "SA_SECRET".to_string(),
+                roles:           vec![],
+                scopes:          vec![],
+                tenant:          None,
+                static_enriched: HashMap::new(),
+            },
+        )]);
+        ServiceAccountAuthenticator::from_config(&accounts, |env| {
+            (env == "SA_SECRET").then(|| "s3cret".to_string())
+        })
+    }
+
+    /// The status `/ws` answers an upgrade carrying `api_key` in `x-api-key`, if given.
+    async fn upgrade(url: &str, api_key: Option<&'static str>) -> u16 {
+        let mut request = url.into_client_request().unwrap();
+        if let Some(api_key) = api_key {
+            request
+                .headers_mut()
+                .insert("x-api-key", tungstenite::http::HeaderValue::from_static(api_key));
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((_, response)) => response.status().as_u16(),
+            Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+            Err(other) => panic!("no answer to the upgrade: {other:?}"),
+        }
+    }
+
+    /// The one record the refused upgrade wrote.
+    fn the_absent_credential() {
+        let entries = captured::take_entries();
+        assert_eq!(entries.len(), 1, "one record: {entries:?}");
+        let entry = &entries[0];
+        assert_eq!(entry.event_type.as_str(), "auth_failure", "{entry:?}");
+        assert_eq!(entry.operation, STEP, "{entry:?}");
+        assert_eq!(entry.error_message.as_deref(), Some(ABSENT), "{entry:?}");
+        let context = entry.context.as_deref().unwrap_or_default();
+        assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
+    }
+
+    /// A secret no account matches is refused and recorded; the control, an anonymous
+    /// upgrade where none is required, is served and writes no record.
+    #[tokio::test]
+    async fn an_upgrade_with_a_secret_no_account_matches_is_recorded() {
+        let url =
+            serve(subscription_state().with_service_account_authenticator(service_accounts()))
+                .await;
+        assert_eq!(upgrade(&url, None).await, 101);
+        let entries = captured::take_entries();
+        assert!(entries.is_empty(), "an upgrade served writes none: {entries:?}");
+
+        assert_eq!(upgrade(&url, Some("wrong")).await, 401);
+        the_absent_credential();
+    }
+
+    /// Where subscriptions require a principal, an anonymous upgrade is refused and
+    /// recorded.
+    #[tokio::test]
+    async fn an_anonymous_upgrade_where_one_is_required_is_recorded() {
+        let url = serve(subscription_state().with_require_auth(true)).await;
+        assert_eq!(upgrade(&url, None).await, 401);
+        the_absent_credential();
+    }
+}
+
+/// A connection closed because its principal may no longer be served is recorded once, at
+/// `recheck`: an expired token at a re-check, before a client message and at delivery as
+/// `auth_failure`, a revoked one as `auth_failure`, a subject identified as no one as
+/// `admission_refused`. A connection that ends normally writes no record.
+#[cfg(feature = "auth")]
+mod stream_closes {
+    use std::time::Duration;
+
+    use fraiseql_core::{
+        fraiseql_time::jiff::SignedDuration,
+        runtime::subscription::{SubscriptionEvent, SubscriptionOperation},
+        schema::{FieldDefinition, FieldType, SubscriptionDefinition, TypeDefinition},
+        security::EnrichmentOutcome,
+    };
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+
+    use super::*;
+    use crate::{
+        admission::{TOKEN_EXPIRED, TOKEN_REVOKED},
+        middleware::{
+            oidc_auth::AuthUser,
+            stream_auth::closes::{
+                HOUR, assert_no_record, bearer, claims, revoked, take_the_close, unrevoked,
+            },
+        },
+        routes::subscriptions::subscription_handler,
+        token_revocation::TokenRevocationManager,
+    };
+
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    const QUERY: &str = "subscription { orderChanged { id } }";
+    /// The re-check interval of a connection a re-check closes.
+    const OFTEN: Duration = Duration::from_millis(50);
+    /// The re-check interval of a connection a re-check must not close first.
+    const NEVER: Duration = Duration::from_secs(3600);
+
+    /// What a connection is served with.
+    struct Serving {
+        /// The principal's token expires this long from now.
+        expires_in: SignedDuration,
+        /// The revocation store the re-check consults, with the token's claims.
+        revocation: Option<Arc<TokenRevocationManager>>,
+        /// Whether the connection has application state to identify its subject with.
+        app:        bool,
+        recheck:    Duration,
+    }
+
+    struct Served {
+        url:     String,
+        manager: Arc<SubscriptionManager>,
+    }
+
+    /// `/ws` on an ephemeral port, its connection authenticated as `serving` says.
+    async fn serve(serving: Serving) -> Served {
+        let mut schema = CompiledSchema::new();
+        schema.types.push(TypeDefinition {
+            fields: vec![FieldDefinition::new("id", FieldType::Id)],
+            ..TypeDefinition::new("Order", "v_order")
+        });
+        schema.subscriptions.push(SubscriptionDefinition::new("orderChanged", "Order"));
+        schema.build_indexes();
+        let executor = Arc::new(Executor::new(schema.clone(), Arc::new(FailingAdapter::new())));
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
+        let planner = Arc::clone(&executor);
+        let mut state = SubscriptionState::new(Arc::clone(&manager))
+            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+            .with_revocation_manager(serving.revocation.clone())
+            .with_auth_recheck_interval(serving.recheck);
+        if serving.app {
+            state = state.with_app(AppState::new(executor));
+        }
+        let mut app = axum::Router::new()
+            .route("/ws", axum::routing::get(subscription_handler))
+            .layer(axum::Extension(AuthUser(bearer(serving.expires_in))));
+        if serving.revocation.is_some() {
+            app = app.layer(axum::Extension(claims()));
+        }
+        let app = app.with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        Served {
+            url: format!("ws://{addr}/ws"),
+            manager,
+        }
+    }
+
+    async fn send(socket: &mut Socket, message: Value) {
+        socket.send(Message::Text(message.to_string().into())).await.unwrap();
+    }
+
+    /// The next frame that is not a keepalive: a text frame as JSON, a close as its code
+    /// and reason.
+    async fn next(socket: &mut Socket) -> Result<Value, (u16, String)> {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("a frame within 5s");
+            match frame {
+                Some(Ok(Message::Text(text))) => {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["type"] != "ping" {
+                        return Ok(value);
+                    }
+                },
+                Some(Ok(Message::Close(Some(close)))) => {
+                    return Err((close.code.into(), close.reason.to_string()));
+                },
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                other => panic!("not a text or close frame: {other:?}"),
+            }
+        }
+    }
+
+    /// Connect, without a client message.
+    async fn connect(served: &Served) -> Socket {
+        let mut request = served.url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert(
+            "sec-websocket-protocol",
+            tungstenite::http::HeaderValue::from_static("graphql-transport-ws"),
+        );
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+
+    /// Connect and be acknowledged.
+    async fn acknowledged(served: &Served) -> Socket {
+        let mut socket = connect(served).await;
+        send(&mut socket, json!({ "type": "connection_init" })).await;
+        let ack = next(&mut socket).await;
+        assert_eq!(ack.as_ref().map(|ack| &ack["type"]), Ok(&json!("connection_ack")));
+        socket
+    }
+
+    /// [`acknowledged`], subscribed as operation `1` once the manager holds it.
+    async fn subscribed(served: &Served) -> Socket {
+        let mut socket = acknowledged(served).await;
+        send(
+            &mut socket,
+            json!({ "id": "1", "type": "subscribe", "payload": { "query": QUERY } }),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while served.manager.subscription_count() != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the subscription is registered");
+        socket
+    }
+
+    fn publish(served: &Served, id: &str) {
+        served.manager.publish_event(SubscriptionEvent::new(
+            "Order",
+            id,
+            SubscriptionOperation::Create,
+            json!({ "id": id }),
+        ));
+    }
+
+    /// The close frame `socket` gets next, skipping no delivery.
+    async fn closed(socket: &mut Socket) -> (u16, String) {
+        next(socket).await.expect_err("the connection is closed")
+    }
+
+    /// A token that expires while the connection is idle closes it at the next re-check.
+    #[tokio::test]
+    async fn a_token_that_expires_is_recorded_at_the_recheck_that_closes() {
+        let served = serve(Serving {
+            expires_in: SignedDuration::from_millis(500),
+            revocation: None,
+            app:        true,
+            recheck:    OFTEN,
+        })
+        .await;
+        let mut socket = acknowledged(&served).await;
+        assert_eq!(closed(&mut socket).await, (4401, TOKEN_EXPIRED.to_string()));
+        let context = take_the_close("auth_failure", TOKEN_EXPIRED);
+        assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
+    }
+
+    /// A revoked token closes the connection at the next re-check, and the close is
+    /// recorded once: re-checks due after it and an event published after it add none.
+    #[tokio::test]
+    async fn a_revoked_token_is_recorded_once_at_the_recheck_that_closes() {
+        let served = serve(Serving {
+            expires_in: HOUR,
+            revocation: Some(revoked().await),
+            app:        true,
+            recheck:    OFTEN,
+        })
+        .await;
+        let mut socket = subscribed(&served).await;
+        assert_eq!(closed(&mut socket).await, (4401, TOKEN_REVOKED.to_string()));
+        tokio::time::sleep(OFTEN * 4).await;
+        publish(&served, "after-the-close");
+        tokio::time::sleep(OFTEN).await;
+        let context = take_the_close("auth_failure", TOKEN_REVOKED);
+        assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
+    }
+
+    /// A principal nothing can identify again, on a connection with no application state,
+    /// is identified as no one at the next re-check; recorded from the address a request
+    /// with no peer is named by, as no application state names the connection's.
+    #[tokio::test]
+    async fn a_subject_identified_as_no_one_is_recorded_at_the_recheck_that_closes() {
+        let served = serve(Serving {
+            expires_in: HOUR,
+            revocation: None,
+            app:        false,
+            recheck:    OFTEN,
+        })
+        .await;
+        let mut socket = acknowledged(&served).await;
+        assert_eq!(
+            closed(&mut socket).await,
+            (4403, EnrichmentOutcome::DENIED_MESSAGE.to_string())
+        );
+        let context = take_the_close("admission_refused", EnrichmentOutcome::DENIED_MESSAGE);
+        assert!(context.contains("peer_ip=\"unknown\""), "{context}");
+    }
+
+    /// A client message on an expired token closes the connection before it is served:
+    /// the subscription after the acknowledgement.
+    #[tokio::test]
+    async fn a_token_expired_before_a_client_message_is_recorded() {
+        let served = serve(Serving {
+            expires_in: -HOUR,
+            revocation: None,
+            app:        true,
+            recheck:    NEVER,
+        })
+        .await;
+        let mut socket = acknowledged(&served).await;
+        send(
+            &mut socket,
+            json!({ "id": "1", "type": "subscribe", "payload": { "query": QUERY } }),
+        )
+        .await;
+        assert_eq!(closed(&mut socket).await, (4401, TOKEN_EXPIRED.to_string()));
+        let context = take_the_close("auth_failure", TOKEN_EXPIRED);
+        assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
+    }
+
+    /// An event for a connection whose token has expired since the last re-check closes
+    /// it instead of being delivered.
+    #[tokio::test]
+    async fn a_token_expired_at_delivery_is_recorded() {
+        let expires_in = SignedDuration::from_millis(1500);
+        let served = serve(Serving {
+            expires_in,
+            revocation: None,
+            app: true,
+            recheck: NEVER,
+        })
+        .await;
+        let mut socket = subscribed(&served).await;
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        publish(&served, "after-expiry");
+        assert_eq!(closed(&mut socket).await, (4401, TOKEN_EXPIRED.to_string()));
+        let context = take_the_close("auth_failure", TOKEN_EXPIRED);
+        assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
+    }
+
+    /// The control: a connection whose token stays valid and unrevoked is re-checked,
+    /// answered, and closed by its client, and writes no record.
+    #[tokio::test]
+    async fn a_connection_that_ends_normally_writes_no_record() {
+        let served = serve(Serving {
+            expires_in: HOUR,
+            revocation: Some(unrevoked()),
+            app:        true,
+            recheck:    OFTEN,
+        })
+        .await;
+        let mut socket = subscribed(&served).await;
+        tokio::time::sleep(OFTEN * 4).await;
+        send(&mut socket, json!({ "type": "ping" })).await;
+        let answer = next(&mut socket).await.expect("answered, not closed");
+        assert_eq!(answer["type"], "pong", "{answer}");
+        send(&mut socket, json!({ "id": "1", "type": "complete" })).await;
+        socket.close(None).await.unwrap();
+        tokio::time::sleep(OFTEN * 2).await;
+        assert_no_record("a connection that ends normally");
     }
 }

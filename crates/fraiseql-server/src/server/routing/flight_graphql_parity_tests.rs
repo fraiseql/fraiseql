@@ -251,10 +251,24 @@ mod tenant_scoring {
     }
 
     /// A ticket for an unregistered tenant, with a document over the cap, is refused for its
-    /// tenant: the tenant is resolved before the document is scored.
+    /// tenant: the tenant is resolved before the document is scored, and the one record is
+    /// the tenant's. The control: the same ticket from a registered tenant is refused for
+    /// the document alone, which writes no record.
     #[tokio::test]
     async fn a_ticket_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal() {
+        let refused = refusal(state(true, Some(true))).await.unwrap_or_default();
+        assert!(refused.contains("maximum complexity"), "{refused}");
+        #[cfg(feature = "auth")]
+        {
+            let records = crate::admission::audit::captured::take_entries();
+            assert!(records.is_empty(), "the document refusal writes none: {records:?}");
+        }
         let refused = refusal(state(true, None)).await.unwrap_or_default();
         assert!(refused.contains("is not registered"), "{refused}");
+        #[cfg(feature = "auth")]
+        {
+            let context = crate::admission::audit::captured::take_the_tenant_refusal("dispatch");
+            assert!(context.contains("requested_tenant=\"acme\""), "{context}");
+        }
     }
 }

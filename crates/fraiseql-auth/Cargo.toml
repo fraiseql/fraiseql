@@ -27,6 +27,10 @@ reqwest = { workspace = true }
 # X.509 `notAfter` for the SAML IdP certificate-expiry warning (#947). Adds nothing to the
 # tree: samael already pulls the same openssl under `auth-saml`.
 openssl = { version = "0.10", optional = true }
+# Reads a SAMLResponse in pure Rust to refuse an expired, replayed or wrongly shaped one
+# before the C signature stack runs. Adds nothing to the tree: samael already pulls the
+# same quick-xml under `auth-saml`.
+quick-xml = { version = "0.41", optional = true }
 # SAML 2.0 SP support (#381) — heavy XML/crypto C stack (libxml2 + openssl), kept
 # behind the opt-in `auth-saml` feature so the default build stays lean.
 samael = { version = "0.0.22", optional = true }
@@ -98,7 +102,7 @@ default = []
 redis-pkce = ["redis"]
 redis-rate-limiting = ["redis"]
 # SAML 2.0 service-provider login + ACS (#381). Pulls samael (libxml2 + openssl).
-auth-saml = ["dep:samael", "dep:arc-swap", "dep:openssl"]
+auth-saml = ["dep:samael", "dep:arc-swap", "dep:openssl", "dep:quick-xml"]
 
 [lints]
 workspace = true

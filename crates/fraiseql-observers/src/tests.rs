@@ -255,6 +255,44 @@ mod actions_tests {
         assert_eq!(result, "Order 12345 has been shipped");
     }
 
+    /// A row whose `name` holds the text of another field's placeholder. The text
+    /// renderers substitute in one pass over the template, so a value is delivered as
+    /// written: never read as a template that names another field of the row.
+    fn row_naming_another_field() -> serde_json::Value {
+        json!({"name": "{{ secret }}", "secret": "s3cr3t"})
+    }
+
+    #[test]
+    fn slack_message_delivers_a_value_holding_a_placeholder_as_written() {
+        let rendered = SlackAction::new()
+            .render_message_template("Hello {{ name }}", &row_naming_another_field());
+        assert_eq!(rendered, "Hello {{ secret }}", "a value must not be rendered as a template");
+    }
+
+    #[test]
+    fn webhook_body_delivers_a_value_holding_a_placeholder_as_written() {
+        let rendered = WebhookAction::new()
+            .render_body_template(r#"{"msg": "Hello {{ name }}"}"#, &row_naming_another_field())
+            .expect("renders");
+        assert_eq!(rendered, json!({"msg": "Hello {{ secret }}"}));
+    }
+
+    #[test]
+    fn email_body_delivers_a_value_holding_a_placeholder_as_written() {
+        let rendered =
+            EmailAction::render_body(Some("Hello {{ name }}"), &row_naming_another_field());
+        assert_eq!(rendered, "Hello {{ secret }}", "a value must not be rendered as a template");
+    }
+
+    #[test]
+    fn text_template_leaves_an_unmatched_placeholder_as_written() {
+        let rendered = crate::actions::render_text_template(
+            "{{ name }} {{ missing }} {{name}}",
+            &json!({"name": "a"}),
+        );
+        assert_eq!(rendered, "a {{ missing }} a");
+    }
+
     #[test]
     #[allow(clippy::float_cmp)] // Reason: exact comparison is intentional in tests
     fn test_action_execution_result() {

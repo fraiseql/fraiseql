@@ -1277,6 +1277,39 @@ class Unresolvable(Exception):
     pass
 
 
+MANIFEST_PATH = re.compile(r"(?:^|\s)--manifest-path(?:=|\s+)(\S+)")
+
+
+def manifest_outside_workspace(cmd: str) -> str | None:
+    """The `--manifest-path` of a line that tests a crate outside this workspace.
+
+    `None` when the line has none, or names the root manifest. A path to a member's
+    manifest selects this workspace through another door, and what that covers is
+    not something this gate reads: it stops rather than guess.
+    """
+    m = MANIFEST_PATH.search(cmd)
+    if not m:
+        return None
+    raw = m.group(1).strip("'\"")
+    manifest = (REPO / raw).resolve()
+    if manifest == (REPO / "Cargo.toml").resolve():
+        return None
+    with (REPO / "Cargo.toml").open("rb") as f:
+        ws = tomllib.load(f).get("workspace", {})
+    members = {
+        d.resolve() for pat in ws.get("members", []) for d in REPO.glob(pat) if d.is_dir()
+    }
+    members -= {
+        d.resolve() for pat in ws.get("exclude", []) for d in REPO.glob(pat) if d.is_dir()
+    }
+    if manifest.parent in members:
+        die(
+            f"`--manifest-path {raw}` names a workspace member's manifest — teach "
+            "tools/check-suite-coverage.py what that line covers, or use `-p`"
+        )
+    return raw
+
+
 def strip_go_comments(expr: str) -> str:
     """Remove `//` line comments, respecting string literals (postgres:// URLs)."""
     out = []
@@ -1388,6 +1421,16 @@ def extract_invocations(main_go: str) -> tuple[list[Invocation], list[str]]:
             cmd = cmd.strip()
             if not cmd.startswith("cargo "):
                 continue
+            # As a workflow step run in another directory: a crate outside this
+            # workspace, tested through its own manifest, runs no binary this gate
+            # counts, and its path is no test filter.
+            outside = manifest_outside_workspace(cmd)
+            if outside is not None:
+                ledger.append(
+                    f"{func_at(start)}: not counted — `--manifest-path {outside}` "
+                    f"is outside this workspace: {cmd[:70]}"
+                )
+                continue
             # As in a workflow: the bench target's name is no test filter, and
             # the line runs no test binary this gate counts.
             if re.search(r"(?:^|\s)--bench(?:\s|=|$)", cmd):
@@ -1444,6 +1487,9 @@ def parse_cmd(inv: Invocation) -> None:
         elif t == "--exclude":
             i += 1
             inv.excludes.add(toks[i])
+        elif t == "--manifest-path":
+            # Only the root manifest reaches here (see manifest_outside_workspace).
+            i += 1
         elif t == "--lib":
             inv.lib_only = True
         elif t == "--doc":
