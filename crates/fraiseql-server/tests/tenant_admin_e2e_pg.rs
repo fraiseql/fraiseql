@@ -18,13 +18,10 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{
-    Server,
-    server_config::{ServerConfig, saml::SamlServerConfig, scim::ScimServerConfig},
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::{
+    ServerConfig, saml::SamlServerConfig, scim::ScimServerConfig,
 };
 use fraiseql_test_support::try_database_url;
 use reqwest::{Method, StatusCode};
@@ -160,7 +157,7 @@ impl Rig {
             return None;
         };
         FIRST_PARTY.set_env();
-        let pool = scratch_pool(&url, db).await;
+        scratch_pool(&url, db).await;
         let scratch_url = with_database(&url, db);
         let config = FIRST_PARTY.apply(ServerConfig {
             cors_enabled: false,
@@ -181,10 +178,9 @@ impl Rig {
             ..ServerConfig::default()
         });
         let config = configure(config);
-        let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("local addr").port();
-        let server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool)))
+        let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
             .await
             .expect("server boots");
         let (stop, rx) = tokio::sync::oneshot::channel::<()>();

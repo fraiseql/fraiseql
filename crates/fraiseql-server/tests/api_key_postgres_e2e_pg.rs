@@ -284,16 +284,13 @@ const ADMIN_TOKEN: &str = "p26-admin-token-at-least-32-chars-long";
 
 #[tokio::test]
 async fn server_mounts_management_api_and_the_managed_keys_authenticate() {
-    use std::sync::Arc;
-
-    use fraiseql_core::db::postgres::PostgresAdapter;
-    use fraiseql_server::{Server, server_config::ServerConfig};
+    use fraiseql_server::server_config::ServerConfig;
 
     let Some(url) = database_url_or_skip("server_mounts_management_api") else {
         return;
     };
     let db = "fraiseql_p26_server";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let schema = api_keys_schema();
@@ -306,13 +303,12 @@ async fn server_mounts_management_api_and_the_managed_keys_authenticate() {
         admin_token: Some(ADMIN_TOKEN.to_string()),
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
 
-    let server = Box::pin(Server::new(config, schema, adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new with postgres api-keys and a pool must succeed");
+        .expect("the server builds with postgres api-keys and a pool must succeed");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         server

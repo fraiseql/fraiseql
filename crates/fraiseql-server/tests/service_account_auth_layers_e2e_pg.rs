@@ -35,14 +35,9 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema, security::OidcConfig};
-use fraiseql_server::{
-    Server,
-    server_config::{AsyncOperationsConfig, ServerConfig},
-};
+use fraiseql_core::{schema::CompiledSchema, security::OidcConfig};
+use fraiseql_server::server_config::{AsyncOperationsConfig, ServerConfig};
 use fraiseql_test_support::try_database_url;
 use serde_json::json;
 use sqlx::PgPool;
@@ -56,7 +51,7 @@ const FIRST_PARTY: FirstPartyAuth = FirstPartyAuth::new("https://sp.example.com"
 /// database it points at: the signing keys live there, not in the shared database.
 const AUTH_URL_ENV: &str = "FRAISEQL_TEST_P04_AUTH_URL";
 const AUTH_DB: &str = "p04_sa_issuer";
-/// Held across `Server::new`, so no two of the suite's servers run startup DDL at once.
+/// Held across `build_server`, so no two of the suite's servers run startup DDL at once.
 static BOOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The auth layer a run boots with.
@@ -156,17 +151,16 @@ async fn serve(url: &str, layer: Layer) -> (String, tokio::sync::oneshot::Sender
     } else {
         config
     };
-    let adapter = Arc::new(PostgresAdapter::new(url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
 
-    // `[async_operations]` keeps its queue in the database, so it needs the pool.
-    let pool = sqlx::PgPool::connect(url).await.expect("PgPool::connect");
+    // `[async_operations]` keeps its queue in the database, on the application pool
+    // `build_server` opens.
     // Its startup DDL is not yet serialised (#1677), so the suite's servers boot one at a time.
     let boot = BOOT.lock().await;
-    let server = Box::pin(Server::new(config, schema(layer), adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, schema(layer).into()))
         .await
-        .expect("Server::new with an auth layer and a declared service account");
+        .expect("the server builds with an auth layer and a declared service account");
     drop(boot);
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {

@@ -19,9 +19,8 @@ mod common;
 use std::sync::Arc;
 
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
+use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::{
-    Server,
     server_config::{ServerConfig, scim::ScimServerConfig},
     token_revocation::{
         InMemoryRevocationStore, RevocationError, RevocationStore, TokenRevocationManager,
@@ -140,7 +139,7 @@ async fn boot(url: &str, db: &str) -> Rig {
     boot_with(url, db, None).await
 }
 
-/// [`boot`], with a token revocation installed after `Server::new`, the way the binary
+/// [`boot`], with a token revocation installed on the built server, the way the binary
 /// installs its `postgres` backend.
 async fn boot_with(url: &str, db: &str, revocation: Option<Arc<TokenRevocationManager>>) -> Rig {
     FIRST_PARTY.set_env();
@@ -150,11 +149,10 @@ async fn boot_with(url: &str, db: &str, revocation: Option<Arc<TokenRevocationMa
     let mut config = scim_config();
     config.database_url.clone_from(&scratch_url);
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
 
-    let mut server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone())))
+    let mut server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
         .await
         .expect("[scim] with a pool and an admin token must boot");
     if let Some(revocation) = revocation {
