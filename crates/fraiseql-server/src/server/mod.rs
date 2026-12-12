@@ -60,6 +60,12 @@ mod after_mutation_wiring_tests;
 #[path = "bucket_cap_tests.rs"]
 mod bucket_cap_tests;
 #[cfg(test)]
+#[path = "cache_cross_instance_pg_tests.rs"]
+mod cache_cross_instance_pg_tests;
+#[cfg(test)]
+#[path = "cache_tviews_feed_pg_tests.rs"]
+mod cache_tviews_feed_pg_tests;
+#[cfg(test)]
 #[path = "cache_wiring_tests.rs"]
 mod cache_wiring_tests;
 #[cfg(all(test, feature = "observers"))]

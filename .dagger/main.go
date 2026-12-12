@@ -836,20 +836,20 @@ func (m *FraiseqlCi) Test(
 		// integration leg below. Skipping by name rather than letting the suite
 		// self-skip keeps the split visible in the log instead of turning into a
 		// green that asserted nothing.
-		"echo '### cargo test -p fraiseql-server --lib (SYNC:SERVER_FEATURES; storage_policy_admin_tests + runtime_config_drift + registration_gates → integration leg)'",
-		"cargo test -p fraiseql-server --lib --features '" + serverTestFeatures + "' -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
+		"echo '### cargo test -p fraiseql-server --lib (SYNC:SERVER_FEATURES; cache_cross_instance_pg_tests + cache_tviews_feed_pg_tests + storage_policy_admin_tests + runtime_config_drift + registration_gates → integration leg)'",
+		"cargo test -p fraiseql-server --lib --features '" + serverTestFeatures + "' -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
 		// ...and on the DEFAULT feature set, for the same reason as the core line above:
 		// the `not(federation)` health-status arms and
 		// `from_file_names_the_build_feature_for_a_compiled_out_section` — which asserts
 		// that a `[observers]` section in a build without the feature is REFUSED by name
 		// rather than ignored — compile only where those features are off (#1179).
 		"echo '### cargo test -p fraiseql-server --lib (default features: the feature-OFF refusal arms)'",
-		"cargo test -p fraiseql-server --lib -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
+		"cargo test -p fraiseql-server --lib -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
 		// The build without `auth` (#2521, #2522): its refusals and its fixtures compile only
 		// there, which neither line above builds. The database-backed tests it skips run in
 		// integrationPostgres, in a build without `auth` too.
 		"echo '### cargo test -p fraiseql-server --lib (no default features, rest: the auth-OFF build)'",
-		"cargo test -p fraiseql-server --lib --no-default-features --features rest -- --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
+		"cargo test -p fraiseql-server --lib --no-default-features --features rest -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
 		// fraiseql-auth runs above only inside the `--all-features` workspace sweep, so its
 		// `#[cfg(not(feature = "auth-saml"))]` arms compiled nowhere: the build without SAML,
 		// the default one, was never tested.
@@ -2316,8 +2316,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test cache_by_id_eviction_e2e_pg -- --test-threads=1",
 		// #1589: pg_tviews' change feed evicts what a write this server did not run made
 		// stale, and composed lists by collection. Fails, rather than skips, on a pg_tviews
-		// without tviews.registry.typename.
-		"cargo test -p fraiseql-server " + serverLegFeatures + " --test cache_tviews_feed_e2e_pg -- --test-threads=1",
+		// without tviews.registry.typename. In-crate: its proxy cells route the feed and the pool
+		// to different URLs, which no configuration expresses. The DB-less lib runs skip it by
+		// name.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --lib server::cache_tviews_feed_pg_tests:: -- --test-threads=1",
 		// #1587: compile --database proves a relationship's native join from pg_tviews'
 		// registry, and the REST composed read correlates on it.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test rest_embedding_native_join_e2e_pg -- --test-threads=1",
@@ -2330,8 +2332,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test null_list_items_rest_e2e_pg -- --test-threads=1",
 		// #1577: with `cache_cross_instance = "notify"`, a write through one server evicts on
 		// another over the same database, and a server that cannot hear the others (feed
-		// unreachable, severed, or receiving nothing) caches nothing. DATABASE_URL only.
-		"cargo test -p fraiseql-server " + serverLegFeatures + " --test cache_cross_instance_e2e_pg -- --test-threads=1",
+		// unreachable, severed, or receiving nothing) caches nothing. DATABASE_URL only. In-crate:
+		// its pool and feed connect to different URLs, which no configuration expresses. The
+		// DB-less lib runs skip it by name.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --lib server::cache_cross_instance_pg_tests:: -- --test-threads=1",
 		// #1391/#1392, the CLI side: compile --database with and without pg_tviews, and
 		// doctor's pg_tviews health (both databases are bound in this leg).
 		"cargo test -p fraiseql-cli --features test-postgres --test cascade_source_compile_test -- --test-threads=1",

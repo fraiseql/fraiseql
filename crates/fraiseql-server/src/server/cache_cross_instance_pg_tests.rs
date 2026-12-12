@@ -11,8 +11,13 @@
 //! `b`'s feed connection goes through a proxy (`CountingProxy`) the tests sever, or make
 //! swallow notifications as a pooler in transaction mode does; its pool does not.
 //!
+//! The pool and the feed connect to different URLs, which a configuration cannot express
+//! (`build_server` opens both from `database_url`), so these servers are built in-crate
+//! with `Server::new` over an adapter of their own.
+//!
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` · **Parallelism:**
-//! drops and recreates its own `p1577` schema → run `--test-threads=1`.
+//! drops and recreates its own `p1577` schema → run `--test-threads=1`. The DB-less lib runs
+//! skip this module by name; the integration leg runs it.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
 
 use std::{
@@ -22,12 +27,13 @@ use std::{
 
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
 use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{
+use fraiseql_test_support::wire::CountingProxy;
+use serde_json::{Value, json};
+
+use crate::{
     Server,
     server_config::{CacheCrossInstance, ServerConfig},
 };
-use fraiseql_test_support::wire::CountingProxy;
-use serde_json::{Value, json};
 
 const SCHEMA: &str = "p1577";
 const USER: &str = "00000000-0000-0000-0000-000000001577";
@@ -51,7 +57,7 @@ async fn client(url: &str) -> tokio_postgres::Client {
 async fn provision(url: &str) {
     let client = client(url).await;
     client
-        .batch_execute(include_str!("../../fraiseql-cli/sql/helpers/mutation_response.sql"))
+        .batch_execute(include_str!("../../../fraiseql-cli/sql/helpers/mutation_response.sql"))
         .await
         .unwrap();
     // Every mutation writes its change-log row there.

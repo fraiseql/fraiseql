@@ -18,9 +18,15 @@
 //! that can create a database and set the superuser setting. Without `TVIEWS_DATABASE_URL` the
 //! suite skips; on a `pg_tviews` without `typename` it fails.
 //!
+//! The cells that route the feed through a proxy while the pool connects directly need two
+//! URLs, which a configuration cannot express (`build_server` opens both from
+//! `database_url`): they build their server in-crate with `Server::new`. The other cells
+//! build through `build_server`.
+//!
 //! **Execution engine:** `PostgreSQL` + `pg_tviews` · **Infrastructure:** `TVIEWS_DATABASE_URL`
 //! · **Parallelism:** drops and recreates its own `p1589` schema in its own database → run
-//! `--test-threads=1`.
+//! `--test-threads=1`. The DB-less lib runs skip this module by name; the integration leg
+//! runs it.
 #![cfg(feature = "rest")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
 
@@ -30,10 +36,11 @@ use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
 use fraiseql_core::{
     cache::tviews_feed::CHANNEL, db::postgres::PostgresAdapter, schema::CompiledSchema,
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
 use fraiseql_test_support::wire::CountingProxy;
 use serde_json::Value;
 use tempfile::TempDir;
+
+use crate::{Server, server_config::ServerConfig};
 
 const SCHEMA: &str = "p1589";
 /// The suite's own database, on the `TVIEWS_DATABASE_URL` cluster.
@@ -102,7 +109,7 @@ async fn require_typename(url: &str) {
 async fn provision(url: &str) {
     let client = client(url).await;
     client
-        .batch_execute(include_str!("../../fraiseql-cli/sql/helpers/mutation_response.sql"))
+        .batch_execute(include_str!("../../../fraiseql-cli/sql/helpers/mutation_response.sql"))
         .await
         .unwrap();
     for stmt in fraiseql_test_support::changelog::entity_change_log_provision_statements() {
@@ -287,13 +294,13 @@ struct Running {
 }
 
 async fn serve() -> Option<Running> {
-    serve_with_feed_through(None).await
+    Box::pin(serve_with_feed_through(None)).await
 }
 
 /// [`serve`], its feed's connection (`database_url`) through `proxy` when given; its pool
 /// connects directly.
 async fn serve_with_feed_through(proxy: Option<&CountingProxy>) -> Option<Running> {
-    serve_as(proxy, None).await
+    Box::pin(serve_as(proxy, None)).await
 }
 
 /// [`serve_with_feed_through`], the server connecting as `role` when given: a role that is
@@ -323,15 +330,27 @@ async fn serve_as(proxy: Option<&CountingProxy>, role: Option<&str>) -> Option<R
             as_role.to_string()
         },
     };
-    let adapter = Arc::new(PostgresAdapter::new(&server_url).await.unwrap());
     let config = ServerConfig {
-        database_url: proxy.map_or_else(|| server_url.clone(), |p| p.url().to_string()),
+        database_url: server_url.clone(),
         cors_enabled: false,
         ..ServerConfig::default()
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, None)).await.unwrap();
+    let server = match proxy {
+        // One URL for the pool and the feed: built as the binary builds it.
+        None => Box::pin(crate::build_server(config, schema.into())).await.unwrap(),
+        // The feed through `proxy` and the pool direct: two URLs, which no configuration
+        // expresses, so the adapter is the server's own.
+        Some(proxy) => {
+            let adapter = Arc::new(PostgresAdapter::new(&server_url).await.unwrap());
+            let config = ServerConfig {
+                database_url: proxy.url().to_string(),
+                ..config
+            };
+            Box::pin(Server::new(config, schema, adapter, None)).await.unwrap()
+        },
+    };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -907,7 +926,7 @@ async fn a_write_committed_unpublished_clears_the_cache_on_the_next_heartbeat() 
 /// cache is cleared, since what the session missed is unknown.
 #[tokio::test]
 async fn a_count_the_server_cannot_read_ends_its_session() {
-    let Some(server) = serve_as(None, Some("p1604_server")).await else {
+    let Some(server) = Box::pin(serve_as(None, Some("p1604_server"))).await else {
         eprintln!("skipping: TVIEWS_DATABASE_URL not set");
         return;
     };
