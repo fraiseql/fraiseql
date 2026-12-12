@@ -27,6 +27,8 @@ disagreed, and the promise was the part that was wrong.
   `fraiseql_server::build_server(config, artifact)`, the sequence the binary and
   `fraiseql run` share. The `Server` constructors take `impl Into<Artifact>` in place of a
   `CompiledSchema`; a bare schema converts to an artifact with no sections beside it.
+  `build_server` checks the configuration before it connects to anything, so a server whose
+  configuration is wrong and whose database is unreachable reports the configuration error.
 
 - **New public fields for parameters filled from `where` (#1744); embedders only.**
   `QueryDefinition` gains `where_bound: Vec<WhereBoundParameter>` and the CLI's

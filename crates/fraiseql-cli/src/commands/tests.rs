@@ -3733,11 +3733,10 @@ mod run_tests {
             });
         let config = build_config_from(&db_url, addr, &server_cfg, &db_cfg, false, None).unwrap();
 
-        let err = Box::pin(fraiseql_server::Server::new(
+        // No database answers at `toml-host`: the refusal comes before any connection.
+        let err = Box::pin(fraiseql_server::build_server(
             config,
-            fraiseql_core::schema::CompiledSchema::new(),
-            std::sync::Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
-            None,
+            fraiseql_core::schema::CompiledSchema::new().into(),
         ))
         .await
         .err()

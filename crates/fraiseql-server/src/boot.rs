@@ -23,12 +23,16 @@ use crate::{
 ///
 /// # Errors
 ///
-/// Returns an error when the adapter cannot be opened, or a configured subsystem cannot be
+/// Returns an error when the configuration is invalid (checked before anything connects),
+/// when the adapter cannot be opened, or a configured subsystem cannot be
 /// built: `[application_pool]` or `[database_tls]` is invalid, the observer pool cannot
 /// connect, object storage or token revocation cannot be set up, or the server constructor
 /// refuses the configuration or the artifact.
 #[allow(clippy::cognitive_complexity)] // Reason: one guarded step per optional subsystem, in boot order
 pub async fn build_server(config: ServerConfig, artifact: Artifact) -> anyhow::Result<Server> {
+    // What the configuration alone shows is wrong is reported before anything connects:
+    // an unreachable database would otherwise hide it behind a connection error.
+    config.validate().map_err(|e| anyhow::anyhow!(e))?;
     refuse_functions_this_build_cannot_run(artifact.functions.as_ref())?;
     let adapter = Arc::new(crate::server_config::build_postgres_adapter(&config).await?);
 
@@ -288,3 +292,7 @@ fn enable_rest_writes(server: Server) -> Server {
 const fn enable_rest_writes(server: Server) -> Server {
     server
 }
+
+#[cfg(test)]
+#[path = "boot_tests.rs"]
+mod tests;
