@@ -109,7 +109,7 @@ pub(super) fn rest_result_to_response(
 /// logging the original server-side.
 ///
 /// Every REST error a client reads goes through here: a response's body, and the
-/// terminal line of an export that a refused row ends.
+/// terminal line of an export that a failure ends mid-stream.
 pub(in crate::routes::rest) fn sanitize(e: &mut RestError, sanitizer: &ErrorSanitizer) {
     if (e.status.is_server_error() || e.carries_database_text())
         && sanitizer.should_sanitize_internal()

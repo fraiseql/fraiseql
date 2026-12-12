@@ -176,6 +176,9 @@ const NO_CACHE: &str = "this door reads through no shared cache";
 const HANDSHAKE: &str =
     "the handshake carries no tenant's data; the tenant is dispatched on the tool call";
 const NO_FIELDS: &str = "this door selects no fields: the scope of a field cannot be asked";
+/// Why case 5b does not apply to the `/ws` upgrade, the request the subscriptions row sends.
+const UPGRADE_READS_NOTHING: &str =
+    "the upgrade reads no rows; a subscription's events are not served from the read cache";
 /// Why an MCP call is served without a field its caller may not read
 /// (`crates/fraiseql-server/src/mcp/executor.rs:152`).
 const SELECTS_WHAT_IT_MAY_READ: &str = "nothing is refused: a call selects only the fields its \
@@ -434,14 +437,22 @@ const ROWS: &[Row] = &[
         transport: "subscriptions",
         door:      Door::Subscriptions,
         mounted:   Mounted::Ledger,
-        cells:     [PendingHeld; 7],
+        cells:     [
+            Status(401, ""),
+            Status(401, SESSION_ENDED),
+            Status(503, "suspended"),
+            Status(429, ""),
+            Status(403, ""),
+            NotApplicable(UPGRADE_READS_NOTHING),
+            PendingHeld,
+        ],
         audit:     [
-            Audit::Held,
-            Audit::Held,
-            Audit::Held,
-            Audit::Held,
-            Audit::Held,
-            Audit::Held,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
+            RATE_LIMITED,
+            ADMISSION_REFUSED,
+            Audit::None(UPGRADE_READS_NOTHING),
             Audit::Held,
         ],
     },
@@ -650,8 +661,8 @@ fn a_transport_without_a_row_is_reported() {
     assert!(unmounted(&records).contains("graphql"));
 }
 
-/// Every `n/a` says why, every known gap names its issue, and both transports held
-/// are held across their whole row.
+/// Every `n/a` says why, every known gap names its issue, and the transport held is
+/// held across its whole row.
 #[test]
 fn every_cell_that_is_not_a_refusal_says_why() {
     for row in ROWS {
@@ -675,13 +686,8 @@ fn every_cell_that_is_not_a_refusal_says_why() {
             }
         }
     }
-    for held in ["subscriptions", "arrow_flight"] {
-        let row = ROWS.iter().find(|row| row.transport == held).unwrap();
-        assert!(
-            row.cells.iter().all(|cell| matches!(cell, PendingHeld | NotApplicable(_))),
-            "{held}"
-        );
-    }
+    let held = ROWS.iter().find(|row| row.transport == "arrow_flight").unwrap();
+    assert!(held.cells.iter().all(|cell| matches!(cell, PendingHeld | NotApplicable(_))));
 }
 
 /// A rate limit's refusal is recorded nowhere but its metric, so every case-4 cell that
@@ -1333,6 +1339,18 @@ fn mcp_initialize() -> Value {
         "clientInfo":{"name":"p1844","version":"0"}}})
 }
 
+/// The `/ws` upgrade a client opens a subscription connection with: answered `101` when
+/// admitted, and refused before it becomes a socket otherwise.
+fn upgrade(rig: &Rig) -> RequestBuilder {
+    rig.http
+        .get(rig.url("/ws"))
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-protocol", "graphql-transport-ws")
+}
+
 /// The answer to `door` from `caller`, reading `items`.
 async fn answer(rig: &Rig, door: Door, caller: Caller<'_>, target: &str) -> (u16, String) {
     answer_reading(rig, door, caller, target, Root::Items).await
@@ -1402,6 +1420,7 @@ async fn answer_reading(
             with(rig.http.get(rig.url(&format!("/storage/v1/object/{BUCKET}/{target}"))), caller)
         },
         Door::AdminRoles => with(rig.http.get(rig.url("/api/roles")), caller),
+        Door::Subscriptions => with(upgrade(rig), caller),
         Door::McpInitialize => mcp_post(rig, caller, &mcp_initialize(), None),
         Door::McpToolsList | Door::McpToolCall => {
             let body = if door == Door::McpToolsList {
@@ -1425,7 +1444,7 @@ async fn answer_reading(
                 None => mcp_post(rig, caller, &body, None),
             }
         },
-        Door::Subscriptions | Door::Grpc | Door::FunctionBridge | Door::ArrowFlight => {
+        Door::Grpc | Door::FunctionBridge | Door::ArrowFlight => {
             panic!("{door:?} is not driven over HTTP")
         },
     };
@@ -1714,6 +1733,7 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
                             rig.http.get(rig.url(&format!("/storage/v1/list/{BUCKET}")))
                         },
                         Door::AdminRoles => rig.http.get(rig.url("/api/roles")),
+                        Door::Subscriptions => upgrade(&rig),
                         door => panic!("{door:?} is not driven over HTTP"),
                     };
                     rig.send(

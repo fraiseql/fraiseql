@@ -48,6 +48,17 @@ columns in sync if either changes.
 
 Every assertion is verified fail-closed before a session is issued:
 
+- **Checked before the signature** — before the signature stack parses the document, a
+  pure-Rust reader refuses a response that is not a SAML protocol `Response` carrying
+  exactly one `Assertion` or `EncryptedAssertion` as a direct child, with at most one
+  signature on the `Response` and one on the `Assertion`. It refuses there, too, an
+  `IssueInstant` older than `max_issue_delay`, a `Conditions` `NotOnOrAfter` or every
+  bearer confirmation's `NotOnOrAfter` past `max_clock_skew`, and an assertion `ID` the
+  replay store already holds. This step can only refuse: everything the login uses is read
+  from the verified document. An IdP that sends several assertions in one response is
+  refused; the login consumes one. For an `EncryptedAssertion`, whose `ID` and conditions
+  are inside the ciphertext, only the shape and the `Response` `IssueInstant` are checked
+  here.
 - **Signature** — verified against the configured IdP certificate, restricted to a
   SHA-256+ signature/digest **algorithm allow-list** (SHA-1 is rejected). IdP metadata
   that names no signing certificate (a `KeyDescriptor` with `use="signing"` or no `use`)

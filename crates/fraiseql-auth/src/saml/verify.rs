@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use fraiseql_time::{Timestamp, jiff::SignedDuration};
 
-use super::{SamlError, SamlIdpConfig, replay::SamlReplayStore};
+use super::{SamlError, SamlIdpConfig, precheck, replay::SamlReplayStore};
 
 /// SAML 1.1 email-address `NameID` format URN. When the subject `NameID` uses this format
 /// and no email attribute is present, the `NameID` value itself is the email.
@@ -60,11 +60,14 @@ pub fn reject_doctype(xml: &str) -> Result<(), SamlError> {
 /// Steps, all fail-closed:
 /// 1. base64-decode and reject any `DOCTYPE`/entity declaration (XXE defense), and refuse an IdP
 ///    with no signing certificate;
-/// 2. delegate to `samael`, which verifies the XML signature against the IdP cert using the
+/// 2. refuse, before any signature work, a response that is expired, carries an assertion `ID`
+///    already recorded in `replay`, or does not carry exactly one assertion. That check can only
+///    refuse: everything returned is read from the verified document;
+/// 3. delegate to `samael`, which verifies the XML signature against the IdP cert using the
 ///    configured algorithm allow-list, *reduces* the document to the signed bytes (XML Signature
 ///    Wrapping defense), and validates audience, `Recipient`/`Destination`,
 ///    `NotBefore`/`NotOnOrAfter`, issuer and `InResponseTo` against `possible_request_ids`;
-/// 3. record the assertion `ID` single-use in `replay` and reject a replay.
+/// 1. record the assertion `ID` single-use in `replay` and reject a replay.
 ///
 /// `possible_request_ids` are the `AuthnRequest` IDs this SP issued and is still awaiting;
 /// an empty slice means no in-flight request matches, which (fail-closed) rejects any
@@ -104,6 +107,19 @@ pub async fn verify_saml_response(
             "IdP has no signing certificate to verify the response against".to_string(),
         ));
     }
+
+    // Refuse an expired, replayed or wrongly shaped response before any signature work.
+    // It can only refuse; everything the login uses still comes from the verified document.
+    precheck::precheck(
+        xml,
+        precheck::Bounds {
+            max_issue_delay: SignedDuration::from_millis(idp.sp.max_issue_delay.num_milliseconds()),
+            max_clock_skew:  SignedDuration::from_millis(idp.sp.max_clock_skew.num_milliseconds()),
+        },
+        replay,
+        now,
+    )
+    .await?;
 
     // An EncryptedAssertion is only ever as trustworthy as the signature over its
     // ciphertext — see `check_encryption_algorithms`. Run the algorithm gate first, on

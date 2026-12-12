@@ -206,8 +206,8 @@ struct CsvStreamState {
     /// Set once a terminal payload (the error line, or the header-only body) has
     /// been emitted, so the next poll ends the stream instead of repeating it.
     finished:       bool,
-    /// The operator's error sanitization, which a refused row's terminal line goes
-    /// through as the same read's `500` body does.
+    /// The operator's error sanitization, which the terminal line goes through as the
+    /// same read's error body does.
     sanitizer:      std::sync::Arc<crate::config::error_sanitization::ErrorSanitizer>,
 }
 

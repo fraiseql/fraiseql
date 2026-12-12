@@ -238,10 +238,8 @@ impl SignatureVerifier for StandardWebhooksVerifier {
 
         let key = decode_key_material(secret)?;
 
-        // The signed content is built as BYTES. `StripeVerifier` builds its signing
-        // string with `String::from_utf8_lossy(payload)`, which replaces every
-        // ill-formed sequence with U+FFFD and so computes a MAC over bytes the sender
-        // did not send. A body is arbitrary bytes and the sender signed those.
+        // The signed content is built as bytes, as every body-signing scheme here builds
+        // it: a body is arbitrary bytes and the sender signed those.
         let mut signed = format!("{id}.{timestamp}.").into_bytes();
         signed.extend_from_slice(request.body());
 

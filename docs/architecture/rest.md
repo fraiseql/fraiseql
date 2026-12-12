@@ -159,6 +159,12 @@ max_concurrent_xlsx = 10           # past it: 503 XLSX_BUSY with Retry-After
 A format left out of `export_formats` answers `406 EXPORT_FORMAT_DISABLED`. Exports and
 writes are sent `Cache-Control: no-store` (see [caching](../modules/cache.md)).
 
+A read that fails before its first row answers an error body, as the buffered read does.
+One that fails after it has begun ends with a terminal line after the rows already sent:
+`{"error":"…"}` for NDJSON, `# error: …` for CSV. The line carries the message the same
+read's error body carries, put through the same error sanitization. An XLSX workbook is
+sent only once built, so its failure is an error body.
+
 ## See also
 
 - [Feature compatibility matrix](../features-compatibility-matrix.md)

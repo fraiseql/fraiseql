@@ -114,6 +114,10 @@ pub fn requested_tenant(headers: &HeaderMap) -> Option<String> {
 /// The step an identity refusal is recorded at, on every transport.
 pub const IDENTIFY: &str = "identify";
 
+/// The step a long-lived response's close is recorded at: its principal's token expired or
+/// was revoked, or its subject is identified as no one, after the response opened.
+pub const RECHECK: &str = "recheck";
+
 /// What a refusal is recorded as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

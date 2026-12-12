@@ -280,7 +280,9 @@ async fn a_deferred_delivery_past_the_tenants_depth_is_refused() {
 }
 
 /// A request refused both for its tenant and for its `@stream` placement gets the tenant
-/// refusal: the tenant is looked up before the delivery is planned.
+/// refusal: the tenant is looked up before the delivery is planned, and the one record is
+/// the tenant's. The control: the same request from a registered tenant is refused for
+/// its placement alone, which writes no record.
 #[tokio::test]
 async fn a_request_refused_for_its_tenant_and_its_stream_gets_the_tenant_refusal() {
     for (users, document) in [
@@ -291,6 +293,13 @@ async fn a_request_refused_for_its_tenant_and_its_stream_gets_the_tenant_refusal
         ),
     ] {
         let default = executor(users, RuntimeConfig::default());
+        let body = answer(state(&default, &default), document).await;
+        assert!(body.contains("@stream"), "{document}: {body}");
+        #[cfg(feature = "auth")]
+        {
+            let records = crate::admission::audit::captured::take_entries();
+            assert!(records.is_empty(), "the document refusal writes none: {records:?}");
+        }
         let mut state = AppState::new(Arc::clone(&default));
         state.graphql_incremental_enabled = true;
         let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
@@ -298,5 +307,10 @@ async fn a_request_refused_for_its_tenant_and_its_stream_gets_the_tenant_refusal
         let body = answer(state, document).await;
         assert!(body.contains("is not registered"), "{document}: {body}");
         assert!(!body.contains("@stream"), "{document}: {body}");
+        #[cfg(feature = "auth")]
+        {
+            let context = crate::admission::audit::captured::take_the_tenant_refusal("dispatch");
+            assert!(context.contains("requested_tenant=\"acme\""), "{context}");
+        }
     }
 }

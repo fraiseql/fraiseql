@@ -373,11 +373,11 @@ mod genuine_delivery_fixtures {
         });
 
         // Slack: `v0=<hex HMAC-SHA256("v0:{ts}:{body}")>` + timestamp header.
-        let slack_base = format!("v0:{ts}:{}", String::from_utf8_lossy(BODY));
+        let slack_base: Vec<u8> = format!("v0:{ts}:").bytes().chain(BODY.iter().copied()).collect();
         all.push(Fixture {
             provider:  "slack",
             body:      BODY.to_vec(),
-            signature: format!("v0={}", hex::encode(hmac_sha256(SECRET, slack_base.as_bytes()))),
+            signature: format!("v0={}", hex::encode(hmac_sha256(SECRET, &slack_base))),
             secret:    SECRET.into(),
             timestamp: Some(ts.clone()),
             id:        None,
