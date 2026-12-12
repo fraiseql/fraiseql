@@ -216,19 +216,33 @@ async fn a_tenants_streamed_request_is_scored_against_the_tenants_schema() {
 }
 
 /// A request naming a tenant the registry does not hold, with a document over the gate's
-/// cap, is refused for its tenant: the tenant is resolved before the document is scored.
+/// cap, is refused for its tenant: the tenant is resolved before the document is scored,
+/// and the one record is the tenant's. The control: the same document from a registered
+/// tenant is refused for the document alone, which writes no record.
 #[tokio::test]
 async fn a_request_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal() {
     for (document, default) in [
         (DOCUMENT, executor(true)),
         (STREAMED, stream_executor(true)),
     ] {
+        let body = answer_to(tenant_state(&default, &default), document, true).await;
+        assert!(refused(&body), "{document}: {body}");
+        #[cfg(feature = "auth")]
+        {
+            let records = crate::admission::audit::captured::take_entries();
+            assert!(records.is_empty(), "the document refusal writes none: {records:?}");
+        }
         let state = state(&default);
         let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
         let state = state.with_tenant_registry(Arc::new(registry));
         let body = answer_to(state, document, true).await;
         assert!(body.contains("is not registered"), "{document}: {body}");
         assert!(!refused(&body), "{document}: {body}");
+        #[cfg(feature = "auth")]
+        {
+            let context = crate::admission::audit::captured::take_the_tenant_refusal("dispatch");
+            assert!(context.contains("requested_tenant=\"acme\""), "{context}");
+        }
     }
 }
 

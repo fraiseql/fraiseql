@@ -558,6 +558,18 @@ fn derive_policy_conditions(
     }
 }
 
+/// Refuse an upgrade no principal authenticated, recorded by the auth layer's record of a
+/// request with no credential where one is required.
+fn refuse_unauthenticated(
+    state: &SubscriptionState,
+    headers: &HeaderMap,
+    peer: Option<std::net::IpAddr>,
+) -> axum::response::Response {
+    use crate::middleware::oidc_auth::{ABSENT, record_unauthenticated, unauthenticated_origin};
+    record_unauthenticated(&unauthenticated_origin(&state.client_address, headers, peer), ABSENT);
+    axum::http::StatusCode::UNAUTHORIZED.into_response()
+}
+
 /// `WebSocket` upgrade handler for subscriptions.
 ///
 /// Negotiates the `WebSocket` sub-protocol from the `Sec-WebSocket-Protocol`
@@ -586,6 +598,8 @@ pub async fn subscription_handler(
         },
     };
 
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip());
+
     // ADR-0018: a service account holds a policy-scoped subscription as itself. The
     // auth layer admitted it (#1650) and refused a secret beside a bearer as ambiguous
     // (#602); an upgrade that still carries a secret but no principal presented one no
@@ -597,12 +611,12 @@ pub async fn subscription_handler(
             .is_some_and(|sa| sa.header_present(&headers))
     {
         warn!("Subscription upgrade rejected: unmatched service-account secret");
-        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+        return refuse_unauthenticated(&state, &headers, peer);
     }
 
     if state.require_auth && security_context.is_none() {
         warn!("Subscription upgrade rejected: no principal");
-        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+        return refuse_unauthenticated(&state, &headers, peer);
     }
 
     // The connection's principal is identified as a `/graphql` request's is: resolved
@@ -611,7 +625,6 @@ pub async fn subscription_handler(
     // The principal as authenticated is kept too: the periodic re-check identifies it
     // again, so a subject the resolver no longer admits stops being served.
     let authenticated = security_context.clone();
-    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip());
     let mut origin = crate::admission::Origin::new(String::new(), security_context.as_ref());
     let security_context = match state.app.as_ref() {
         Some(app) => match crate::admission::identify(
@@ -988,7 +1001,7 @@ async fn handle_subscription_connection(
                     Some(Ok(Message::Text(text))) => {
                         // A client acts as its principal only while the principal's token
                         // is valid: nothing it sends is served once it has expired.
-                        if principal.expired() {
+                        if let Err(refusal) = principal.unexpired() {
                             warn!(
                                 connection_id = %connection_id,
                                 "Token expired before a client message; closing WebSocket"
@@ -996,7 +1009,7 @@ async fn handle_subscription_connection(
                             // Best-effort: the connection is being terminated either way.
                             let _ = sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                                 code: CloseCode::Unauthorized.code(),
-                                reason: crate::admission::TOKEN_EXPIRED.into(),
+                                reason: refusal.reason().into(),
                             }))).await;
                             break;
                         }
@@ -1133,7 +1146,7 @@ async fn handle_subscription_connection(
                     Ok(payload) => {
                         // #771: never deliver an event on an expired token, regardless
                         // of where the periodic re-check is in its interval.
-                        if principal.expired() {
+                        if let Err(refusal) = principal.unexpired() {
                             warn!(
                                 connection_id = %connection_id,
                                 "Token expired at delivery time; closing WebSocket"
@@ -1141,7 +1154,7 @@ async fn handle_subscription_connection(
                             // Best-effort: the connection is being terminated either way.
                             let _ = sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                                 code: CloseCode::Unauthorized.code(),
-                                reason: crate::admission::TOKEN_EXPIRED.into(),
+                                reason: refusal.reason().into(),
                             }))).await;
                             break;
                         }
