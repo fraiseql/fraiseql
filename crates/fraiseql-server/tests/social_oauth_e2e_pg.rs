@@ -57,8 +57,8 @@ use axum::{
 };
 use common::first_party::{FirstPartyAuth, SESSION_TTL_SECS};
 use fraiseql_auth::AccountStore as _;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use sqlx::PgPool;
 
@@ -469,15 +469,12 @@ fn social_config(scratch_url: &str) -> ServerConfig {
 async fn boot_server(
     config: ServerConfig,
     schema: CompiledSchema,
-    pool: PgPool,
-    scratch_url: &str,
 ) -> (String, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
-    let adapter = Arc::new(PostgresAdapter::new(scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config, schema, adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new with [auth.social] + [auth_issuer] + pool must succeed");
+        .expect("the server builds with [auth.social] + [auth_issuer] + pool must succeed");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         let _ = server
@@ -659,13 +656,8 @@ async fn google_and_github_full_loops_link_verified_emails() {
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
 
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool.clone(),
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
 
     // The provider listing is mounted and complete.
     let providers: serde_json::Value = reqwest::get(format!("{base}/auth/v1/providers"))
@@ -747,7 +739,7 @@ async fn ttl_secs_sets_the_lifetime_of_a_social_sign_in() {
     set_test_env();
 
     let db = "fraiseql_p26_social_ttl";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
     let mut schema = social_schema(&stub);
@@ -757,9 +749,7 @@ async fn ttl_secs_sets_the_lifetime_of_a_social_sign_in() {
         absolute_ttl_secs: None,
     });
 
-    let (base, tx, handle) =
-        Box::pin(boot_server(social_config(&scratch_url), schema, pool.clone(), &scratch_url))
-            .await;
+    let (base, tx, handle) = Box::pin(boot_server(social_config(&scratch_url), schema)).await;
 
     let tokens = login(&base, "google").await;
     let access = tokens["access_token"].as_str().expect("access_token");
@@ -779,17 +769,12 @@ async fn bogus_state_and_unknown_provider_are_refused() {
     set_test_env();
 
     let db = "fraiseql_p26_social_refuse";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
 
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool,
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
     let client = no_redirect_client();
 
     // An unregistered provider is refused, not silently defaulted.
@@ -823,7 +808,7 @@ async fn authorize_flood_faces_the_auth_start_bucket() {
     set_test_env();
 
     let db = "fraiseql_p26_social_flood";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
 
@@ -844,8 +829,7 @@ async fn authorize_flood_faces_the_auth_start_bucket() {
     };
     schema.security = Some(sec);
 
-    let (base, tx, handle) =
-        Box::pin(boot_server(social_config(&scratch_url), schema, pool, &scratch_url)).await;
+    let (base, tx, handle) = Box::pin(boot_server(social_config(&scratch_url), schema)).await;
     let client = no_redirect_client();
 
     let authorize =
@@ -887,13 +871,8 @@ async fn apple_form_post_loop_links_only_the_id_tokens_email() {
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
 
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool.clone(),
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
 
     // First authorization: Apple's id_token asserts APPLE_EMAIL, while the
     // browser posts a `user` payload naming someone else entirely. A client can
@@ -959,17 +938,12 @@ async fn apple_form_post_callback_refuses_a_forged_state() {
     set_test_env();
 
     let db = "fraiseql_p14_social_apple_csrf";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
 
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool,
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
 
     let resp = no_redirect_client()
         .post(format!("{base}/auth/v1/callback"))
@@ -1009,13 +983,8 @@ async fn discord_and_facebook_keep_unverified_emails_out_of_the_linking_space() 
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
 
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool.clone(),
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
     let store = fraiseql_auth::PostgresAccountStore::new(pool.clone());
 
     // ── Discord: `verified: false` on the user object, honoured ──────────
@@ -1104,13 +1073,8 @@ async fn a_social_sign_in_of_an_mfa_user_yields_a_challenge() {
     let pool = scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool.clone(),
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
 
     let user =
         jwt_sub(login(&base, "google").await["access_token"].as_str().expect("access_token"));
@@ -1195,16 +1159,11 @@ async fn a_social_sign_in_with_no_bound_redirect_answers_its_tokens_in_json() {
     };
     set_test_env();
     let db = "fraiseql_p26_social_json";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool,
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
     let client = no_redirect_client();
 
     let (state, cookie, _) =
@@ -1235,7 +1194,7 @@ async fn a_bound_redirect_carries_the_session_in_its_fragment() {
     };
     set_test_env();
     let db = "fraiseql_p26_social_fragment";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
     let mut schema = social_schema(&stub);
@@ -1245,8 +1204,7 @@ async fn a_bound_redirect_carries_the_session_in_its_fragment() {
         .and_then(|a| a.social.as_mut())
         .expect("social")
         .redirect_uri_allowlist = vec!["https://app.example.com".to_string()];
-    let (base, tx, handle) =
-        Box::pin(boot_server(social_config(&scratch_url), schema, pool, &scratch_url)).await;
+    let (base, tx, handle) = Box::pin(boot_server(social_config(&scratch_url), schema)).await;
     let client = no_redirect_client();
 
     let (state, get_cookie, _) =
@@ -1291,16 +1249,11 @@ async fn a_login_completes_only_from_the_browser_that_started_it() {
     };
     set_test_env();
     let db = "fraiseql_p26_social_other_client";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
-    let (base, tx, handle) = Box::pin(boot_server(
-        social_config(&scratch_url),
-        social_schema(&stub),
-        pool,
-        &scratch_url,
-    ))
-    .await;
+    let (base, tx, handle) =
+        Box::pin(boot_server(social_config(&scratch_url), social_schema(&stub))).await;
     let started_by = no_redirect_client();
     let other = no_redirect_client();
     let callback = |state: &str| format!("{base}/auth/v1/callback?code=any-code&state={state}");
@@ -1494,12 +1447,11 @@ async fn in_cookie_transport_a_social_sign_in_sets_the_session_cookies_on_its_re
     };
     set_test_env();
     let db = "fraiseql_p26_social_cookie";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let stub = stub_idp().await;
     let (base, tx, handle) =
-        Box::pin(boot_server(social_config(&scratch_url), cookie_mode(&stub), pool, &scratch_url))
-            .await;
+        Box::pin(boot_server(social_config(&scratch_url), cookie_mode(&stub))).await;
     let client = no_redirect_client();
     let cb = "https://app.example.com/cb";
 
@@ -1586,10 +1538,8 @@ async fn cookie_transport_with_no_redirect_allow_list_does_not_boot() {
         .and_then(|a| a.social.as_mut())
         .expect("social")
         .redirect_uri_allowlist = Vec::new();
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let refused =
-        Box::pin(Server::new(social_config(&scratch_url), schema, adapter, Some(pool.clone())))
-            .await;
+        Box::pin(fraiseql_server::build_server(social_config(&scratch_url), schema.into())).await;
     let Err(error) = refused else {
         panic!("cookie transport with no redirect allow-list must refuse to boot");
     };

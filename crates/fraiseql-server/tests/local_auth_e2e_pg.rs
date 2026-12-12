@@ -39,16 +39,14 @@ mod common;
 #[path = "local_auth_e2e_pg/mfa_verify_budget.rs"]
 mod mfa_verify_budget;
 
+#[cfg(feature = "inbound-email")]
 use std::sync::Arc;
 
 use common::first_party::FirstPartyAuth;
 #[cfg(feature = "inbound-email")]
 use fraiseql_auth::AccountStore as _;
-use fraiseql_core::{
-    db::postgres::PostgresAdapter,
-    schema::{AuthClientConfig, CompiledSchema, LocalAuthConfig},
-};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::{AuthClientConfig, CompiledSchema, LocalAuthConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use sqlx::PgPool;
 
@@ -208,37 +206,26 @@ async fn wait_until_serving(base: &str) {
         .expect("the server answers within 30s");
 }
 
-async fn boot(local: LocalAuthConfig, pool: PgPool, scratch_url: &str) -> RunningServer {
-    boot_with(local_config(scratch_url), local, pool, scratch_url).await
+async fn boot(local: LocalAuthConfig, scratch_url: &str) -> RunningServer {
+    boot_with(local_config(scratch_url), local).await
 }
 
 /// [`boot`] with `config` in place of [`local_config`].
-async fn boot_with(
-    config: ServerConfig,
-    local: LocalAuthConfig,
-    pool: PgPool,
-    scratch_url: &str,
-) -> RunningServer {
-    Box::pin(boot_config_schema(config, local_schema(local), pool, scratch_url)).await
+async fn boot_with(config: ServerConfig, local: LocalAuthConfig) -> RunningServer {
+    Box::pin(boot_config_schema(config, local_schema(local))).await
 }
 
 /// [`boot`] with `schema` in place of [`local_schema`].
-async fn boot_schema(schema: CompiledSchema, pool: PgPool, scratch_url: &str) -> RunningServer {
-    Box::pin(boot_config_schema(local_config(scratch_url), schema, pool, scratch_url)).await
+async fn boot_schema(schema: CompiledSchema, scratch_url: &str) -> RunningServer {
+    Box::pin(boot_config_schema(local_config(scratch_url), schema)).await
 }
 
-async fn boot_config_schema(
-    config: ServerConfig,
-    schema: CompiledSchema,
-    pool: PgPool,
-    scratch_url: &str,
-) -> RunningServer {
-    let adapter = Arc::new(PostgresAdapter::new(scratch_url).await.expect("PostgresAdapter::new"));
+async fn boot_config_schema(config: ServerConfig, schema: CompiledSchema) -> RunningServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config, schema, adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new with [auth.local] + [auth_issuer] + pool must succeed");
+        .expect("the server builds with [auth.local] + [auth_issuer] + pool must succeed");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         let _ = server
@@ -351,7 +338,7 @@ async fn password_sign_in_without_token_revocation_refuses_to_boot() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_password_no_revocation";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let mut schema = local_schema(LocalAuthConfig {
         password: true,
@@ -362,11 +349,10 @@ async fn password_sign_in_without_token_revocation_refuses_to_boot() {
     if let Some(security) = schema.security.as_mut() {
         security.token_revocation = None;
     }
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
-    let server = Box::pin(Server::new(local_config(&scratch_url), schema, adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(local_config(&scratch_url), schema.into()))
         .await
-        .expect("Server::new");
+        .expect("the server builds");
 
     let served = tokio::time::timeout(
         std::time::Duration::from_secs(30),
@@ -394,7 +380,7 @@ async fn password_signup_login_and_failure_paths() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_password";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let server = boot(
@@ -404,7 +390,6 @@ async fn password_signup_login_and_failure_paths() {
             reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -519,7 +504,6 @@ async fn otp_identity_resolves_through_the_account_store() {
             email_from: Some("support".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -613,7 +597,6 @@ async fn mfa_enrollment_survives_a_restart() {
             mfa_issuer: Some("Acme".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -696,7 +679,6 @@ async fn mfa_enrollment_survives_a_restart() {
             mfa_issuer: Some("Acme".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -746,7 +728,7 @@ async fn only_enabled_methods_are_mounted() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_mounts";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     // Only anonymous signup is on.
@@ -755,7 +737,6 @@ async fn only_enabled_methods_are_mounted() {
             anonymous: true,
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -828,7 +809,7 @@ async fn otp_and_password_routes_are_limited_per_client_with_no_section() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_per_ip";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let server = boot(
@@ -839,7 +820,6 @@ async fn otp_and_password_routes_are_limited_per_client_with_no_section() {
             reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -930,7 +910,7 @@ async fn anonymous_signup_is_limited_per_client_with_no_section() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_anon_per_ip";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let server = boot(
@@ -938,7 +918,6 @@ async fn anonymous_signup_is_limited_per_client_with_no_section() {
             anonymous: true,
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -1004,7 +983,7 @@ async fn the_configured_password_budget_is_the_only_one() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_pw_budget";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let mut schema = local_schema(LocalAuthConfig {
@@ -1021,7 +1000,7 @@ async fn the_configured_password_budget_is_the_only_one() {
             auth_password_window_secs: 3_600,
             ..fraiseql_core::schema::RateLimitingSecurityConfig::default()
         });
-    let server = boot_schema(schema, pool.clone(), &scratch_url).await;
+    let server = boot_schema(schema, &scratch_url).await;
     let base = &server.base;
     let one: std::net::IpAddr = [127, 0, 0, 1].into();
 
@@ -1187,32 +1166,29 @@ fn capturing_mailbox(
 #[cfg(feature = "inbound-email")]
 async fn boot_with_smtp(
     local: LocalAuthConfig,
-    pool: PgPool,
     scratch_url: &str,
     smtp_port: u16,
 ) -> RunningServer {
-    boot_with_smtp_and_revocation(local, pool, scratch_url, smtp_port, None).await
+    boot_with_smtp_and_revocation(local, scratch_url, smtp_port, None).await
 }
 
 /// [`boot_with_smtp`], enforcing `revocation` as the binary enforces its revocation store.
 #[cfg(feature = "inbound-email")]
 async fn boot_with_smtp_and_revocation(
     local: LocalAuthConfig,
-    pool: PgPool,
     scratch_url: &str,
     smtp_port: u16,
     revocation: Option<Arc<fraiseql_server::token_revocation::TokenRevocationManager>>,
 ) -> RunningServer {
-    let adapter = Arc::new(PostgresAdapter::new(scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
     let config = ServerConfig {
         mailbox: capturing_mailbox(smtp_port),
         ..local_config(scratch_url)
     };
-    let mut server = Box::pin(Server::new(config, local_schema(local), adapter, Some(pool)))
+    let mut server = Box::pin(fraiseql_server::build_server(config, local_schema(local).into()))
         .await
-        .expect("Server::new with [auth.local] email_verification must succeed");
+        .expect("the server builds with [auth.local] email_verification must succeed");
     if let Some(revocation) = revocation {
         server = server.with_revocation_manager(revocation);
     }
@@ -1317,7 +1293,6 @@ async fn email_verification_start_confirm_promotes_the_account() {
             ),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
         smtp.port,
     )
@@ -1439,22 +1414,20 @@ async fn email_verification_without_password_refuses_to_boot() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_verify_nopw";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-    let err = Box::pin(Server::new(
+    let err = Box::pin(fraiseql_server::build_server(
         local_config(&scratch_url),
-        local_schema(LocalAuthConfig {
+        (local_schema(LocalAuthConfig {
             email_verification: true,
             email_from: Some("support".to_string()),
             verification_url_template: Some(
                 "https://app.example.com/verify-email?token={token}".to_string(),
             ),
             ..LocalAuthConfig::default()
-        }),
-        adapter,
-        Some(pool),
+        }))
+        .into(),
     ))
     .await
     .err()
@@ -1478,21 +1451,19 @@ async fn email_verification_without_a_link_template_refuses_to_boot() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_verify_notpl";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-    let err = Box::pin(Server::new(
+    let err = Box::pin(fraiseql_server::build_server(
         local_config(&scratch_url),
-        local_schema(LocalAuthConfig {
+        (local_schema(LocalAuthConfig {
             password: true,
             email_verification: true,
             email_from: Some("support".to_string()),
             reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
             ..LocalAuthConfig::default()
-        }),
-        adapter,
-        Some(pool),
+        }))
+        .into(),
     ))
     .await
     .err()
@@ -1569,7 +1540,6 @@ async fn an_anonymous_caller_cannot_take_over_an_account_through_mfa() {
             mfa: true,
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -1714,7 +1684,6 @@ async fn a_password_sign_in_of_an_mfa_user_yields_a_challenge() {
             reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -1759,7 +1728,6 @@ async fn an_otp_sign_in_of_an_mfa_user_yields_a_challenge() {
             email_from: Some("support".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -1801,7 +1769,6 @@ async fn a_session_replaces_a_confirmed_enrollment_only_with_a_current_code() {
             mfa: true,
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
     )
     .await;
@@ -1867,7 +1834,7 @@ async fn a_revoked_session_cannot_start_or_confirm_email_verification() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_verify_revoked";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let revocation = Arc::new(fraiseql_server::token_revocation::TokenRevocationManager::new(
         Arc::new(fraiseql_server::token_revocation::InMemoryRevocationStore::new()),
@@ -1887,7 +1854,6 @@ async fn a_revoked_session_cannot_start_or_confirm_email_verification() {
             ),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &scratch_url,
         smtp.port,
         Some(Arc::clone(&revocation)),
@@ -1935,7 +1901,7 @@ async fn a_revoked_session_cannot_start_or_confirm_email_verification() {
 const VERIFY_BUDGET: usize = 50;
 
 /// A server whose request limiter trusts forwarded addresses from `trusted_proxies`.
-async fn boot_behind(trusted_proxies: &str, pool: PgPool, scratch_url: &str) -> RunningServer {
+async fn boot_behind(trusted_proxies: &str, scratch_url: &str) -> RunningServer {
     let config = ServerConfig {
         rate_limiting: Some(fraiseql_server::middleware::ServerRateLimitingConfig {
             policy: fraiseql_core::schema::RateLimitingSecurityConfig {
@@ -1951,7 +1917,7 @@ async fn boot_behind(trusted_proxies: &str, pool: PgPool, scratch_url: &str) -> 
         mfa: true,
         ..LocalAuthConfig::default()
     };
-    boot_with(config, local, pool, scratch_url).await
+    boot_with(config, local).await
 }
 
 /// One `/verify` guess forwarded for `client`.
@@ -1976,9 +1942,9 @@ async fn the_verify_budget_is_per_client_behind_a_trusted_proxy() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_mfa_proxy";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
-    let server = boot_behind("127.0.0.0/8", pool, &scratch_url).await;
+    let server = boot_behind("127.0.0.0/8", &scratch_url).await;
 
     for _ in 0..VERIFY_BUDGET {
         assert_eq!(
@@ -2010,9 +1976,9 @@ async fn a_forwarded_address_from_an_untrusted_peer_buys_no_budget() {
     };
     set_test_env();
     let db = "fraiseql_p26_local_mfa_spoof";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
-    let server = boot_behind("10.0.0.0/8", pool, &scratch_url).await;
+    let server = boot_behind("10.0.0.0/8", &scratch_url).await;
 
     for n in 0..VERIFY_BUDGET {
         let spoofed = format!("198.51.100.{}", n + 1);
@@ -2051,21 +2017,18 @@ async fn mfa_off_with_confirmed_enrollments_refuses_to_boot() {
         reset_url_template: Some("https://app.example.com/reset?token={token}".to_string()),
         ..LocalAuthConfig::default()
     };
-    let boots = |pool: PgPool| async {
-        let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.unwrap());
-        Box::pin(Server::new(
+    let boots = || async {
+        Box::pin(fraiseql_server::build_server(
             local_config(&scratch_url),
-            local_schema(password_only()),
-            adapter,
-            Some(pool),
+            local_schema(password_only()).into(),
         ))
         .await
         .map(|_| ())
     };
 
-    boots(pool.clone()).await.expect("no enrollment: MFA off boots");
+    boots().await.expect("no enrollment: MFA off boots");
     seed_confirmed_mfa(&pool, "enrolled-1").await;
-    let refused = boots(pool.clone()).await.expect_err("a confirmed enrollment with MFA off");
+    let refused = boots().await.expect_err("a confirmed enrollment with MFA off");
     let message = refused.to_string();
     assert!(
         message.contains("1 account(s)") && message.contains("mfa = true"),
@@ -2143,13 +2106,8 @@ async fn an_unapproved_address_gets_no_mail_no_account_and_no_session() {
     let db = "fraiseql_p26_local_allow_refuses";
     let pool = members_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server = boot_with_smtp(
-        allow_listed(MEMBERS_QUERY),
-        pool.clone(),
-        &with_database(&url, db),
-        sink.port,
-    )
-    .await;
+    let server =
+        boot_with_smtp(allow_listed(MEMBERS_QUERY), &with_database(&url, db), sink.port).await;
     let base = &server.base;
 
     for email in [UNAPPROVED, APPROVED] {
@@ -2222,13 +2180,8 @@ async fn approved_and_unapproved_answers_cannot_be_told_apart() {
     let db = "fraiseql_p26_local_allow_same";
     let pool = members_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server = boot_with_smtp(
-        allow_listed(MEMBERS_QUERY),
-        pool.clone(),
-        &with_database(&url, db),
-        sink.port,
-    )
-    .await;
+    let server =
+        boot_with_smtp(allow_listed(MEMBERS_QUERY), &with_database(&url, db), sink.port).await;
 
     let unapproved = transcript(&server.base, UNAPPROVED).await;
     let approved = transcript(&server.base, APPROVED).await;
@@ -2258,7 +2211,7 @@ async fn a_mail_outage_does_not_reveal_an_approved_address() {
     set_test_env();
     let db = "fraiseql_p26_local_allow_outage";
     let pool = members_pool(&url, db).await;
-    let server = boot(allow_listed(MEMBERS_QUERY), pool.clone(), &with_database(&url, db)).await;
+    let server = boot(allow_listed(MEMBERS_QUERY), &with_database(&url, db)).await;
 
     for email in [APPROVED, UNAPPROVED] {
         let (status, body) =
@@ -2289,7 +2242,6 @@ async fn with_no_list_a_failed_delivery_still_answers_500() {
             email_from: Some("support".to_string()),
             ..LocalAuthConfig::default()
         },
-        pool.clone(),
         &with_database(&url, db),
     )
     .await;
@@ -2314,13 +2266,8 @@ async fn removing_an_address_invalidates_the_code_already_sent() {
     let db = "fraiseql_p26_local_allow_removed";
     let pool = members_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server = boot_with_smtp(
-        allow_listed(MEMBERS_QUERY),
-        pool.clone(),
-        &with_database(&url, db),
-        sink.port,
-    )
-    .await;
+    let server =
+        boot_with_smtp(allow_listed(MEMBERS_QUERY), &with_database(&url, db), sink.port).await;
 
     let (status, _) =
         post_json(&server.base, "/auth/v1/otp", serde_json::json!({ "email": APPROVED })).await;
@@ -2360,7 +2307,6 @@ async fn a_failing_query_fails_closed() {
     let sink = CapturingSmtp::start().await;
     let server = boot_with_smtp(
         allow_listed("SELECT 1 FROM no_such_table WHERE email = $email"),
-        pool.clone(),
         &with_database(&url, db),
         sink.port,
     )
@@ -2410,7 +2356,6 @@ async fn the_query_runs_read_only() {
     let sink = CapturingSmtp::start().await;
     let server = boot_with_smtp(
         allow_listed("SELECT app_write($email)"),
-        pool.clone(),
         &with_database(&url, db),
         sink.port,
     )
@@ -2447,7 +2392,6 @@ async fn a_query_past_its_timeout_fails_closed() {
     let sink = CapturingSmtp::start().await;
     let server = boot_with_smtp(
         allow_listed("SELECT 1 FROM pg_sleep(30) WHERE $email <> ''"),
-        pool.clone(),
         &with_database(&url, db),
         sink.port,
     )
@@ -2494,13 +2438,9 @@ async fn a_list_the_compiler_would_refuse_refuses_to_boot() {
             "otp is not enabled",
         ),
     ] {
-        let adapter =
-            Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-        let err = Box::pin(Server::new(
+        let err = Box::pin(fraiseql_server::build_server(
             local_config(&scratch_url),
-            local_schema(local),
-            adapter,
-            Some(pool.clone()),
+            local_schema(local).into(),
         ))
         .await
         .err()
@@ -2584,8 +2524,7 @@ async fn a_magic_link_alone_signs_in_from_another_client() {
     let db = "fraiseql_p26_local_magic_link";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
     let base = &server.base;
     let email = "laptop-then-phone@example.com";
 
@@ -2616,8 +2555,7 @@ async fn a_get_never_spends_a_magic_link() {
     let db = "fraiseql_p26_local_magic_get";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
     let base = &server.base;
 
     let token = magic_link_for(base, &sink, "scanned@example.com", 0).await;
@@ -2649,8 +2587,7 @@ async fn a_link_and_its_code_are_one_credential() {
     let db = "fraiseql_p26_local_magic_once";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
     let base = &server.base;
     let email = "once@example.com";
 
@@ -2703,8 +2640,7 @@ async fn a_magic_link_is_stored_as_its_hash_and_expires() {
     let db = "fraiseql_p26_local_magic_expiry";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
     let email = "late@example.com";
 
     let token = magic_link_for(&server.base, &sink, email, 0).await;
@@ -2749,8 +2685,7 @@ async fn verify_takes_a_link_token_or_an_address_and_code() {
     let db = "fraiseql_p26_local_magic_shape";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
     let base = &server.base;
 
     for (what, request) in [
@@ -2795,7 +2730,7 @@ async fn an_address_removed_from_the_list_cannot_use_its_link() {
         magic_link_template: Some(format!("{MAGIC_PREFIX}{{token}}")),
         ..allow_listed(MEMBERS_QUERY)
     };
-    let server = boot_with_smtp(local, pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(local, &with_database(&url, db), sink.port).await;
     let base = &server.base;
 
     let token = magic_link_for(base, &sink, APPROVED, 0).await;
@@ -2826,8 +2761,7 @@ async fn a_magic_link_of_an_mfa_user_yields_a_challenge() {
     let db = "fraiseql_p26_local_magic_mfa";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
     let base = &server.base;
     let email = "enrolled@example.com";
 
@@ -2957,8 +2891,7 @@ async fn a_sign_in_mail_is_sent_as_configured() {
     let db = "fraiseql_p26_local_mail_otp";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(french_mail(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(french_mail(), &with_database(&url, db), sink.port).await;
     let email = "lea@example.com";
 
     let (status, body) =
@@ -3008,8 +2941,7 @@ async fn reset_and_verification_mails_are_sent_as_configured() {
     let db = "fraiseql_p26_local_mail_links";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(french_mail(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(french_mail(), &with_database(&url, db), sink.port).await;
     let base = &server.base;
 
     let (status, body) = post_json(
@@ -3073,8 +3005,7 @@ async fn an_unconfigured_mail_keeps_the_built_in_text() {
     let db = "fraiseql_p26_local_mail_default";
     let pool = scratch_pool(&url, db).await;
     let sink = CapturingSmtp::start().await;
-    let server =
-        boot_with_smtp(magic_links(), pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(magic_links(), &with_database(&url, db), sink.port).await;
 
     let (status, body) =
         post_json(&server.base, "/auth/v1/otp", serde_json::json!({ "email": "sam@example.com" }))
@@ -3092,20 +3023,17 @@ async fn an_unconfigured_mail_keeps_the_built_in_text() {
     drop_scratch(&url, db).await;
 }
 
-/// Why `Server::new` refused `local`, which must not boot.
+/// Why `build_server` refused `local`, which must not boot.
 #[cfg(feature = "inbound-email")]
 async fn boot_refusal(url: &str, db: &str, local: LocalAuthConfig) -> String {
     let pool = scratch_pool(url, db).await;
     let scratch_url = with_database(url, db);
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-    let refused = Box::pin(Server::new(
+    let refused = Box::pin(fraiseql_server::build_server(
         ServerConfig {
             mailbox: capturing_mailbox(2525),
             ..local_config(&scratch_url)
         },
-        local_schema(local),
-        adapter,
-        Some(pool.clone()),
+        local_schema(local).into(),
     ))
     .await
     .err()
@@ -3165,7 +3093,7 @@ async fn a_magic_link_template_may_carry_the_code() {
         magic_link_template: Some("https://app.example.com/magic?code={code}".to_string()),
         ..magic_links()
     };
-    let server = boot_with_smtp(local, pool.clone(), &with_database(&url, db), sink.port).await;
+    let server = boot_with_smtp(local, &with_database(&url, db), sink.port).await;
     let email = "ines@example.com";
 
     let (status, body) =

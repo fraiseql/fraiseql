@@ -20,7 +20,7 @@ async fn the_configured_mfa_verify_budget_is_the_one_spent() {
     };
     set_test_env();
     let db = "fraiseql_local_mfa_verify_budget";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let mut schema = local_schema(LocalAuthConfig {
@@ -36,7 +36,7 @@ async fn the_configured_mfa_verify_budget_is_the_one_spent() {
         }),
         ..SecurityConfig::default()
     });
-    let server = boot_schema(schema, pool.clone(), &scratch_url).await;
+    let server = boot_schema(schema, &scratch_url).await;
     let one: std::net::IpAddr = [127, 0, 0, 1].into();
     let attempt =
         || serde_json::json!({ "challenge_token": "no-such-challenge", "code": "000000" });

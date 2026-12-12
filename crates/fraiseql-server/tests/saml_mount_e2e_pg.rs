@@ -19,16 +19,11 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{
-    Server,
-    server_config::{
-        ServerConfig,
-        saml::{SamlIdpEntry, SamlServerConfig, SamlSpKeyConfig},
-    },
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::{
+    ServerConfig,
+    saml::{SamlIdpEntry, SamlServerConfig, SamlSpKeyConfig},
 };
 use fraiseql_test_support::try_database_url;
 use samael::idp::{CertificateParams, IdentityProvider, KeyType, Rsa};
@@ -174,19 +169,18 @@ async fn login_redirects_to_the_idp_and_unknown_idp_is_refused() {
     FIRST_PARTY.set_env();
 
     let db = "fraiseql_p26_saml_login";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let mut config = saml_config(idp_metadata_xml());
     config.database_url.clone_from(&scratch_url);
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
 
-    let server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
         .await
-        .expect("Server::new with [saml] + [auth_issuer] + pool must succeed");
+        .expect("the server builds with [saml] + [auth_issuer] + pool must succeed");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
         server
@@ -275,17 +269,16 @@ async fn stored_idps_are_managed_over_http_and_served_scoped_by_tenant() {
     FIRST_PARTY.set_env();
 
     let db = "fraiseql_p16_saml_idp_store";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let mut config = store_config();
     config.database_url.clone_from(&scratch_url);
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
 
-    let server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
         .await
         .expect("[saml] store_enabled with a pool must boot");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -413,9 +406,8 @@ async fn configured_but_broken_shapes_refuse_to_boot() {
     FIRST_PARTY.set_env();
 
     let db = "fraiseql_p26_saml_refuse";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
 
     // [saml] without [auth.database] refuses, though the engine's pool is there: SAML's
     // stores live in schema `auth`, which only the auth pool reaches (#1965).
@@ -423,13 +415,8 @@ async fn configured_but_broken_shapes_refuse_to_boot() {
     config.database_url.clone_from(&scratch_url);
     let mut without_auth_database = empty_schema();
     without_auth_database.auth = None;
-    let result = Box::pin(Server::new(
-        config,
-        without_auth_database,
-        Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter")),
-        Some(pool.clone()),
-    ))
-    .await;
+    let result =
+        Box::pin(fraiseql_server::build_server(config, without_auth_database.into())).await;
     let msg = result.err().map_or_default(|e| e.to_string());
     assert!(
         msg.contains("[saml]") && msg.contains("[auth.database]"),
@@ -439,7 +426,7 @@ async fn configured_but_broken_shapes_refuse_to_boot() {
     // [saml] with unparseable metadata refuses, naming the IdP.
     let mut config = saml_config("<not-metadata/>".to_string());
     config.database_url.clone_from(&scratch_url);
-    let result = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone()))).await;
+    let result = Box::pin(fraiseql_server::build_server(config, empty_schema().into())).await;
     let msg = result.err().map_or_default(|e| e.to_string());
     assert!(
         msg.contains("test-idp"),
@@ -459,7 +446,7 @@ async fn a_config_file_idp_tenant_must_be_a_uuid_and_is_honoured() {
     };
     FIRST_PARTY.set_env();
     let db = "fraiseql_saml_config_tenant";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let with_tenant = |tenant: &str| {
         let mut config = saml_config(idp_metadata_xml());
@@ -472,10 +459,8 @@ async fn a_config_file_idp_tenant_must_be_a_uuid_and_is_honoured() {
         config
     };
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter"));
     let result =
-        Box::pin(Server::new(with_tenant("acme"), empty_schema(), adapter, Some(pool.clone())))
-            .await;
+        Box::pin(fraiseql_server::build_server(with_tenant("acme"), empty_schema().into())).await;
     let msg = result.err().map_or_default(|e| e.to_string());
     assert!(
         msg.contains("test-idp") && msg.contains("UUID"),
@@ -483,14 +468,11 @@ async fn a_config_file_idp_tenant_must_be_a_uuid_and_is_honoured() {
     );
 
     let tenant = "abcdefab-cdef-4abc-8def-abcdefabcdef";
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(
+    let server = Box::pin(fraiseql_server::build_server(
         with_tenant(&tenant.to_uppercase()),
-        empty_schema(),
-        adapter,
-        Some(pool.clone()),
+        empty_schema().into(),
     ))
     .await
     .expect("a UUID tenant must boot");
@@ -537,7 +519,7 @@ async fn sp_key_pair_signs_requests_and_publishes_metadata() {
     std::env::set_var(SP_KEY_ENV, String::from_utf8(key_pem).unwrap());
 
     let db = "fraiseql_p16_saml_sp_signing";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
 
     let mut config = saml_config(idp_metadata_xml());
@@ -556,11 +538,10 @@ async fn sp_key_pair_signs_requests_and_publishes_metadata() {
         });
     }
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
 
-    let server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
         .await
         .expect("[saml.sp] with a readable key pair must boot");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -629,9 +610,8 @@ async fn an_unreadable_sp_key_refuses_to_boot() {
     FIRST_PARTY.set_env();
 
     let db = "fraiseql_p16_saml_sp_refuse";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
 
     let (_key_pem, cert_pem, _cert_der) = sp_key_pair();
     let mut config = saml_config(idp_metadata_xml());
@@ -650,7 +630,7 @@ async fn an_unreadable_sp_key_refuses_to_boot() {
         });
     }
 
-    let result = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone()))).await;
+    let result = Box::pin(fraiseql_server::build_server(config, empty_schema().into())).await;
     let msg = result.err().map_or_default(|e| e.to_string());
     assert!(
         msg.contains("[saml.sp]") && msg.contains("not set"),
@@ -725,7 +705,7 @@ async fn an_unreadable_idp_store_refuses_to_serve() {
     config.database_url.clone_from(&scratch_url);
 
     // A first server provisions the store; then a column every read selects is renamed.
-    let (_, stop, serving) = serve_saml(config.clone(), &scratch_url, &pool).await;
+    let (_, stop, serving) = serve_saml(config.clone()).await;
     let _ = stop.send(());
     serving.await.expect("first server");
     sqlx::query("ALTER TABLE auth.tb_saml_idp RENAME COLUMN metadata_xml TO metadata_xml_moved")
@@ -733,8 +713,7 @@ async fn an_unreadable_idp_store_refuses_to_serve() {
         .await
         .expect("rename");
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-    let server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
         .await
         .expect("construction reads no table");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
@@ -755,16 +734,13 @@ async fn an_unreadable_idp_store_refuses_to_serve() {
     assert!(error.contains("initial IdP store load"), "{error}");
 }
 
-/// Serve `config` over `pool` until the returned sender fires; the base URL comes back.
+/// Serve `config` until the returned sender fires; the base URL comes back.
 async fn serve_saml(
     config: ServerConfig,
-    url: &str,
-    pool: &PgPool,
 ) -> (String, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
-    let adapter = Arc::new(PostgresAdapter::new(url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config, empty_schema(), adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
         .await
         .expect("[saml] store_enabled with a pool must boot");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -790,7 +766,7 @@ async fn an_idp_stored_before_boot_serves_from_the_first_request() {
     FIRST_PARTY.set_env();
 
     let db = "fraiseql_saml_idp_stored_before_boot";
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let mut config = store_config();
     config.database_url.clone_from(&scratch_url);
@@ -800,7 +776,7 @@ async fn an_idp_stored_before_boot_serves_from_the_first_request() {
         .expect("client");
 
     // One server stores the IdP, then stops.
-    let (base, stop, serving) = serve_saml(config.clone(), &scratch_url, &pool).await;
+    let (base, stop, serving) = serve_saml(config.clone()).await;
     let resp = client
         .post(format!("{base}/api/saml/idps"))
         .bearer_auth(ADMIN_TOKEN)
@@ -819,7 +795,7 @@ async fn an_idp_stored_before_boot_serves_from_the_first_request() {
     serving.await.expect("first server");
 
     // A second server, booted afterwards, serves it at once: its refresh ticker is 30s.
-    let (base, stop, serving) = serve_saml(config, &scratch_url, &pool).await;
+    let (base, stop, serving) = serve_saml(config).await;
     let status = client
         .get(format!("{base}/auth/saml/login?idp=acme-okta&tenant={TENANT_A}"))
         .send()

@@ -22,20 +22,14 @@
 
 mod common;
 
-use std::{io::Read as _, sync::Arc};
+use std::io::Read as _;
 
 use base64::Engine as _;
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{
-    db::postgres::PostgresAdapter,
-    schema::{AuthClientConfig, CompiledSchema, SessionConfig, SessionTransport},
-};
-use fraiseql_server::{
-    Server,
-    server_config::{
-        ServerConfig,
-        saml::{SamlIdpEntry, SamlServerConfig},
-    },
+use fraiseql_core::schema::{AuthClientConfig, CompiledSchema, SessionConfig, SessionTransport};
+use fraiseql_server::server_config::{
+    ServerConfig,
+    saml::{SamlIdpEntry, SamlServerConfig},
 };
 use fraiseql_test_support::try_database_url;
 use samael::{
@@ -366,10 +360,9 @@ async fn boot_with(
             .expect("seed the scratch database");
     }
     let scratch_url = with_database(url, db);
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config(&scratch_url), schema, adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config(&scratch_url), schema.into()))
         .await
         .map_err(|e| e.to_string())?;
     let (shutdown, rx) = tokio::sync::oneshot::channel::<()>();
@@ -853,13 +846,9 @@ async fn the_post_login_redirect_is_required_by_cookie_transport_and_read_only_b
             "fragment",
         ),
     ] {
-        let adapter =
-            Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-        let refused = Box::pin(Server::new(
+        let refused = Box::pin(fraiseql_server::build_server(
             saml_config_redirecting(&idp, &scratch_url, redirect),
-            schema(session_as(transport)),
-            adapter,
-            Some(pool.clone()),
+            schema(session_as(transport)).into(),
         ))
         .await;
         let Err(error) = refused else {
@@ -1008,15 +997,11 @@ async fn a_saml_sign_in_runs_on_the_auth_role() {
     std::env::set_var(AUTH_URL_ENV, with_user(&scratch_url, &auth_role, &auth_password));
 
     let idp = SigningIdp::new();
-    let adapter = Arc::new(PostgresAdapter::new(&engine_url).await.expect("PostgresAdapter::new"));
-    let engine_pool = PgPool::connect(&engine_url).await.expect("connect as the engine role");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(
+    let server = Box::pin(fraiseql_server::build_server(
         saml_config(&idp, &engine_url),
-        schema(FIRST_PARTY.session()),
-        adapter,
-        Some(engine_pool),
+        schema(FIRST_PARTY.session()).into(),
     ))
     .await
     .expect("[saml] with [auth.database] must construct on two roles");

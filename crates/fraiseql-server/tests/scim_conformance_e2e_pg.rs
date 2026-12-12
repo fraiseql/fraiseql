@@ -22,14 +22,9 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{
-    Server,
-    server_config::{ServerConfig, scim::ScimServerConfig},
-};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::{ServerConfig, scim::ScimServerConfig};
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -77,7 +72,6 @@ async fn third_party_scim_client_finds_the_surface_conformant() {
         .expect("create scratch database");
     admin.close().await;
     std::env::set_var(AUTH_URL_ENV, &scratch_url);
-    let pool = PgPool::connect(&scratch_url).await.expect("connect to scratch database");
 
     let config = FIRST_PARTY.apply(ServerConfig {
         cors_enabled: false,
@@ -90,12 +84,11 @@ async fn third_party_scim_client_finds_the_surface_conformant() {
         ..ServerConfig::default()
     });
 
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
     let schema = empty_schema();
 
-    let server = Box::pin(Server::new(config, schema, adapter, Some(pool.clone())))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .expect("[scim] must boot");
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
