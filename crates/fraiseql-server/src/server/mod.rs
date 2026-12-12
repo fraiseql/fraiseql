@@ -51,11 +51,17 @@ pub(crate) mod schema_gates;
 mod start;
 pub(crate) mod tviews_feed;
 
+#[cfg(test)]
+#[path = "admin_cache_vocabulary_tests.rs"]
+mod admin_cache_vocabulary_tests;
 #[cfg(all(test, feature = "functions-runtime"))]
 mod after_mutation_wiring_tests;
 #[cfg(test)]
 #[path = "bucket_cap_tests.rs"]
 mod bucket_cap_tests;
+#[cfg(test)]
+#[path = "cache_wiring_tests.rs"]
+mod cache_wiring_tests;
 #[cfg(all(test, feature = "observers"))]
 mod declared_observer_env_tests;
 #[cfg(all(test, feature = "observers"))]

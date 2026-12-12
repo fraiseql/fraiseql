@@ -174,7 +174,7 @@ async fn metrics_endpoint_contains_error_breakdown() {
 
 /// #1583: with no query-result cache there is no cache series, not a series of zeros that
 /// reads as "the cache does nothing". The counts themselves come from the cache, pinned by
-/// `admin_cache_vocabulary_e2e`.
+/// `server::admin_cache_vocabulary_tests`.
 #[tokio::test]
 async fn metrics_endpoint_omits_cache_series_without_a_result_cache() {
     let state = make_metrics_state();

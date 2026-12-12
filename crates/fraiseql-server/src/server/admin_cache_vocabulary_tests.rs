@@ -44,7 +44,8 @@ use fraiseql_core::{
     error::Result as FraiseQLResult,
     schema::{CompiledSchema, QueryDefinition, SqlProjectionHint, TypeDefinition},
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+
+use crate::{Server, server_config::ServerConfig};
 
 const ADMIN_TOKEN: &str = "an-admin-token-that-is-long-enough";
 

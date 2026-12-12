@@ -3797,11 +3797,6 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth,admin-sql --lib -- server_config::tests::admin_sql_console::"
 
 [[shard]]
-name = "server-it-constructor-drift"
-crate = "crates/fraiseql-server"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth-saml,auth --test constructor_drift_test"
-
-[[shard]]
 name = "auth-lib-pkce"
 crate = "crates/fraiseql-auth"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-auth --features redis-pkce --lib -- --include-ignored --test-threads=1 tests::pkce_tests::"
@@ -4492,7 +4487,7 @@ function = "tenant_isolation_declaration_check"
 anchor = "if schema.is_multi_tenant() {"
 mutant = "if false && schema.is_multi_tenant() {"
 killers = ["server_new_refuses_multi_tenant_caching_without_rls"]
-shard = "server-it-constructor-drift"
+shard = "server-lib-config-refusals"
 
 [[site]]
 id = "boot.unattributable-mutations"
@@ -4501,7 +4496,7 @@ function = "unattributable_mutation_check"
 anchor = "if unattributable.is_empty() {"
 mutant = "if true || unattributable.is_empty() {"
 killers = ["an_unattributable_mutation_refuses_to_boot_with_the_cache_on"]
-shard = "server-it-constructor-drift"
+shard = "server-lib-config-refusals"
 
 [[site]]
 id = "boot.declared-rls-present"
@@ -4510,7 +4505,7 @@ function = "check_live"
 anchor = "if initialization::declares_rls_isolation(schema) {"
 mutant = "if false && initialization::declares_rls_isolation(schema) {"
 killers = ["declared_rls_is_checked_against_each_source_the_schema_reads"]
-shard = "server-it-constructor-drift"
+shard = "server-lib-config-refusals"
 
 [[site]]
 id = "boot.scim-auth-built"

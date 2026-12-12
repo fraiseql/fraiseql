@@ -33,7 +33,10 @@ use fraiseql_core::{
     error::Result as FraiseQLResult,
     schema::{CompiledSchema, SqlProjectionHint},
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+
+#[cfg(feature = "arrow")]
+use super::parity_tests::under_the_env_lock;
+use crate::{Server, server_config::ServerConfig};
 
 /// A minimal database adapter that counts `execute_where_query` calls.
 #[derive(Debug)]
@@ -344,40 +347,45 @@ fn caching_config() -> ServerConfig {
 #[cfg(feature = "arrow")]
 #[tokio::test]
 async fn with_flight_service_caches_exactly_as_server_new_does() {
-    let (adapter, counter) = CountingAdapter::new();
-    let server = Server::new(caching_config(), cacheable_schema(), Arc::new(adapter), None)
-        .await
-        .expect("Server::new must boot with cache_enabled = true");
-    let (baseline, body) = count_adapter_calls_for_two_identical_queries(server, &counter).await;
-    assert!(
-        body.contains("\"data\""),
-        "the query must succeed before any cache assertion means anything; got: {body}"
-    );
-    assert_eq!(
-        baseline, 1,
-        "reference: with Server::new, the second identical query is served from cache"
-    );
+    under_the_env_lock(Box::pin(async {
+        let (adapter, counter) = CountingAdapter::new();
+        let server = Server::new(caching_config(), cacheable_schema(), Arc::new(adapter), None)
+            .await
+            .expect("Server::new must boot with cache_enabled = true");
+        let (baseline, body) =
+            count_adapter_calls_for_two_identical_queries(server, &counter).await;
+        assert!(
+            body.contains("\"data\""),
+            "the query must succeed before any cache assertion means anything; got: {body}"
+        );
+        assert_eq!(
+            baseline, 1,
+            "reference: with Server::new, the second identical query is served from cache"
+        );
 
-    let (adapter, counter) = CountingAdapter::new();
-    let server = Server::with_flight_service(
-        caching_config(),
-        cacheable_schema(),
-        Arc::new(adapter),
-        None,
-        None,
-    )
-    .await
-    .expect("with_flight_service must boot with cache_enabled = true");
-    let (arrow_calls, body) = count_adapter_calls_for_two_identical_queries(server, &counter).await;
-    assert!(
-        body.contains("\"data\""),
-        "the query must succeed on the arrow path too; got: {body}"
-    );
-    assert_eq!(
-        arrow_calls, baseline,
-        "the arrow boot path must build the same result cache as Server::new: the second \
+        let (adapter, counter) = CountingAdapter::new();
+        let server = Server::with_flight_service(
+            caching_config(),
+            cacheable_schema(),
+            Arc::new(adapter),
+            None,
+            None,
+        )
+        .await
+        .expect("with_flight_service must boot with cache_enabled = true");
+        let (arrow_calls, body) =
+            count_adapter_calls_for_two_identical_queries(server, &counter).await;
+        assert!(
+            body.contains("\"data\""),
+            "the query must succeed on the arrow path too; got: {body}"
+        );
+        assert_eq!(
+            arrow_calls, baseline,
+            "the arrow boot path must build the same result cache as Server::new: the second \
          identical query must not reach the adapter (#889)"
-    );
+        );
+    }))
+    .await;
 }
 
 /// The one combination the cache cannot be made honest for: an allow-listed Flight
@@ -386,23 +394,26 @@ async fn with_flight_service_caches_exactly_as_server_new_does() {
 #[cfg(feature = "arrow")]
 #[tokio::test]
 async fn cache_plus_flight_upload_is_refused_at_boot() {
-    let (adapter, _counter) = CountingAdapter::new();
-    let config = ServerConfig {
-        flight_upload_tables: vec!["ta_measurements".to_string()],
-        ..caching_config()
-    };
+    under_the_env_lock(Box::pin(async {
+        let (adapter, _counter) = CountingAdapter::new();
+        let config = ServerConfig {
+            flight_upload_tables: vec!["ta_measurements".to_string()],
+            ..caching_config()
+        };
 
-    let err =
-        Server::with_flight_service(config, cacheable_schema(), Arc::new(adapter), None, None)
-            .await
-            .err()
-            .expect("cache_enabled + a non-empty Upload allow-list must refuse to boot (#889)");
+        let err =
+            Server::with_flight_service(config, cacheable_schema(), Arc::new(adapter), None, None)
+                .await
+                .err()
+                .expect("cache_enabled + a non-empty Upload allow-list must refuse to boot (#889)");
 
-    let msg = err.to_string();
-    assert!(
-        msg.contains("flight_upload_tables") && msg.contains("cache_enabled"),
-        "the refusal must name both knobs so the operator knows which to change; got: {msg}"
-    );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("flight_upload_tables") && msg.contains("cache_enabled"),
+            "the refusal must name both knobs so the operator knows which to change; got: {msg}"
+        );
+    }))
+    .await;
 }
 
 /// #1550: a Flight Upload writes through the server-wide pool, never a tenant's, so under
@@ -410,57 +421,66 @@ async fn cache_plus_flight_upload_is_refused_at_boot() {
 #[cfg(feature = "arrow")]
 #[tokio::test]
 async fn tenancy_runtime_plus_flight_upload_is_refused_at_boot() {
-    let (adapter, _counter) = CountingAdapter::new();
-    let mut config = ServerConfig {
-        flight_upload_tables: vec!["ta_measurements".to_string()],
-        cache_enabled: false,
-        ..caching_config()
-    };
-    config.tenancy.runtime.enabled = true;
+    under_the_env_lock(Box::pin(async {
+        let (adapter, _counter) = CountingAdapter::new();
+        let mut config = ServerConfig {
+            flight_upload_tables: vec!["ta_measurements".to_string()],
+            cache_enabled: false,
+            ..caching_config()
+        };
+        config.tenancy.runtime.enabled = true;
 
-    let err =
-        Server::with_flight_service(config, cacheable_schema(), Arc::new(adapter), None, None)
-            .await
-            .err()
-            .expect("the tenancy runtime + a non-empty Upload allow-list must refuse to boot");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("flight_upload_tables") && msg.contains("[tenancy.runtime]"),
-        "the refusal must name both knobs; got: {msg}"
-    );
+        let err =
+            Server::with_flight_service(config, cacheable_schema(), Arc::new(adapter), None, None)
+                .await
+                .err()
+                .expect("the tenancy runtime + a non-empty Upload allow-list must refuse to boot");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("flight_upload_tables") && msg.contains("[tenancy.runtime]"),
+            "the refusal must name both knobs; got: {msg}"
+        );
+    }))
+    .await;
 }
 
 /// Guard against over-refusal: the tenancy runtime with Upload disabled still boots.
 #[cfg(feature = "arrow")]
 #[tokio::test]
 async fn tenancy_runtime_with_upload_disabled_still_boots() {
-    let (adapter, _counter) = CountingAdapter::new();
-    let mut config = ServerConfig {
-        cache_enabled: false,
-        ..caching_config()
-    };
-    config.tenancy.runtime.enabled = true;
-    let result =
-        Server::with_flight_service(config, cacheable_schema(), Arc::new(adapter), None, None)
-            .await;
-    assert!(result.is_ok(), "Upload disabled: nothing writes outside a tenant's executor");
+    under_the_env_lock(Box::pin(async {
+        let (adapter, _counter) = CountingAdapter::new();
+        let mut config = ServerConfig {
+            cache_enabled: false,
+            ..caching_config()
+        };
+        config.tenancy.runtime.enabled = true;
+        let result =
+            Server::with_flight_service(config, cacheable_schema(), Arc::new(adapter), None, None)
+                .await;
+        assert!(result.is_ok(), "Upload disabled: nothing writes outside a tenant's executor");
+    }))
+    .await;
 }
 
 /// Guard against over-refusal: the default (Upload disabled) still boots with caching.
 #[cfg(feature = "arrow")]
 #[tokio::test]
 async fn cache_with_upload_disabled_still_boots() {
-    let (adapter, _counter) = CountingAdapter::new();
-    let result = Server::with_flight_service(
-        caching_config(),
-        cacheable_schema(),
-        Arc::new(adapter),
-        None,
-        None,
-    )
+    under_the_env_lock(Box::pin(async {
+        let (adapter, _counter) = CountingAdapter::new();
+        let result = Server::with_flight_service(
+            caching_config(),
+            cacheable_schema(),
+            Arc::new(adapter),
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            result.is_ok(),
+            "an empty flight_upload_tables leaves Upload disabled, so caching is safe"
+        );
+    }))
     .await;
-    assert!(
-        result.is_ok(),
-        "an empty flight_upload_tables leaves Upload disabled, so caching is safe"
-    );
 }
