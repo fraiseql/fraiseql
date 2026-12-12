@@ -15,18 +15,18 @@
 //! function — which is exactly how #865 and #812 each survived two releases. The
 //! assertions here are only meaningful against the real mount, so that is what they use.
 //!
-//! Four properties, each of which was false before this phase:
+//! Four properties; the first, third and fourth were false before this phase:
 //!
 //! 1. A write reaches its handler and **changes the row** — not merely "is not 405".
-//! 2. The read-only mount still answers `405` for writes, so property 1 is caused by the mount and
-//!    not by some unconditional fallback.
+//! 2. A write the mount refuses **leaves the row as it was**: the control for property 1, so a row
+//!    that changes is shown to be changed by an admitted write, not by any request that reaches the
+//!    path.
 //! 3. The mounted write surface is **authenticated**. `route_layer` does not survive
 //!    `Router::merge` (#812), so a write surface merged without passing through
 //!    `Server::attach_auth` would accept anonymous mutations. This is the single thing mounting the
 //!    surface must not get wrong.
-//! 4. The served document advertises **exactly** what the router answers, in both postures. #918
-//!    was one instance of that drift; deriving the document from the registration loop is what
-//!    removes the class.
+//! 4. The served document advertises **exactly** what the router answers. #918 was one instance of
+//!    that drift; deriving the document from the registration loop is what removes the class.
 //!
 //! Self-skips when no `DATABASE_URL` is set (no `#[ignore]`), so it is inert in the
 //! database-free `test` leg and runs in the Dagger `integration: server` suite.
@@ -343,32 +343,6 @@ async fn rig_with_writes() -> Option<Rig> {
     })
 }
 
-/// A server built the read-only way — the posture a `FraiseWireAdapter` deployment gets.
-/// `build_server` always mounts the write surface, so this one is built by `Server::new`.
-async fn rig_read_only() -> Option<Rig> {
-    let url = try_database_url()?;
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
-    seed(&adapter).await;
-
-    let issuer = TestIssuer::start().await;
-    let built = Box::pin(fraiseql_server::Server::new(
-        auth_config(&issuer),
-        schema(),
-        Arc::new(PostgresAdapter::new(&url).await.expect("connect")),
-        None,
-    ))
-    .await
-    .expect("the read-only server builds");
-    let server = TestServer::serve(built).await;
-
-    Some(Rig {
-        server,
-        adapter,
-        client: client(),
-        issuer,
-    })
-}
-
 // ---------------------------------------------------------------------------
 // #865 — the surface is mounted, and it writes
 // ---------------------------------------------------------------------------
@@ -414,35 +388,6 @@ async fn a_post_through_the_production_mount_creates_a_row() {
         after.contains(&"created-by-rest".to_string()),
         "the created row must carry the posted label; labels: {after:?}"
     );
-}
-
-/// The control for the test above: without `with_rest_write_surface`, the same request
-/// must be `405`.
-///
-/// Without this, a mount that unconditionally served writes — ignoring the builder
-/// entirely — would look identical. It also pins the posture read-only adapters get.
-#[tokio::test]
-async fn the_read_only_mount_still_refuses_writes() {
-    let Some(rig) = rig_read_only().await else {
-        eprintln!("SKIP: DATABASE_URL not set");
-        return;
-    };
-
-    let (status, _) = rig
-        .request(
-            reqwest::Method::POST,
-            &format!("{BASE}/items"),
-            Some(&rig.token()),
-            Some(json!({"label": "must-not-be-created"})),
-        )
-        .await;
-
-    assert_eq!(
-        status,
-        reqwest::StatusCode::METHOD_NOT_ALLOWED,
-        "a read-only mount must answer 405, not silently accept the write"
-    );
-    assert_eq!(rig.labels().await.len(), SEEDED, "no row may be created on a read-only mount");
 }
 
 /// #812 applied to the write half: an anonymous `POST` must be rejected, and must not
@@ -506,6 +451,45 @@ async fn an_anonymous_write_is_rejected_and_changes_nothing() {
     assert!(
         rig.labels().await.contains(&"authenticated-write".to_string()),
         "the authenticated write must land in the table"
+    );
+}
+
+/// The control for property 1: a `PATCH` the mount refuses (no principal) leaves the row it
+/// names as it was, while the same `PATCH`, authenticated, changes it. The second half ties
+/// the refusal to a write route that is there and writes.
+#[tokio::test]
+async fn a_refused_patch_leaves_the_row_unchanged() {
+    let Some(rig) = rig_with_writes().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let path = format!("{BASE}/items/{}", uuid_for(0));
+    let patch = json!({"label": "patched", "status": "archived"});
+
+    let (status, body) =
+        rig.request(reqwest::Method::PATCH, &path, None, Some(patch.clone())).await;
+    assert_eq!(
+        rig.labels().await,
+        vec!["seeded-0".to_string(), "seeded-1".to_string()],
+        "a PATCH without a principal must leave the row as it was; it answered {status}: {body}"
+    );
+    assert_eq!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED,
+        "a PATCH without a principal must be refused; body: {body}"
+    );
+
+    let (status, body) = rig
+        .request(reqwest::Method::PATCH, &path, Some(&rig.token()), Some(patch))
+        .await;
+    assert!(
+        status.is_success(),
+        "the authenticated PATCH must reach its handler; got {status}, body: {body}"
+    );
+    assert_eq!(
+        rig.labels().await,
+        vec!["patched".to_string(), "seeded-1".to_string()],
+        "the authenticated PATCH must change the row it names"
     );
 }
 
@@ -611,34 +595,6 @@ async fn every_advertised_operation_is_answered_by_the_mounted_router() {
     assert!(
         unanswered.is_empty(),
         "the served document advertises operations the router does not answer: {unanswered:?}"
-    );
-}
-
-/// The converse, and the half #865 named: a read-only mount must not advertise writes.
-///
-/// The document was generated from the full route table regardless of which router was
-/// built, so the read-only deployment published a complete write API it answered with
-/// `405` on every path.
-#[tokio::test]
-async fn the_read_only_mount_advertises_no_write_operations() {
-    let Some(rig) = rig_read_only().await else {
-        eprintln!("SKIP: DATABASE_URL not set");
-        return;
-    };
-
-    let advertised = advertised_operations(&rig).await;
-    assert!(
-        advertised.iter().any(|(_, m)| m == "get"),
-        "a read-only document must still advertise its reads; got {advertised:?}"
-    );
-
-    let writes: Vec<_> = advertised
-        .iter()
-        .filter(|(_, m)| matches!(m.as_str(), "post" | "put" | "patch" | "delete"))
-        .collect();
-    assert!(
-        writes.is_empty(),
-        "a read-only mount must not advertise write operations it answers with 405: {writes:?}"
     );
 }
 

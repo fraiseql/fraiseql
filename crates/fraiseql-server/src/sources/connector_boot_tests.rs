@@ -52,10 +52,14 @@ async fn boot(
         })),
         ..ServerConfig::default()
     };
-    let server = Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), None))
-        .await
-        .expect("Server::new")
-        .with_functions_config(functions);
+    let server = Box::pin(Server::new(
+        config,
+        crate::Artifact { schema, functions },
+        Arc::new(FailingAdapter::new()),
+        None,
+    ))
+    .await
+    .expect("Server::new");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     Box::pin(server.serve_on_listener(listener, async {})).await
 }

@@ -26,7 +26,7 @@ impl Server {
     /// The adapter must implement [`RelayDatabaseAdapter`]. Currently, only
     /// `PostgresAdapter` and `CachedDatabaseAdapter<PostgresAdapter>` satisfy this bound.
     ///
-    /// Relay queries issued against a server created with [`Server::new`] return a
+    /// Relay queries issued against a server created with `Server::new` return a
     /// `Validation` error at runtime; those issued against a server created with this
     /// constructor succeed.
     ///
@@ -35,11 +35,11 @@ impl Server {
     /// * `config` - Server configuration
     /// * `schema` - Compiled GraphQL schema
     /// * `adapter` - Database adapter (must implement `RelayDatabaseAdapter`)
-    /// * `pools` - The PostgreSQL pools; see [`Server::new`]
+    /// * `pools` - The PostgreSQL pools; see `Server::new`
     ///
     /// # Errors
     ///
-    /// Same as [`Server::new`]: every boot gate it runs, this constructor runs.
+    /// Same as `Server::new`: every boot gate it runs, this constructor runs.
     ///
     /// # Example
     ///
@@ -49,7 +49,10 @@ impl Server {
     /// let server = Server::with_relay_pagination(config, schema, adapter, None).await?;
     /// server.serve().await?;
     /// ```
-    pub async fn with_relay_pagination<
+    // `build_server` builds an `arrow` server with `with_flight_service` only, so there this
+    // constructor serves the crate's tests alone.
+    #[cfg(any(test, not(feature = "arrow")))]
+    pub(crate) async fn with_relay_pagination<
         A: Writer + RelayDatabaseAdapter + Clone + Send + Sync + 'static,
     >(
         config: ServerConfig,
@@ -81,12 +84,12 @@ impl Server {
     ///
     /// The GraphQL side is wrapped in a
     /// [`CachedDatabaseAdapter`](fraiseql_core::cache::CachedDatabaseAdapter) exactly as
-    /// [`Server::new`] wraps it — `cache_enabled` means the same thing on this boot
+    /// `Server::new` wraps it — `cache_enabled` means the same thing on this boot
     /// path as on every other (#889). The Flight service keeps its own handle to the
     /// raw adapter; the two do not share a cache, which is why `flight_upload_tables`
     /// and `cache_enabled` are mutually exclusive (see Errors).
     ///
-    /// The executor serves relay queries, as [`Server::with_relay_pagination`]'s does,
+    /// The executor serves relay queries, as `Server::with_relay_pagination`'s does,
     /// so the adapter must implement [`RelayDatabaseAdapter`].
     ///
     /// # Arguments
@@ -94,7 +97,7 @@ impl Server {
     /// * `config` - Server configuration
     /// * `schema` - Compiled GraphQL schema
     /// * `adapter` - Database adapter
-    /// * `pools` - The PostgreSQL pools; see [`Server::new`]
+    /// * `pools` - The PostgreSQL pools; see `Server::new`
     /// * `flight_service` - Pre-configured Flight service (only available with arrow feature)
     ///
     /// # Errors
@@ -104,9 +107,9 @@ impl Server {
     /// reaches the mutation runner, so nothing invalidates the result cache for the views
     /// over the uploaded table and GraphQL reads would serve pre-upload rows until the TTL
     /// expired, or when `[tenancy.runtime]` is enabled with a non-empty
-    /// `flight_upload_tables`. Otherwise the same as [`Server::new`]: every boot gate it
+    /// `flight_upload_tables`. Otherwise the same as `Server::new`: every boot gate it
     /// runs, this constructor runs.
-    pub async fn with_flight_service<
+    pub(crate) async fn with_flight_service<
         A: Writer + RelayDatabaseAdapter + Clone + Send + Sync + 'static,
     >(
         config: ServerConfig,

@@ -1865,18 +1865,6 @@ async fn every_constructor_boots_as_production_when_nothing_declares_the_deploym
             refusal,
         ))
         .await;
-        let read_only = Box::pin(Server::new_read_only(
-            config.clone(),
-            schema.clone(),
-            Arc::new(adapter.clone()),
-            None,
-        ))
-        .await;
-        let err = read_only.err().map(|e| e.to_string());
-        assert!(
-            err.as_deref().is_some_and(|e| e.contains(refusal)),
-            "Server::new_read_only must refuse through the proxy trust guard, got: {err:?}"
-        );
     })
     .await;
 

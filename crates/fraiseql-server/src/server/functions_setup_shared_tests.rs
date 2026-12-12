@@ -63,13 +63,15 @@ async fn loaded_hash(module_dir: &Path, env: &[(&str, &Path)]) -> String {
         };
         let mut server = Box::pin(Server::new(
             config,
-            CompiledSchema::new(),
+            crate::Artifact {
+                schema:    CompiledSchema::new(),
+                functions: Some(functions),
+            },
             Arc::new(FailingAdapter::new()),
             None,
         ))
         .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+        .unwrap();
         server.prepare_functions_runtime().await.unwrap();
         let hooks = server.functions_hooks.as_ref().expect("the runtime was prepared");
         hooks.module_registry["marker"].source_hash.clone()
@@ -167,13 +169,15 @@ async fn serve_both(module_dir: &Path) -> Vec<(serde_json::Value, String)> {
         };
         let mut server = Box::pin(Server::new(
             config,
-            CompiledSchema::new(),
+            crate::Artifact {
+                schema:    CompiledSchema::new(),
+                functions: Some(functions),
+            },
             Arc::new(FailingAdapter::new()),
             None,
         ))
         .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+        .unwrap();
         server.prepare_functions_runtime().await.unwrap();
         let hooks = server.functions_hooks.as_ref().expect("the runtime was prepared");
         let mut ran = Vec::new();

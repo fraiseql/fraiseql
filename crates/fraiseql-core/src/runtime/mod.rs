@@ -386,7 +386,7 @@ pub struct RuntimeConfig {
     /// short-circuits before any string formatting or allocation occurs.
     ///
     /// Set to `true` when `audit_logging_enabled = true` in the compiled schema's
-    /// `[security.enterprise]` section (threaded through `Server::new()` at startup).
+    /// `[security.enterprise]` section (threaded through `build_server` at startup).
     pub audit_mutations: bool,
 
     /// Global switch for the Change-Spine change-log outbox write (default `true`).

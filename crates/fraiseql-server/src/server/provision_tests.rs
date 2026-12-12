@@ -264,13 +264,13 @@ fn planned(server: &Server) -> Vec<(&'static str, Vec<&'static str>)> {
         .collect()
 }
 
-async fn server_over(schema: CompiledSchema) -> Server {
+async fn server_over(artifact: impl Into<crate::Artifact>) -> Server {
     Box::pin(Server::new(
         ServerConfig {
             cors_enabled: false,
             ..ServerConfig::default()
         },
-        schema,
+        artifact,
         Arc::new(FailingAdapter::new()),
         Some(unreachable_pool()),
     ))
@@ -378,8 +378,11 @@ async fn each_configured_capability_plans_its_own_tables() {
                 ]
             }))
             .unwrap();
-        let server =
-            server_over(CompiledSchema::new()).await.with_functions_config(Some(functions));
+        let server = server_over(crate::Artifact {
+            schema:    CompiledSchema::new(),
+            functions: Some(functions),
+        })
+        .await;
         assert_eq!(
             planned(&server),
             vec![("cron state", vec![fraiseql_functions::migrations::cron_migration_sql()])]
@@ -414,8 +417,11 @@ async fn an_after_write_function_provisions_the_dispatch_ledger_and_keeps_it_aft
                 "definitions": [{ "name": "onOrder", "trigger": trigger, "runtime": "Wasm" }]
             }))
             .unwrap();
-        let mut server =
-            server_over(CompiledSchema::new()).await.with_functions_config(Some(functions));
+        let mut server = server_over(crate::Artifact {
+            schema:    CompiledSchema::new(),
+            functions: Some(functions),
+        })
+        .await;
         let ledger = (
             "function dispatch ledger (_fraiseql_function_dispatch)",
             vec![fraiseql_core::db::FUNCTION_DISPATCH_LEDGER_DDL],
@@ -443,9 +449,11 @@ async fn without_an_after_write_function_or_a_database_nothing_is_recorded() {
         .unwrap()
     };
     for trigger in ["cron:0 3 * * *", "before:mutation:Order"] {
-        let server = server_over(CompiledSchema::new())
-            .await
-            .with_functions_config(Some(functions(trigger)));
+        let server = server_over(crate::Artifact {
+            schema:    CompiledSchema::new(),
+            functions: Some(functions(trigger)),
+        })
+        .await;
         assert!(!server.records_function_dispatches(), "{trigger}");
         assert!(
             planned(&server).iter().all(|(_, scripts)| {
@@ -459,13 +467,15 @@ async fn without_an_after_write_function_or_a_database_nothing_is_recorded() {
             cors_enabled: false,
             ..ServerConfig::default()
         },
-        CompiledSchema::new(),
+        crate::Artifact {
+            schema:    CompiledSchema::new(),
+            functions: Some(functions("after:mutation:Order")),
+        },
         Arc::new(FailingAdapter::new()),
         None,
     ))
     .await
-    .unwrap()
-    .with_functions_config(Some(functions("after:mutation:Order")));
+    .unwrap();
     assert!(!without_database.records_function_dispatches());
 }
 

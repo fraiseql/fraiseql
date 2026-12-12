@@ -25,10 +25,24 @@ disagreed, and the promise was the part that was wrong.
   returns the `Artifact`; `load_extended` is gone. All three run the same parse and checks.
   `boot::build_postgres_server(config, schema, functions)` is now
   `fraiseql_server::build_server(config, artifact)`, the sequence the binary and
-  `fraiseql run` share. The `Server` constructors take `impl Into<Artifact>` in place of a
-  `CompiledSchema`; a bare schema converts to an artifact with no sections beside it.
-  `build_server` checks the configuration before it connects to anything, so a server whose
-  configuration is wrong and whose database is unreachable reports the configuration error.
+  `fraiseql run` share. It is now the one way a program builds a server: it always serves
+  PostgreSQL at the configuration's `database_url`, with the pools, storage, revocation,
+  tenancy and REST write surface the binary attaches. `Server::new`,
+  `Server::with_relay_pagination` and `Server::with_flight_service` are no longer public,
+  and `Server::with_functions_config` is gone: the functions come from the `Artifact`.
+  `Server::new_read_only` is gone too, since read-only serving over an adapter that cannot
+  write was removed (#1642). `build_server` applies the REST write surface, storage, the
+  tenant executor factory and pool tuning from the configuration, so
+  `Server::with_rest_write_surface`, `with_storage_state`, `with_tenant_executor_factory`
+  and `with_pool_tuning` are no longer public; `with_anon_signup`, `with_mfa` and
+  `with_max_subscriptions_per_connection` (all three applied from the configuration) are
+  gone, and so is `with_storage_max_upload_bytes`, whose limit nothing read (a bucket's
+  `max_object_bytes` limits its uploads). `with_revocation_manager`, `with_social_login`
+  and `with_subscription_lifecycle` stay public: each installs a manager the program holds,
+  or a provider or lifecycle it implements, which a configuration cannot express.
+  `build_server` checks the configuration before it connects to
+  anything, so a server whose configuration is wrong and whose database is unreachable
+  reports the configuration error.
 
 - **New public fields for parameters filled from `where` (#1744); embedders only.**
   `QueryDefinition` gains `where_bound: Vec<WhereBoundParameter>` and the CLI's
@@ -3199,6 +3213,12 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **An embedded server runs the functions its artifact declares (#2706).** A program that
+  built its server the way the `fraiseql` crate's README showed passed the compiled schema
+  alone, so the artifact's `functions` section was never read: a `before:mutation` function
+  that refuses a write did not run, and the write was committed. `build_server` takes the
+  whole artifact, so such a server runs its functions as the binary does.
 
 - **A root field `@skip` or `@include` leaves out is not executed (#2879).** A mutation root
   marked `@skip(if: true)`, or `@include(if: false)`, or left out through a variable, ran its

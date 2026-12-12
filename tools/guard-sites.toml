@@ -3182,17 +3182,6 @@ killers = [
 shard = "server-lib-boot"
 
 [[site]]
-id = "deployment.ctor.read-only"
-file = "crates/fraiseql-server/src/server/builder.rs"
-function = "new_read_only"
-anchor = "Deployment::current()"
-mutant = "Deployment::Development"
-killers = [
-  "every_constructor_boots_as_production_when_nothing_declares_the_deployment",
-]
-shard = "server-lib-boot"
-
-[[site]]
 id = "deployment.ctor.relay"
 file = "crates/fraiseql-server/src/server/extensions.rs"
 function = "with_relay_pagination"

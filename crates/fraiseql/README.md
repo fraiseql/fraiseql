@@ -11,22 +11,19 @@ fraiseql = { version = "2.3", features = ["server"] }
 
 ## Quick Start
 
-```rust
-use fraiseql::prelude::*;
-use std::sync::Arc;
+```rust,no_run
+use fraiseql::server::{Artifact, ServerConfig, anyhow, build_server};
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    // Load compiled schema
-    let schema = CompiledSchema::from_file("schema.compiled.json")?;
+async fn main() -> anyhow::Result<()> {
+    // The configuration names the database and the compiled schema.
+    let config = ServerConfig::from_file("fraiseql.toml").map_err(anyhow::Error::msg)?;
+    let artifact = Artifact::from_file(&config.schema_path)?;
 
-    // Connect to database
-    let db = Arc::new(db::PostgresAdapter::new("postgresql://localhost/mydb").await?);
-
-    // Start server
-    let config = ServerConfig::from_file("fraiseql.toml")?;
-    let server = Server::new(config, schema, db, None).await?;
-    server.serve().await
+    // Connects to PostgreSQL and builds every subsystem the configuration enables.
+    let server = build_server(config, artifact).await?;
+    server.serve().await?;
+    Ok(())
 }
 ```
 
@@ -49,16 +46,16 @@ See [docs.fraiseql.dev](https://docs.fraiseql.dev) for full documentation.
 
 Before:
 
-```rust
+```rust,ignore
 use fraiseql_core::{CompiledSchema, runtime::Executor};
-use fraiseql_server::Server;
+use fraiseql_server::build_server;
 ```
 
 After:
 
-```rust
+```rust,ignore
 use fraiseql::prelude::*;
-use fraiseql::server::Server;
+use fraiseql::server::build_server;
 ```
 
 Individual crates remain available for advanced use cases.

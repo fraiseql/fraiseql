@@ -86,7 +86,7 @@ pub mod prelude {
     //! - GraphQL execution: [`Executor`]
     //! - GraphQL parsing: [`ParsedQuery`], [`parse_query`]
     //! - Observer system (feature `observers`): `EntityEvent`, `EventKind`, `ObserverExecutor`
-    //! - HTTP server (feature `server`): `Server`, `ServerConfig`
+    //! - HTTP server (feature `server`): `build_server`, `Artifact`, `Server`, `ServerConfig`
 
     // Error handling
     // Database access
@@ -106,7 +106,7 @@ pub mod prelude {
     pub use crate::observers::{EntityEvent, EventKind, ObserverExecutor};
     // Optional: Server components
     #[cfg(feature = "server")]
-    pub use crate::server::{Server, ServerConfig};
+    pub use crate::server::{Artifact, Server, ServerConfig, build_server};
     pub use crate::{FraiseQLError, Result};
 }
 
@@ -155,4 +155,6 @@ mod docs_examples {
     struct ModulesWindowFunctions;
     #[doc = include_str!("../../../docs/value-proposition.md")]
     struct ValueProposition;
+    #[cfg_attr(feature = "server", doc = include_str!("../README.md"))]
+    struct Readme;
 }

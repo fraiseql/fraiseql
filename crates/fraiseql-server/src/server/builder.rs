@@ -6,7 +6,7 @@ use std::sync::Arc;
 use fraiseql_arrow::FraiseQLFlightService;
 use fraiseql_core::{
     cache::CachedDatabaseAdapter,
-    db::traits::{DatabaseAdapter, Writer},
+    db::traits::DatabaseAdapter,
     runtime::{Executor, SubscriptionManager},
     schema::CompiledSchema,
     security::OidcValidator,
@@ -134,10 +134,12 @@ pub(super) struct SchemaSubsystems {
 }
 
 impl Server {
-    /// Create new server.
+    /// Create new server over `adapter`. The crate's own constructor: a program builds a
+    /// server with [`build_server`](crate::build_server), which calls this one or its
+    /// siblings.
     ///
     /// Relay pagination queries will return a `Validation` error at runtime. Use
-    /// [`Server::with_relay_pagination`] when the adapter implements
+    /// `Server::with_relay_pagination` when the adapter implements
     /// [`RelayDatabaseAdapter`](fraiseql_core::db::traits::RelayDatabaseAdapter)
     /// and relay support is required.
     ///
@@ -172,15 +174,19 @@ impl Server {
     /// let server = Server::new(config, schema, adapter, None).await?;
     /// server.serve().await?;
     /// ```
-    pub async fn new<A: Writer + Clone + Send + Sync + 'static>(
+    // `build_server` builds an `arrow` server with `with_flight_service` only, so there this
+    // constructor serves the crate's tests alone.
+    #[cfg(any(test, not(feature = "arrow")))]
+    pub(crate) async fn new<
+        A: fraiseql_core::db::traits::Writer + Clone + Send + Sync + 'static,
+    >(
         config: ServerConfig,
         artifact: impl Into<Artifact>,
         adapter: Arc<A>,
         pools: impl Into<super::pools::ServerPools>,
     ) -> Result<Self> {
-        // The write-capable arm: `Executor::with_config` is bounded on `Writer`, and
-        // naming it here is what requires this impl block's bound. `new_read_only` names the other
-        // constructor and carries no bound. Boxed here rather than at every call site:
+        // `Executor::with_config` is bounded on `Writer`, and naming it here is what
+        // requires this impl block's bound. Boxed here rather than at every call site:
         // `new_inner` nests the whole subsystem-construction future inside this one, which
         // puts it past clippy's 16-KiB `large_futures` threshold. One allocation at
         // startup.
@@ -199,39 +205,7 @@ impl Server {
 }
 
 impl Server {
-    /// Create a new server that cannot write.
-    ///
-    /// The entry for a backend that is not a [`Writer`] — today `FraiseWireAdapter`, a
-    /// library adapter an embedder may serve (the binary boots on `PostgresAdapter` only,
-    /// #1566). Such a server is read-only; its construction states it, and mutations are
-    /// refused with a diagnostic instead of failing somewhere further in.
-    ///
-    /// # Errors
-    ///
-    /// Same as [`new`](Server::new).
-    pub async fn new_read_only<A: DatabaseAdapter + Clone + Send + Sync + 'static>(
-        config: ServerConfig,
-        artifact: impl Into<Artifact>,
-        adapter: Arc<A>,
-        pools: impl Into<super::pools::ServerPools>,
-    ) -> Result<Self> {
-        // Boxed here rather than at every call site: `new_inner` nests the whole
-        // subsystem-construction future inside this one, which puts it past clippy's
-        // 16-KiB `large_futures` threshold. One allocation at startup.
-        Box::pin(Self::new_inner(
-            config,
-            artifact.into(),
-            adapter,
-            pools.into(),
-            Deployment::current(),
-            Executor::read_only_with_config,
-            #[cfg(feature = "arrow")]
-            None,
-        ))
-        .await
-    }
-
-    /// The shared body of every public constructor, so each runs the same boot gates.
+    /// The shared body of every constructor, so each runs the same boot gates.
     /// They differ only in which `Executor` constructor builds the engine and, under
     /// `arrow`, the Flight service handed in. `parity_tests.rs` pins each gate through
     /// every constructor.
@@ -1289,7 +1263,6 @@ impl Server {
             adapter_cache_enabled: false,
             cache_feed: None,
             tviews_feed: None,
-            storage_max_upload_bytes: 100 * 1024 * 1024, // 100 MiB default
             usage: Arc::clone(crate::usage::aggregator::global_aggregator()),
             tasks,
             capability_starts: Arc::default(),
@@ -2022,13 +1995,6 @@ impl Server {
         self
     }
 
-    /// Set maximum subscriptions allowed per `WebSocket` connection.
-    #[must_use]
-    pub const fn with_max_subscriptions_per_connection(mut self, max: u32) -> Self {
-        self.max_subscriptions_per_connection = Some(max);
-        self
-    }
-
     /// Attach the per-tenant executor factory used to provision tenants at
     /// runtime (`PUT /api/v1/admin/tenants/{key}`).
     ///
@@ -2039,7 +2005,7 @@ impl Server {
     /// runtime is enabled (`[tenancy.runtime] enabled = true`), `build_app_state`
     /// installs it into `AppState`. Call this before `serve`.
     #[must_use]
-    pub fn with_tenant_executor_factory(
+    pub(crate) fn with_tenant_executor_factory(
         mut self,
         factory: crate::tenancy::TenantExecutorFactory,
     ) -> Self {
@@ -2055,7 +2021,7 @@ impl Server {
     /// # Errors
     ///
     /// Returns an error string if the configuration fails validation (e.g. `min >= max`).
-    pub fn with_pool_tuning(
+    pub(crate) fn with_pool_tuning(
         mut self,
         config: crate::config::pool_tuning::PoolPressureMonitorConfig,
     ) -> std::result::Result<Self, String> {
@@ -2082,43 +2048,6 @@ impl Server {
         self
     }
 
-    /// Attach anonymous signup state to mount `POST /auth/v1/signup`.
-    ///
-    /// When set, any client can obtain a guest session without credentials.
-    /// The returned `user_id` carries an `anon_` prefix and the session lasts
-    /// 7 days.  Signups are rate-limited per client IP.
-    #[cfg(feature = "auth")]
-    #[must_use]
-    pub fn with_anon_signup(mut self, state: Arc<crate::auth::AnonSignupState>) -> Self {
-        self.anon_signup_state = Some(state);
-        self
-    }
-
-    /// Attach `TOTP` `MFA` state to mount the `/auth/v1/mfa/` endpoints.
-    ///
-    /// Mounts four routes:
-    /// - `POST /auth/v1/mfa/enroll` — begin enrollment, returns `otpauth://` `URI`
-    /// - `POST /auth/v1/mfa/confirm` — confirm enrollment with a live `TOTP` code
-    /// - `POST /auth/v1/mfa/challenge` — issue a short-lived challenge token
-    /// - `POST /auth/v1/mfa/verify` — verify code and issue session
-    /// - `POST /auth/v1/mfa/unenroll` — remove `MFA` from an account
-    #[cfg(feature = "auth")]
-    #[must_use]
-    pub fn with_mfa(mut self, mfa_state: Arc<crate::auth::MfaRouteState>) -> Self {
-        self.mfa_state = Some(mfa_state);
-        self
-    }
-
-    /// Override the maximum allowed upload size for storage endpoints.
-    ///
-    /// Defaults to 100 `MiB`. Uploads exceeding this size are rejected with HTTP 413
-    /// before the body is forwarded to the storage backend.
-    #[must_use]
-    pub const fn with_storage_max_upload_bytes(mut self, bytes: usize) -> Self {
-        self.storage_max_upload_bytes = bytes;
-        self
-    }
-
     /// Attach a pre-built [`StorageState`](fraiseql_storage::StorageState) and
     /// mount the bucket-scoped `/storage/v1/*` routes (object upload/download/
     /// delete, list, presign) with per-bucket access policy and RLS.
@@ -2136,27 +2065,8 @@ impl Server {
     /// `storage_token` acts as an admin bearer and, when an OIDC validator is
     /// present, per-user tokens populate the request's `StorageUser` for RLS.
     #[must_use]
-    pub fn with_storage_state(mut self, state: fraiseql_storage::StorageState) -> Self {
+    pub(crate) fn with_storage_state(mut self, state: fraiseql_storage::StorageState) -> Self {
         self.storage_state = Some(state);
-        self
-    }
-
-    /// Supply the compiled schema's `functions` section (#896).
-    ///
-    /// The functions subsystem is built from this value at serve time, on **both**
-    /// entry points. Without it the server runs no functions — it no longer reaches
-    /// behind the caller to read `config.schema_path`, which could name a different
-    /// artifact than the schema the server is serving.
-    ///
-    /// Every constructor already takes it from the [`Artifact`] it is given; this
-    /// replaces that section.
-    #[cfg(feature = "functions-runtime")]
-    #[must_use]
-    pub fn with_functions_config(
-        mut self,
-        functions: Option<crate::schema::loader::FunctionsConfig>,
-    ) -> Self {
-        self.install_functions(functions);
         self
     }
 
@@ -2280,14 +2190,8 @@ impl Server {
 
 /// Builder methods for the REST **write** surface.
 ///
-/// This block used to be bounded on the write capability, which is what kept the write
-/// routes off a read-only adapter. The bound has nowhere left to sit: `Server` no
-/// longer names the adapter type, so there is no `A` to constrain here. What stands in
-/// its place is not a compile error at this call site — it is a refusal underneath
-/// every write path. The executor holds a write handle only when a constructor bounded
-/// on `Writer` built it, and no dispatch can happen without that handle. Mounting these routes over
-/// a read-only executor therefore mounts routes that refuse, naming both gates, rather than routes
-/// that could not be mounted.
+/// No bound is needed here: every constructor is bounded on `Writer`, so the executor
+/// always holds the write handle the write routes dispatch through.
 #[cfg(feature = "rest")]
 impl Server {
     /// Mount the REST **write** surface — `POST`/`PUT`/`PATCH`/`DELETE` on derived
@@ -2299,17 +2203,14 @@ impl Server {
     /// write path, so a client that followed the published contract received `405`
     /// (fraiseql/fraiseql#865, a regression of #227).
     ///
-    /// Call it from the boot path, before `serve`. Mounting it over an executor built
-    /// by [`Executor::read_only`](fraiseql_core::runtime::Executor::read_only) — the
-    /// entry for `FraiseWireAdapter` and any other adapter that is not a `Writer` — is not
-    /// an error: the routes mount and every one of them
-    /// refuses at dispatch, because the executor holds no write handle to give them.
+    /// [`build_server`](crate::build_server) calls it on every server it builds, before
+    /// `serve`; calling it again changes nothing.
     ///
     /// The router still passes through `Server::attach_auth` at the shared mount site,
     /// so enabling writes cannot accidentally place them on an unauthenticated
     /// transport (#812).
     #[must_use]
-    pub fn with_rest_write_surface(mut self) -> Self {
+    pub(crate) fn with_rest_write_surface(mut self) -> Self {
         self.rest_router_builder = Some(Arc::new(crate::routes::rest::rest_router));
         self
     }

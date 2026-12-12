@@ -42,13 +42,15 @@ async fn the_functions_runtime_carries_the_egress_list() {
         };
         let mut server = Box::pin(Server::new(
             config,
-            CompiledSchema::new(),
+            crate::Artifact {
+                schema:    CompiledSchema::new(),
+                functions: Some(functions),
+            },
             Arc::new(FailingAdapter::new()),
             None,
         ))
         .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+        .unwrap();
 
         server.prepare_functions_runtime().await.unwrap();
 
@@ -85,13 +87,15 @@ async fn the_functions_runtime_refuses_an_unproduced_static_enriched_field() {
     };
     let mut server = Box::pin(Server::new(
         config,
-        CompiledSchema::new(),
+        crate::Artifact {
+            schema:    CompiledSchema::new(),
+            functions: Some(functions),
+        },
         Arc::new(FailingAdapter::new()),
         None,
     ))
     .await
-    .unwrap()
-    .with_functions_config(Some(functions));
+    .unwrap();
 
     let error = server.prepare_functions_runtime().await.expect_err("refused").to_string();
     assert!(
@@ -149,10 +153,17 @@ async fn a_static_enriched_field_read_only_by_a_function_only_query_is_not_refus
         ),
         ..ServerConfig::default()
     };
-    let mut server = Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), None))
-        .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+    let mut server = Box::pin(Server::new(
+        config,
+        crate::Artifact {
+            schema,
+            functions: Some(functions),
+        },
+        Arc::new(FailingAdapter::new()),
+        None,
+    ))
+    .await
+    .unwrap();
 
     if let Err(error) = server.prepare_functions_runtime().await {
         let error = error.to_string();
@@ -230,13 +241,15 @@ async fn a_sources_switch_that_is_not_a_boolean_refuses_boot_child() {
     };
     let mut server = Box::pin(Server::new(
         config,
-        CompiledSchema::new(),
+        crate::Artifact {
+            schema:    CompiledSchema::new(),
+            functions: Some(functions),
+        },
         Arc::new(FailingAdapter::new()),
         None,
     ))
     .await
-    .unwrap()
-    .with_functions_config(Some(functions));
+    .unwrap();
 
     let refusal = server.prepare_functions_runtime().await.unwrap_err().to_string();
     assert!(refusal.contains("FRAISEQL_SOURCES_ENABLED"), "{refusal}");

@@ -188,13 +188,15 @@ async fn health_reports_a_running_function_runtime() {
                 cors_enabled: false,
                 ..ServerConfig::default()
             },
-            CompiledSchema::new(),
+            crate::Artifact {
+                schema:    CompiledSchema::new(),
+                functions: Some(functions),
+            },
             Arc::new(FailingAdapter::new()),
             None,
         ))
         .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+        .unwrap();
 
         let health = health_of(server, |_| true).await;
 

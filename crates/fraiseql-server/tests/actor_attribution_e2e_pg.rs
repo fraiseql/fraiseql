@@ -160,8 +160,7 @@ async fn boot() -> Option<Rig> {
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
     provision(&adapter).await;
 
-    // A second, server-owned adapter: `Server::new` requires exclusive Arc
-    // ownership for cache wrapping.
+    // The server opens its own connections from `url`; `adapter` is the test's.
     let issuer = TestIssuer::start().await;
     let server = Box::pin(TestServer::start_with_config(&url, config(&issuer), schema())).await;
     Some(Rig {

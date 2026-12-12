@@ -59,10 +59,8 @@ matches, up to `max_bulk_affected`. `GET {path}/openapi.json` serves an OpenAPI 
 document of the mounted routes; it advertises bearer security only when the server
 has an `[auth]` validator to enforce it.
 
-The server binary mounts the write routes. An embedder that builds a `Server` itself
-mounts reads and server-sent events only, unless it calls
-`Server::with_rest_write_surface`; over a read-only executor those write routes mount
-and refuse every request.
+Every server mounts the write routes: the binary's and an embedder's are both built by
+`build_server`.
 
 ## Requests
 

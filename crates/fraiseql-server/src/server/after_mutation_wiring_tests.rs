@@ -39,13 +39,15 @@ async fn the_serving_executor_dispatches_through_a_bound_observer() {
         };
         let mut server = Box::pin(Server::new(
             config,
-            CompiledSchema::new(),
+            crate::Artifact {
+                schema:    CompiledSchema::new(),
+                functions: Some(functions),
+            },
             Arc::new(FailingAdapter::new()),
             None,
         ))
         .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+        .unwrap();
 
         let state = server.provisioned_app_state().await.unwrap();
 
@@ -95,13 +97,15 @@ async fn under_the_tenancy_runtime_the_observer_dispatches_through_the_registry(
         config.tenancy.runtime.enabled = true;
         let mut server = Box::pin(Server::new(
             config,
-            CompiledSchema::new(),
+            crate::Artifact {
+                schema:    CompiledSchema::new(),
+                functions: Some(functions),
+            },
             Arc::new(FailingAdapter::new()),
             None,
         ))
         .await
-        .unwrap()
-        .with_functions_config(Some(functions));
+        .unwrap();
 
         let state = server.provisioned_app_state().await.unwrap();
         let bound = server
@@ -152,13 +156,15 @@ async fn dispatched_functions_reach_storage_when_the_server_has_it() {
             };
             let server = Box::pin(Server::new(
                 config,
-                CompiledSchema::new(),
+                crate::Artifact {
+                    schema:    CompiledSchema::new(),
+                    functions: Some(functions),
+                },
                 Arc::new(FailingAdapter::new()),
                 None,
             ))
             .await
-            .unwrap()
-            .with_functions_config(Some(functions));
+            .unwrap();
             let mut server = if with_storage {
                 server.with_storage_state(unused_storage())
             } else {

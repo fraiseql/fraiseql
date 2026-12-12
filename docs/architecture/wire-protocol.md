@@ -28,8 +28,8 @@ can run:
 | **Writes** | Yes, through the `Writer` trait | Read-only |
 
 `fraiseql-db` wraps this crate as `FraiseWireAdapter` behind its `wire-backend` feature.
-That adapter is not a `Writer`, so an embedder serves it with `Server::new_read_only`.
-The `fraiseql-server` binary does not use it: it boots on `PostgresAdapter` only (#1566).
+That adapter is not a `Writer`, and the server does not serve it: `build_server`, the one
+way a program builds a server, boots on `PostgresAdapter` only (#1566).
 
 ## Supported Query Shape
 

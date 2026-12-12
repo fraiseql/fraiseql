@@ -24,10 +24,8 @@ fn with_locale() -> CompiledSchema {
 }
 
 /// #1115: the wire adapter cannot apply session variables, so a schema with `[locale]` is
-/// refused when a server is built over it; the same schema boots on an adapter that applies
-/// them, and a schema without them boots on the wire adapter. The server binary no longer
-/// boots on it (#1566), but the adapter is still a library an embedder can pass to
-/// `Server::new_read_only`.
+/// refused by the check every constructor runs; the same schema passes on an adapter that
+/// applies them, and a schema without them passes on the wire adapter.
 #[test]
 fn a_schema_needing_session_variables_is_refused_on_the_wire_adapter() {
     let wire = fraiseql_core::db::FraiseWireAdapter::new("postgres://localhost/unused");
@@ -40,26 +38,6 @@ fn a_schema_needing_session_variables_is_refused_on_the_wire_adapter() {
     let double = fraiseql_test_utils::failing_adapter::FailingAdapter::new();
     session_variables_applied_check(&with_locale(), double.applies_session_variables())
         .expect("an adapter that applies them boots");
-}
-
-/// The same refusal, through the constructor an embedder serving it would use.
-#[tokio::test]
-async fn a_server_over_the_wire_adapter_refuses_to_boot_with_locale() {
-    crate::server::parity_tests::under_the_env_lock(Box::pin(async {
-        let wire = std::sync::Arc::new(fraiseql_core::db::FraiseWireAdapter::new(
-            "postgres://localhost/unused",
-        ));
-        let config = crate::server_config::ServerConfig {
-            database_url: "postgres://localhost/unused".to_string(),
-            ..crate::server_config::ServerConfig::default()
-        };
-        let err = Box::pin(crate::Server::new_read_only(config, with_locale(), wire, None))
-            .await
-            .err()
-            .expect("a server over the wire adapter with [locale] must not boot");
-        assert!(err.to_string().contains("cannot apply session variables"), "{err}");
-    }))
-    .await;
 }
 
 // ── #1555: the row cache is opt-in, and a deployment that turned it on is told so ──

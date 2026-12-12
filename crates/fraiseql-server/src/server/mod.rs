@@ -151,7 +151,7 @@ pub(super) type RestRouterBuilder = Arc<
 /// **application pool**, which the RBAC API, SCIM, tenant admin tokens, API keys, async
 /// operations, the `postgres` session-state backend, sources, inbound and the observer
 /// management API run on, and, with the `observers` feature, the **observer pool** the
-/// observer runtime runs on. Passing `Some(pg_pool)` to [`Server::new`] puts one pool in
+/// observer runtime runs on. Passing `Some(pg_pool)` to `Server::new` puts one pool in
 /// both roles; passing `None` leaves every pool-backed capability off (a section that
 /// needs one refuses the boot, naming it).
 pub struct Server {
@@ -201,14 +201,14 @@ pub struct Server {
     pub(super) social_login: Option<Arc<crate::auth::MultiProviderAuthState>>,
     /// Anonymous session signup state.
     ///
-    /// When `Some`, mounts `POST /auth/v1/signup`.  Set via [`Server::with_anon_signup`].
+    /// When `Some`, mounts `POST /auth/v1/signup`. Built from the compiled `[auth.local]`
+    /// block in `from_executor`.
     #[cfg(feature = "auth")]
     pub(super) anon_signup_state: Option<Arc<crate::auth::AnonSignupState>>,
     /// `TOTP` `MFA` route state (`[auth.local] mfa = true`, #367).
     ///
     /// When `Some`, the server mounts the four `MFA` endpoints under
-    /// `/auth/v1/mfa/`, backed by the Postgres enrollment store. Also settable
-    /// via [`Server::with_mfa`] for library embedders.
+    /// `/auth/v1/mfa/`, backed by the Postgres enrollment store.
     #[cfg(feature = "auth")]
     pub(super) mfa_state: Option<Arc<crate::auth::MfaRouteState>>,
     /// Email `OTP` / magic-link route state (`[auth.local] otp = true`, #367).
@@ -414,11 +414,9 @@ pub struct Server {
     /// Builds the REST router *including its write half* (POST/PUT/PATCH/DELETE and
     /// the collection-level bulk routes).
     ///
-    /// Set by a boot path whose concrete adapter implements
-    /// [`Writer`](fraiseql_core::db::traits::Writer), via
-    /// [`Server::with_rest_write_surface`]. `None` — the default — mounts only the
-    /// read-only `rest_query_router`, which is the correct posture for adapters that
-    /// cannot execute mutations at all.
+    /// Set by [`build_server`](crate::build_server), via
+    /// [`Server::with_rest_write_surface`], on every server it builds. `None` — what the
+    /// crate's own constructors leave — mounts only the read-only `rest_query_router`.
     ///
     /// `mount_extensions` chooses between this and `rest_query_router` at the single
     /// REST mount site, so both routers pass through the same
@@ -444,13 +442,6 @@ pub struct Server {
     /// The result cache's listener on `pg_tviews`' change feed, started when the server
     /// serves (#1589). `None` unless the cache is on and the database publishes rows.
     pub(super) tviews_feed: Option<fraiseql_core::cache::tviews_feed::TviewsListener>,
-
-    /// Object storage backend for the `/storage/v1/` routes.
-    ///
-    /// Maximum allowed upload size for the storage backend (bytes).
-    ///
-    /// Defaults to 100 `MiB`. Applied as a per-request body limit on upload routes.
-    pub(super) storage_max_upload_bytes: usize,
 
     /// Shared usage aggregator — written by [`MutationAuditLayer`] and read by
     /// the `GET /api/v1/admin/usage` endpoint via [`AppState::usage`].

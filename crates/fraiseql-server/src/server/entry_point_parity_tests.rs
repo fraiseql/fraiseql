@@ -163,25 +163,8 @@ async fn server_configuring_every_in_process_capability(
         enabled: true,
         ..Default::default()
     });
-    #[cfg(feature = "arrow")]
-    let server = Box::pin(Server::with_flight_service(
-        config,
-        schema,
-        Arc::new(FailingAdapter::new()),
-        Some(pool),
-        Some(
-            fraiseql_arrow::FraiseQLFlightService::new()
-                .with_session_secret("entry-point-parity-session-secret"),
-        ),
-    ))
-    .await
-    .unwrap();
-    #[cfg(not(feature = "arrow"))]
-    let server = Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), Some(pool)))
-        .await
-        .unwrap();
     #[cfg(feature = "functions-runtime")]
-    let server = {
+    let artifact = {
         // The loader reads module bytes without validating them; the runtime would, lazily.
         std::fs::write(modules.join("onOrder.wasm"), b"\0asm\x01\0\0\0").unwrap();
         let functions: crate::schema::loader::FunctionsConfig =
@@ -192,10 +175,34 @@ async fn server_configuring_every_in_process_capability(
                 ]
             }))
             .unwrap();
-        server.with_functions_config(Some(functions))
+        crate::Artifact {
+            schema,
+            functions: Some(functions),
+        }
     };
     #[cfg(not(feature = "functions-runtime"))]
-    let _ = modules;
+    let artifact = {
+        let _ = modules;
+        crate::Artifact::from(schema)
+    };
+    #[cfg(feature = "arrow")]
+    let server = Box::pin(Server::with_flight_service(
+        config,
+        artifact,
+        Arc::new(FailingAdapter::new()),
+        Some(pool),
+        Some(
+            fraiseql_arrow::FraiseQLFlightService::new()
+                .with_session_secret("entry-point-parity-session-secret"),
+        ),
+    ))
+    .await
+    .unwrap();
+    #[cfg(not(feature = "arrow"))]
+    let server =
+        Box::pin(Server::new(config, artifact, Arc::new(FailingAdapter::new()), Some(pool)))
+            .await
+            .unwrap();
     server
 }
 

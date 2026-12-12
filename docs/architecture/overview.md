@@ -150,9 +150,9 @@ impl DatabaseAdapter for PostgresAdapter { ... }
 
 - ✅ Easy to mock for testing (no external services needed)
 - ✅ Clear contracts (trait defines the interface)
-- ✅ Generic constructors: `Server::new` takes any `Writer` adapter, `Server::new_read_only`
-  any `DatabaseAdapter`. The `Server` type itself names no adapter; it holds an
-  adapter-erased `Executor`.
+- ✅ One entry point: a program builds a server with `build_server`, over PostgreSQL. The
+  crate's own constructors are generic over any `Writer` adapter, so its tests can pass
+  doubles. The `Server` type itself names no adapter; it holds an adapter-erased `Executor`.
 
 **The same pattern is used for other integrations:**
 
@@ -253,21 +253,16 @@ refusing. The definition-of-shipped gate checks both:
 **All behavior controlled by configuration, not code.**
 
 ```rust,no_run
-# use std::sync::Arc;
-# use fraiseql::{CompiledSchema, db::PostgresAdapter, server::{Server, ServerConfig}};
-# async fn example(
-#     schema: CompiledSchema,
-#     adapter: Arc<PostgresAdapter>,
-#     db_pool: Option<fraiseql::server::sqlx::PgPool>,
-# ) -> Result<(), Box<dyn std::error::Error>> {
+# use fraiseql::server::{Artifact, ServerConfig, anyhow, build_server};
+# async fn example(artifact: Artifact) -> anyhow::Result<()> {
 // Construct config — always load from file in production.
 // `from_file` reads the TOML only; it applies no env-var layer. The
 // `fraiseql-server` binary additionally applies its explicit CLI/env
 // overrides (DATABASE_URL, FRAISEQL_BIND_ADDR, … — see `--help`) on top.
-let config = ServerConfig::from_file("server.toml")?;
+let config = ServerConfig::from_file("server.toml").map_err(anyhow::Error::msg)?;
 
-// Start server
-let server = Server::new(config, schema, adapter, db_pool).await?;
+// Start server: its database connections, caches and subsystems come from `config`.
+let server = build_server(config, artifact).await?;
 server.serve().await?;
 # Ok(())
 # }
@@ -388,14 +383,11 @@ Router::new()
 For local development and testing:
 
 ```rust,no_run
-# use std::sync::Arc;
-# use fraiseql::{CompiledSchema, db::PostgresAdapter, server::{Server, ServerConfig}};
-# async fn example(db_url: String) -> Result<(), Box<dyn std::error::Error>> {
-let schema_json = std::fs::read_to_string("schema.compiled.json")?;
-let schema = CompiledSchema::from_json(&schema_json, true)?;
-let adapter = Arc::new(PostgresAdapter::new(&db_url).await?);
-let config = ServerConfig::default();   // sensible dev defaults, no TLS
-let server = Server::new(config, schema, adapter, None).await?;
+# use fraiseql::server::{Artifact, ServerConfig, anyhow, build_server};
+# async fn example(database_url: String) -> anyhow::Result<()> {
+let artifact = Artifact::from_file("schema.compiled.json")?;
+let config = ServerConfig { database_url, ..ServerConfig::default() };   // dev defaults, no TLS
+let server = build_server(config, artifact).await?;
 server.serve().await?;
 # Ok(())
 # }
@@ -459,14 +451,11 @@ tracing subscriber first (for JSON logs filtered by `RUST_LOG`, e.g.
 `tracing_subscriber::fmt().json().with_env_filter(EnvFilter::from_default_env()).init()`):
 
 ```rust,no_run
-# use std::sync::Arc;
-# use fraiseql::{CompiledSchema, db::PostgresAdapter, server::{Server, ServerConfig, anyhow}};
+# use fraiseql::server::{Artifact, ServerConfig, anyhow, build_server};
 # async fn example() -> anyhow::Result<()> {
 let config = ServerConfig::from_file("server.toml").map_err(anyhow::Error::msg)?;
-let schema_json = std::fs::read_to_string(&config.schema_path)?;
-let schema = CompiledSchema::from_json(&schema_json, true)?;
-let adapter = Arc::new(PostgresAdapter::new(&config.database_url).await?);
-let server = Server::new(config, schema, adapter, None).await?;
+let artifact = Artifact::from_file(&config.schema_path)?;
+let server = build_server(config, artifact).await?;
 server.serve().await?;
 # Ok(())
 # }
@@ -791,7 +780,7 @@ fraiseql_core.compile_schema(python_code)  // NO!
 
 // Right: Compile separately
 fraiseql-cli compile schema.json  // Build time
-Server::new(config, compiled_schema, adapter, db_pool)  // Runtime
+build_server(config, artifact)  // Runtime
 ```
 
 ### ❌ Don't Add Required Dependencies for Optional Features
@@ -832,17 +821,17 @@ use fraiseql_observers::ObserverExecutor;
 
 ### Why Does `Server` Name No Adapter Type?
 
-**Decision:** `Server` is a concrete type. Its constructors are generic over the adapter
-(`Server::new<A: Writer>`, `Server::new_read_only<A: DatabaseAdapter>`) and hand it straight
-to the `Executor`, which erases it (`crates/fraiseql-server/src/server/mod.rs`).
+**Decision:** `Server` is a concrete type. Programs build it with `build_server`, which
+always serves PostgreSQL. The crate's own constructors are generic over the adapter
+(`Server::new<A: Writer>`) and hand it straight to the `Executor`, which erases it
+(`crates/fraiseql-server/src/server/mod.rs`).
 
 **Reason:**
 
-- Swapping backends and injecting mock adapters in tests stay possible: they are a choice
-  made at construction
+- The crate's tests can inject mock adapters: that is a choice made at construction
 - The server and its state types do not carry a type parameter around
-- Whether a server can write is decided by the constructor: a backend that is not a
-  `Writer` is served read-only, and mutations are refused with a diagnostic
+- A program cannot build a server another way than the binary does, so what the binary
+  serves is what an embedder serves
 
 ### Why Separate fraiseql-observers Crate?
 

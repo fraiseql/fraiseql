@@ -283,8 +283,8 @@ async fn start_with_schema(authenticated: bool, schema: CompiledSchema) -> Optio
             ..ServerConfig::default()
         }
     };
-    // Boxed: `Server::new`'s future is ~18 KiB and `clippy::large_futures` (pedantic,
-    // denied) rejects awaiting it inline at every call site.
+    // Boxed: the server's boot future is past 16 KiB and `clippy::large_futures`
+    // (pedantic, denied) rejects awaiting it inline at every call site.
     let server = Box::pin(TestServer::start_with_config(&url, config, schema)).await;
     Some(Rig { server, issuer })
 }
