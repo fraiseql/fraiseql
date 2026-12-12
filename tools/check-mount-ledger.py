@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assert every router the server mounts goes through its mount ledger.
 
-The transport refusal matrix (`tests/transport_refusal_matrix_e2e_pg.rs`) reads the
+The transport refusal matrix (`src/server/transport_refusal_matrix_tests.rs`) reads the
 ledger of a real server and fails on a transport it has no row for. That forces a row
 only for a mount the ledger records, so this gate makes recording the only way to
 mount: in `crates/fraiseql-server/src/server/routing` and `.../server/capabilities`,

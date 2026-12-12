@@ -836,20 +836,20 @@ func (m *FraiseqlCi) Test(
 		// integration leg below. Skipping by name rather than letting the suite
 		// self-skip keeps the split visible in the log instead of turning into a
 		// green that asserted nothing.
-		"echo '### cargo test -p fraiseql-server --lib (SYNC:SERVER_FEATURES; cache_cross_instance_pg_tests + cache_tviews_feed_pg_tests + storage_policy_admin_tests + runtime_config_drift + registration_gates → integration leg)'",
-		"cargo test -p fraiseql-server --lib --features '" + serverTestFeatures + "' -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
+		"echo '### cargo test -p fraiseql-server --lib (SYNC:SERVER_FEATURES; cache_cross_instance_pg_tests + cache_tviews_feed_pg_tests + transport_refusal_matrix_tests + storage_policy_admin_tests + runtime_config_drift + registration_gates → integration leg)'",
+		"cargo test -p fraiseql-server --lib --features '" + serverTestFeatures + "' -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::transport_refusal_matrix_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
 		// ...and on the DEFAULT feature set, for the same reason as the core line above:
 		// the `not(federation)` health-status arms and
 		// `from_file_names_the_build_feature_for_a_compiled_out_section` — which asserts
 		// that a `[observers]` section in a build without the feature is REFUSED by name
 		// rather than ignored — compile only where those features are off (#1179).
 		"echo '### cargo test -p fraiseql-server --lib (default features: the feature-OFF refusal arms)'",
-		"cargo test -p fraiseql-server --lib -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
+		"cargo test -p fraiseql-server --lib -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::transport_refusal_matrix_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
 		// The build without `auth` (#2521, #2522): its refusals and its fixtures compile only
 		// there, which neither line above builds. The database-backed tests it skips run in
 		// integrationPostgres, in a build without `auth` too.
 		"echo '### cargo test -p fraiseql-server --lib (no default features, rest: the auth-OFF build)'",
-		"cargo test -p fraiseql-server --lib --no-default-features --features rest -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
+		"cargo test -p fraiseql-server --lib --no-default-features --features rest -- --skip server::cache_cross_instance_pg_tests:: --skip server::cache_tviews_feed_pg_tests:: --skip server::transport_refusal_matrix_tests:: --skip server::routing::storage_policy_admin_tests --skip tenancy::tests::runtime_config_drift --skip routes::api::tests::tenant_admin_tests::registration_gates::",
 		// fraiseql-auth runs above only inside the `--all-features` workspace sweep, so its
 		// `#[cfg(not(feature = "auth-saml"))]` arms compiled nowhere: the build without SAML,
 		// the default one, was never tested.
@@ -2299,7 +2299,9 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test storage_tenant_dispatch_e2e_pg -- --test-threads=1",
 		// #1844: every transport refuses the same five requests the same way, and every
 		// transport the server mounts has a row. Owns tenant_p1844* and p1844rls → serial.
-		"cargo test -p fraiseql-server " + serverLegFeatures + " --test transport_refusal_matrix_e2e_pg -- --test-threads=1",
+		// In-crate: its row-level-security rig serves with no application pool, which no
+		// configuration expresses. The DB-less lib runs skip it by name.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --lib server::transport_refusal_matrix_tests:: -- --test-threads=1",
 		// Stored objects, upload sessions and signed reads are scoped to the admitted
 		// tenant. Owns tenant_pota/potb and its own tables' rows → serial.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test storage_object_tenant_e2e_pg -- --test-threads=1",

@@ -176,7 +176,7 @@ patterns = ['\bexecutor_for(?:_tenant)?\s*\(']
 [[shard]]
 name = "matrix"
 crate = "crates/fraiseql-server"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test transport_refusal_matrix_e2e_pg -- --test-threads=1 --skip common"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib server::transport_refusal_matrix_tests:: -- --test-threads=1"
 
 [[shard]]
 name = "grpc"

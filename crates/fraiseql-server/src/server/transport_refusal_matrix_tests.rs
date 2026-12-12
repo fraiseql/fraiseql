@@ -45,9 +45,15 @@
 //! whose schema has such operations answers every client transport byte for byte as one
 //! whose schema does not.
 //!
+//! The suite lives in the crate for its row-level-security rig: it serves as a role that
+//! may not provision the admin plane's tables, with no application pool, which
+//! `build_server` (it always opens one) cannot build. Every other rig is built by
+//! `build_server`.
+//!
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** creates and drops `tenant_p1844*`, `p1844rls` and the `p3176` views →
-//! run `--test-threads=1`.
+//! run `--test-threads=1`. The DB-less lib runs skip this module by name; the integration
+//! leg runs it.
 #![allow(clippy::string_slice)] // Reason: test code, a panic fails the test
 #![cfg(all(
     feature = "rest",
@@ -57,8 +63,6 @@
 ))]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
 
-mod common;
-
 use std::{
     collections::BTreeSet,
     sync::{Arc, LazyLock, Mutex},
@@ -67,20 +71,31 @@ use std::{
 use fraiseql_auth::audit::logger::{AuditEntry, AuditLogger, init_audit_logger};
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
 use fraiseql_core::{
-    db::postgres::{PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy, VectorScanConfig},
-    prelude::DatabaseAdapter as _,
-    schema::CompiledSchema,
-};
-use fraiseql_server::{
-    Server,
-    server_config::{AsyncOperationsConfig, ServerConfig, StorageSectionConfig},
-    tenancy::make_executor_factory,
-    testing::mount_ledger::{MountLedger, MountRecord},
-    token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager},
+    db::postgres::PostgresAdapter, prelude::DatabaseAdapter as _, schema::CompiledSchema,
 };
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use reqwest::RequestBuilder;
 use serde_json::{Value, json};
+
+use crate::{
+    Server,
+    server_config::{AsyncOperationsConfig, ServerConfig, StorageSectionConfig},
+    testing::mount_ledger::{MountLedger, MountRecord},
+    token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager},
+};
+
+/// The `[auth]` section trusting `issuer`, as a deployment does: by discovery from the
+/// issuer. The in-crate twin of `oidc_config` in `tests/common/test_issuer.rs`, which this
+/// module cannot reach.
+fn oidc_config(issuer: &TestIssuer, required: bool) -> fraiseql_core::security::OidcConfig {
+    fraiseql_core::security::OidcConfig {
+        issuer: Some(issuer.issuer().to_string()),
+        audience: Some(issuer.audience().to_string()),
+        required,
+        allowed_algorithms: vec!["ES256".to_string()],
+        ..fraiseql_core::security::OidcConfig::default()
+    }
+}
 
 // ── The matrix ────────────────────────────────────────────────────────────────────
 
@@ -814,12 +829,10 @@ fn every_cell_pinned_elsewhere_names_a_test_a_leg_runs() {
 #[test]
 fn a_pinned_test_that_does_not_run_is_reported() {
     let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let legs = " --test transport_refusal_matrix_e2e_pg_x --test grpc_transport_e2e_test ";
+    let legs = " --test grpc_transport_e2e_test_x ";
     let absent = Pinned::parse("grpc_transport_e2e_test::p1844_no_such_test");
     assert!(absent.missing(&tests, legs).unwrap().contains("does not define"));
-    let unrun = Pinned::parse(
-        "transport_refusal_matrix_e2e_pg::case_5b_a_cached_read_serves_only_its_own_tenants_rows",
-    );
+    let unrun = Pinned::parse("grpc_transport_e2e_test::get_user_returns_single_row");
     let why = unrun.missing(&tests, legs).unwrap();
     assert!(why.contains("no CI leg runs"), "{why}");
 }
@@ -1096,7 +1109,7 @@ async fn rig(shape: Shape) -> Option<Rig> {
     let mut config = ServerConfig {
         cors_enabled: false,
         database_url: served_url.clone(),
-        auth: Some(common::test_issuer::oidc_config(&issuer, true)),
+        auth: Some(oidc_config(&issuer, true)),
         admin_api_enabled: true,
         admin_token: Some(ADMIN.to_string()),
         enable_graphql_incremental: true,
@@ -1114,43 +1127,31 @@ async fn rig(shape: Shape) -> Option<Rig> {
         });
     }
     if shape == Shape::RateLimited {
-        config.rate_limiting = Some(fraiseql_server::middleware::ServerRateLimitingConfig {
+        config.rate_limiting = Some(crate::middleware::ServerRateLimitingConfig {
             policy: fraiseql_core::schema::RateLimitingSecurityConfig {
                 enabled: true,
                 requests_per_second: 1,
                 burst_size: 2,
                 ..fraiseql_core::schema::RateLimitingSecurityConfig::default()
             },
-            ..fraiseql_server::middleware::ServerRateLimitingConfig::default()
+            ..crate::middleware::ServerRateLimitingConfig::default()
         });
     }
-    let storage_state = if rls {
-        None
+    let server = if rls {
+        // The RLS role may not provision the admin plane's tables, so that rig has no
+        // application pool. `build_server` always opens one, so this rig is built here, in
+        // the crate, over an adapter of its own.
+        let adapter = Arc::new(PostgresAdapter::new(&served_url).await.unwrap());
+        Box::pin(Server::new(config, schema, adapter, None))
+            .await
+            .expect("the RLS rig builds")
     } else {
-        fraiseql_server::server_config::build_storage_state(&config).await.unwrap()
-    };
-    // The RLS role may not provision the admin plane's tables, so that rig has no pool.
-    let pool = if rls {
-        None
-    } else {
-        Some(sqlx::PgPool::connect(&url).await.unwrap())
-    };
-    let adapter = Arc::new(PostgresAdapter::new(&served_url).await.unwrap());
-    let mut server = Box::pin(Server::new(config, schema, adapter, pool))
-        .await
-        .expect("Server::new")
-        .with_revocation_manager(Arc::clone(&sessions))
-        .with_tenant_executor_factory(make_executor_factory::<
-            fraiseql_core::cache::CachedDatabaseAdapter<PostgresAdapter>,
-        >(
-            PostgresTlsConfig::default(),
-            ReadReplicaPolicy::default(),
-            VectorScanConfig::default(),
-            fraiseql_core::db::postgres::TransactionRetry::off(),
-        ));
-    if let Some(state) = storage_state {
-        server = server.with_storage_state(state);
+        // Storage, async operations and the tenant executor factory come from `config`.
+        Box::pin(crate::build_server(config, schema.into()))
+            .await
+            .expect("the server builds")
     }
+    .with_revocation_manager(Arc::clone(&sessions));
     let ledger = server.mount_ledger();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -2592,7 +2593,7 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
         cors_enabled: false,
         bind_addr: http_addr,
         database_url: url.clone(),
-        auth: Some(common::test_issuer::oidc_config(&issuer, true)),
+        auth: Some(oidc_config(&issuer, true)),
         admin_api_enabled: true,
         admin_token: Some(ADMIN.to_string()),
         introspection_enabled: true,
@@ -2604,23 +2605,9 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
         config.flight_bind_addr = flight_addr;
     }
     let schema = function_only_schema(with_function_only).await;
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
-    let pool = if tenants {
-        Some(sqlx::PgPool::connect(&url).await.unwrap())
-    } else {
-        None
-    };
-    let server = Box::pin(Server::new(config, schema, adapter, pool))
+    let server = Box::pin(crate::build_server(config, schema.into()))
         .await
-        .expect("Server::new")
-        .with_tenant_executor_factory(make_executor_factory::<
-            fraiseql_core::cache::CachedDatabaseAdapter<PostgresAdapter>,
-        >(
-            PostgresTlsConfig::default(),
-            ReadReplicaPolicy::default(),
-            VectorScanConfig::default(),
-            fraiseql_core::db::postgres::TransactionRetry::off(),
-        ));
+        .expect("the server builds");
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server

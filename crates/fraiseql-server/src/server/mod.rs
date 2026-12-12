@@ -104,6 +104,8 @@ mod state_encryption_boot_tests;
 #[cfg(test)]
 mod storage_quota_sweep_tests;
 #[cfg(test)]
+mod transport_refusal_matrix_tests;
+#[cfg(test)]
 mod trusted_documents_boot_tests;
 
 #[cfg(test)]
