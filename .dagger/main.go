@@ -2465,6 +2465,11 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// #1876: a write's variables are held to their declarations over HTTP and through a
 		// function's bridge. One booted server with a V8 isolate → serial.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test variable_usage_e2e_pg -- --test-threads=1",
+		// An embedded server built from a compiled artifact runs the `before:mutation`
+		// function the artifact declares, and the refused write leaves no row. File-level
+		// `#![cfg(feature = "functions-runtime-deno")]`; one booted server with a V8
+		// isolate → serial.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test embedded_server_functions_e2e_pg -- --test-threads=1",
 		// #1628: an after:mutation / after:capture dispatch the server was retrying when it
 		// was killed runs again after a restart, with its token, exactly once more. Each test
 		// re-executes this binary as its server process (one V8 isolate each) → serial.
