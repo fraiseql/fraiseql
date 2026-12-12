@@ -2246,6 +2246,14 @@ disagreed, and the promise was the part that was wrong.
   service-account secret no account matches, and an anonymous upgrade where
   `subscription_require_auth` asks for a principal.
 
+- **A long-lived response closed because its principal may no longer be served is
+  recorded in the audit trail**, once, at a new step `recheck`: a `/ws` subscription
+  connection, an `@stream` delivery over SSE and a REST stream. A token that expired
+  or was revoked after the response opened is an `auth_failure`, recorded with the
+  reason the auth layer gives it (`Token has expired`, `Token has been revoked`); a
+  subject identified as no one is `admission_refused`. A refusal the identity re-check
+  makes is recorded at `identify`, as before, and not again.
+
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
   service-account secret says so. `SecretType` is `#[non_exhaustive]`.

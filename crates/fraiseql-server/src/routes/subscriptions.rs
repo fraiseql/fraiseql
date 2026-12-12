@@ -1001,7 +1001,7 @@ async fn handle_subscription_connection(
                     Some(Ok(Message::Text(text))) => {
                         // A client acts as its principal only while the principal's token
                         // is valid: nothing it sends is served once it has expired.
-                        if principal.expired() {
+                        if let Err(refusal) = principal.unexpired() {
                             warn!(
                                 connection_id = %connection_id,
                                 "Token expired before a client message; closing WebSocket"
@@ -1009,7 +1009,7 @@ async fn handle_subscription_connection(
                             // Best-effort: the connection is being terminated either way.
                             let _ = sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                                 code: CloseCode::Unauthorized.code(),
-                                reason: crate::admission::TOKEN_EXPIRED.into(),
+                                reason: refusal.reason().into(),
                             }))).await;
                             break;
                         }
@@ -1146,7 +1146,7 @@ async fn handle_subscription_connection(
                     Ok(payload) => {
                         // #771: never deliver an event on an expired token, regardless
                         // of where the periodic re-check is in its interval.
-                        if principal.expired() {
+                        if let Err(refusal) = principal.unexpired() {
                             warn!(
                                 connection_id = %connection_id,
                                 "Token expired at delivery time; closing WebSocket"
@@ -1154,7 +1154,7 @@ async fn handle_subscription_connection(
                             // Best-effort: the connection is being terminated either way.
                             let _ = sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                                 code: CloseCode::Unauthorized.code(),
-                                reason: crate::admission::TOKEN_EXPIRED.into(),
+                                reason: refusal.reason().into(),
                             }))).await;
                             break;
                         }

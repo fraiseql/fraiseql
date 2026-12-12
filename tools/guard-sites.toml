@@ -448,6 +448,11 @@ name = "server-lib-ws-upgrade-records"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- routes::subscriptions::tests::unauthenticated_upgrades --test-threads=1"
 
+[[shard]]
+name = "server-lib-stream-records"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth,rest,observers --lib -- stream_closes close_records middleware::stream_auth:: --test-threads=1"
+
 # ── Held: not inventoried until their hold lifts ─────────────────────────────────────
 
 [[held]]
@@ -4718,6 +4723,79 @@ anchor = "warn!(\"Subscription upgrade rejected: no principal\");\n        retur
 mutant = "warn!(\"Subscription upgrade rejected: no principal\");\n        return axum::http::StatusCode::UNAUTHORIZED.into_response();"
 killers = ["an_anonymous_upgrade_where_one_is_required_is_recorded"]
 shard = "server-lib-ws-upgrade-records"
+
+[[site]]
+id = "audit.stream.expired-at-recheck"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamAuthGuard::reidentify"
+anchor = "return Err(self.refuse_expired(principal));"
+mutant = "return Err(StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED));"
+killers = [
+  "a_close_is_recorded_once_however_often_the_response_is_checked_again",
+  "a_token_that_expires_is_recorded_at_the_recheck_that_closes",
+  "an_expired_token_is_recorded_once_at_the_recheck_that_ends_the_delivery",
+  "an_expired_token_is_recorded_once_at_the_recheck_that_ends_the_stream",
+]
+shard = "server-lib-stream-records"
+
+[[site]]
+id = "audit.stream.expired-at-delivery"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamPrincipal::unexpired"
+anchor = "let refusal = self.guard.refuse_expired(self.principal.as_ref());"
+mutant = "let refusal = StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED);"
+killers = [
+  "an_expiry_found_at_delivery_is_recorded_once",
+  "a_token_expired_before_a_client_message_is_recorded",
+  "a_token_expired_at_delivery_is_recorded",
+]
+shard = "server-lib-stream-records"
+
+[[site]]
+id = "audit.stream.revoked"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamAuthGuard::reidentify"
+anchor = "self.record(Kind::AuthFailure, crate::admission::TOKEN_REVOKED, principal);"
+mutant = "let _ = principal;"
+killers = [
+  "a_revoked_token_is_recorded_once_at_the_recheck_that_closes",
+  "a_revoked_token_is_recorded_at_the_recheck_that_ends_the_delivery",
+  "a_revoked_token_is_recorded_at_the_recheck_that_ends_the_stream",
+]
+shard = "server-lib-stream-records"
+
+[[site]]
+id = "audit.stream.no-one"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamPrincipal::recheck"
+anchor = "self.guard\n                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_ref());"
+mutant = "let _ = &self.guard;"
+killers = [
+  "a_subject_identified_as_no_one_is_recorded_at_the_recheck_that_closes",
+  "a_reader_identified_as_no_one_is_recorded_at_the_recheck_that_ends_the_stream",
+]
+shard = "server-lib-stream-records"
+
+[[site]]
+id = "audit.stream.once-at-recheck"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamPrincipal::recheck"
+anchor = "if let Some(refusal) = self.closed {"
+mutant = "if let Some(refusal) = self.closed.filter(|_| false) {"
+killers = [
+  "a_close_is_recorded_once_however_often_the_response_is_checked_again",
+  "an_identity_refusal_at_a_recheck_is_not_recorded_again",
+]
+shard = "server-lib-stream-records"
+
+[[site]]
+id = "audit.stream.once-at-delivery"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamPrincipal::unexpired"
+anchor = "if let Some(refusal) = self.closed {"
+mutant = "if let Some(refusal) = self.closed.filter(|_| false) {"
+killers = ["an_expiry_found_at_delivery_is_recorded_once"]
+shard = "server-lib-stream-records"
 
 [[site]]
 id = "default-name.no-tenant-known.tenant"

@@ -989,3 +989,6 @@ mod shapes_follow_executor_tests;
 
 #[cfg(test)]
 mod stream_plans_follow_tenant_tests;
+
+#[cfg(all(test, feature = "auth"))]
+mod stream_close_records_tests;
