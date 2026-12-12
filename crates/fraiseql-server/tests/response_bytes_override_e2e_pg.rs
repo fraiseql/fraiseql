@@ -24,12 +24,11 @@ use std::sync::Arc;
 
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
 use fraiseql_core::{
-    cache::CachedDatabaseAdapter,
-    db::postgres::{PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy, VectorScanConfig},
+    db::postgres::PostgresAdapter,
     prelude::DatabaseAdapter as _,
     schema::{CompiledSchema, ValidationConfig},
 };
-use fraiseql_server::{Server, server_config::ServerConfig, tenancy::make_executor_factory};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -223,19 +222,11 @@ async fn rig() -> Option<Rig> {
         }),
         ..ServerConfig::default()
     };
-    // The multi-tenant runtime, as `[tenancy.runtime] enabled = true` mounts it.
+    // The multi-tenant runtime: `build_server` mounts it for `[tenancy.runtime] enabled = true`.
     config.tenancy.runtime.enabled = true;
-    let server = Box::pin(Server::new(config, schema, adapter, None))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new")
-        .with_tenant_executor_factory(make_executor_factory::<
-            CachedDatabaseAdapter<PostgresAdapter>,
-        >(
-            PostgresTlsConfig::default(),
-            ReadReplicaPolicy::default(),
-            VectorScanConfig::default(),
-            fraiseql_core::db::postgres::TransactionRetry::off(),
-        ));
+        .expect("the server builds");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

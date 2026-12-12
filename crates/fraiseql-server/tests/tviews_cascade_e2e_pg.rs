@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
 use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use serde_json::{Value, json};
 
 const SCHEMA: &str = "p1391";
@@ -276,25 +276,35 @@ async fn serve_as(url: String) -> Running {
 const METRICS_TOKEN: &str = "p1391-metrics-token-0123456789-0123456789";
 
 async fn serve_schema(url: String, schema: CompiledSchema) -> Running {
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
-    serve_adapter(url, schema, adapter).await
+    // Boxed: the configuration it holds trips `clippy::large_futures` at every caller.
+    Box::pin(serve_config(config(url), schema)).await
 }
 
-async fn serve_adapter(
-    url: String,
-    schema: CompiledSchema,
-    adapter: Arc<PostgresAdapter>,
-) -> Running {
-    let config = ServerConfig {
+/// The configuration every server here starts from, over `url`.
+fn config(url: String) -> ServerConfig {
+    ServerConfig {
         database_url: url,
         cors_enabled: false,
         metrics_enabled: true,
         metrics_token: Some(METRICS_TOKEN.to_string()),
         ..ServerConfig::default()
-    };
+    }
+}
+
+/// `config` over `url` with one engine connection, opened on first use: what the counted
+/// cells read through a proxy is that one connection's traffic.
+fn one_connection(url: &str) -> ServerConfig {
+    ServerConfig {
+        pool_min_size: 0,
+        pool_max_size: 1,
+        ..config(url.to_string())
+    }
+}
+
+async fn serve_config(config: ServerConfig, schema: CompiledSchema) -> Running {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, None)).await.unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into())).await.unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -977,8 +987,7 @@ async fn a_derived_cascade_costs_the_same_whatever_its_fan_out() {
     };
     provision(&url).await;
     let proxy = CountingProxy::start(&url);
-    let adapter = Arc::new(PostgresAdapter::with_pool_size(proxy.url(), 1).await.unwrap());
-    let server = serve_adapter(proxy.url().to_string(), schema(), adapter).await;
+    let server = Box::pin(serve_config(one_connection(proxy.url()), schema())).await;
     let cost = |title: &'static str| {
         let (server, wire) = (&server, proxy.wire());
         async move {
@@ -1021,8 +1030,7 @@ async fn statements_run(url: &str, schema: CompiledSchema) -> (u64, Value) {
 
     provision(url).await;
     let proxy = CountingProxy::start(url);
-    let adapter = Arc::new(PostgresAdapter::with_pool_size(proxy.url(), 1).await.unwrap());
-    let server = serve_adapter(proxy.url().to_string(), schema, adapter).await;
+    let server = Box::pin(serve_config(one_connection(proxy.url()), schema)).await;
     run(&server, "renamePosts", "warm-up").await;
     proxy.wire().reset();
     let body = run(&server, "renamePosts", "counted").await;
