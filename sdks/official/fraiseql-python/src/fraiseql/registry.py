@@ -86,6 +86,18 @@ def _recase_filter_arguments(filter_spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _recase_argument(argument: dict[str, Any]) -> dict[str, Any]:
+    """A query argument recased like every exported name: its name, and the field of the
+    operand it is filled from (#1744), which names a field of the return type and so takes
+    that field's exported spelling."""
+    recased = {**argument, "name": _snake_to_camel(argument["name"])}
+    operand = argument.get("from_where")
+    if isinstance(operand, str):
+        field, _, op = operand.partition(".")
+        recased["from_where"] = f"{_snake_to_camel(field)}.{op}"
+    return recased
+
+
 class SchemaRegistry:
     """Global registry for schema definitions.
 
@@ -408,7 +420,7 @@ class SchemaRegistry:
             "return_type": clean_type,
             "returns_list": returns_list,
             "nullable": nullable,
-            "arguments": [{**a, "name": _snake_to_camel(a["name"])} for a in arguments],
+            "arguments": [_recase_argument(a) for a in arguments],
             "description": description,
             **config,
         }

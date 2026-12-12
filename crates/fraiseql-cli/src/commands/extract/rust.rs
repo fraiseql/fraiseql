@@ -168,6 +168,7 @@ pub(super) fn extract_rust_query_args(source: &str, fn_start: usize) -> Vec<Inte
             description: None,
             deprecated: None,
             localized: false,
+            from_where: None,
         });
     }
     args

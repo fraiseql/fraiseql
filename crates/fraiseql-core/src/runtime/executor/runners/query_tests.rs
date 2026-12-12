@@ -66,6 +66,7 @@ mod sourceless {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
 
         // The adapter has rows to give: if the runner dispatched anyway, the query
@@ -126,6 +127,7 @@ mod routing {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
 
         let user_row = JsonbValue::new(serde_json::json!({"id": "1", "type": "user"}));
@@ -176,6 +178,7 @@ mod auto_params {
             rest_stream: false,
             native_columns: HashMap::new(),
             pagination_order: None,
+            where_bound: Vec::new(),
         });
         schema
     }
@@ -441,6 +444,7 @@ mod rls_composition {
             rest_stream: false,
             native_columns: HashMap::new(),
             pagination_order: None,
+            where_bound: Vec::new(),
         });
         schema
     }
@@ -715,6 +719,7 @@ mod rls_composition {
             rest_stream:         false,
             native_columns:      native_cols,
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
         schema.types.push({
             let mut t = TypeDefinition::new("User", "v_user");
@@ -1447,6 +1452,7 @@ mod node_authz {
             rest_stream: false,
             native_columns: HashMap::new(),
             pagination_order: None,
+            where_bound: Vec::new(),
         });
         schema.types.push({
             let mut t = TypeDefinition::new("User", "v_user");
@@ -1639,6 +1645,7 @@ mod explicit_arg_recasing {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
         schema
     }

@@ -379,6 +379,8 @@ impl SchemaConverter {
             }
         }
 
+        Self::check_where_bound(&queries, &types)?;
+
         // Convert mutations
         let mutations = intermediate
             .mutations

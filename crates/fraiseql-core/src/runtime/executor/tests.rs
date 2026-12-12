@@ -599,6 +599,7 @@ mod entities_authz {
             rest_stream: false,
             native_columns: HashMap::new(),
             pagination_order: None,
+            where_bound: Vec::new(),
         });
         schema.types.push({
             let mut t = TypeDefinition::new("User", "v_user");
@@ -1081,6 +1082,7 @@ mod entities_authz {
                 rest_stream:         false,
                 native_columns:      HashMap::new(),
                 pagination_order:    None,
+                where_bound:         Vec::new(),
             });
         }
         schema.types.push({
@@ -1791,6 +1793,7 @@ mod inject {
             rest_stream: false,
             native_columns: HashMap::new(),
             pagination_order: None,
+            where_bound: Vec::new(),
         });
         let adapter = Arc::new(MockAdapter::new(vec![]));
         let executor = Executor::new(schema, adapter);
@@ -2248,6 +2251,7 @@ mod field_rbac {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
         let mut user_type = TypeDefinition::new("User", "v_user");
         user_type.fields = vec![
@@ -3082,6 +3086,7 @@ mod field_authz {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         }
     }
 

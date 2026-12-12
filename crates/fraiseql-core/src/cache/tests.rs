@@ -814,6 +814,7 @@ mod key_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         };
 
         let views = extract_accessed_views(&query_def);
@@ -859,6 +860,7 @@ mod key_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         };
 
         let views = extract_accessed_views(&query_def);
@@ -899,6 +901,7 @@ mod key_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         };
 
         let views = extract_accessed_views(&query_def);

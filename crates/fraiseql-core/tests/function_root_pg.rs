@@ -22,8 +22,8 @@ use fraiseql_core::{
     db::{DatabaseAdapter, postgres::PostgresAdapter},
     runtime::Executor,
     schema::{
-        ArgumentDefinition, AutoParams, CompiledSchema, FieldDefinition, FieldType,
-        InjectedParamSource, QueryDefinition, TypeDefinition,
+        ArgumentDefinition, AutoParams, BoundOperator, CompiledSchema, FieldDefinition, FieldType,
+        InjectedParamSource, QueryDefinition, TypeDefinition, WhereBoundParameter,
     },
     security::SecurityContext,
 };
@@ -66,6 +66,30 @@ const DDL: &[&str] = &[
      jsonb_build_object('normalised', NULL, 'errors', jsonb_build_array(jsonb_build_object( \
      'identifier', 'identifier.length', 'details', jsonb_build_object('expected', 14, 'actual', \
      length(n.v))))) END FROM n $$",
+    // Day facts in a table range-partitioned by month, and a read over a window at day
+    // or month grain. The window reaches the function as two parameters filled from the
+    // request's `where`: the function filters its partition key on them, and dates a month
+    // cut by the window at the window's first day, so the `where` keeps it.
+    "CREATE TABLE fn_root.tf_event_day (tenant_id text NOT NULL, date date NOT NULL, amount \
+     numeric NOT NULL) PARTITION BY RANGE (date)",
+    "CREATE TABLE fn_root.tf_event_day_2026_01 PARTITION OF fn_root.tf_event_day FOR VALUES \
+     FROM ('2026-01-01') TO ('2026-02-01')",
+    "CREATE TABLE fn_root.tf_event_day_2026_02 PARTITION OF fn_root.tf_event_day FOR VALUES \
+     FROM ('2026-02-01') TO ('2026-03-01')",
+    "CREATE TABLE fn_root.tf_event_day_2026_03 PARTITION OF fn_root.tf_event_day FOR VALUES \
+     FROM ('2026-03-01') TO ('2026-04-01')",
+    "CREATE TABLE fn_root.tf_event_day_2026_04 PARTITION OF fn_root.tf_event_day FOR VALUES \
+     FROM ('2026-04-01') TO ('2026-05-01')",
+    "INSERT INTO fn_root.tf_event_day SELECT t.tenant_id, d::date, t.amount FROM \
+     generate_series('2026-01-01'::date, '2026-04-30'::date, '1 day') d, (VALUES ('t1', 1), \
+     ('t2', 100)) t(tenant_id, amount)",
+    "CREATE FUNCTION fn_root.fn_events(p_grain text, p_date_from date, p_date_to date, \
+     p_tenant_id text) RETURNS TABLE(data jsonb) LANGUAGE sql STABLE AS $$ SELECT \
+     jsonb_build_object('date', bucket, 'amount', amount) FROM (SELECT CASE WHEN p_grain = \
+     'MONTH' THEN greatest(date_trunc('month', date)::date, coalesce(p_date_from, \
+     '-infinity'::date)) ELSE date END AS bucket, sum(amount) AS amount FROM \
+     fn_root.tf_event_day WHERE tenant_id = p_tenant_id AND (p_date_from IS NULL OR date >= \
+     p_date_from) AND (p_date_to IS NULL OR date <= p_date_to) GROUP BY 1) s $$",
 ];
 
 fn line_item_type() -> TypeDefinition {
@@ -136,6 +160,36 @@ fn schema() -> CompiledSchema {
         ArgumentDefinition::new("country", FieldType::String),
     ];
     schema.queries.push(check);
+
+    let mut event = TypeDefinition::new("Event", "fn_root.v_event");
+    event.fields = vec![
+        FieldDefinition::new("date", FieldType::Date),
+        FieldDefinition::new("amount", FieldType::Decimal),
+    ];
+    schema.types.push(event);
+    let mut events = QueryDefinition::new("events", "Event")
+        .returning_list()
+        .with_sql_source_function("fn_root.fn_events");
+    events.arguments = with_auto_arguments(ArgumentDefinition::new("grain", FieldType::String));
+    for (position, (name, operator)) in [
+        ("dateFrom", BoundOperator::Gte),
+        ("dateTo", BoundOperator::Lte),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        events.where_bound.push(WhereBoundParameter {
+            argument: ArgumentDefinition::optional(name, FieldType::Date),
+            field: "date".to_string(),
+            operator,
+            position: position + 1,
+        });
+    }
+    events
+        .inject_params
+        .insert("tenant_id".to_string(), InjectedParamSource::Jwt("tenant_id".to_string()));
+    events.auto_params = AutoParams::all();
+    schema.queries.push(events);
 
     schema.build_indexes();
     schema
@@ -320,4 +374,103 @@ async fn a_free_input_check_returns_an_error_identifier_and_its_details() {
         check(&executor, "12345678900012", "BE").await["errors"][0]["identifier"],
         "identifier.country"
     );
+}
+
+// ── a read over a window, bound to its `where` ───────────────────────────────
+
+/// `(date, amount)` of each bucket `events` answered, in the order it answered them.
+fn buckets(response: &Value) -> Vec<(String, f64)> {
+    response["data"]["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("events: {response}"))
+        .iter()
+        .map(|bucket| {
+            let amount = &bucket["amount"];
+            let amount = amount
+                .as_f64()
+                .or_else(|| amount.as_str().and_then(|s| s.parse().ok()))
+                .unwrap_or_else(|| panic!("amount of {bucket}"));
+            (bucket["date"].as_str().unwrap().to_string(), amount)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_month_read_over_a_window_counts_only_the_days_inside_it() {
+    let executor = executor().await;
+    let response = run(
+        &executor,
+        r#"{ events(grain: "MONTH", where: { date: { gte: "2026-01-15", lte: "2026-04-20" } },
+                    orderBy: [{field: date, direction: ASC}]) { date amount } }"#,
+        "t1",
+    )
+    .await;
+    assert_eq!(
+        buckets(&response),
+        [
+            ("2026-01-15".to_string(), 17.0),
+            ("2026-02-01".to_string(), 28.0),
+            ("2026-03-01".to_string(), 31.0),
+            ("2026-04-01".to_string(), 20.0),
+        ],
+        "January from the 15th and April to the 20th: {response}"
+    );
+}
+
+#[tokio::test]
+async fn a_window_read_stays_bound_to_the_tenant_of_the_token() {
+    let executor = executor().await;
+    let response = run(
+        &executor,
+        r#"{ events(grain: "MONTH", where: { date: { gte: "2026-02-01", lte: "2026-02-28" } })
+             { date amount } }"#,
+        "t2",
+    )
+    .await;
+    assert_eq!(buckets(&response), [("2026-02-01".to_string(), 2800.0)], "{response}");
+}
+
+/// The tables a plan reads, from `EXPLAIN (FORMAT JSON)`'s nodes.
+fn relations(plan: &Value, into: &mut Vec<String>) {
+    match plan {
+        Value::Object(node) => {
+            if let Some(Value::String(name)) = node.get("Relation Name") {
+                into.push(name.clone());
+            }
+            node.values().for_each(|child| relations(child, into));
+        },
+        Value::Array(nodes) => nodes.iter().for_each(|child| relations(child, into)),
+        _ => {},
+    }
+}
+
+/// The partitions of `tf_event_day` the call `fn_events(<arguments>)` reads when it runs.
+async fn partitions_read(arguments: &str) -> Vec<String> {
+    executor().await;
+    let adapter = PostgresAdapter::new(&fraiseql_test_support::database_url()).await.unwrap();
+    let rows = adapter
+        .execute_raw_query(&format!(
+            "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, FORMAT JSON) SELECT data FROM \
+             fn_root.fn_events({arguments})"
+        ))
+        .await
+        .unwrap();
+    let plan = rows[0].values().next().unwrap();
+    let plan = match plan {
+        Value::String(text) => serde_json::from_str(text).unwrap(),
+        other => other.clone(),
+    };
+    let mut read = Vec::new();
+    relations(&plan, &mut read);
+    read.sort();
+    read.dedup();
+    read
+}
+
+#[tokio::test]
+async fn a_window_inside_one_month_reads_one_partition() {
+    let read = partitions_read("'DAY', '2026-02-03', '2026-02-20', 't1'").await;
+    assert_eq!(read, ["tf_event_day_2026_02"], "{read:?}");
+    let unbounded = partitions_read("'DAY', NULL, NULL, 't1'").await;
+    assert_eq!(unbounded.len(), 4, "with no window, every partition: {unbounded:?}");
 }

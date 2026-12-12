@@ -77,7 +77,8 @@ A query declaring `"sql_source_kind": "function"` reads `SELECT data FROM fn($1,
 (failing the build) and `validate --against-db` check, against `pg_proc`:
 
 - the function exists, as an overload taking exactly the parameters the server binds: the
-  query's arguments without the auto-params, then one per inject param. Two overloads of that
+  query's arguments without the auto-params, with each parameter filled from `where`
+  (`from_where`, #1744) at its place, then one per inject param. Two overloads of that
   arity are refused, because the parameters are bound untyped and the call would be ambiguous;
 - it returns a set (`RETURNS TABLE(…)` or `RETURNS SETOF …`);
 - it returns its document column, `data`, as `json` or `jsonb`;

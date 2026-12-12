@@ -147,6 +147,7 @@ fn function_backed_query() -> QueryDefinition {
         rest_stream:         false,
         native_columns:      HashMap::new(),
         pagination_order:    None,
+        where_bound:         Vec::new(),
     }
 }
 

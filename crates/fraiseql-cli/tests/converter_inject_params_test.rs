@@ -238,6 +238,7 @@ fn parse_inject_source_arg_conflict_returns_error() {
                 description: None,
                 deprecated:  None,
                 localized:   false,
+                from_where:  None,
             }],
             inject,
             ..Default::default()

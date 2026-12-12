@@ -72,6 +72,58 @@ def localized_base(py_type: Any) -> Any | None:
     return None
 
 
+#: The comparisons a parameter can be filled from (#1744).
+_WHERE_OPERATORS = ("eq", "gt", "gte", "lt", "lte")
+
+
+class FromWhere:
+    """The ``Annotated`` metadata :func:`from_where` returns."""
+
+    __slots__ = ("operand",)
+
+    def __init__(self, operand: str) -> None:
+        field, dot, op = operand.partition(".")
+        if not dot or not field or op not in _WHERE_OPERATORS:
+            msg = (
+                f"from_where({operand!r}): write '<field>.<op>', a top-level field of the "
+                f"query's return type and one of {', '.join(_WHERE_OPERATORS)}"
+            )
+            raise ValueError(msg)
+        self.operand = operand
+
+    def __repr__(self) -> str:
+        return f"from_where({self.operand!r})"
+
+
+def from_where(operand: str) -> FromWhere:
+    """Fill a parameter of the function a query reads from the request's ``where`` (#1744).
+
+    On a query read from a function (``sql_source_kind="function"``), an argument annotated
+    with it is a parameter of the function filled from that operand of the request's
+    ``where``, and not a GraphQL argument: a client sets it through ``where``, which still
+    filters the rows the function returns.
+
+        >>> @fraiseql.query(sql_source="fn_events", sql_source_kind="function", auto_params=True)
+        ... def events(
+        ...     grain: str | None = None,
+        ...     date_from: Annotated[date | None, fraiseql.from_where("date.gte")] = None,
+        ...     date_to: Annotated[date | None, fraiseql.from_where("date.lte")] = None,
+        ... ) -> list[Event]: ...
+
+    ``operand`` is ``"<field>.<op>"``, ``op`` one of ``eq``, ``gt``, ``gte``, ``lt``,
+    ``lte``. The compiler checks the field and its type.
+    """
+    return FromWhere(operand)
+
+
+def _from_where_operand(py_type: Any) -> str | None:
+    """The operand ``py_type``'s ``Annotated`` metadata fills its parameter from, if any."""
+    if get_origin(py_type) is not Annotated:
+        return None
+    found = [meta.operand for meta in get_args(py_type)[1:] if isinstance(meta, FromWhere)]
+    return found[0] if found else None
+
+
 def _localized_flag(name: str, py_type: Any) -> bool:
     """Whether ``py_type`` is ``Localized[str]``; refuses ``Localized`` of anything else at
     the author's line rather than at compile."""
@@ -441,6 +493,8 @@ def extract_function_signature(func: Any) -> dict[str, Any]:
         }
         if _localized_flag(param_name, param_type):
             arg_info["localized"] = True
+        if (operand := _from_where_operand(param_type)) is not None:
+            arg_info["from_where"] = operand
 
         # Add default value if present
         if param.default is not inspect.Parameter.empty:

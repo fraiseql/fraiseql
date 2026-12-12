@@ -158,3 +158,21 @@ fn a_relation_query_is_not_a_function_root() {
     let roots: Vec<&str> = function_roots(&schema).map(|q| q.name.as_str()).collect();
     assert_eq!(roots, vec!["lineItems"]);
 }
+
+#[test]
+fn a_parameter_filled_from_where_is_bound_at_its_position() {
+    let mut query = line_items();
+    query.where_bound.push(fraiseql_core::schema::WhereBoundParameter {
+        argument: fraiseql_core::schema::ArgumentDefinition::optional(
+            "labelFrom",
+            fraiseql_core::schema::FieldType::String,
+        ),
+        field:    "label".to_string(),
+        operator: fraiseql_core::schema::BoundOperator::Gte,
+        position: 0,
+    });
+    let problems = check_function_root(&query, &[stable_set_returning()]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("3 parameter"), "{problems:?}");
+    assert!(problems[0].contains("labelFrom, assetId, tenant_id"), "{problems:?}");
+}

@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use super::argument::{AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams};
+use super::{
+    argument::{AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams},
+    where_bound::WhereBoundParameter,
+};
 use crate::{
     backend::types::ReadRouting,
     schema::{
@@ -426,6 +429,33 @@ pub struct QueryDefinition {
     /// without a database URL omit this field and fall back to JSONB extraction.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub native_columns: HashMap<String, NativeColumn>,
+
+    /// A function root's parameters filled from the request's `where`, each at
+    /// its [`position`](WhereBoundParameter::position) among the function's parameters.
+    /// Not GraphQL arguments: a client sets them only through `where`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub where_bound: Vec<WhereBoundParameter>,
+}
+
+/// One of a function root's own parameters, in binding order: see
+/// [`QueryDefinition::function_parameters`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FunctionParameter<'a> {
+    /// A GraphQL argument of the query.
+    Argument(&'a ArgumentDefinition),
+    /// A parameter filled from the request's `where`.
+    FromWhere(&'a WhereBoundParameter),
+}
+
+impl<'a> FunctionParameter<'a> {
+    /// The parameter's name.
+    #[must_use]
+    pub fn name(&self) -> &'a str {
+        match self {
+            Self::Argument(argument) => &argument.name,
+            Self::FromWhere(parameter) => &parameter.argument.name,
+        }
+    }
 }
 
 /// A native column a query reads directly instead of through its JSONB document.
@@ -486,6 +516,7 @@ impl QueryDefinition {
             rest_method:         None,
             rest_stream:         false,
             native_columns:      HashMap::new(),
+            where_bound:         Vec::new(),
         }
     }
 
@@ -527,10 +558,27 @@ impl QueryDefinition {
     }
 
     /// How many parameters a function root's function takes: its
-    /// [`function_arguments`](Self::function_arguments), then one per inject param.
+    /// [`function_parameters`](Self::function_parameters), then one per inject param.
     #[must_use]
     pub fn function_arity(&self) -> usize {
-        self.function_arguments().count() + self.inject_params.len()
+        self.function_arguments().count() + self.where_bound.len() + self.inject_params.len()
+    }
+
+    /// A function root's own parameters in the order they are bound: its
+    /// [`function_arguments`](Self::function_arguments), with each
+    /// [`where_bound`](Self::where_bound) parameter at its position. The inject params
+    /// follow them.
+    #[must_use]
+    pub fn function_parameters(&self) -> Vec<FunctionParameter<'_>> {
+        let mut parameters: Vec<FunctionParameter<'_>> =
+            self.function_arguments().map(FunctionParameter::Argument).collect();
+        let mut bound: Vec<&WhereBoundParameter> = self.where_bound.iter().collect();
+        bound.sort_by_key(|parameter| parameter.position);
+        for parameter in bound {
+            let at = parameter.position.min(parameters.len());
+            parameters.insert(at, FunctionParameter::FromWhere(parameter));
+        }
+        parameters
     }
 
     /// Read this query from the set-returning function `function`, its arguments bound to

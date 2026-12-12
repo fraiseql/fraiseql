@@ -357,6 +357,58 @@ connection, a count, a streamed export and a composed or row-shaped read of one,
 lookup never picks a function root as "the query that reads" a type. `compile --database` and `validate --against-db` check the function against the
 catalog ([database contract](guides/database-contract-validation.md#the-function-a-query-reads-1690)).
 
+### A Parameter Filled From `where`
+
+A read computed over a range needs the range itself: to recompute the periods the range cuts,
+and to bound its scan by an indexed column. An argument declared with `"from_where":
+"<field>.<op>"` is a parameter of the function filled from that operand of the request's
+`where` (#1744). `field` is a top-level scalar or enum field of the return type, and `op` is one
+of `eq`, `gt`, `gte`, `lt` and `lte`:
+
+```json
+{
+  "name": "events",
+  "return_type": "Event",
+  "returns_list": true,
+  "sql_source": "fn_events",
+  "sql_source_kind": "function",
+  "arguments": [
+    {"name": "grain", "type": "Grain", "nullable": true},
+    {"name": "dateFrom", "type": "Date", "nullable": true, "from_where": "date.gte"},
+    {"name": "dateTo", "type": "Date", "nullable": true, "from_where": "date.lte"}
+  ],
+  "auto_params": {"where": true, "order_by": true, "limit": true, "offset": true},
+  "inject_params": {"tenant_id": "jwt:tenant_id"}
+}
+```
+
+```sql
+CREATE FUNCTION fn_events(p_grain text, p_date_from date, p_date_to date, p_tenant_id uuid)
+RETURNS TABLE(data jsonb) LANGUAGE sql STABLE AS $$ … $$;
+```
+
+- **It is not a GraphQL argument.** `events` takes `grain`, `where`, `orderBy`, `limit` and
+  `offset`. A client sets the window only through `where: { date: { gte: …, lte: … } }`, and
+  introspection, the SDL, generated clients and MCP tools do not show `dateFrom` or `dateTo`.
+- **It is bound at its place** among the arguments, like an argument: here `$2` and `$3`. It
+  binds the operand's value, else its default, else `NULL`. A non-nullable one with no default
+  refuses a request without the operand.
+- **The `where` still filters the rows the function returns.** Every row a client receives
+  matches its filter. So a function that recomputes a period cut by the window dates that row
+  inside the window: a month read from 15 January dates its January row `2026-01-15`, not
+  `2026-01-01`, which `date >= 2026-01-15` would drop.
+- **The operand is read at the top level of `where`, once.** A request that also gives it
+  inside `_and`, `_or` or `_not` is refused, since there it does not name one value for the
+  function to read. Other operands may appear anywhere.
+- A function that filters its partition key or an indexed column on the parameters lets
+  PostgreSQL read only the partitions in the window, which the `where` on the returned
+  documents cannot do.
+
+Refused at compile time: on a query that reads a relation (its `where` already reaches the
+relation's columns), on a query without `where`, on a field the return type has not got, on a
+parameter of another type than its field, on two parameters reading one operand, on an
+auto-param, and on a mutation's argument. A `<name>Count` sibling binds the same parameters.
+
 ## Mutation with Cache Invalidation
 
 ```json

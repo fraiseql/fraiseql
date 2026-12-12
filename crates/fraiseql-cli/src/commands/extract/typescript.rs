@@ -194,6 +194,7 @@ pub(super) fn extract_ts_query_args(body: &str) -> Vec<IntermediateArgument> {
             description: None,
             deprecated:  None,
             localized:   false,
+            from_where:  None,
         });
     }
     args

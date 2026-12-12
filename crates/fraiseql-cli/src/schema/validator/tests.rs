@@ -597,6 +597,7 @@ mod schema_validator_tests {
             description: None,
             deprecated:  None,
             localized:   false,
+            from_where:  None,
         }
     }
 

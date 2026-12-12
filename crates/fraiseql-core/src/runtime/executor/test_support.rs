@@ -838,6 +838,7 @@ pub fn test_schema() -> CompiledSchema {
         // on it would go on asserting the unordered behaviour after the defect was
         // fixed, and the suite would not move when the bug did.
         pagination_order:    Some(crate::schema::PaginationOrder::Identity),
+        where_bound:         Vec::new(),
     });
     schema
 }

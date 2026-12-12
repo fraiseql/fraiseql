@@ -290,6 +290,13 @@ pub struct IntermediateArgument {
     /// received by the SQL function as the map.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub localized: bool,
+
+    /// On a query read from a function: the operand of the request's `where` that fills
+    /// this parameter, as `<field>.<op>` with `op` one of `eq`, `gt`, `gte`, `lt`, `lte`
+    /// . Such an argument is not a GraphQL argument: a client sets it only through
+    /// `where`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_where: Option<String>,
 }
 
 impl From<&crate::config::toml_schema::ArgumentDefinition> for IntermediateArgument {
@@ -316,6 +323,7 @@ impl From<&crate::config::toml_schema::ArgumentDefinition> for IntermediateArgum
             description: arg.description.clone(),
             deprecated:  None,
             localized:   false,
+            from_where:  None,
         }
     }
 }

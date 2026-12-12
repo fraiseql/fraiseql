@@ -7309,6 +7309,7 @@ mod before_mutation_read_bridge {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    Some(crate::schema::PaginationOrder::Identity),
+            where_bound:         Vec::new(),
         });
         schema.build_indexes();
         schema

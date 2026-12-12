@@ -35,7 +35,9 @@ use crate::{
     runtime::{
         executor::context::ExecutorContext, field_filter::FieldAccessResult, matcher::QueryMatch,
     },
-    schema::{CompiledSchema, QueryDefinition, SqlProjectionHint},
+    schema::{
+        CompiledSchema, FunctionParameter, QueryDefinition, SqlProjectionHint, WhereBoundParameter,
+    },
     security::{
         RLSPolicy, SecurityContext,
         authorizer::{AuthzNesting, AuthzOperation, OperationKind, enforce_authz},
@@ -338,22 +340,28 @@ pub(in super::super) fn row_predicate(
 
 /// A function root's arguments, bound to its parameters the way a mutation's are:
 /// each explicit argument in declaration order (its default, else `NULL`, when omitted),
-/// then each inject param in map order.
+/// with each parameter filled from the request's `where` at its position, then
+/// each inject param in map order.
 ///
 /// The auto-params (`where`, `limit`, `orderBy`, …) are not arguments of the function: they
-/// shape the rows it returns.
+/// shape the rows it returns. A parameter filled from `where` reads one of its operands,
+/// and the `where` still filters the rows.
 fn function_source_args(
     query: &QueryDefinition,
     provided: &std::collections::HashMap<String, serde_json::Value>,
     principal: Option<&SecurityContext>,
     tenant_claim: &str,
 ) -> Result<Vec<serde_json::Value>> {
+    let filter = provided.get("where").filter(|value| !value.is_null());
     let mut args = Vec::with_capacity(query.function_arity());
-    args.extend(query.function_arguments().map(|arg| {
-        provided.get(&arg.name).cloned().unwrap_or_else(|| {
-            arg.default_value.as_ref().map_or(serde_json::Value::Null, |v| v.to_json())
-        })
-    }));
+    for parameter in query.function_parameters() {
+        args.push(match parameter {
+            FunctionParameter::Argument(arg) => {
+                provided.get(&arg.name).cloned().unwrap_or_else(|| default_or_null(arg))
+            },
+            FunctionParameter::FromWhere(bound) => where_operand(query, bound, filter)?,
+        });
+    }
     if !query.inject_params.is_empty() {
         // `row_predicate` refuses an anonymous read of an injected query before this.
         let principal =
@@ -363,6 +371,80 @@ fn function_source_args(
         }
     }
     Ok(args)
+}
+
+/// `arg`'s default, else `NULL`.
+fn default_or_null(arg: &crate::schema::ArgumentDefinition) -> serde_json::Value {
+    arg.default_value.as_ref().map_or(serde_json::Value::Null, |v| v.to_json())
+}
+
+/// The value the request's `filter` gives `bound`: its operand at the top level of the
+/// filter, else the parameter's default, else `NULL`.
+///
+/// # Errors
+///
+/// [`FraiseQLError::Validation`] when the operand appears inside `_and`, `_or` or `_not`,
+/// where the one value the function reads is not defined, and when a non-nullable
+/// parameter with no default has no operand.
+fn where_operand(
+    query: &QueryDefinition,
+    bound: &WhereBoundParameter,
+    filter: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let field = bound.field.as_str();
+    let key = bound.operator.key();
+    if let Some(filter) = filter {
+        if names_operand_below_the_top(filter, field, key) {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "Query '{}' fills its parameter `{}` from `where.{}`, which must be given \
+                     at the top level of `where`, once: inside `_and`, `_or` or `_not` it \
+                     does not name one value for the function to read.",
+                    query.name,
+                    bound.argument.name,
+                    bound.operand()
+                ),
+                path:    Some("where".to_string()),
+            });
+        }
+        if let Some(value) = filter.get(field).and_then(|operands| operands.get(key)) {
+            return Ok(value.clone());
+        }
+    }
+    let value = default_or_null(&bound.argument);
+    if value.is_null() && !bound.argument.nullable {
+        return Err(FraiseQLError::Validation {
+            message: format!(
+                "Query '{}' requires `where.{}`: it fills the function's parameter `{}`.",
+                query.name,
+                bound.operand(),
+                bound.argument.name
+            ),
+            path:    Some("where".to_string()),
+        });
+    }
+    Ok(value)
+}
+
+/// Whether `field.key` appears in a filter nested in `filter` through `_and`, `_or` or
+/// `_not`, at any depth.
+fn names_operand_below_the_top(filter: &serde_json::Value, field: &str, key: &str) -> bool {
+    let Some(object) = filter.as_object() else {
+        return false;
+    };
+    ["_and", "_or", "_not"]
+        .into_iter()
+        .filter_map(|logical| object.get(logical))
+        .any(|nested| {
+            let filters: Vec<&serde_json::Value> = match nested {
+                serde_json::Value::Array(items) => items.iter().collect(),
+                other => vec![other],
+            };
+            filters.into_iter().any(|inner| {
+                inner.get(field).and_then(|operands| operands.get(key)).is_some()
+                    || names_operand_below_the_top(inner, field, key)
+            })
+        })
 }
 
 /// The refusal of `what` for the function root `query`.

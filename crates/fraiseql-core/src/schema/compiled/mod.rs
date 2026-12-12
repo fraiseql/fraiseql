@@ -30,6 +30,7 @@ mod type_roles;
 mod type_scope;
 mod type_scopes;
 pub mod validation;
+pub mod where_bound;
 
 #[cfg(test)]
 mod audience_contradiction_tests;
@@ -59,6 +60,8 @@ mod sdl_deprecation_tests;
 mod sort_direction_rule_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod where_bound_readers_tests;
 
 pub use argument::{AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams};
 pub use audience::OperationAudience;
@@ -76,7 +79,7 @@ pub use federation_keys::FederationKeyProblem;
 pub use localized_indexes::LocalizedIndexAdvice;
 pub use mutation::{CascadeSource, InputStyle, MutationDefinition, MutationOperation};
 pub use otp_allowed_query::otp_allowed_statement;
-pub use query::{CursorType, NativeColumn, PaginationOrder, QueryDefinition};
+pub use query::{CursorType, FunctionParameter, NativeColumn, PaginationOrder, QueryDefinition};
 pub use schema::{
     AppleSocialConfig, AuthClientConfig, AuthDatabaseConfig, CURRENT_FRAISEQL_VERSION,
     CompiledSchema, DerivedState, DiscordSocialConfig, FacebookSocialConfig, GitHubSocialConfig,
@@ -85,3 +88,4 @@ pub use schema::{
 };
 pub use schema_serde::{canonicalize_json, content_hash_of};
 pub use validation::is_safe_sql_identifier;
+pub use where_bound::{BoundOperator, WhereBoundParameter};

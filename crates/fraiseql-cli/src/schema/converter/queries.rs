@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use fraiseql_core::schema::{
-    ArgumentDefinition, AutoParams, CursorType, InjectedParamSource, PaginationOrder,
-    QueryDefinition, SourceKind,
+    AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams, BoundOperator, CursorType,
+    InjectedParamSource, PaginationOrder, QueryDefinition, SourceKind, WhereBoundParameter,
 };
 use tracing::warn;
 
@@ -159,12 +159,17 @@ impl SchemaConverter {
             }
         }
 
-        let arguments = intermediate
-            .arguments
-            .into_iter()
-            .map(|a| Self::convert_argument(a, declared))
-            .collect::<Result<Vec<_>>>()
-            .context(format!("Failed to convert query '{}'", intermediate.name))?;
+        let (arguments, where_bound) =
+            Self::convert_query_arguments(&intermediate.name, intermediate.arguments, declared)
+                .context(format!("Failed to convert query '{}'", intermediate.name))?;
+        if !where_bound.is_empty() && intermediate.sql_source_kind.is_relation() {
+            anyhow::bail!(
+                "Query '{}': `from_where` fills a parameter of the function a query reads \
+                 (sql_source_kind = \"function\"); this query reads a relation, whose \
+                 `where` already reaches its columns.",
+                intermediate.name
+            );
+        }
 
         let arg_names: HashSet<&str> = arguments.iter().map(|a| a.name.as_str()).collect();
         let inject_params =
@@ -296,6 +301,7 @@ impl SchemaConverter {
             rest_method,
             rest_stream: intermediate.rest_stream,
             native_columns: HashMap::new(),
+            where_bound,
         })
     }
 
@@ -538,11 +544,146 @@ impl SchemaConverter {
         Ok(None)
     }
 
+    /// A query's arguments, and the parameters among them filled from the request's
+    /// `where`, each at its position among the function's parameters: the
+    /// arguments with auto-param names are not parameters, so they are not counted.
+    fn convert_query_arguments(
+        query: &str,
+        authored: Vec<IntermediateArgument>,
+        declared: &DeclaredTypeNames,
+    ) -> Result<(Vec<ArgumentDefinition>, Vec<WhereBoundParameter>)> {
+        let mut arguments = Vec::with_capacity(authored.len());
+        let mut where_bound = Vec::new();
+        let mut position = 0;
+        for mut argument in authored {
+            let is_parameter = !AUTO_PARAM_NAMES.contains(&argument.name.as_str());
+            match argument.from_where.take() {
+                Some(operand) => {
+                    let (field, operator) =
+                        Self::parse_where_operand(query, &argument.name, &operand)?;
+                    if !is_parameter {
+                        bail!(
+                            "Query '{query}': argument `{}` is an auto-param and cannot be \
+                             filled `from_where`",
+                            argument.name
+                        );
+                    }
+                    where_bound.push(WhereBoundParameter {
+                        argument: Self::convert_argument(argument, declared)?,
+                        field,
+                        operator,
+                        position,
+                    });
+                },
+                None => arguments.push(Self::convert_argument(argument, declared)?),
+            }
+            if is_parameter {
+                position += 1;
+            }
+        }
+        Ok((arguments, where_bound))
+    }
+
+    /// The parameters `queries` fill from the request's `where`, checked against
+    /// the types they read: each names a top-level scalar or enum field of the query's return
+    /// type, of the parameter's own type, on a query that takes `where`, and no two read
+    /// the same operand.
+    ///
+    /// # Errors
+    ///
+    /// The first parameter that fails one of those.
+    pub(super) fn check_where_bound(
+        queries: &[QueryDefinition],
+        types: &[fraiseql_core::schema::TypeDefinition],
+    ) -> Result<()> {
+        for query in queries.iter().filter(|q| !q.where_bound.is_empty() && !q.returns_count) {
+            let name = &query.name;
+            if !query.auto_params.has_where {
+                bail!(
+                    "Query '{name}': `from_where` reads the request's `where`, and this query \
+                     takes none. Enable auto_params.where on it."
+                );
+            }
+            let Some(returned) = types.iter().find(|t| t.name == query.return_type.as_str()) else {
+                bail!(
+                    "Query '{name}': `from_where` reads a field of its return type '{}', \
+                     which is not a declared type",
+                    query.return_type
+                );
+            };
+            let mut seen = HashSet::new();
+            for bound in &query.where_bound {
+                let parameter = &bound.argument.name;
+                let operand = bound.operand();
+                if !seen.insert(operand.clone()) {
+                    bail!(
+                        "Query '{name}': two parameters read `where.{operand}`; each operand \
+                         fills one parameter"
+                    );
+                }
+                if query.arguments.iter().any(|a| a.name == *parameter)
+                    || query.where_bound.iter().filter(|b| b.argument.name == *parameter).count()
+                        > 1
+                {
+                    bail!("Query '{name}': parameter `{parameter}` is declared twice");
+                }
+                let Some(field) = returned.find_field(&bound.field) else {
+                    bail!(
+                        "Query '{name}': parameter `{parameter}` reads `where.{operand}`, and \
+                         '{}' has no field `{}`",
+                        query.return_type,
+                        bound.field
+                    );
+                };
+                let single_value = field.field_type.is_scalar()
+                    || matches!(field.field_type, fraiseql_core::schema::FieldType::Enum(_));
+                if !single_value || field.field_type != bound.argument.arg_type {
+                    bail!(
+                        "Query '{name}': parameter `{parameter}` is {:?}, and the field it \
+                         reads, `{}.{}`, is {:?}: a parameter filled from `where` has the \
+                         field's own scalar or enum type",
+                        bound.argument.arg_type,
+                        query.return_type,
+                        bound.field,
+                        field.field_type
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `<field>.<op>`, as a `from_where` names it.
+    fn parse_where_operand(
+        query: &str,
+        argument: &str,
+        operand: &str,
+    ) -> Result<(String, BoundOperator)> {
+        let parsed = operand.split_once('.').and_then(|(field, op)| {
+            let operator = BoundOperator::from_key(op)?;
+            (!field.is_empty()).then(|| (field.to_string(), operator))
+        });
+        parsed.ok_or_else(|| {
+            anyhow::anyhow!(
+                "Query '{query}': argument `{argument}` has from_where = \"{operand}\"; \
+                 write `<field>.<op>`, a top-level field of the return type and one of \
+                 eq, gt, gte, lt, lte"
+            )
+        })
+    }
+
     /// Convert `IntermediateArgument` to `ArgumentDefinition`
     pub(super) fn convert_argument(
         intermediate: IntermediateArgument,
         declared: &DeclaredTypeNames,
     ) -> Result<ArgumentDefinition> {
+        if let Some(operand) = &intermediate.from_where {
+            bail!(
+                "argument `{}` has from_where = \"{operand}\", which fills a parameter of the \
+                 function a query reads; only a query's arguments take it",
+                intermediate.name
+            );
+        }
         let arg_type = Self::parse_field_type(&intermediate.arg_type, declared)?;
 
         let deprecation = intermediate

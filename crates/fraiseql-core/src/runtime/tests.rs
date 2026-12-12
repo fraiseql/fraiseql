@@ -1671,6 +1671,7 @@ mod matcher_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
         schema
     }
@@ -2093,6 +2094,7 @@ mod matcher_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
         let matcher = QueryMatcher::new(schema);
 
@@ -2136,6 +2138,7 @@ mod matcher_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         });
         let matcher = QueryMatcher::new(schema);
 
@@ -2686,6 +2689,7 @@ mod planner_tests {
                 rest_stream:         false,
                 native_columns:      HashMap::new(),
                 pagination_order:    None,
+                where_bound:         Vec::new(),
             }),
             fields:           vec!["id".to_string(), "name".to_string()],
             selections:       vec![FieldSelection {

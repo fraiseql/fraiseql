@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **New public fields for parameters filled from `where` (#1744); embedders only.**
+  `QueryDefinition` gains `where_bound: Vec<WhereBoundParameter>` and the CLI's
+  `IntermediateArgument` gains `from_where: Option<String>`: a `QueryDefinition` literal adds
+  `..Default::default()` (or `where_bound: Vec::new()`), and an `IntermediateArgument` literal
+  adds `from_where: None`.
+
 - **Storage is in the capability registry, and `CapabilityMeta.feature` is an
   `Option<&'static str>` (#3195).** A capability every build compiles in, such as the
   `storage` core (its routes, the `local` backend and the object-key rules), registers
@@ -2112,6 +2118,18 @@ disagreed, and the promise was the part that was wrong.
   and `operations: HashMap::new()` on the hooks declares none for any function.
 
 ### Added
+
+- **A query read from a function can fill a parameter from the request's `where` (#1744).**
+  An argument declared `"from_where": "<field>.<op>"` (`op` one of `eq`, `gt`, `gte`, `lt`,
+  `lte`) is a parameter of the function, bound at its place among the arguments to that
+  operand's value, else its default, else `NULL`. A read over a window can then recompute the
+  periods the window cuts and bound its scan by an indexed column or a partition key. The
+  parameter is not a GraphQL argument: a client sets it through `where`, which still filters
+  the rows the function returns. A request giving the operand inside `_and`, `_or` or `_not`
+  is refused, and the compiler checks the field, its type and the operator. Authored from the
+  JSON format, Python (`fraiseql.from_where("date.gte")` in an `Annotated` argument) and
+  TypeScript (`from_where` on an argument). See "A Parameter Filled From `where`" in
+  `docs/authoring-ir-format.md`.
 
 - **Functions store and fetch objects.** `storage_get` and `storage_put` reach the
   server's `[storage]` buckets from `after:mutation`, `after:capture`, `after:ingest`,

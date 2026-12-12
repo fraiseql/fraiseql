@@ -123,6 +123,7 @@ pub(super) fn extract_csharp_query_args(annotation_body: &str) -> Vec<Intermedia
             description: None,
             deprecated:  None,
             localized:   false,
+            from_where:  None,
         });
     }
     args

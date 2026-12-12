@@ -157,6 +157,7 @@ pub(super) fn extract_java_query_args(annotation_body: &str) -> Vec<Intermediate
             description: None,
             deprecated:  None,
             localized:   false,
+            from_where:  None,
         });
     }
     args

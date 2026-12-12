@@ -573,6 +573,46 @@ mod tools_tests {
         assert_eq!(required.len(), 1);
         assert_eq!(required[0], "id");
     }
+
+    /// A parameter filled from the request's `where` is not a GraphQL argument, so
+    /// a query's tool does not take it: the agent sets it through `where`.
+    #[test]
+    fn a_tool_does_not_take_a_parameter_filled_from_where() {
+        use fraiseql_core::schema::{
+            ArgumentDefinition, BoundOperator, CompiledSchema, FieldDefinition, QueryDefinition,
+            TypeDefinition, WhereBoundParameter,
+        };
+
+        use super::super::tools::schema_to_tools;
+
+        let mut event = TypeDefinition::new("Event", "v_event");
+        event.fields = vec![
+            FieldDefinition::new("id", FieldType::Id),
+            FieldDefinition::new("date", FieldType::Date),
+        ];
+        let mut schema = CompiledSchema {
+            types: vec![event],
+            ..CompiledSchema::default()
+        };
+        let mut events = QueryDefinition::new("events", "Event")
+            .returning_list()
+            .with_sql_source_function("fn_events");
+        events.arguments.push(ArgumentDefinition::optional("grain", FieldType::String));
+        events.where_bound.push(WhereBoundParameter {
+            argument: ArgumentDefinition::optional("dateFrom", FieldType::Date),
+            field:    "date".to_string(),
+            operator: BoundOperator::Gte,
+            position: 1,
+        });
+        schema.queries.push(events);
+        schema.build_indexes();
+
+        let tools = schema_to_tools(&schema, &make_config(vec![], vec![]));
+        let tool = tools.iter().find(|t| t.name == "events").unwrap();
+        let input = serde_json::to_string(&tool.input_schema).unwrap();
+        assert!(input.contains("grain"), "the fixture's argument is taken: {input}");
+        assert!(!input.contains("dateFrom"), "{input}");
+    }
 }
 
 mod handler_tests {

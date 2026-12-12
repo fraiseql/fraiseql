@@ -1,8 +1,9 @@
 //! The database contract of a query read from a function.
 //!
 //! A query whose `sql_source_kind` is `function` is read as `SELECT … FROM fn($1, …)`: the
-//! executor binds the query's own arguments (auto-params left out) in declaration order, then
-//! one parameter per inject param, and reads the query's `jsonb_column` from each row. The
+//! executor binds the query's own arguments (auto-params left out) in declaration order, with
+//! each parameter filled from the request's `where` at its position, then one
+//! parameter per inject param, and reads the query's `jsonb_column` from each row. The
 //! function must therefore exist with exactly that many input parameters, return a set, return
 //! that column as `json`/`jsonb`, and not be `VOLATILE`: a read may be cached, retried or served
 //! from a replica, and none of those is safe for a function that writes.
@@ -30,9 +31,10 @@ pub fn check_function_root(query: &QueryDefinition, candidates: &[PgFunction]) -
             "no function `{source}` is visible to the connection"
         )];
     }
-    let bound: Vec<&str> = query
-        .function_arguments()
-        .map(|arg| arg.name.as_str())
+    let parameters = query.function_parameters();
+    let bound: Vec<&str> = parameters
+        .iter()
+        .map(|parameter| parameter.name())
         .chain(query.inject_params.keys().map(String::as_str))
         .collect();
     let matching: Vec<&PgFunction> =

@@ -763,6 +763,7 @@ fn test_convert_query_with_arguments() {
                 description: None,
                 deprecated:  None,
                 localized:   false,
+                from_where:  None,
             }],
             description:             Some("Get users".to_string()),
             sql_source:              Some("v_user".to_string()),

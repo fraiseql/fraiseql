@@ -194,6 +194,7 @@ mod database_validator_tests {
             rest_stream:         false,
             native_columns:      HashMap::new(),
             pagination_order:    None,
+            where_bound:         Vec::new(),
         }
     }
 
@@ -2401,6 +2402,7 @@ mod optimizer_tests {
                 rest_stream:         false,
                 native_columns:      HashMap::new(),
                 pagination_order:    None,
+                where_bound:         Vec::new(),
             }],
             mutations: vec![],
             subscriptions: vec![],
@@ -2467,6 +2469,7 @@ mod optimizer_tests {
                 rest_stream:         false,
                 native_columns:      HashMap::new(),
                 pagination_order:    None,
+                where_bound:         Vec::new(),
             }],
             mutations: vec![],
             subscriptions: vec![],

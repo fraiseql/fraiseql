@@ -215,6 +215,43 @@ export interface ArgumentDefinition {
   default?: unknown;
   /** A localized `String` (#1513): the server coerces the value to a locale map. */
   localized?: boolean;
+  /**
+   * On a query read from a function (`sql_source_kind: "function"`): the operand of the
+   * request's `where` that fills this parameter, as `"<field>.<op>"` with `op` one of `eq`,
+   * `gt`, `gte`, `lt`, `lte`. The argument is then a parameter of the function and
+   * not a GraphQL argument: a client sets it through `where`, which still filters the rows.
+   */
+  from_where?: string;
+}
+
+/** The comparisons a parameter can be filled from. */
+const WHERE_OPERATORS = new Set(["eq", "gt", "gte", "lt", "lte"]);
+
+/**
+ * Refuse a malformed `from_where` where it is written, and one on an operation that is not
+ * a query. The compiler checks the field and its type.
+ */
+function validateFromWhere(args: ArgumentDefinition[], owner: string, isQuery: boolean): void {
+  for (const arg of args) {
+    if (arg.from_where === undefined) {
+      continue;
+    }
+    if (!isQuery) {
+      throw new Error(
+        `${owner}: argument '${arg.name}' has from_where, which fills a parameter of the ` +
+          "function a query reads; only a query's arguments take it"
+      );
+    }
+    const dot = arg.from_where.indexOf(".");
+    const field = dot < 0 ? "" : arg.from_where.slice(0, dot);
+    const op = dot < 0 ? "" : arg.from_where.slice(dot + 1);
+    if (field === "" || !WHERE_OPERATORS.has(op)) {
+      throw new Error(
+        `${owner}: argument '${arg.name}' has from_where '${arg.from_where}'; write ` +
+          "'<field>.<op>', a top-level field of the return type and one of eq, gt, gte, lt, lte"
+      );
+    }
+  }
 }
 
 /**
@@ -1177,6 +1214,7 @@ export class SchemaRegistry {
       validateRequiresActor(config.requires_actor, `query '${name}'`);
     }
     validateExpose(config?.expose, `query '${name}'`);
+    validateFromWhere(args, `query '${name}'`, true);
     const cleanType = returnsList ? returnType.replace(/[[\]!]/g, "") : returnType;
 
     // Relay validation — fail fast at authoring time
@@ -1255,6 +1293,7 @@ export class SchemaRegistry {
       validateRequiresActor(config.requires_actor, `mutation '${name}'`);
     }
     validateExpose(config?.expose, `mutation '${name}'`);
+    validateFromWhere(args, `mutation '${name}'`, false);
     const cleanType = returnsList ? returnType.replace(/[[\]!]/g, "") : returnType;
 
     // Normalise camelCase config keys to snake_case for the compiler

@@ -934,3 +934,40 @@ fn rust_fact_root_documents_validate_against_the_schema() {
         between(&queries, &format!("pub const {constant}: &str = r#\""), "\"#")
     });
 }
+
+/// A parameter filled from the request's `where` is not a GraphQL argument, so no
+/// generated client offers it: a client sets it through `where`.
+#[test]
+fn no_generated_client_offers_a_parameter_filled_from_where() {
+    let mut schema = CompiledSchema::new();
+    let mut event = TypeDefinition::new("Event", "v_event");
+    event.fields = vec![
+        FieldDefinition::new("id", FieldType::Id),
+        FieldDefinition::new("date", FieldType::Date),
+    ];
+    schema.types.push(event);
+    let mut events = QueryDefinition::new("events", "Event")
+        .returning_list()
+        .with_sql_source_function("fn_events");
+    events.arguments.push(ArgumentDefinition::optional("grain", FieldType::String));
+    events.where_bound.push(fraiseql_core::schema::WhereBoundParameter {
+        argument: ArgumentDefinition::optional("dateFrom", FieldType::Date),
+        field:    "date".to_string(),
+        operator: fraiseql_core::schema::BoundOperator::Gte,
+        position: 1,
+    });
+    schema.queries.push(events);
+    schema.build_indexes();
+
+    let generated = [
+        ("python", super::python::generate(&schema).unwrap()),
+        ("typescript", super::typescript::generate(&schema).unwrap()),
+        ("go", super::go::generate(&schema).unwrap()),
+        ("rust", super::rust::generate(&schema).unwrap()),
+    ];
+    for (language, files) in generated {
+        let text: String = files.values().cloned().collect();
+        assert!(text.contains("grain"), "{language}: the fixture's argument is offered");
+        assert!(!text.contains("dateFrom"), "{language} offers the bound parameter: {text}");
+    }
+}

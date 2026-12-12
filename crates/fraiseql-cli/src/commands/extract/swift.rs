@@ -172,6 +172,7 @@ pub(super) fn extract_swift_query_args(
             description: None,
             deprecated: None,
             localized: false,
+            from_where: None,
         });
     }
     args

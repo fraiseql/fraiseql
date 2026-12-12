@@ -526,3 +526,184 @@ async fn a_function_root_selecting_a_row_scoped_nested_level_is_refused() {
     assert!(err.to_string().contains("nested levels"), "{err}");
     assert!(adapter.captured_source().is_none() && adapter.captured_composed().is_none());
 }
+
+// ── parameters filled from the request's `where` ────────────────────────────
+
+/// `lineItems` with a `labelFrom` parameter filled from `where.label.gte`, bound between
+/// `assetId` and `asOf`.
+fn bound_schema(edit: impl FnOnce(&mut crate::schema::WhereBoundParameter)) -> CompiledSchema {
+    schema_with(|q| {
+        let mut parameter = crate::schema::WhereBoundParameter {
+            argument: ArgumentDefinition::optional("labelFrom", FieldType::String),
+            field:    "label".to_string(),
+            operator: crate::schema::BoundOperator::Gte,
+            position: 1,
+        };
+        edit(&mut parameter);
+        q.where_bound.push(parameter);
+    })
+}
+
+fn is_validation(err: &FraiseQLError) -> bool {
+    matches!(err, FraiseQLError::Validation { .. })
+}
+
+#[tokio::test]
+async fn a_where_operand_fills_its_parameter_at_its_position() {
+    let (executor, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
+    executor
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1", where: { label: { gte: "R" } }) { id } }"#,
+            None,
+            &principal(),
+        )
+        .await
+        .expect("a function read bound to its where");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::json!("R"),
+            serde_json::json!("today")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_bound_operand_still_filters_the_rows() {
+    let (executor, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
+    executor
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1", where: { label: { gte: "Rx" } }) { id } }"#,
+            None,
+            &principal(),
+        )
+        .await
+        .expect("a function read bound to its where");
+    assert!(where_text(&adapter).contains("Rx"), "{}", where_text(&adapter));
+}
+
+#[tokio::test]
+async fn an_absent_operand_binds_null_and_a_default_when_declared() {
+    let (without_default, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
+    without_default
+        .execute_with_security(r#"{ lineItems(assetId: "a1") { id } }"#, None, &principal())
+        .await
+        .expect("a function read with no where");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::Value::Null,
+            serde_json::json!("today")
+        ])
+    );
+
+    let schema =
+        bound_schema(|p| p.argument.default_value = Some(GraphQLValue::String("A".into())));
+    let (with_default, adapter) = executor(schema, RuntimeConfig::default());
+    with_default
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1", where: { label: { lte: "Z" } }) { id } }"#,
+            None,
+            &principal(),
+        )
+        .await
+        .expect("a function read with another operand");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::json!("A"),
+            serde_json::json!("today")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_required_operand_the_request_leaves_out_is_refused() {
+    let schema = bound_schema(|p| p.argument.nullable = false);
+    let (executor, adapter) = executor(schema, RuntimeConfig::default());
+    let err = executor
+        .execute_with_security(r#"{ lineItems(assetId: "a1") { id } }"#, None, &principal())
+        .await
+        .expect_err("the operand is required");
+    assert!(is_validation(&err), "{err:?}");
+    assert!(err.to_string().contains("label.gte"), "{err}");
+    assert!(adapter.captured_source().is_none());
+}
+
+#[tokio::test]
+async fn a_bound_operand_below_the_top_level_is_refused() {
+    for filter in [
+        r#"{ _or: [{ label: { gte: "R" } }, { id: { eq: "l1" } }] }"#,
+        r#"{ _not: { label: { gte: "R" } } }"#,
+        r#"{ _and: [{ label: { gte: "R" } }] }"#,
+        r#"{ label: { gte: "R" }, _and: [{ label: { gte: "S" } }] }"#,
+        r#"{ _or: [{ _and: [{ label: { gte: "R" } }] }] }"#,
+    ] {
+        let (bound, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
+        let err = bound
+            .execute_with_security(
+                &format!(r#"{{ lineItems(assetId: "a1", where: {filter}) {{ id }} }}"#),
+                None,
+                &principal(),
+            )
+            .await
+            .expect_err(filter);
+        assert!(is_validation(&err), "{filter}: {err:?}");
+        assert!(err.to_string().contains("label.gte"), "{filter}: {err}");
+        assert!(adapter.captured_source().is_none(), "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn another_operand_below_the_top_level_is_not_refused() {
+    let (executor, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
+    executor
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1", where: { label: { gte: "R" }, _or: [{ label: { lte: "Z" } }, { id: { eq: "l1" } }] }) { id } }"#,
+            None,
+            &principal(),
+        )
+        .await
+        .expect("only the bound operand is held to the top level");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::json!("R"),
+            serde_json::json!("today")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_bound_operand_from_a_variable_fills_its_parameter() {
+    let (executor, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
+    executor
+        .execute_with_security(
+            "query($w: LineItemWhereInput) { lineItems(assetId: \"a1\", where: $w) { id } }",
+            Some(&serde_json::json!({"w": {"label": {"gte": "V"}}})),
+            &principal(),
+        )
+        .await
+        .expect("a function read bound through a variable");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::json!("V"),
+            serde_json::json!("today")
+        ])
+    );
+}
+
+#[test]
+fn a_bound_parameter_counts_toward_the_functions_arity_at_its_position() {
+    let schema = bound_schema(|_| {});
+    let query = &schema.queries[0];
+    assert_eq!(query.function_arity(), 3);
+    let names: Vec<&str> = query.function_parameters().iter().map(|p| p.name()).collect();
+    assert_eq!(names, ["assetId", "labelFrom", "asOf"]);
+}
