@@ -180,3 +180,32 @@ async fn distributed_posture_is_reported_honestly() {
     };
     assert!(stores[0].is_distributed());
 }
+
+#[tokio::test]
+async fn another_replica_sees_a_recorded_id_without_recording_one() {
+    // `contains` is what refuses a replay before the signature is checked, so it must see
+    // what another replica recorded, honour the window `check_and_record` reclaims on, and
+    // never record itself: recording stays after verification.
+    let Some(stores) = replicas(2).await else {
+        eprintln!("skipping: DATABASE_URL not set");
+        return;
+    };
+    let (first, second) = (&stores[0], &stores[1]);
+    // Whole seconds, so the column holds `expires` exactly and the boundary is the instant.
+    let now = Timestamp::from_second(Timestamp::now().as_second()).unwrap();
+    let expires = now + SignedDuration::from_mins(5);
+
+    assert!(!second.contains("assertion-4", now).await.unwrap(), "nothing recorded yet");
+    assert!(
+        first.check_and_record("assertion-4", expires, now).await.unwrap(),
+        "contains must not have recorded the ID"
+    );
+    assert!(
+        second.contains("assertion-4", now).await.unwrap(),
+        "recorded by another replica"
+    );
+    assert!(
+        !second.contains("assertion-4", expires).await.unwrap(),
+        "at the instant its window closes the ID is reclaimable, as check_and_record treats it"
+    );
+}
