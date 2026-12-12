@@ -2240,6 +2240,12 @@ disagreed, and the promise was the part that was wrong.
   budget at `charge`, each naming `(function)` as its address and the identity the
   function runs as.
 
+- **A `/ws` upgrade refused for want of a principal is recorded in the audit trail**,
+  as a `/graphql` request with no credential where one is required: an `auth_failure`
+  at `authenticate`, naming the client address. This covers an upgrade carrying a
+  service-account secret no account matches, and an anonymous upgrade where
+  `subscription_require_auth` asks for a principal.
+
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
   service-account secret says so. `SecretType` is `#[non_exhaustive]`.

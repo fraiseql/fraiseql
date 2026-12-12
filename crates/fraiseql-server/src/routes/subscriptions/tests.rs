@@ -1466,3 +1466,110 @@ mod recheck_scoping {
         assert_eq!(frames.len(), 1, "still delivered once: {frames:?}");
     }
 }
+
+/// An upgrade the handler refuses for want of a principal is recorded as the auth layer
+/// records a request with no credential where one is required: one `auth_failure` at
+/// `authenticate`, from the client's address.
+#[cfg(feature = "auth")]
+mod unauthenticated_upgrades {
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+    use super::*;
+    use crate::{
+        admission::audit::captured,
+        middleware::oidc_auth::{ABSENT, STEP},
+        routes::subscriptions::subscription_handler,
+        service_account::{ServiceAccountAuthenticator, ServiceAccountConfig},
+    };
+
+    /// `/ws` on an ephemeral port over `state`.
+    async fn serve(state: SubscriptionState) -> String {
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(subscription_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        format!("ws://{addr}/ws")
+    }
+
+    fn subscription_state() -> SubscriptionState {
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
+        SubscriptionState::new(manager)
+    }
+
+    /// One account, whose secret is `s3cret`, read from `x-api-key`.
+    fn service_accounts() -> Option<Arc<ServiceAccountAuthenticator>> {
+        let accounts = HashMap::from([(
+            "reconciler".to_string(),
+            ServiceAccountConfig {
+                secret_env:      "SA_SECRET".to_string(),
+                roles:           vec![],
+                scopes:          vec![],
+                tenant:          None,
+                static_enriched: HashMap::new(),
+            },
+        )]);
+        ServiceAccountAuthenticator::from_config(&accounts, |env| {
+            (env == "SA_SECRET").then(|| "s3cret".to_string())
+        })
+    }
+
+    /// The status `/ws` answers an upgrade carrying `api_key` in `x-api-key`, if given.
+    async fn upgrade(url: &str, api_key: Option<&'static str>) -> u16 {
+        let mut request = url.into_client_request().unwrap();
+        if let Some(api_key) = api_key {
+            request
+                .headers_mut()
+                .insert("x-api-key", tungstenite::http::HeaderValue::from_static(api_key));
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((_, response)) => response.status().as_u16(),
+            Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+            Err(other) => panic!("no answer to the upgrade: {other:?}"),
+        }
+    }
+
+    /// The one record the refused upgrade wrote.
+    fn the_absent_credential() {
+        let entries = captured::take_entries();
+        assert_eq!(entries.len(), 1, "one record: {entries:?}");
+        let entry = &entries[0];
+        assert_eq!(entry.event_type.as_str(), "auth_failure", "{entry:?}");
+        assert_eq!(entry.operation, STEP, "{entry:?}");
+        assert_eq!(entry.error_message.as_deref(), Some(ABSENT), "{entry:?}");
+        let context = entry.context.as_deref().unwrap_or_default();
+        assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
+    }
+
+    /// A secret no account matches is refused and recorded; the control, an anonymous
+    /// upgrade where none is required, is served and writes no record.
+    #[tokio::test]
+    async fn an_upgrade_with_a_secret_no_account_matches_is_recorded() {
+        let url =
+            serve(subscription_state().with_service_account_authenticator(service_accounts()))
+                .await;
+        assert_eq!(upgrade(&url, None).await, 101);
+        let entries = captured::take_entries();
+        assert!(entries.is_empty(), "an upgrade served writes none: {entries:?}");
+
+        assert_eq!(upgrade(&url, Some("wrong")).await, 401);
+        the_absent_credential();
+    }
+
+    /// Where subscriptions require a principal, an anonymous upgrade is refused and
+    /// recorded.
+    #[tokio::test]
+    async fn an_anonymous_upgrade_where_one_is_required_is_recorded() {
+        let url = serve(subscription_state().with_require_auth(true)).await;
+        assert_eq!(upgrade(&url, None).await, 401);
+        the_absent_credential();
+    }
+}
