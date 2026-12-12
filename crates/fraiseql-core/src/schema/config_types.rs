@@ -873,7 +873,7 @@ pub enum SessionVariableSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(from = "FlatSessionVariable")]
 pub struct SessionVariableMapping {
-    /// The PostgreSQL setting name (e.g. `"app.tenant_id"`).
+    /// The PostgreSQL custom setting name, `prefix.name` (e.g. `"app.tenant_id"`).
     pub name:   String,
     /// Where the value comes from.
     #[serde(flatten)]
@@ -890,7 +890,7 @@ pub struct SessionVariableMapping {
 enum FlatSessionVariable {
     /// Pull from a JWT claim.
     Jwt {
-        /// The PostgreSQL setting name (e.g. `"app.tenant_id"`).
+        /// The PostgreSQL custom setting name, `prefix.name` (e.g. `"app.tenant_id"`).
         name:  String,
         /// JWT claim name to look up (e.g. `"sub"`, `"tenant_id"`).
         claim: String,
@@ -898,14 +898,14 @@ enum FlatSessionVariable {
     /// Pull from an HTTP request header (gRPC metadata on gRPC). A header is
     /// client-controlled: never use one for row-level security or tenant scoping.
     Header {
-        /// The PostgreSQL setting name (e.g. `"app.tenant_id"`).
+        /// The PostgreSQL custom setting name, `prefix.name` (e.g. `"app.tenant_id"`).
         name:   String,
         /// HTTP header name (e.g. `"x-tenant-id"`).
         header: String,
     },
     /// A fixed literal value.
     Literal {
-        /// The PostgreSQL setting name (e.g. `"app.tenant_id"`).
+        /// The PostgreSQL custom setting name, `prefix.name` (e.g. `"app.tenant_id"`).
         name:  String,
         /// The literal string value to inject.
         value: String,
@@ -913,7 +913,7 @@ enum FlatSessionVariable {
     /// Pull from a field of the enriched identity the database supplies; a missing field
     /// is an error, never an empty setting.
     Enrichment {
-        /// The PostgreSQL setting name (e.g. `"app.tenant_id"`).
+        /// The PostgreSQL custom setting name, `prefix.name` (e.g. `"app.tenant_id"`).
         name:  String,
         /// The enriched field name, without the `fraiseql.enriched.` prefix (e.g.
         /// `"actor_role"`).

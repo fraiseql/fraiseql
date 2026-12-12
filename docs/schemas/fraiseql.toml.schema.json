@@ -4316,7 +4316,7 @@
           "type": "object",
           "properties": {
             "name": {
-              "description": "The PostgreSQL setting name (e.g. `\"app.tenant_id\"`).",
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
               "type": "string"
             },
             "claim": {
@@ -4340,7 +4340,7 @@
           "type": "object",
           "properties": {
             "name": {
-              "description": "The PostgreSQL setting name (e.g. `\"app.tenant_id\"`).",
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
               "type": "string"
             },
             "header": {
@@ -4364,7 +4364,7 @@
           "type": "object",
           "properties": {
             "name": {
-              "description": "The PostgreSQL setting name (e.g. `\"app.tenant_id\"`).",
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
               "type": "string"
             },
             "value": {
@@ -4388,7 +4388,7 @@
           "type": "object",
           "properties": {
             "name": {
-              "description": "The PostgreSQL setting name (e.g. `\"app.tenant_id\"`).",
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
               "type": "string"
             },
             "field": {

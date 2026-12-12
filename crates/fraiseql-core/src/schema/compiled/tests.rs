@@ -2848,6 +2848,62 @@ fn a_session_variable_in_the_servers_namespace_is_refused_at_load() {
     load("app.region").expect("another namespace loads");
 }
 
+/// A session variable is set with `set_config(name, value, true)`, so its name must be a
+/// custom setting (`prefix.name`, PostgreSQL's form for one): a built-in setting such as
+/// `role` or `search_path` would take a value from the request, whatever the source.
+/// Refused at load, naming the variable; a well-formed custom setting loads.
+#[test]
+fn a_session_variable_that_is_not_a_custom_setting_is_refused_at_load() {
+    let load = |name: &str, source: &str| {
+        CompiledSchema::from_json(
+            &format!(
+                r#"{{"types":[],"queries":[],"mutations":[],"subscriptions":[],
+                "session_variables":{{"variables":[{{"name":{},{source}}}]}}}}"#,
+                serde_json::Value::String(name.to_string())
+            ),
+            false,
+        )
+    };
+    let header = r#""source":"header","header":"x-value""#;
+    let jwt = r#""source":"jwt","claim":"value""#;
+    for name in [
+        "role",
+        "session_authorization",
+        "search_path",
+        "standard_conforming_strings",
+        "statement_timeout",
+        "default_transaction_read_only",
+        "",
+        ".region",
+        "app.",
+        "app..region",
+        "1app.region",
+        "app.1region",
+        "app.region-x",
+        "app.region x",
+        "app.region;x",
+        "app.régión",
+    ] {
+        for source in [header, jwt] {
+            let refusal = load(name, source).expect_err(name).to_string();
+            assert!(refusal.contains(&format!("`{name}`")), "names the variable: {refusal}");
+            assert!(refusal.contains("custom setting"), "says what is required: {refusal}");
+        }
+    }
+    for name in [
+        "app.region",
+        "app.tenant_id",
+        "_app.x",
+        "app.x$1",
+        "app.sub.x",
+        "App.Region",
+    ] {
+        for source in [header, jwt] {
+            assert!(load(name, source).is_ok(), "`{name}` loads: {:?}", load(name, source).err());
+        }
+    }
+}
+
 /// The engine sets each session variable in declaration order, so a setting declared twice
 /// takes the value of the later mapping: a `header` mapping after a `jwt` one of the same
 /// setting would hand the client the value the token was meant to supply. Refused at load in

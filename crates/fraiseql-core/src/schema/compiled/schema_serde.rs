@@ -10,6 +10,23 @@ use crate::error::FraiseQLError;
 /// `fraiseql.started_at`), closed to `[[session_variables.variables]]`.
 const RESERVED_SETTING_PREFIX: &str = "fraiseql.";
 
+/// Whether `name` is a custom setting name: two or more `.`-separated parts, each starting
+/// with an ASCII letter or `_` and continuing with ASCII letters, digits, `_` or `$`.
+/// PostgreSQL's own settings have no `.`; this is the form PostgreSQL itself requires of a
+/// custom setting, without the non-ASCII bytes it also accepts.
+fn is_custom_setting_name(name: &str) -> bool {
+    let mut parts = name.split('.');
+    let well_formed = |part: &str| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    };
+    parts.next().is_some_and(well_formed) && {
+        let mut rest = parts.peekable();
+        rest.peek().is_some() && rest.all(well_formed)
+    }
+}
+
 /// Recursively sort all JSON object keys to produce a canonical representation.
 ///
 /// This guarantees deterministic serialization regardless of `HashMap` iteration
@@ -513,6 +530,26 @@ impl CompiledSchema {
                     query.name, query.return_type
                 ),
                 path:    Some(format!("queries.{}.cache_ttl_seconds", query.name)),
+            });
+        }
+        // A session variable is set with `set_config(name, value, true)`, which sets any
+        // setting, PostgreSQL's own included: `role` would change the role the request runs
+        // as. Only a custom setting, `prefix.name`, is one a session variable may set.
+        if let Some(mapping) = self
+            .session_variables
+            .variables
+            .iter()
+            .find(|m| !is_custom_setting_name(&m.name))
+        {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "[[session_variables.variables]] declares `{}`, which is not a custom \
+                     setting name: a session variable sets only a custom setting, \
+                     `prefix.name` (each part a letter or `_`, then letters, digits, `_` or \
+                     `$`), never one of PostgreSQL's own settings",
+                    mapping.name
+                ),
+                path:    Some("session_variables".to_string()),
             });
         }
         // The `fraiseql.` setting namespace is the server's own: `fraiseql.locale` on every

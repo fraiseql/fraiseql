@@ -2193,6 +2193,14 @@ disagreed, and the promise was the part that was wrong.
   field must add it: `operations: None` on a function keeps it reaching any operation,
   and `operations: HashMap::new()` on the hooks declares none for any function.
 
+- **A session variable's name must be a custom setting, `prefix.name`.** A
+  `[[session_variables.variables]]` name is set with `set_config`, so it now has
+  PostgreSQL's form for a custom setting: two or more parts joined by `.`, each starting
+  with a letter or `_` and continuing with letters, digits, `_` or `$` (ASCII). A name of
+  another form, such as `role`, `search_path` or `statement_timeout`, is refused at
+  compile and at load, naming it. Rename such a variable into a namespace of your own
+  (`app.role`) and read that name in the database.
+
 ### Added
 
 - **An input field's rules hold every value written at it (#1635).** A field of an input

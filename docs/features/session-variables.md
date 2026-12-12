@@ -75,5 +75,10 @@ declared in it (`fraiseql.locale`, `fraiseql.started_at`, or any other `fraiseql
 any case, since PostgreSQL resolves setting names case-insensitively) would overwrite the
 server's own setting, so it is refused at compile and at load.
 
+A variable sets a custom setting, never one of PostgreSQL's own: its name has the form
+`prefix.name`, two or more parts joined by `.`, each starting with a letter or `_` and
+continuing with letters, digits, `_` or `$` (ASCII). A name of another form, such as
+`role` or `search_path`, is refused at compile and at load.
+
 Variables are set in declaration order, so a name declared twice would take the later
 declaration's value. A name declared twice, in any case spelling, is refused at load.

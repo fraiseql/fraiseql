@@ -4922,6 +4922,38 @@ mod compile_database_url_tests {
     }
 }
 
+/// `fraiseql compile` refuses what a server would refuse at load: a session variable must
+/// be a custom setting, so `role` is refused here rather than at boot, and `app.role` loads.
+mod session_variable_name_tests {
+    use super::super::compile::{CompileOptions, compile_to_schema};
+
+    async fn compile_with_variable(name: &str) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("schema.toml");
+        std::fs::write(
+            &input,
+            format!(
+                "[project]\nname = \"a\"\nversion = \"1\"\n\n\
+                 [types.User]\nsql_source = \"v_user\"\n\
+                 [types.User.fields.id]\ntype = \"ID\"\nnullable = false\n\n\
+                 [[session_variables.variables]]\nname = \"{name}\"\nsource = \"jwt\"\n\
+                 claim = \"role\"\n"
+            ),
+        )
+        .unwrap();
+        compile_to_schema(CompileOptions::new(input.to_str().unwrap()))
+            .await
+            .map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn a_session_variable_that_is_not_a_custom_setting_is_refused_at_compile() {
+        let err = format!("{:#}", compile_with_variable("role").await.expect_err("role"));
+        assert!(err.contains("`role`, which is not a custom setting name"), "{err}");
+        compile_with_variable("app.role").await.expect("a custom setting compiles");
+    }
+}
+
 /// #1385: a contract error a project default caused names the default, once.
 mod default_collision_tests {
     use super::super::compile::{default_caused, default_collision};
