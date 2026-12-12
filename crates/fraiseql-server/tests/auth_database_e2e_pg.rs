@@ -29,7 +29,7 @@ use std::{
 };
 
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
+use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::{Server, server_config::ServerConfig};
 use fraiseql_test_support::try_database_url;
 use sqlx::PgPool;
@@ -196,19 +196,16 @@ fn config(engine_url: &str) -> ServerConfig {
     })
 }
 
-/// Construct the server on the engine role. The error, if construction refuses.
+/// Build the server from `config`, whose `database_url` is the engine role's. The error,
+/// if the build refuses.
 ///
 /// Boxed: the future holds a whole `Server`, past `clippy::large_futures` at every caller.
 fn construct(
     config: ServerConfig,
     schema: CompiledSchema,
-    engine_url: &str,
-) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Server, String>> + '_>> {
+) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Server, String>>>> {
     Box::pin(async move {
-        let adapter =
-            Arc::new(PostgresAdapter::new(engine_url).await.expect("PostgresAdapter::new"));
-        let engine_pool = PgPool::connect(engine_url).await.expect("connect as the engine role");
-        Box::pin(Server::new(config, schema, adapter, Some(engine_pool)))
+        Box::pin(fraiseql_server::build_server(config, schema.into()))
             .await
             .map_err(|e| e.to_string())
     })
@@ -279,7 +276,7 @@ async fn an_auth_surface_without_auth_database_refuses_to_boot() {
     let db = "fraiseql_u10_no_section";
     let (_pool, engine_url, _auth_url) = scratch(&url, db).await;
 
-    let refused = construct(config(&engine_url), schema(None), &engine_url).await;
+    let refused = construct(config(&engine_url), schema(None)).await;
 
     let message = refused.err().expect("an auth surface without [auth.database] must refuse");
     assert!(
@@ -310,7 +307,6 @@ async fn auth_database_without_an_auth_surface_refuses_to_boot() {
         schema_without_surface(
             &serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_NO_SURFACE_URL" }),
         ),
-        &engine_url,
     )
     .await;
 
@@ -335,7 +331,6 @@ async fn an_unset_auth_database_variable_refuses_to_boot_naming_it() {
     let refused = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_UNSET_URL" }))),
-        &engine_url,
     )
     .await;
 
@@ -360,7 +355,6 @@ async fn an_empty_auth_database_variable_refuses_to_boot_naming_it() {
     let refused = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_EMPTY_URL" }))),
-        &engine_url,
     )
     .await;
 
@@ -387,7 +381,6 @@ async fn a_malformed_auth_database_refuses_to_boot() {
     let pasted = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "postgres://auth:hunter2@db/app" }))),
-        &engine_url,
     )
     .await;
     let message = pasted.err().expect("a URL where the variable's name goes must refuse");
@@ -403,7 +396,6 @@ async fn a_malformed_auth_database_refuses_to_boot() {
             "url_env": "FRAISEQL_TEST_U10_MALFORMED_URL",
             "pool_max": 0,
         }))),
-        &engine_url,
     )
     .await;
     let message = empty_pool.err().expect("pool_max = 0 must refuse");
@@ -424,7 +416,6 @@ async fn auth_runs_on_its_own_role_and_the_engine_role_reads_none_of_its_tables(
     let server = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_TWO_ROLES_URL" }))),
-        &engine_url,
     )
     .await
     .expect("a server with [auth.database] must construct");
@@ -497,7 +488,6 @@ async fn boot_logs_name_the_auth_database_by_its_variable_not_its_value() {
     let server = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_LOGS_URL" }))),
-        &engine_url,
     )
     .await
     .expect("a server with [auth.database] must construct");
@@ -545,7 +535,6 @@ async fn a_schema_auth_fraiseql_did_not_create_refuses_the_boot() {
     let server = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_COLLISION_URL" }))),
-        &engine_url,
     )
     .await
     .expect("construction runs no DDL, so it does not see the schema yet");
@@ -589,7 +578,6 @@ async fn a_database_an_earlier_release_provisioned_refuses_the_boot_naming_its_t
     let server = construct(
         config(&engine_url),
         schema(Some(serde_json::json!({ "url_env": "FRAISEQL_TEST_U10_EARLIER_URL" }))),
-        &engine_url,
     )
     .await
     .expect("construction reads no table, so it does not see them yet");
@@ -646,7 +634,7 @@ async fn a_confirmed_mfa_enrollment_refuses_a_boot_without_mfa() {
     let (_pool, engine_url, auth_url) = scratch(&url, db).await;
     let database = auth_database("FRAISEQL_TEST_U10_MFA_URL", &auth_url);
 
-    let server = construct(config(&engine_url), schema(Some(database.clone())), &engine_url)
+    let server = construct(config(&engine_url), schema(Some(database.clone())))
         .await
         .expect("the first boot has no enrollment to refuse");
     serve(server).await.expect("the first boot must serve").stop().await;
@@ -662,7 +650,7 @@ async fn a_confirmed_mfa_enrollment_refuses_a_boot_without_mfa() {
     .expect("enroll an account");
     auth.close().await;
 
-    let refused = construct(config(&engine_url), schema(Some(database)), &engine_url).await;
+    let refused = construct(config(&engine_url), schema(Some(database))).await;
 
     let message = refused.err().expect("a confirmed enrollment with MFA off must refuse");
     assert!(
@@ -684,7 +672,7 @@ async fn the_session_sweep_removes_an_expired_session_at_boot() {
     let (pool, engine_url, auth_url) = scratch(&url, db).await;
     let database = auth_database("FRAISEQL_TEST_U10_SWEEP_URL", &auth_url);
 
-    let server = construct(config(&engine_url), schema(Some(database.clone())), &engine_url)
+    let server = construct(config(&engine_url), schema(Some(database.clone())))
         .await
         .expect("construct");
     let running = serve(server).await.expect("serve");
@@ -699,7 +687,7 @@ async fn the_session_sweep_removes_an_expired_session_at_boot() {
     .expect("move every session's limit into the past");
     assert_eq!(session_rows(&pool).await, 1, "the expired session is there before the sweep");
 
-    let server = construct(config(&engine_url), schema(Some(database)), &engine_url)
+    let server = construct(config(&engine_url), schema(Some(database)))
         .await
         .expect("construct again");
     let running = serve(server).await.expect("serve again");
@@ -769,7 +757,7 @@ async fn a_password_session_refreshes() {
         },
     );
 
-    let server = construct(config, schema, &engine_url).await.expect("construct");
+    let server = construct(config, schema).await.expect("construct");
     let running = serve(server).await.expect("serve");
     let client = reqwest::Client::new();
     let signup = client
@@ -819,7 +807,7 @@ async fn scim_mints_a_credential_and_creates_a_user() {
     });
     let schema = schema_without_surface(&auth_database("FRAISEQL_TEST_U10_SCIM_URL", &auth_url));
 
-    let server = construct(config, schema, &engine_url).await.expect("construct");
+    let server = construct(config, schema).await.expect("construct");
     let running = serve(server).await.expect("serve");
     let client = reqwest::Client::new();
     let minted = client
@@ -942,7 +930,7 @@ async fn a_social_sign_in_completes() {
         facebook:               None,
     });
 
-    let server = construct(config(&engine_url), schema, &engine_url).await.expect("construct");
+    let server = construct(config(&engine_url), schema).await.expect("construct");
     let running = serve(server).await.expect("serve");
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

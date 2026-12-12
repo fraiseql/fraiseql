@@ -8,8 +8,6 @@
 //!
 //! **Parallelism:** creates and drops its own `tf_rest_relay_embed_*` tables.
 
-use std::sync::Arc;
-
 use fraiseql_core::{
     db::postgres::PostgresAdapter,
     prelude::DatabaseAdapter as _,
@@ -18,7 +16,7 @@ use fraiseql_core::{
         RestConfig, SecurityConfig, ValidationConfig,
     },
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use fraiseql_test_utils::schema_builder::{TestQueryBuilder, TestSchemaBuilder, TestTypeBuilder};
 use serde_json::Value;
@@ -179,14 +177,14 @@ async fn start_with(edit: impl FnOnce(&mut CompiledSchema)) -> Option<Served> {
 
     let config = ServerConfig {
         cors_enabled: false,
+        database_url: url.clone(),
         ..ServerConfig::default()
     };
-    let served = Arc::new(PostgresAdapter::new(&url).await.expect("connect to the test database"));
     let mut schema = schema();
     edit(&mut schema);
-    let server = Box::pin(Server::with_relay_pagination(config, schema, served, None))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::with_relay_pagination");
+        .expect("the server builds");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

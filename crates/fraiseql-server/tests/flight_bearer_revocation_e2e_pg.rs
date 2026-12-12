@@ -26,12 +26,10 @@ use fraiseql_arrow::{
     },
     tonic::{Code, Request, Status, transport::Endpoint},
 };
-use fraiseql_core::{
-    db::postgres::PostgresAdapter,
-    schema::{CompiledSchema, FieldDefinition, FieldType, QueryDefinition, TypeDefinition},
+use fraiseql_core::schema::{
+    CompiledSchema, FieldDefinition, FieldType, QueryDefinition, TypeDefinition,
 };
 use fraiseql_server::{
-    Server,
     server_config::ServerConfig,
     token_revocation::{
         InMemoryRevocationStore, RevocationError, RevocationStore, TokenRevocationManager,
@@ -114,8 +112,7 @@ async fn serve_over(url: &str, store: Arc<dyn RevocationStore>, require_jti: boo
         auth: Some(oidc_config(&issuer, true)),
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(url).await.unwrap());
-    let server = Box::pin(Server::new(config, schema(), adapter, None))
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into()))
         .await
         .unwrap()
         .with_revocation_manager(Arc::clone(&revocation));

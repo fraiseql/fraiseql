@@ -24,15 +24,11 @@ use fraiseql_arrow::{
     tonic::{Code, Request, Status, transport::Endpoint},
 };
 use fraiseql_auth::audit::logger::{AuditEntry, AuditLogger, init_audit_logger};
-use fraiseql_core::{
-    db::postgres::PostgresAdapter,
-    schema::{
-        CompiledSchema, FieldDefinition, FieldType, QueryDefinition, RateLimitingSecurityConfig,
-        TypeDefinition,
-    },
+use fraiseql_core::schema::{
+    CompiledSchema, FieldDefinition, FieldType, QueryDefinition, RateLimitingSecurityConfig,
+    TypeDefinition,
 };
 use fraiseql_server::{
-    Server,
     middleware::ServerRateLimitingConfig,
     server_config::ServerConfig,
     token_revocation::{InMemoryRevocationStore, TokenRevocationManager},
@@ -155,8 +151,7 @@ async fn serve(url: &str, proxy: Proxy) -> Rig {
         rate_limiting,
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(url).await.unwrap());
-    let server = Box::pin(Server::new(config, schema(), adapter, None))
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into()))
         .await
         .unwrap()
         .with_revocation_manager(Arc::clone(&revocation));

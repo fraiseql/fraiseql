@@ -29,7 +29,6 @@ use fraiseql_core::{
     },
 };
 use fraiseql_server::{
-    Server,
     mcp::handler::FraiseQLMcpService,
     routes::graphql::AppState,
     server_config::{AsyncOperationsConfig, ServerConfig},
@@ -246,16 +245,10 @@ async fn serve_with(
         ..ServerConfig::default()
     };
     tweak(&mut config);
-    // The pool backs async operations; inert otherwise.
-    let pool = Some(sqlx::PgPool::connect(url).await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    // REST writes are mounted only on request (#865).
-    // As the server binary builds it: relay-capable (main.rs).
-    let server = Box::pin(Server::with_relay_pagination(config, schema(), adapter, pool))
-        .await
-        .unwrap()
-        .with_rest_write_surface();
+    // As the server binary builds it: relay-capable, with the REST write surface.
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into())).await.unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -612,7 +605,7 @@ async fn a_federation_entity_lookup_sees_the_header() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, None)).await.unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into())).await.unwrap();
     let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -677,7 +670,7 @@ async fn boot_with_policy(url: &str, setting: &str, policy: &str) -> Result<(), 
         .find(|m| matches!(m.source, SessionVariableSource::Header { .. }))
         .expect("the suite's schema declares a header variable");
     header.name = setting.to_string();
-    let booted = Box::pin(Server::with_relay_pagination(config, schema, adapter.clone(), None))
+    let booted = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .map(drop)
         .map_err(|e| e.to_string());
