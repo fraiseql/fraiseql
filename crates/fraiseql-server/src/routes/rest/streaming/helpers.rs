@@ -216,27 +216,18 @@ impl Failure {
 
 /// How an export's terminal record states `error`, which ended it mid-stream.
 ///
-/// The code and the wait are the ones the same error's REST response carries, so a
-/// refusal reads alike whether it came before the first row or after. The text is the
-/// error's own, except for a row the read refuses, for a value it cannot serve as its
-/// published type or a missing one: that says what the same read buffered answers, the
-/// text a `500` body carries, sanitized as that body is.
+/// It says what the same read buffered answers: the code, the wait and the text the same
+/// error's REST response carries, the text sanitized as that body is. So a failure reads
+/// alike whether it came before the first row or after.
 pub(super) fn failure(
     error: fraiseql_core::error::FraiseQLError,
     sanitizer: &ErrorSanitizer,
 ) -> Failure {
-    let refused_row = fraiseql_core::runtime::CompletionRefused::refused(&error);
-    let text = error.to_string();
     let mut refusal = RestError::from(error);
-    let text = if refused_row {
-        crate::routes::rest::router::helpers::sanitize(&mut refusal, sanitizer);
-        refusal.message
-    } else {
-        text
-    };
+    crate::routes::rest::router::helpers::sanitize(&mut refusal, sanitizer);
     Failure {
-        text,
-        code: refusal.code,
+        text:             refusal.message,
+        code:             refusal.code,
         retry_after_secs: refusal.retry_after_secs,
     }
 }

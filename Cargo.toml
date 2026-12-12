@@ -27,6 +27,9 @@ strip = true
 opt-level = 1
 
 [workspace]
+# A path crate under `vendor/` is a patched dependency, not part of this workspace: see
+# `vendor/samael/README.md`.
+exclude = ["vendor"]
 members = [
   "crates/fraiseql",              # Root umbrella crate
   "crates/fraiseql-arrow",
@@ -455,3 +458,9 @@ rust-version = "1.100.0"                              # MSRV — the latest stab
 # because CI runs exactly this version — Docker's rust:1.100 tracks the newest patch,
 # so a floating floor would be a claim no leg tested.
 version = "2.19.1"
+
+# samael 0.0.22 with two changes it has not released: libxml raised to 0.3.21 or later, and
+# the document root it replaces while reducing a response to its signed element freed.
+# `vendor/samael/README.md` lists the difference and when to delete this.
+[patch.crates-io]
+samael = { path = "vendor/samael" }

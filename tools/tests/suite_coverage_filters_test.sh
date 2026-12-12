@@ -212,6 +212,23 @@ expect "a --bench line is set aside, not read as filters" 0 "$WORK/bench" \
     "Test: not counted — \`--bench\` selects a benchmark target"
 
 echo
+echo "── --manifest-path names another workspace ──"
+#
+# A crate the workspace excludes (a vendored dependency with its own lockfile) is
+# tested with `--manifest-path`. Its path is not a test filter, and the tests it
+# runs are not this workspace's, so the line is set aside and named. A path to a
+# member's manifest would select this workspace through another door; the gate
+# does not guess what that covers, it stops.
+
+make_fixture "$WORK/manifest_out" "cargo test --manifest-path vendor/other/Cargo.toml --locked --test memory"
+expect "a --manifest-path outside the workspace is set aside, not read as a filter" 0 \
+    "$WORK/manifest_out" "Test: not counted — \`--manifest-path vendor/other/Cargo.toml\`"
+
+make_fixture "$WORK/manifest_member" "cargo test --manifest-path crates/demo/Cargo.toml --lib"
+expect "a --manifest-path naming a member is FATAL, not guessed at" 2 \
+    "$WORK/manifest_member" "--manifest-path"
+
+echo
 if [ "$TESTS_FAILED" -gt 0 ]; then
     echo "suite-coverage filter self-test: $TESTS_FAILED of $TESTS_RUN FAILED"
     exit 1
