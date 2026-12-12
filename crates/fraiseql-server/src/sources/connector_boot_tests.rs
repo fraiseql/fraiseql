@@ -117,12 +117,12 @@ async fn the_release_smoke_source_schema_boots() {
     let dir = tempfile::tempdir().unwrap();
     let served = dir.path().join("schema.compiled.json");
     std::fs::write(&served, serde_json::to_vec(&document).unwrap()).unwrap();
-    let extended = crate::schema::CompiledSchemaLoader::new(served).load_extended().await.unwrap();
+    let artifact = crate::schema::CompiledSchemaLoader::new(served).load().await.unwrap();
     assert!(
-        extended.schema.sources.iter().any(|source| source.enabled),
+        artifact.schema.sources.iter().any(|source| source.enabled),
         "the fixture must keep an enabled source, or this boot proves nothing"
     );
-    let functions = extended.functions.map(|mut functions| {
+    let functions = artifact.functions.map(|mut functions| {
         assert!(
             functions.module_dir.is_relative(),
             "the smoke resolves module_dir from the repository root"
@@ -130,7 +130,7 @@ async fn the_release_smoke_source_schema_boots() {
         functions.module_dir = root.join(&functions.module_dir);
         functions
     });
-    boot(extended.schema, functions, true).await.unwrap();
+    boot(artifact.schema, functions, true).await.unwrap();
 }
 
 /// A disabled source, or a disabled scheduler, needs no connector.

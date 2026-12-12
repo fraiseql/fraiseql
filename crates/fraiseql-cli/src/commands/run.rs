@@ -27,13 +27,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use fraiseql_core::{
-    schema::CompiledSchema,
-    utils::config_diagnostic::{ConfigDiagnostic, DiagnosticCode},
-};
+use fraiseql_core::utils::config_diagnostic::{ConfigDiagnostic, DiagnosticCode};
 use fraiseql_server::{
-    Server, ServerConfig,
-    schema::loader::FunctionsConfig,
+    Artifact, Server, ServerConfig,
     server_config::{DatabaseTlsConfig, TlsServerConfig},
     url_guard::{DatabaseScheme, parse_database_url},
 };
@@ -159,15 +155,15 @@ async fn run_once(serving: &Serving<'_>) -> Result<()> {
         ..
     } = *serving;
     let scheme = parse_database_url(db_url)?;
-    let compiled = compile_schema(input_path).await?;
-    provision_if_asked(admin_url, db_url, &compiled).await?;
+    let artifact = compile_schema(input_path).await?;
+    provision_if_asked(admin_url, db_url, &artifact).await?;
     let config = serving.config()?;
 
     println!("Server ready at http://{bind_addr}/graphql");
     println!("   Press Ctrl+C to stop");
     println!();
 
-    Box::pin(dispatch_serve(scheme, config, compiled, None)).await
+    Box::pin(dispatch_serve(scheme, config, artifact, None)).await
 }
 
 /// Watch-loop: compile -> serve -> detect file change -> restart.
@@ -182,9 +178,9 @@ async fn run_watch_loop(serving: &Serving<'_>) -> Result<()> {
     let scheme = parse_database_url(db_url)?;
 
     loop {
-        let compiled = compile_schema(input_path).await?;
+        let artifact = compile_schema(input_path).await?;
         // Each time: a recompiled schema may have gained `[auth.database]`.
-        provision_if_asked(admin_url, db_url, &compiled).await?;
+        provision_if_asked(admin_url, db_url, &artifact).await?;
         let config = serving.config()?;
 
         println!("Server ready at http://{bind_addr}/graphql");
@@ -208,7 +204,7 @@ async fn run_watch_loop(serving: &Serving<'_>) -> Result<()> {
         Box::pin(dispatch_serve(
             scheme,
             config,
-            compiled,
+            artifact,
             Some(Box::pin(async move {
                 tokio::select! {
                     () = sigint_signal() => {},
@@ -239,7 +235,7 @@ async fn run_watch_loop(serving: &Serving<'_>) -> Result<()> {
 async fn provision_if_asked(
     admin_url: Option<&str>,
     db_url: &str,
-    compiled: &Compiled,
+    artifact: &Artifact,
 ) -> Result<()> {
     let Some(admin_url) = admin_url else {
         return Ok(());
@@ -248,7 +244,7 @@ async fn provision_if_asked(
         admin_url,
         db_url,
         "the database URL (--database, DATABASE_URL or [database].url)",
-        &compiled.schema,
+        &artifact.schema,
     )
     .await
 }
@@ -271,35 +267,31 @@ type ShutdownFuture =
 async fn dispatch_serve(
     scheme: DatabaseScheme,
     config: ServerConfig,
-    compiled: Compiled,
+    artifact: Artifact,
     shutdown: ShutdownFuture,
 ) -> Result<()> {
     // Box::pin: the adapter-init future exceeds clippy's `large_futures`
     // 16-KiB stack threshold. Heap-allocating once at server startup is free.
     match scheme {
-        DatabaseScheme::Postgres => Box::pin(serve_postgres(config, compiled, shutdown)).await,
+        DatabaseScheme::Postgres => Box::pin(serve_postgres(config, artifact, shutdown)).await,
     }
 }
 
 async fn serve_postgres(
     config: ServerConfig,
-    compiled: Compiled,
+    artifact: Artifact,
     shutdown: ShutdownFuture,
 ) -> Result<()> {
-    let server = Box::pin(build_server(config, compiled.schema, compiled.functions)).await?;
+    let server = Box::pin(build_server(config, artifact)).await?;
     Box::pin(finish_serve(server, shutdown)).await
 }
 
 /// Build the server `fraiseql run` serves: the same assembly the `fraiseql-server` binary
 /// runs, so `run` starts every capability its build compiled in.
-pub(crate) async fn build_server(
-    config: ServerConfig,
-    schema: CompiledSchema,
-    functions: Option<FunctionsConfig>,
-) -> Result<Server> {
+pub(crate) async fn build_server(config: ServerConfig, artifact: Artifact) -> Result<Server> {
     // Box the assembly future: it exceeds clippy's `large_futures` stack threshold once
     // the platform features are compiled in (`--all-features`).
-    Box::pin(fraiseql_server::boot::build_postgres_server(config, schema, functions))
+    Box::pin(fraiseql_server::build_server(config, artifact))
         .await
         .context("Failed to initialize server")
 }
@@ -654,43 +646,34 @@ fn build_tls_config(tls: &TlsRuntimeConfig) -> TlsServerConfig {
     }
 }
 
-/// A compiled schema and the `functions` section the compiler emits beside it.
-#[derive(Debug)]
-pub(crate) struct Compiled {
-    pub(crate) schema:    CompiledSchema,
-    pub(crate) functions: Option<FunctionsConfig>,
-}
-
 /// Compile the schema at `path`, printing progress to stdout.
 ///
-/// Refuses a section the linked server was built without before connecting to the
-/// database: `fraiseql run` hands the compiled schema to the server in memory, past the
-/// loader's boot refusal.
-pub(crate) async fn compile_schema(path: &Path) -> Result<Compiled> {
+/// The compiled artifact is read back through [`Artifact::from_json`], the parse the
+/// binary's loader runs on `schema.compiled.json`, so `fraiseql run` serves what the
+/// binary would serve from the same project: its sections included, and a section this
+/// build cannot run refused before connecting to the database.
+pub(crate) async fn compile_schema(path: &Path) -> Result<Artifact> {
     let input = path.to_str().ok_or_else(|| anyhow::anyhow!("Input path is not valid UTF-8"))?;
 
     println!("Compiling schema...");
 
-    let (artifact, _report) = compile_to_schema(CompileOptions::new(input))
+    let (compiled, _report) = compile_to_schema(CompileOptions::new(input))
         .await
         .context("Schema compilation failed")?;
-    fraiseql_server::boot::refuse_functions_this_build_cannot_run(artifact.functions.as_ref())?;
-    let schema = artifact.schema;
-    let raw = serde_json::to_value(&schema).context("Failed to serialize the compiled schema")?;
-    fraiseql_server::schema::loader::refuse_unservable(&raw)?;
+    // Named before the generic refusal of unservable sections, so the message lists the
+    // functions this build would drop.
+    fraiseql_server::boot::refuse_functions_this_build_cannot_run(compiled.functions.as_ref())?;
+    let artifact = Artifact::from_json(&compiled.to_json_value()?.to_string())?;
 
     println!(
         "   Schema compiled ({} types, {} queries, {} mutations)",
-        schema.types.len(),
-        schema.queries.len(),
-        schema.mutations.len(),
+        artifact.schema.types.len(),
+        artifact.schema.queries.len(),
+        artifact.schema.mutations.len(),
     );
     println!();
 
-    Ok(Compiled {
-        schema,
-        functions: artifact.functions,
-    })
+    Ok(artifact)
 }
 
 /// Spawn a file watcher that calls `on_change` once when a write event is detected.

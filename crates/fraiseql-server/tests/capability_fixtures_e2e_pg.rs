@@ -37,7 +37,7 @@
 //!   bearer.
 //! - `listener`: this test binary, re-executed to run one ignored test,
 //!   [`serve_a_fixture_through_an_in_process_entry_point`], with the fixture's environment. It
-//!   serves as an embedder does (`build_postgres_server`, then `serve_on_listener`).
+//!   serves as an embedder does (`build_server`, then `serve_on_listener`).
 //! - `run`: `fraiseql run`, from the `fraiseql-cli` binary built with `run-server` that [`RUN_BIN`]
 //!   names. That binary is not built here: `run-server` builds this crate with its default
 //!   features, which would then be on in every test build of it.
@@ -81,7 +81,7 @@ const BOOT_DEADLINE: Duration = Duration::from_mins(1);
 enum Entry {
     /// The `fraiseql-server` binary.
     Binary,
-    /// `build_postgres_server`, then `serve_on_listener`, as an embedder serves.
+    /// `build_server`, then `serve_on_listener`, as an embedder serves.
     Listener,
     /// The binary with `FRAISEQL_MCP_STDIO` set: MCP over stdin and stdout, and no HTTP.
     McpStdio,
@@ -2175,7 +2175,7 @@ async fn serve_a_fixture_through_an_in_process_entry_point() {
 
 /// Serve as an embedder serves: the server configuration from `FRAISEQL_CONFIG` and the
 /// environment, the compiled schema from `FRAISEQL_SCHEMA_PATH`, then
-/// `build_postgres_server` and `serve_on_listener` on a listener of its own.
+/// `build_server` and `serve_on_listener` on a listener of its own.
 async fn serve_on_a_listener() -> anyhow::Result<()> {
     let args = fraiseql_server::cli::ServerArgs::from_env().map_err(anyhow::Error::msg)?;
     let mut config = match &args.config {
@@ -2184,17 +2184,10 @@ async fn serve_on_a_listener() -> anyhow::Result<()> {
     };
     args.apply_to_config(&mut config);
     config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
-    let loaded = fraiseql_server::CompiledSchemaLoader::new(&config.schema_path)
-        .load_extended()
-        .await?;
-    fraiseql_core::utils::casing::set_runtime_acronyms(&loaded.schema.naming_acronyms);
+    let artifact = fraiseql_server::CompiledSchemaLoader::new(&config.schema_path).load().await?;
+    fraiseql_core::utils::casing::set_runtime_acronyms(&artifact.schema.naming_acronyms);
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
-    let server = Box::pin(fraiseql_server::boot::build_postgres_server(
-        config,
-        loaded.schema,
-        loaded.functions,
-    ))
-    .await?;
+    let server = Box::pin(fraiseql_server::build_server(config, artifact)).await?;
     Box::pin(server.serve_on_listener(listener, std::future::pending::<()>())).await?;
     Ok(())
 }

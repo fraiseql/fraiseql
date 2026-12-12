@@ -1,4 +1,4 @@
-//! Tests for compiled schema loading (basic + extended).
+//! Tests for compiled artifact loading.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
 #![allow(clippy::cast_precision_loss)] // Reason: test metrics reporting
@@ -55,7 +55,7 @@ async fn test_loader_invalid_json() {
 /// dropped.
 ///
 /// It was parsed, validated by `validate_storage_config`, stored on
-/// `ExtendedCompiledSchema.storage` — and read by nothing. `main.rs` takes
+/// the loaded artifact — and read by nothing. `main.rs` takes
 /// `.schema` and `.functions` and drops `.storage` on the floor; the server's
 /// storage backend is built from `[storage]` in the **server config file**. So an
 /// author who read "configuration is embedded in the compiled schema" and put
@@ -76,7 +76,7 @@ async fn a_storage_section_in_the_compiled_schema_is_refused() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let err = loader.load_extended().await.expect_err(
+    let err = loader.load().await.expect_err(
         "a compiled-schema `storage` section must be refused, not accepted and dropped",
     );
 
@@ -98,7 +98,7 @@ async fn a_null_storage_key_is_not_refused() {
     let loader = CompiledSchemaLoader::new(file.path());
 
     assert!(
-        loader.load_extended().await.is_ok(),
+        loader.load().await.is_ok(),
         "a null `storage` key declares nothing and must not fail the boot"
     );
 }
@@ -108,7 +108,7 @@ async fn test_schema_without_storage_returns_none() {
     let file = write_schema(minimal_schema());
     let loader = CompiledSchemaLoader::new(file.path());
 
-    assert!(loader.load_extended().await.is_ok());
+    assert!(loader.load().await.is_ok());
 }
 
 // ── Functions config ──────────────────────────────────────────────────────────
@@ -142,8 +142,8 @@ async fn test_schema_loads_functions_config() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let extended = loader.load_extended().await.unwrap();
-    let functions = extended.functions.unwrap();
+    let artifact = loader.load().await.unwrap();
+    let functions = artifact.functions.unwrap();
 
     assert_eq!(functions.definitions.len(), 2);
     assert_eq!(functions.definitions[0].name, "on_create_user");
@@ -178,14 +178,14 @@ async fn a_capture_or_ingest_trigger_is_not_rejected_by_the_loader() {
         let file = write_schema(&json);
         let loader = CompiledSchemaLoader::new(file.path());
 
-        let extended = loader.load_extended().await.unwrap_or_else(|e| {
+        let artifact = loader.load().await.unwrap_or_else(|e| {
             panic!(
                 "`{trigger}` is a trigger the registry parses and dispatches, but the loader \
                  refused the schema: {e}"
             )
         });
         assert_eq!(
-            extended.functions.expect("the section must load").definitions[0].trigger,
+            artifact.functions.expect("the section must load").definitions[0].trigger,
             trigger
         );
     }
@@ -224,7 +224,7 @@ async fn a_query_bound_to_a_missing_function_refuses_to_boot() {
     let loader = CompiledSchemaLoader::new(file.path());
 
     let error = loader
-        .load_extended()
+        .load()
         .await
         .expect_err("a query bound to nothing must refuse to boot (#1329)");
     let message = error.to_string();
@@ -250,7 +250,7 @@ async fn a_query_bound_to_an_event_triggered_function_refuses_to_boot() {
     let loader = CompiledSchemaLoader::new(file.path());
 
     let message = loader
-        .load_extended()
+        .load()
         .await
         .expect_err("an event-triggered function may not back a query (#1329)")
         .to_string();
@@ -276,7 +276,7 @@ async fn a_request_query_function_no_query_names_refuses_to_boot() {
     let loader = CompiledSchemaLoader::new(file.path());
 
     let message = loader
-        .load_extended()
+        .load()
         .await
         .expect_err("a function nothing can invoke must refuse to boot (#1329)")
         .to_string();
@@ -298,9 +298,9 @@ async fn a_paired_function_backed_query_boots() {
     let file = write_schema(&function_backed_schema(functions));
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let extended = loader.load_extended().await.expect("a paired function-backed query must boot");
+    let artifact = loader.load().await.expect("a paired function-backed query must boot");
     assert_eq!(
-        extended
+        artifact
             .schema
             .queries
             .iter()
@@ -317,8 +317,8 @@ async fn test_schema_without_functions_returns_none() {
     let file = write_schema(minimal_schema());
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let extended = loader.load_extended().await.unwrap();
-    assert!(extended.functions.is_none());
+    let artifact = loader.load().await.unwrap();
+    assert!(artifact.functions.is_none());
 }
 
 #[tokio::test]
@@ -340,7 +340,7 @@ async fn test_schema_validates_function_triggers() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let result = loader.load_extended().await;
+    let result = loader.load().await;
     // Assert the trigger diagnosis by NAME, not merely `ValidationError`. Since #1326 a
     // lean build refuses any `functions` section at all, and that refusal is a
     // `ValidationError` too — so the loose assertion would pass in a lean build while
@@ -378,7 +378,7 @@ async fn a_functions_section_is_refused_without_a_runtime() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let message = match loader.load_extended().await {
+    let message = match loader.load().await {
         Err(SchemaLoadError::ValidationError(m)) => m,
         other => panic!(
             "a build with no function runtime must refuse a declared `functions` section, \
@@ -618,9 +618,9 @@ async fn test_schema_with_realtime_key_is_ignored() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let extended = loader.load_extended().await.unwrap();
+    let artifact = loader.load().await.unwrap();
     // Core schema still loads; the realtime section is dropped (no field to inspect).
-    assert_eq!(extended.schema.types.len(), 2);
+    assert_eq!(artifact.schema.types.len(), 2);
 }
 
 #[tokio::test]
@@ -630,7 +630,7 @@ async fn test_schema_without_realtime_key_loads_clean() {
     let file = write_schema(minimal_schema());
     let loader = CompiledSchemaLoader::new(file.path());
 
-    loader.load_extended().await.unwrap();
+    loader.load().await.unwrap();
 }
 
 #[tokio::test]
@@ -648,7 +648,7 @@ async fn test_schema_realtime_key_with_unknown_entity_is_ignored() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let result = loader.load_extended().await;
+    let result = loader.load().await;
     assert!(
         result.is_ok(),
         "realtime section must be ignored, not validated, got {result:?}"
@@ -678,13 +678,13 @@ async fn test_schema_full_loads_all_sections() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let extended = loader.load_extended().await.unwrap();
+    let artifact = loader.load().await.unwrap();
 
     // functions load; the legacy `"realtime"` section (still in the fixture) is ignored
     // with a warning (#605), so the load still succeeds. `storage` is no longer in this
     // fixture because it is now refused outright (#1008) — the two postures are
     // deliberately different and each has its own test.
-    assert!(extended.functions.is_some());
+    assert!(artifact.functions.is_some());
 }
 
 #[tokio::test]
@@ -698,7 +698,7 @@ async fn test_schema_unknown_sections_ignored() {
     let file = write_schema(json);
     let loader = CompiledSchemaLoader::new(file.path());
 
-    let result = loader.load_extended().await;
+    let result = loader.load().await;
     assert!(result.is_ok(), "unknown sections should be ignored: {result:?}");
 }
 
@@ -723,14 +723,6 @@ const FUNCTION_ONLY_SCHEMA: &str = r#"{
 #[tokio::test]
 async fn the_loader_keeps_the_function_only_operations() {
     let file = write_schema(FUNCTION_ONLY_SCHEMA);
-    let schema = CompiledSchemaLoader::new(file.path()).load().await.unwrap();
-    assert!(schema.find_query("hiddenReport").is_some());
-}
-
-/// The extended load keeps them too.
-#[tokio::test]
-async fn the_extended_loader_keeps_the_function_only_operations() {
-    let file = write_schema(FUNCTION_ONLY_SCHEMA);
-    let extended = CompiledSchemaLoader::new(file.path()).load_extended().await.unwrap();
-    assert!(extended.schema.find_query("hiddenReport").is_some());
+    let artifact = CompiledSchemaLoader::new(file.path()).load().await.unwrap();
+    assert!(artifact.schema.find_query("hiddenReport").is_some());
 }

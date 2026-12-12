@@ -11,14 +11,13 @@
 #![cfg(feature = "functions-runtime-deno")]
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code — panics/skips are fine
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, time::Duration};
 
 use fraiseql_cli::schema::{
     ConvertOptions, SchemaConverter,
     intermediate::{IntermediateFunctionsConfig, IntermediateSchema},
 };
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, schema::loader::CompiledSchemaLoader, server_config::ServerConfig};
+use fraiseql_server::{Artifact, Server, build_server, server_config::ServerConfig};
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -74,11 +73,8 @@ fn compile_artifact(dir: &Path) -> std::path::PathBuf {
 #[tokio::test]
 async fn the_document_loads_without_a_database() {
     let dir = tempfile::tempdir().unwrap();
-    let loaded = CompiledSchemaLoader::new(compile_artifact(dir.path()))
-        .load_extended()
-        .await
-        .unwrap();
-    assert!(loaded.functions.is_some(), "the loaded artifact carries its functions");
+    let artifact = Artifact::from_file(compile_artifact(dir.path())).unwrap();
+    assert!(artifact.functions.is_some(), "the loaded artifact carries its functions");
 }
 
 /// Build a server from the artifact at `path` the way an embedding program does.
@@ -88,9 +84,7 @@ async fn embed(path: &Path, database_url: &str) -> Server {
         database_url: database_url.to_string(),
         ..ServerConfig::default()
     };
-    let schema = CompiledSchema::from_json(&std::fs::read_to_string(path).unwrap(), false).unwrap();
-    let adapter = Arc::new(PostgresAdapter::new(database_url).await.unwrap());
-    Box::pin(Server::new(config, schema, adapter, None))
+    Box::pin(build_server(config, Artifact::from_file(path).unwrap()))
         .await
         .expect("the embedded server builds")
 }

@@ -444,18 +444,12 @@ async fn serve_a_restart_child() {
     config.database_url = fraiseql_test_support::database_url();
     config.bind_addr = std::env::var("FRAISEQL_BIND_ADDR").unwrap().parse().unwrap();
     config.validate().unwrap();
-    let loaded = fraiseql_server::CompiledSchemaLoader::new(&config.schema_path)
-        .load_extended()
+    let artifact = fraiseql_server::CompiledSchemaLoader::new(&config.schema_path)
+        .load()
         .await
         .unwrap();
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await.unwrap();
-    let server = Box::pin(fraiseql_server::boot::build_postgres_server(
-        config,
-        loaded.schema,
-        loaded.functions,
-    ))
-    .await
-    .unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, artifact)).await.unwrap();
     Box::pin(server.serve_on_listener(listener, std::future::pending::<()>()))
         .await
         .unwrap();

@@ -11,7 +11,7 @@
 //! Before #1325 that distinction did not matter, because nothing could author a
 //! `functions` section: `IntermediateSchema` had no field for it, and the only writer
 //! of one in the whole tree was a test that hand-built the JSON. The section existed
-//! on the reading side only — `fraiseql-server`'s `ExtendedCompiledSchema` parsed a
+//! on the reading side only — `fraiseql-server`'s loader parsed a
 //! key the compiler could not emit.
 //!
 //! This type is the writing side of that pair, and [`CompiledArtifact::to_json_value`]

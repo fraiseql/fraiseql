@@ -23,7 +23,7 @@
 
 #![forbid(unsafe_code)]
 
-// The PostgreSQL server assembly the binary and `fraiseql run` share.
+// Building a server: the one sequence the binary, `fraiseql run` and an embedder share.
 pub mod boot;
 // CLI argument parsing (shared with fraiseql-cli) — requires `cli` feature
 #[cfg(feature = "cli")]
@@ -332,9 +332,11 @@ mod tests;
 mod whole_schema_readers_tests;
 
 #[cfg(feature = "cli")]
+pub use boot::build_server;
+#[cfg(feature = "cli")]
 pub use cli::{Cli, ServerArgs};
 pub use metrics_server::{MetricsCollector, PrometheusMetrics};
-pub use schema::CompiledSchemaLoader;
+pub use schema::{Artifact, CompiledSchemaLoader};
 pub use server::{
     Server,
     pools::{ApplicationPool, ObserverPool, ServerPools},

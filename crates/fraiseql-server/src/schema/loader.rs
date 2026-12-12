@@ -34,13 +34,16 @@ pub enum SchemaLoadError {
 /// third hand-maintained copy.
 pub use fraiseql_functions::FunctionsConfig;
 
-/// A compiled schema with all optional platform extensions parsed out.
+/// A compiled artifact: the `schema.compiled.json` the compiler writes, whole.
 ///
-/// Use [`CompiledSchemaLoader::load_extended`] to obtain this type. It bundles the
-/// core [`CompiledSchema`] together with the optional `functions` configuration
-/// embedded in the compiled schema JSON.
+/// The compiled schema and the sections beside it (today `functions`) are one unit. A
+/// server is built from an `Artifact`, never from its schema alone, so a section the
+/// artifact declares always reaches the server that serves it.
+///
+/// Read one with [`Artifact::from_file`] or [`Artifact::from_json`] (or
+/// [`CompiledSchemaLoader::load`]); all three run the same parse and the same checks.
 #[derive(Debug)]
-pub struct ExtendedCompiledSchema {
+pub struct Artifact {
     /// Core compiled GraphQL schema (types, queries, mutations, subscriptions).
     pub schema: CompiledSchema,
 
@@ -48,140 +51,62 @@ pub struct ExtendedCompiledSchema {
     pub functions: Option<FunctionsConfig>,
 }
 
-/// Loader for compiled GraphQL schemas from JSON files.
-///
-/// Loads and caches a compiled schema from a JSON file on disk.
-/// Used during server startup to prepare the schema for query execution.
-#[derive(Debug, Clone)]
-pub struct CompiledSchemaLoader {
-    /// Path to the compiled schema JSON file.
-    path: PathBuf,
+impl From<CompiledSchema> for Artifact {
+    /// An artifact that declares no sections beside its schema.
+    fn from(schema: CompiledSchema) -> Self {
+        Self {
+            schema,
+            functions: None,
+        }
+    }
 }
 
-impl CompiledSchemaLoader {
-    /// Create a new schema loader pointing to a schema file.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Path to the compiled schema JSON file
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// // Requires: schema.compiled.json file on disk.
-    /// # use fraiseql_server::schema::loader::CompiledSchemaLoader;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let loader = CompiledSchemaLoader::new("schema.compiled.json");
-    /// let schema = loader.load().await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn new<P: AsRef<Path>>(path: P) -> Self {
-        Self {
-            path: path.as_ref().to_path_buf(),
-        }
-    }
-
-    /// Load schema from file.
-    ///
-    /// Reads the schema JSON file, parses it, and returns a `CompiledSchema`.
+impl Artifact {
+    /// Read the artifact at `path`.
     ///
     /// # Errors
     ///
-    /// Returns [`SchemaLoadError::NotFound`] if the file does not exist.
-    /// Returns [`SchemaLoadError::IoError`] if the file cannot be read.
-    /// Returns [`SchemaLoadError::ParseError`] if the JSON is malformed.
-    /// Returns [`SchemaLoadError::ValidationError`] if schema validation fails.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// // Requires: schema.compiled.json file on disk.
-    /// # use fraiseql_server::schema::loader::CompiledSchemaLoader;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let loader = CompiledSchemaLoader::new("schema.compiled.json");
-    /// let schema = loader.load().await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn load(&self) -> Result<CompiledSchema, SchemaLoadError> {
-        info!(path = %self.path.display(), "Loading compiled schema");
-
-        // Check if file exists
-        if !self.path.exists() {
-            return Err(SchemaLoadError::NotFound(self.path.clone()));
+    /// As [`from_json`](Self::from_json), and [`SchemaLoadError::NotFound`] or
+    /// [`SchemaLoadError::IoError`] when the file cannot be read.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, SchemaLoadError> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(SchemaLoadError::NotFound(path.to_path_buf()));
         }
-
-        // Read file asynchronously
-        let contents =
-            tokio::fs::read_to_string(&self.path).await.map_err(SchemaLoadError::IoError)?;
-
-        debug!(
-            path = %self.path.display(),
-            size_bytes = contents.len(),
-            "Schema file read successfully"
-        );
-
-        // Parse JSON and validate it's valid JSON first
-        serde_json::from_str::<serde_json::Value>(&contents)?;
-
-        // Create CompiledSchema from JSON string
-        let schema = CompiledSchema::from_json_with_function_operations(&contents, false)
-            .map_err(|e| SchemaLoadError::ValidationError(e.to_string()))?;
-
-        info!(path = %self.path.display(), "Schema loaded successfully");
-
-        Ok(schema)
+        Self::from_json(&std::fs::read_to_string(path)?)
     }
 
-    /// Load schema and all optional platform extension sections from file.
+    /// Parse an artifact from its JSON text.
     ///
-    /// In addition to the core schema (types, queries, mutations, subscriptions),
-    /// this method parses and validates the `"functions"` top-level key if it is
-    /// present. A `"storage"` key is refused (#1008 — nothing reads it; the working
-    /// surface is `[storage]` in the server config file). A legacy `"realtime"` key
-    /// is ignored with a warning (the subsystem was removed in #605). Unknown
-    /// top-level keys are ignored for forward compatibility.
+    /// Parses the core schema (operations served by functions included) and validates the
+    /// `"functions"` section when present. A `"storage"` key is refused (#1008: nothing
+    /// reads it; the working surface is `[storage]` in the server config file). A legacy
+    /// `"realtime"` key is ignored with a warning (the subsystem was removed in #605).
+    /// Unknown top-level keys are ignored for forward compatibility.
     ///
     /// # Errors
     ///
-    /// Returns [`SchemaLoadError::NotFound`] if the file does not exist.
-    /// Returns [`SchemaLoadError::IoError`] if the file cannot be read.
     /// Returns [`SchemaLoadError::ParseError`] if the JSON is malformed.
     /// Returns [`SchemaLoadError::ValidationError`] if any of the following fail:
+    ///   - The core schema does not validate.
     ///   - A non-null `"storage"` key is present.
     ///   - A function trigger string does not match a recognised pattern.
-    pub async fn load_extended(&self) -> Result<ExtendedCompiledSchema, SchemaLoadError> {
-        info!(path = %self.path.display(), "Loading extended compiled schema");
-
-        if !self.path.exists() {
-            return Err(SchemaLoadError::NotFound(self.path.clone()));
-        }
-
-        let contents =
-            tokio::fs::read_to_string(&self.path).await.map_err(SchemaLoadError::IoError)?;
-
-        debug!(
-            path = %self.path.display(),
-            size_bytes = contents.len(),
-            "Schema file read for extended loading"
-        );
-
+    ///   - A query and the function serving it do not name each other.
+    ///   - The artifact declares a section this build cannot run.
+    pub fn from_json(contents: &str) -> Result<Self, SchemaLoadError> {
         // Parse once as a raw JSON value so we can extract platform sections without
         // touching the CompiledSchema deserialization path.
-        let raw: serde_json::Value = serde_json::from_str(&contents)?;
+        let raw: serde_json::Value = serde_json::from_str(contents)?;
 
         // Core schema (always required).
-        let schema = CompiledSchema::from_json_with_function_operations(&contents, false)
+        let schema = CompiledSchema::from_json_with_function_operations(contents, false)
             .map_err(|e| SchemaLoadError::ValidationError(e.to_string()))?;
 
         // The compiled-schema `storage` section is refused rather than parsed (#1008).
         //
-        // It used to be deserialized, validated, and stored on
-        // `ExtendedCompiledSchema.storage` — where nothing read it. `main.rs` takes
-        // `.schema` and `.functions`; the storage backend is built from `[storage]` in
-        // the *server config file*. So an author who read "configuration is embedded in
+        // It used to be deserialized, validated, and stored on the loaded artifact,
+        // where nothing read it. The storage backend is built from `[storage]` in the
+        // *server config file*. So an author who read "configuration is embedded in
         // the compiled schema" and declared buckets here got a clean compile, a clean
         // boot, and either no storage backend or an unrelated one. Parsing and
         // validating it is what made it look honoured.
@@ -219,7 +144,6 @@ impl CompiledSchemaLoader {
         // fail, keeping boot resilient while still surfacing the staleness.
         if raw.get("realtime").is_some_and(|v| !v.is_null()) {
             warn!(
-                path = %self.path.display(),
                 "compiled-schema `realtime` section is no longer supported and is ignored; \
                  recompile with the current fraiseql-cli"
             );
@@ -236,13 +160,77 @@ impl CompiledSchemaLoader {
         // than loading it and dropping it. See `refuse_unservable_sections`.
         refuse_unservable(&raw)?;
 
-        info!(
+        Ok(Self { schema, functions })
+    }
+}
+
+/// Loader for compiled artifacts from JSON files.
+///
+/// Reads `schema.compiled.json` asynchronously and parses it as an [`Artifact`].
+/// Used during server startup.
+#[derive(Debug, Clone)]
+pub struct CompiledSchemaLoader {
+    /// Path to the compiled schema JSON file.
+    path: PathBuf,
+}
+
+impl CompiledSchemaLoader {
+    /// Create a new schema loader pointing to a schema file.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Path to the compiled schema JSON file
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// // Requires: schema.compiled.json file on disk.
+    /// # use fraiseql_server::schema::loader::CompiledSchemaLoader;
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let loader = CompiledSchemaLoader::new("schema.compiled.json");
+    /// let artifact = loader.load().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn new<P: AsRef<Path>>(path: P) -> Self {
+        Self {
+            path: path.as_ref().to_path_buf(),
+        }
+    }
+
+    /// Load the artifact from the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaLoadError::NotFound`] if the file does not exist.
+    /// Returns [`SchemaLoadError::IoError`] if the file cannot be read.
+    /// Otherwise as [`Artifact::from_json`].
+    pub async fn load(&self) -> Result<Artifact, SchemaLoadError> {
+        info!(path = %self.path.display(), "Loading compiled schema");
+
+        if !self.path.exists() {
+            return Err(SchemaLoadError::NotFound(self.path.clone()));
+        }
+
+        let contents =
+            tokio::fs::read_to_string(&self.path).await.map_err(SchemaLoadError::IoError)?;
+
+        debug!(
             path = %self.path.display(),
-            has_functions = functions.is_some(),
-            "Extended schema loaded successfully"
+            size_bytes = contents.len(),
+            "Schema file read"
         );
 
-        Ok(ExtendedCompiledSchema { schema, functions })
+        let artifact = Artifact::from_json(&contents)?;
+
+        info!(
+            path = %self.path.display(),
+            has_functions = artifact.functions.is_some(),
+            "Compiled schema loaded"
+        );
+
+        Ok(artifact)
     }
 
     /// Get the path to the schema file.
@@ -302,7 +290,7 @@ pub(crate) fn gated_sections() -> Vec<GatedSection> {
 ///
 /// The whole #1326 defect is that the *use* site is compiled out: `LoadedSchema.functions`
 /// is `#[cfg(feature = "functions-runtime")]`, so a guard placed beside it disappears in
-/// exactly the build that needs one. `load_extended` parses and validates the section
+/// exactly the build that needs one. [`Artifact::from_json`] parses and validates the section
 /// unconditionally, so it is the one place that can see a declaration a lean binary is
 /// about to drop.
 ///
@@ -351,9 +339,8 @@ pub(crate) fn refuse_unservable_sections(
 /// Refuse a compiled schema, as JSON, that declares a section whose capability this
 /// build was compiled without, naming every such section and the feature it needs.
 ///
-/// The boot path calls it from [`CompiledSchemaLoader::load_extended`]; a caller that
-/// builds the schema in memory and so bypasses the loader (`fraiseql run`) calls it
-/// directly. The sections come from [`crate::capability::REGISTRY`].
+/// [`Artifact::from_json`] calls it, so every artifact a server is built from has passed
+/// it. The sections come from [`crate::capability::REGISTRY`].
 ///
 /// # Errors
 ///

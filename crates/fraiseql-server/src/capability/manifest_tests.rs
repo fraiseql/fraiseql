@@ -175,7 +175,7 @@ const SERVED_BY_EVERY_BUILD: &[(&str, &str)] = &[
     ("realtime", "warned and ignored (#605): the subsystem was removed"),
 ];
 
-/// Keys `load_extended` reads from `schema.compiled.json` that are not
+/// Keys `Artifact::from_json` reads from `schema.compiled.json` that are not
 /// `CompiledSchema` fields.
 const LOADER_ONLY_KEYS: &[&str] = &["functions", "storage", "realtime"];
 

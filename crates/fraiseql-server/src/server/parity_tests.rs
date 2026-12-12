@@ -1597,7 +1597,7 @@ async fn build_for(
 ) -> crate::Result<Server> {
     Box::pin(Server::new_inner(
         config,
-        schema,
+        schema.into(),
         Arc::new(NoopRelayAdapter::default()),
         crate::server::pools::ServerPools::default(),
         deployment,

@@ -18,6 +18,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A server is built from its whole artifact, through `fraiseql_server::build_server`
+  (#2706); embedders only.** `schema.compiled.json` is read as one
+  `fraiseql_server::Artifact { schema, functions }` (formerly `ExtendedCompiledSchema`), by
+  `Artifact::from_file`, `Artifact::from_json` or `CompiledSchemaLoader::load`, which now
+  returns the `Artifact`; `load_extended` is gone. All three run the same parse and checks.
+  `boot::build_postgres_server(config, schema, functions)` is now
+  `fraiseql_server::build_server(config, artifact)`, the sequence the binary and
+  `fraiseql run` share. The `Server` constructors take `impl Into<Artifact>` in place of a
+  `CompiledSchema`; a bare schema converts to an artifact with no sections beside it.
+
 - **New public fields for parameters filled from `where` (#1744); embedders only.**
   `QueryDefinition` gains `where_bound: Vec<WhereBoundParameter>` and the CLI's
   `IntermediateArgument` gains `from_where: Option<String>`: a `QueryDefinition` literal adds

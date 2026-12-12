@@ -4,9 +4,8 @@
 use std::{path::Path, sync::Arc};
 
 use clap::Parser;
-use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::{
-    Cli, CompiledSchemaLoader, Server, ServerConfig,
+    Artifact, Cli, CompiledSchemaLoader, Server, ServerConfig,
     usage::{aggregator::global_aggregator, layer::MutationAuditLayer},
 };
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -187,32 +186,19 @@ fn load_and_validate_config(cli: &Cli) -> anyhow::Result<ServerConfig> {
     Ok(config)
 }
 
-/// Load and validate the compiled schema from the path in `config`.
-async fn load_schema(config: &ServerConfig) -> anyhow::Result<LoadedSchema> {
+/// Load and validate the compiled artifact from the path in `config`.
+async fn load_schema(config: &ServerConfig) -> anyhow::Result<Artifact> {
     validate_schema_path(&config.schema_path)?;
-    let schema_loader = CompiledSchemaLoader::new(&config.schema_path);
-    // `load_extended` rather than `load`: the `functions` section is handed to the
-    // server explicitly (#896) instead of being re-read from `schema_path` inside
+    // The whole artifact, not its schema alone: the `functions` section is handed to the
+    // server with the schema (#896) instead of being re-read from `schema_path` inside
     // `prepare_functions_runtime`, where it could name a different artifact than the
     // schema serving queries.
-    let extended = schema_loader.load_extended().await?;
+    let artifact = CompiledSchemaLoader::new(&config.schema_path).load().await?;
     // Install the schema's casing acronyms (on top of the built-in defaults) so the
     // runtime's `to_snake_case` JSONB-key resolution matches the compiled surface.
-    fraiseql_core::utils::casing::set_runtime_acronyms(&extended.schema.naming_acronyms);
+    fraiseql_core::utils::casing::set_runtime_acronyms(&artifact.schema.naming_acronyms);
     tracing::info!("Compiled schema loaded successfully");
-    Ok(LoadedSchema {
-        schema: extended.schema,
-        #[cfg(feature = "functions-runtime")]
-        functions: extended.functions,
-    })
-}
-
-/// The compiled schema plus the platform sections the server is given explicitly.
-struct LoadedSchema {
-    schema:    CompiledSchema,
-    /// The `functions` section, handed to `Server::with_functions_config` (#896).
-    #[cfg(feature = "functions-runtime")]
-    functions: Option<fraiseql_server::schema::loader::FunctionsConfig>,
+    Ok(artifact)
 }
 
 /// Initialize the secrets manager backend if `--secrets-backend` / `FRAISEQL_SECRETS_BACKEND` is
@@ -384,11 +370,11 @@ async fn main() -> anyhow::Result<()> {
         fraiseql_server::metrics_recorder::install();
     }
 
-    let loaded = load_schema(&config).await?;
+    let artifact = load_schema(&config).await?;
 
     warn_files_not_wired(&config);
     // `warn_sources_feature_missing` used to live here (#573): a lean build logged a
-    // warning and started no scheduler. Superseded by #1326 — `load_extended` now
+    // warning and started no scheduler. Superseded by #1326 — the loader now
     // REFUSES a schema declaring an enabled source this build cannot run, which happens
     // before this point, so the warning could only ever fire for an all-disabled
     // `sources` array. For that case its advice was wrong: the operator turned the
@@ -398,14 +384,14 @@ async fn main() -> anyhow::Result<()> {
     // Box::pin: the per-scheme dispatch holds adapter init futures for all
     // enabled adapters, which combined exceeds clippy's `large_futures`
     // 16-KiB stack threshold. Heap-allocating once at startup is fine.
-    Box::pin(dispatch_server(config, loaded, &cli)).await
+    Box::pin(dispatch_server(config, artifact, &cli)).await
 }
 
 /// Dispatch on the configured database URL scheme and run the matching
 /// adapter-specific server entry point.
 async fn dispatch_server(
     config: ServerConfig,
-    loaded: LoadedSchema,
+    artifact: Artifact,
     cli: &Cli,
 ) -> anyhow::Result<()> {
     use fraiseql_server::url_guard::{DatabaseScheme, parse_database_url};
@@ -414,26 +400,16 @@ async fn dispatch_server(
     // 16-KiB threshold once optional subsystems (observers, MCP) are enabled.
     // Heap-allocating once at startup is fine.
     match parse_database_url(&config.database_url)? {
-        DatabaseScheme::Postgres => Box::pin(run_postgres(config, loaded, cli)).await,
+        DatabaseScheme::Postgres => Box::pin(run_postgres(config, artifact, cli)).await,
     }
 }
 
 /// PostgreSQL entry point — preserves the existing observer-pool, Arrow
 /// Flight, and relay-detection behaviour.
-async fn run_postgres(config: ServerConfig, loaded: LoadedSchema, cli: &Cli) -> anyhow::Result<()> {
-    let LoadedSchema {
-        schema,
-        #[cfg(feature = "functions-runtime")]
-        functions,
-    } = loaded;
-    // The loader refused a `functions` section this build cannot run.
-    #[cfg(not(feature = "functions-runtime"))]
-    let functions = None;
-
+async fn run_postgres(config: ServerConfig, artifact: Artifact, cli: &Cli) -> anyhow::Result<()> {
     // Boxed: the assembly future carries every subsystem's construction, past
     // clippy::large_futures' 16 KiB threshold. One allocation, once per process.
-    let server =
-        Box::pin(fraiseql_server::boot::build_postgres_server(config, schema, functions)).await?;
+    let server = Box::pin(fraiseql_server::build_server(config, artifact)).await?;
     finish_server(server, cli).await
 }
 

@@ -7,7 +7,7 @@
 //! `observers` on, which is why none of them saw it. This suite must run with the default
 //! features: its CI line passes no `--features`.
 //!
-//! Each test boots through `boot::build_postgres_server`, where the binary opens its
+//! Each test boots through `build_server`, where the binary opens its
 //! pools, then serves the result on a local listener.
 //!
 //! Self-skips when no `DATABASE_URL` is set.
@@ -131,10 +131,9 @@ impl Rig {
             ..ServerConfig::default()
         });
 
-        let server =
-            Box::pin(fraiseql_server::boot::build_postgres_server(config, schema(local), None))
-                .await
-                .expect("the binary's boot path must build this server");
+        let server = Box::pin(fraiseql_server::build_server(config, schema(local).into()))
+            .await
+            .expect("the binary's boot path must build this server");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("local addr").port();
         let (stop, rx) = tokio::sync::oneshot::channel::<()>();
@@ -318,7 +317,7 @@ async fn the_binary_opens_two_distinct_pools_with_observers() {
     };
     let mut no_auth = schema(None);
     no_auth.auth = None;
-    let server = Box::pin(fraiseql_server::boot::build_postgres_server(config, no_auth, None))
+    let server = Box::pin(fraiseql_server::build_server(config, no_auth.into()))
         .await
         .expect("the binary's boot path must build this server");
 

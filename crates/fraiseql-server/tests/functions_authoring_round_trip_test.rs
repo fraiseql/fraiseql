@@ -3,7 +3,7 @@
 //! #1325 — an authored function reaches the server that has to run it.
 //!
 //! The `functions` section of a compiled schema had a reader and no writer.
-//! `fraiseql-server` has parsed it since #896 (`ExtendedCompiledSchema.functions`),
+//! `fraiseql-server` has parsed it since #896 (now `Artifact.functions`),
 //! and the CLI's invoke harness has read it back since the harness shipped — but
 //! `IntermediateSchema` had no `functions` field, so nothing in the tree could
 //! *produce* one. The only writer was a test that hand-built the JSON. Shipping a
@@ -12,7 +12,7 @@
 //!
 //! This suite drives the **real producer** — `fraiseql_cli::commands::compile::run`,
 //! the function the CLI dispatches — and hands its output to the **real consumer**,
-//! `CompiledSchemaLoader::load_extended`. Asserting the producer against a
+//! `CompiledSchemaLoader::load`. Asserting the producer against a
 //! hand-written fixture would prove only that the fixture agrees with itself;
 //! asserting the consumer against a locally re-derived expectation would prove only
 //! that the test can copy the loader. The two ends have to meet on one artifact.
@@ -121,7 +121,7 @@ async fn an_authored_function_survives_the_compiler_and_loads_in_the_server() {
 
     // ── The consumer parses what the producer wrote ──────────────────────────
     let extended = CompiledSchemaLoader::new(&path)
-        .load_extended()
+        .load()
         .await
         .expect("the server must load the artifact its own compiler produced");
 

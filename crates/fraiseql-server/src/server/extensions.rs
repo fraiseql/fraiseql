@@ -8,7 +8,6 @@ use fraiseql_arrow::FraiseQLFlightService;
 use fraiseql_core::{
     db::traits::{RelayDatabaseAdapter, Writer},
     runtime::Executor,
-    schema::CompiledSchema,
 };
 use fraiseql_guard::deployment::Deployment;
 #[cfg(feature = "observers")]
@@ -19,6 +18,7 @@ use tracing::{info, warn};
 #[cfg(feature = "observers")]
 use super::{ObserverRuntime, ObserverRuntimeConfig};
 use super::{Result, Server, ServerConfig};
+use crate::schema::loader::Artifact;
 
 impl Server {
     /// Create a server with relay pagination support enabled.
@@ -53,7 +53,7 @@ impl Server {
         A: Writer + RelayDatabaseAdapter + Clone + Send + Sync + 'static,
     >(
         config: ServerConfig,
-        schema: CompiledSchema,
+        artifact: impl Into<Artifact>,
         adapter: Arc<A>,
         pools: impl Into<super::pools::ServerPools>,
     ) -> Result<Self> {
@@ -61,7 +61,7 @@ impl Server {
         // it past clippy's 16-KiB `large_futures` threshold.
         Box::pin(Self::new_inner(
             config,
-            schema,
+            artifact.into(),
             adapter,
             pools.into(),
             Deployment::current(),
@@ -110,7 +110,7 @@ impl Server {
         A: Writer + RelayDatabaseAdapter + Clone + Send + Sync + 'static,
     >(
         config: ServerConfig,
-        schema: CompiledSchema,
+        artifact: impl Into<Artifact>,
         adapter: Arc<A>,
         pools: impl Into<super::pools::ServerPools>,
         flight_service: Option<FraiseQLFlightService>,
@@ -148,7 +148,7 @@ impl Server {
         // through this constructor. Boxed for the same `large_futures` reason.
         Box::pin(Self::new_inner(
             config,
-            schema,
+            artifact.into(),
             adapter,
             pools.into(),
             Deployment::current(),

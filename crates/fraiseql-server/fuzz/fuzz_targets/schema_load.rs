@@ -1,6 +1,6 @@
 #![no_main]
 //! A `schema.compiled.json` through the loader the server boots with,
-//! `CompiledSchemaLoader::load_extended`: the JSON parse, `CompiledSchema::from_json` and
+//! `CompiledSchemaLoader::load`: the JSON parse, `CompiledSchema::from_json` and
 //! its load-time checks, the `functions` section and its validation, the query-to-function
 //! bindings, and the refusals of sections this build cannot serve.
 //!
@@ -12,7 +12,7 @@
 use std::{path::PathBuf, sync::OnceLock};
 
 use fraiseql_core::schema::{CompiledSchema, content_hash_of};
-use fraiseql_server::schema::loader::{CompiledSchemaLoader, ExtendedCompiledSchema};
+use fraiseql_server::schema::loader::{Artifact, CompiledSchemaLoader};
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Map, Value};
 
@@ -37,15 +37,15 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 /// Write `text` to `name` and load it as the server does at boot.
-fn boot_load(name: &str, text: &str) -> Option<ExtendedCompiledSchema> {
+fn boot_load(name: &str, text: &str) -> Option<Artifact> {
     let path = workdir().join(name);
     std::fs::write(&path, text).expect("write the input");
-    runtime().block_on(CompiledSchemaLoader::new(&path).load_extended()).ok()
+    runtime().block_on(CompiledSchemaLoader::new(&path).load()).ok()
 }
 
 /// The file `fraiseql compile` would write for these sections: the hash first, then the
 /// schema's fields, then `functions`.
-fn as_compiled(loaded: &ExtendedCompiledSchema) -> (Value, String) {
+fn as_compiled(loaded: &Artifact) -> (Value, String) {
     let mut body = serde_json::to_value(&loaded.schema).expect("an accepted schema serializes");
     let object = body.as_object_mut().expect("a schema serializes as an object");
     if let Some(functions) = &loaded.functions {

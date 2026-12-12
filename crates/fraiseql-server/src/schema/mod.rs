@@ -2,7 +2,7 @@
 
 pub mod loader;
 
-pub use loader::{CompiledSchemaLoader, ExtendedCompiledSchema, FunctionsConfig};
+pub use loader::{Artifact, CompiledSchemaLoader, FunctionsConfig};
 
 #[cfg(test)]
 mod tests;

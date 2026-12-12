@@ -178,14 +178,7 @@ const ALLOWED: &[Entry] = &[
     ),
     (
         "fraiseql-server/src/schema/loader.rs",
-        "CompiledSchemaLoader::load",
-        "from_json_with_function_operations",
-        1,
-        "boot serves the whole schema: its executor splits the views",
-    ),
-    (
-        "fraiseql-server/src/schema/loader.rs",
-        "CompiledSchemaLoader::load_extended",
+        "Artifact::from_json",
         "from_json_with_function_operations",
         1,
         "boot serves the whole schema: its executor splits the views",

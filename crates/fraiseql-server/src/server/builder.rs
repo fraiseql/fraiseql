@@ -15,6 +15,7 @@ use fraiseql_guard::deployment::Deployment;
 use tracing::info;
 
 use super::{RateLimiter, Result, Server, ServerConfig, ServerError};
+use crate::schema::loader::Artifact;
 
 /// Load `[saml.sp]` key material off disk / out of the environment (#948).
 ///
@@ -173,7 +174,7 @@ impl Server {
     /// ```
     pub async fn new<A: Writer + Clone + Send + Sync + 'static>(
         config: ServerConfig,
-        schema: CompiledSchema,
+        artifact: impl Into<Artifact>,
         adapter: Arc<A>,
         pools: impl Into<super::pools::ServerPools>,
     ) -> Result<Self> {
@@ -185,7 +186,7 @@ impl Server {
         // startup.
         Box::pin(Self::new_inner(
             config,
-            schema,
+            artifact.into(),
             adapter,
             pools.into(),
             Deployment::current(),
@@ -210,7 +211,7 @@ impl Server {
     /// Same as [`new`](Server::new).
     pub async fn new_read_only<A: DatabaseAdapter + Clone + Send + Sync + 'static>(
         config: ServerConfig,
-        schema: CompiledSchema,
+        artifact: impl Into<Artifact>,
         adapter: Arc<A>,
         pools: impl Into<super::pools::ServerPools>,
     ) -> Result<Self> {
@@ -219,7 +220,7 @@ impl Server {
         // 16-KiB `large_futures` threshold. One allocation at startup.
         Box::pin(Self::new_inner(
             config,
-            schema,
+            artifact.into(),
             adapter,
             pools.into(),
             Deployment::current(),
@@ -237,7 +238,7 @@ impl Server {
     #[allow(clippy::cognitive_complexity)] // Reason: server construction with subsystem initialization (auth, rate-limit, observers, etc.)
     pub(super) async fn new_inner<A: DatabaseAdapter + Clone + Send + Sync + 'static>(
         config: ServerConfig,
-        schema: CompiledSchema,
+        artifact: Artifact,
         adapter: Arc<A>,
         pools: super::pools::ServerPools,
         deployment: Deployment,
@@ -248,6 +249,12 @@ impl Server {
         ) -> Executor,
         #[cfg(feature = "arrow")] flight_service: Option<FraiseQLFlightService>,
     ) -> Result<Self> {
+        let Artifact { schema, functions } = artifact;
+        // A build without the functions runtime refuses an artifact that declares
+        // functions, here where every constructor passes, rather than dropping them.
+        crate::boot::refuse_functions_this_build_cannot_run(functions.as_ref())
+            .map_err(|e| ServerError::ConfigError(e.to_string()))?;
+
         // Build the runtime config from the compiled schema. This is the single
         // seam every server constructor routes through (H16): it validates the
         // schema format version (warns on legacy, rejects incompatible), reads the
@@ -315,6 +322,8 @@ impl Server {
         server.adapter_cache_enabled = cache_config.enabled;
         server.cache_feed = cache_feed;
         server.tviews_feed = tviews_feed;
+        #[cfg(feature = "functions-runtime")]
+        server.install_functions(functions);
 
         server.apply_compiled_config()
     }
@@ -2139,17 +2148,21 @@ impl Server {
     /// behind the caller to read `config.schema_path`, which could name a different
     /// artifact than the schema the server is serving.
     ///
-    /// `main.rs` fills it from `CompiledSchemaLoader::load_extended`, so an operator
-    /// running the binary sees no change. A library caller that constructs a `Server`
-    /// from a schema it loaded, transformed or hot-reloaded itself must pass the
-    /// matching section here — which is the point: the two artifacts can no longer
-    /// disagree by accident.
+    /// Every constructor already takes it from the [`Artifact`] it is given; this
+    /// replaces that section.
     #[cfg(feature = "functions-runtime")]
     #[must_use]
     pub fn with_functions_config(
         mut self,
         functions: Option<crate::schema::loader::FunctionsConfig>,
     ) -> Self {
+        self.install_functions(functions);
+        self
+    }
+
+    /// Hold the artifact's `functions` section for the runtime built at serve time.
+    #[cfg(feature = "functions-runtime")]
+    fn install_functions(&mut self, functions: Option<crate::schema::loader::FunctionsConfig>) {
         self.functions_config = functions;
         self.dispatches_after_writes = self.has_function_trigger(|trigger| {
             matches!(
@@ -2158,7 +2171,6 @@ impl Server {
                     | fraiseql_functions::triggers::ParsedTrigger::AfterCapture { .. }
             )
         });
-        self
     }
 
     /// Install a pre-built token-revocation manager, replacing whatever the generic

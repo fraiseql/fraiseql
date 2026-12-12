@@ -396,7 +396,7 @@ impl FunctionDefinition {
 /// It is a **sibling** of the core `CompiledSchema` in `schema.compiled.json`, not a
 /// field of it: `fraiseql-core` knows nothing about functions, and the dependency
 /// runs the other way (`fraiseql-functions` optionally uses core, never the
-/// reverse). The server reads it through `ExtendedCompiledSchema`; the CLI writes it
+/// reverse). The server reads it through its `Artifact`; the CLI writes it
 /// there and reads it back in `fraiseql functions invoke`.
 ///
 /// ```json

@@ -63,7 +63,7 @@ async fn run_starts_a_compiled_in_observer_runtime() {
         enabled: true,
         ..Default::default()
     });
-    let server = build_server(config, schema, None).await.unwrap();
+    let server = build_server(config, schema.into()).await.unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -117,7 +117,7 @@ async fn run_refuses_observers_enabled_only_in_the_server_config() {
         "observers": { "enabled": true },
     }))
     .unwrap();
-    let Err(err) = build_server(config, CompiledSchema::new(), None).await else {
+    let Err(err) = build_server(config, CompiledSchema::new().into()).await else {
         panic!("a server-only `[observers] enabled = true` built a server");
     };
     let err = format!("{err:#}");
@@ -184,7 +184,7 @@ async fn boot_until_observers_run(url: &str, schema: CompiledSchema) -> Result<(
         "cors_enabled": false,
     }))
     .unwrap();
-    let server = build_server(config, schema, None).await.map_err(|e| format!("{e:#}"))?;
+    let server = build_server(config, schema.into()).await.map_err(|e| format!("{e:#}"))?;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -263,7 +263,7 @@ async fn release_recorded_for_a_change(url: &str, schema: CompiledSchema) -> Opt
         "cors_enabled": false,
     }))
     .unwrap();
-    let server = build_server(config, schema, None).await.unwrap();
+    let server = build_server(config, schema.into()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -417,7 +417,7 @@ async fn serve_run(
         Some(&file),
     )
     .unwrap();
-    let server = build_server(config, CompiledSchema::new(), None).await.unwrap();
+    let server = build_server(config, CompiledSchema::new().into()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

@@ -376,7 +376,7 @@ pub struct Server {
     /// all. Carried here, both entry points provision from the same value.
     ///
     /// `None` means no functions — the schema declared none, or the caller supplied
-    /// none. `main.rs` fills it from `load_extended`.
+    /// none. Every constructor fills it from the `Artifact` it is given.
     #[cfg(feature = "functions-runtime")]
     pub(super) functions_config: Option<crate::schema::loader::FunctionsConfig>,
 
