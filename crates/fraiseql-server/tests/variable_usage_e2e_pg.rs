@@ -15,11 +15,11 @@
 #![cfg(feature = "functions-runtime-deno")]
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code — panics/skips are fine
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -246,11 +246,15 @@ async fn a_misdeclared_write_is_refused_over_http_and_through_the_bridge() {
         database_url: scratch_url.clone(),
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter"));
-    let server = Box::pin(Server::new(config, schema(), adapter, Some(pool.clone())))
-        .await
-        .expect("server boots")
-        .with_functions_config(Some(functions));
+    let server = Box::pin(fraiseql_server::build_server(
+        config,
+        fraiseql_server::Artifact {
+            schema:    schema(),
+            functions: Some(functions),
+        },
+    ))
+    .await
+    .expect("server boots");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();

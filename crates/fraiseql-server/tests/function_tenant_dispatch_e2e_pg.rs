@@ -18,14 +18,11 @@
 #![cfg(feature = "functions-runtime-deno")]
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code — panics/skips are fine
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
-use fraiseql_core::{
-    db::postgres::{PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy},
-    schema::CompiledSchema,
-};
-use fraiseql_server::{Server, server_config::ServerConfig, tenancy::make_executor_factory};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -226,17 +223,15 @@ async fn an_anonymous_tenant_writes_function_runs_within_that_tenant() {
     };
     config.tenancy.runtime.enabled = true;
     config.function_dispatch.sweep_interval_secs = 1;
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter"));
-    let server = Box::pin(Server::new(config, schema(), adapter, Some(pool.clone())))
-        .await
-        .expect("server boots")
-        .with_functions_config(Some(functions))
-        .with_tenant_executor_factory(make_executor_factory::<PostgresAdapter>(
-            PostgresTlsConfig::default(),
-            ReadReplicaPolicy::default(),
-            fraiseql_core::db::postgres::VectorScanConfig::default(),
-            fraiseql_core::db::postgres::TransactionRetry::off(),
-        ));
+    let server = Box::pin(fraiseql_server::build_server(
+        config,
+        fraiseql_server::Artifact {
+            schema:    schema(),
+            functions: Some(functions),
+        },
+    ))
+    .await
+    .expect("server boots");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();

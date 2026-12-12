@@ -20,14 +20,11 @@
 
 mod common;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{
-    Server,
-    server_config::{ServerConfig, StorageSectionConfig, build_storage_state},
-};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::{ServerConfig, StorageSectionConfig};
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
@@ -226,14 +223,6 @@ async fn a_generated_file_is_its_callers_to_download_and_no_one_elses() {
 
     let files = tempfile::tempdir().unwrap();
     let storage = storage(files.path());
-    let storage_state = build_storage_state(&ServerConfig {
-        database_url: scratch_url.clone(),
-        storage: storage.clone(),
-        ..ServerConfig::default()
-    })
-    .await
-    .unwrap()
-    .unwrap();
     let issuer = TestIssuer::start().await;
     let config = ServerConfig {
         cors_enabled: false,
@@ -243,12 +232,15 @@ async fn a_generated_file_is_its_callers_to_download_and_no_one_elses() {
         storage,
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(&scratch_url).await.expect("adapter"));
-    let server = Box::pin(Server::new(config, schema(), adapter, Some(pool.clone())))
-        .await
-        .expect("server boots")
-        .with_storage_state(storage_state)
-        .with_functions_config(Some(functions));
+    let server = Box::pin(fraiseql_server::build_server(
+        config,
+        fraiseql_server::Artifact {
+            schema:    schema(),
+            functions: Some(functions),
+        },
+    ))
+    .await
+    .expect("server boots");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (_stop, rx) = tokio::sync::oneshot::channel::<()>();

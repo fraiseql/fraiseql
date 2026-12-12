@@ -13,19 +13,13 @@
 
 mod common;
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
 use fraiseql_core::{
-    db::postgres::{PostgresAdapter, PostgresTlsConfig, ReadReplicaPolicy, VectorScanConfig},
-    prelude::DatabaseAdapter as _,
-    schema::CompiledSchema,
+    db::postgres::PostgresAdapter, prelude::DatabaseAdapter as _, schema::CompiledSchema,
 };
-use fraiseql_server::{
-    Server,
-    server_config::{ServerConfig, StorageSectionConfig, build_storage_state},
-    tenancy::make_executor_factory,
-};
+use fraiseql_server::server_config::{ServerConfig, StorageSectionConfig};
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
@@ -237,14 +231,6 @@ async fn rig() -> Option<Rig> {
     let (schema, schema_json) = compiled().await;
     let dir = tempfile::tempdir().unwrap();
     let storage = storage(dir.path());
-    let storage_state = build_storage_state(&ServerConfig {
-        database_url: url.clone(),
-        storage: storage.clone(),
-        ..ServerConfig::default()
-    })
-    .await
-    .unwrap()
-    .unwrap();
     let issuer = TestIssuer::start().await;
     let mut config = ServerConfig {
         cors_enabled: false,
@@ -258,18 +244,9 @@ async fn rig() -> Option<Rig> {
         ..ServerConfig::default()
     };
     config.tenancy.runtime.enabled = true;
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
-    let server = Box::pin(Server::new(config, schema, adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new with runtime tenancy and storage")
-        .with_storage_state(storage_state)
-        .with_tenant_executor_factory(make_executor_factory::<PostgresAdapter>(
-            PostgresTlsConfig::default(),
-            ReadReplicaPolicy::default(),
-            VectorScanConfig::default(),
-            fraiseql_core::db::postgres::TransactionRetry::off(),
-        ));
+        .expect("the server builds with runtime tenancy and storage");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
