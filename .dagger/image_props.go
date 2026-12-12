@@ -134,16 +134,25 @@ var imagePropsRequiredSonames = []string{"libc.so.6"}
 //
 // A variant with no row here FAILS rather than passing unmeasured: a new
 // published image that nobody sized is exactly what this table exists to notice.
+//
+// Each budget sits midway between the two sizes the image takes, depending on
+// whether Debian has rebuilt `debian:bookworm-slim` since its last security update.
+// The runtime stage runs `apt-get upgrade`, so after an update that the base image
+// does not carry yet, the upgraded files are stored twice: the old copies in the
+// base layer, the new ones in the upgrade layer. The glibc and util-linux updates of
+// 2026-12-09 did that, and every variant grew by about 21 MiB with no change of
+// ours (`fraiseql-server` went from 120.4 MiB to 141.3 MiB). Both states are within
+// ±15% of the midpoint; a size outside both is a real change.
 var imagePropsSizeBudgets = map[string]int64{
-	"fraiseql-server":      116_951_552, // 111.5 MiB, measured 2026-08-27
-	"fraiseql-server-full": 122_482_688, // 116.8 MiB, measured 2026-08-27 (rest,arrow)
-	// 192.0 MiB, measured 2026-09-13 (#1326). +74 MiB over `-full`, which is the whole
+	"fraiseql-server":      137_363_456, // 131 MiB: 120.4 fresh base, 141.4 stale
+	"fraiseql-server-full": 143_654_912, // 137 MiB (rest,arrow): about 126 and 147 MiB
+	// 192.0 MiB when measured on 2026-09-13 (#1326). +74 MiB over `-full`, which is the whole
 	// platform feature set — the Deno/V8 runtime plus sources, mcp, inbound,
 	// inbound-email, metrics, observers and federation — not V8 alone.
 	//
 	// Measured with `docker build --output type=oci,compression=uncompressed,
 	// force-compression=true`, and CALIBRATED before being trusted: the same method on
-	// `fraiseql-server-full` gives 123_350_016 against the 122_482_688 recorded above,
+	// `fraiseql-server-full` gives 123_350_016 against the 122_482_688 it was budgeted at then,
 	// +0.71%, which is base-image drift over two weeks. That calibration was not
 	// ceremony. `docker save | wc -c` and `docker image inspect .Size` both report
 	// COMPRESSED content — they agree with each other at ~47 MB for `-full` and are
@@ -151,7 +160,9 @@ var imagePropsSizeBudgets = map[string]int64{
 	// `force-compression` re-exports cached layers in the form it already has them.
 	// Any of those three would have written a budget far too low into the gate whose
 	// job is to notice an image changing size.
-	"fraiseql-server-platform": 201_312_768,
+	// 213 MiB since 2026-12-12, midway between about 202.6 MiB and 224 MiB, for the
+	// base-image reason above the map.
+	"fraiseql-server-platform": 223_346_688,
 }
 
 // ImagePropertiesAll asserts every bootable variant's properties and is what the
