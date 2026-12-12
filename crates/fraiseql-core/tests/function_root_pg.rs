@@ -189,7 +189,9 @@ fn schema() -> CompiledSchema {
         .inject_params
         .insert("tenant_id".to_string(), InjectedParamSource::Jwt("tenant_id".to_string()));
     events.auto_params = AutoParams::all();
+    let events_count = events.count_sibling();
     schema.queries.push(events);
+    schema.queries.push(events_count);
 
     schema.build_indexes();
     schema
@@ -428,6 +430,50 @@ async fn a_window_read_stays_bound_to_the_tenant_of_the_token() {
     )
     .await;
     assert_eq!(buckets(&response), [("2026-02-01".to_string(), 2800.0)], "{response}");
+}
+
+/// `field`'s total.
+fn total(response: &Value, field: &str) -> u64 {
+    response["data"][field]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{field} is not a count: {response}"))
+}
+
+#[tokio::test]
+async fn a_count_of_a_window_read_counts_the_rows_its_list_answers() {
+    let executor = executor().await;
+    for (grain, window, expected) in [
+        ("DAY", r#"where: { date: { gte: "2026-01-15", lte: "2026-04-20" } }"#, 96),
+        ("MONTH", r#"where: { date: { gte: "2026-01-15", lte: "2026-04-20" } }"#, 4),
+        ("DAY", r#"where: { date: { gte: "2026-02-10" }, amount: { lt: 50 } }"#, 80),
+        ("MONTH", "", 4),
+    ] {
+        let list = run(
+            &executor,
+            &format!(r#"{{ events(grain: "{grain}", {window}) {{ date }} }}"#),
+            "t1",
+        )
+        .await;
+        let count =
+            run(&executor, &format!(r#"{{ eventsCount(grain: "{grain}", {window}) }}"#), "t1")
+                .await;
+        let listed = list["data"]["events"].as_array().map_or(0, Vec::len) as u64;
+        assert_eq!(listed, expected, "{grain} {window}: {list}");
+        assert_eq!(total(&count, "eventsCount"), expected, "{grain} {window}: {count}");
+    }
+}
+
+#[tokio::test]
+async fn a_count_of_a_window_read_stays_bound_to_the_tenant_of_the_token() {
+    let executor = executor().await;
+    let document = r#"{ eventsCount(grain: "DAY",
+        where: { date: { gte: "2026-02-01", lte: "2026-02-28" }, amount: { gt: 50 } }) }"#;
+    assert_eq!(total(&run(&executor, document, "t2").await, "eventsCount"), 28);
+    assert_eq!(
+        total(&run(&executor, document, "t1").await, "eventsCount"),
+        0,
+        "t1's days are each worth 1, and t2's are not its own"
+    );
 }
 
 /// The tables a plan reads, from `EXPLAIN (FORMAT JSON)`'s nodes.

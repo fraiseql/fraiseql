@@ -4,8 +4,9 @@
 //!
 //! `sql_source_kind = "function"` says the query's `sql_source` names a function its arguments
 //! bind to, rather than a relation. Its rows are filtered, ordered and paged like a view's, so
-//! the declaration compiles with the auto-params a list query has. What it refuses is every read
-//! that issues a statement of its own over a relation: those have nothing to read.
+//! the declaration compiles with the auto-params a list query has, and its count sibling counts
+//! the rows of the same call. What it refuses is every read that issues a statement of its own
+//! over a relation: those have nothing to read.
 //!
 //! Each refusal asserts the rule's own wording (`sql_source_kind = "function"`), so a test cannot
 //! pass because some other check answered first.
@@ -135,9 +136,16 @@ fn relay_beside_a_function_root_is_refused() {
 }
 
 #[test]
-fn a_count_sibling_beside_a_function_root_is_refused() {
-    let message = refused(corpus(line_items_with("count", json!(true))));
-    assert!(message.contains("count = true"), "{message}");
+fn a_count_sibling_beside_a_function_root_counts_the_same_call() {
+    let artifact = convert(corpus(line_items_with("count", json!(true))))
+        .expect("a function root with a count sibling must compile");
+    let list = artifact.schema.queries.iter().find(|q| q.name == "lineItems").unwrap();
+    let count = artifact.schema.queries.iter().find(|q| q.name == "lineItemsCount").unwrap();
+    assert!(count.returns_count);
+    assert_eq!(count.sql_source_kind, SourceKind::Function);
+    assert_eq!(count.sql_source, list.sql_source);
+    assert_eq!(count.arguments, list.arguments);
+    assert_eq!(count.inject_params, list.inject_params);
 }
 
 #[test]

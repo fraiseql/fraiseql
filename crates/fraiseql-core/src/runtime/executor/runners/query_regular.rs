@@ -1430,7 +1430,8 @@ impl QueryRunner {
 
     /// Count the total number of rows matching the query's WHERE and RLS conditions.
     ///
-    /// Issues a `SELECT COUNT(*) FROM {view} WHERE {conditions}` query, ignoring
+    /// Issues a `SELECT COUNT(*) FROM {view} WHERE {conditions}` query (over the call, for a
+    /// query read from a function), ignoring
     /// pagination (ORDER BY, LIMIT, OFFSET). Useful for REST `X-Total-Count` headers
     /// and `count=exact` query parameter support.
     ///
@@ -1459,16 +1460,34 @@ impl QueryRunner {
 
         // `SELECT COUNT(*)`, pinning the session variables to the read's connection so a
         // policy counts the rows it filters (#329). The same method the GraphQL `<name>Count`
-        // sibling uses: one count path, so the two surfaces cannot disagree.
-        self.ctx
-            .adapter
-            .count_where_query(
-                &read.sql_source,
-                read.composed_where.as_ref(),
-                &read.session_pairs(),
-                query_match.query_def.read_routing,
-            )
-            .await
+        // sibling uses: one count path, so the two surfaces cannot disagree. A function root
+        // counts the rows of the call its list reads, bound to the same arguments.
+        let routing = query_match.query_def.read_routing;
+        match &read.source_args {
+            Some(args) => {
+                self.ctx
+                    .adapter
+                    .count_call_where_query(
+                        &read.sql_source,
+                        args,
+                        read.composed_where.as_ref(),
+                        &read.session_pairs(),
+                        routing,
+                    )
+                    .await
+            },
+            None => {
+                self.ctx
+                    .adapter
+                    .count_where_query(
+                        &read.sql_source,
+                        read.composed_where.as_ref(),
+                        &read.session_pairs(),
+                        routing,
+                    )
+                    .await
+            },
+        }
     }
 }
 

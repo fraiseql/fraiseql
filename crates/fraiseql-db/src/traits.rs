@@ -1221,6 +1221,50 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
         Ok(rows.len() as u64)
     }
 
+    /// Count the rows the set-returning function `function` returns, called with `args`,
+    /// that match `where_clause`, without materialising them.
+    ///
+    /// The count of a query read from a function: the `<name>Count` sibling of such a
+    /// query counts the rows of the same call its list reads, under the same filter, with
+    /// `session_vars` applied as for [`count_where_query`](Self::count_where_query).
+    ///
+    /// # Default implementation
+    ///
+    /// The default reads the call's matching rows through
+    /// [`execute_with_projection_arc_with_session`](Self::execute_with_projection_arc_with_session)
+    /// and counts them, so an adapter that cannot read a function source refuses its count
+    /// as it refuses its read. `PostgresAdapter` overrides it with
+    /// `SELECT COUNT(*) FROM function($1, …) WHERE …`.
+    ///
+    /// # Errors
+    ///
+    /// As the read it counts; `FraiseQLError::Database` if the query fails.
+    async fn count_call_where_query(
+        &self,
+        function: &str,
+        args: &[serde_json::Value],
+        where_clause: Option<&WhereClause>,
+        session_vars: &[(&str, &str)],
+        routing: ReadRouting,
+    ) -> Result<u64> {
+        let request = ProjectionRequest {
+            view: function,
+            source_args: Some(args),
+            projection: None,
+            where_clause,
+            order_by: None,
+            limit: None,
+            offset: None,
+            matched_up_to: None,
+            decimals: None,
+            scalar_keys: None,
+        };
+        let rows = self
+            .execute_with_projection_arc_with_session(&request, session_vars, routing)
+            .await?;
+        Ok(rows.len() as u64)
+    }
+
     /// Connection-affine variant of
     /// [`execute_with_projection_arc`](Self::execute_with_projection_arc).
     ///

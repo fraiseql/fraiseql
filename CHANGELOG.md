@@ -2119,6 +2119,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **A query read from a function can have a count sibling (#1729).** `"count": true` beside
+  `"sql_source_kind": "function"` compiles, and `<name>Count` counts the rows of the same call
+  its list reads: the same arguments, inject params and parameters filled from `where`, under
+  the same `where` and row policy. PostgreSQL runs it as `SELECT count(*) FROM fn($1, …)
+  WHERE …`. The `DatabaseAdapter` trait gains `count_call_where_query`, whose default reads
+  the call's rows and counts them.
+
 - **A query read from a function can fill a parameter from the request's `where` (#1744).**
   An argument declared `"from_where": "<field>.<op>"` (`op` one of `eq`, `gt`, `gte`, `lt`,
   `lte`) is a parameter of the function, bound at its place among the arguments to that

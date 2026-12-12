@@ -45,6 +45,19 @@ impl DatabaseAdapter for MockAdapter {
         true
     }
 
+    // A test double that counts a call in the database, as `PostgresAdapter` does: a total
+    // no read of its rows gives, so a test sees which method answered.
+    async fn count_call_where_query(
+        &self,
+        _function: &str,
+        _args: &[serde_json::Value],
+        _where_clause: Option<&WhereClause>,
+        _session_vars: &[(&str, &str)],
+        _routing: ReadRouting,
+    ) -> Result<u64> {
+        Ok(17)
+    }
+
     // A test double that answers every projection read as text.
     async fn execute_with_projection_raw_with_session(
         &self,
@@ -207,6 +220,25 @@ async fn schema_storage_bytes_is_forwarded_through_the_cache() {
     let cache = QueryResultCache::new(CacheConfig::enabled());
     let adapter = CachedDatabaseAdapter::new(MockAdapter::new(), cache, "1.0.0".to_string());
     assert_eq!(adapter.schema_storage_bytes("tenant_a").await.unwrap(), Some(8));
+}
+
+/// The server wraps every adapter in the cache, so the trait's default here would count a
+/// function root's rows in memory instead of letting the wrapped adapter count its call.
+#[tokio::test]
+async fn the_count_of_a_call_is_answered_by_the_wrapped_adapter() {
+    let cache = QueryResultCache::new(CacheConfig::enabled());
+    let adapter = CachedDatabaseAdapter::new(MockAdapter::new(), cache, "1.0.0".to_string());
+    let total = adapter
+        .count_call_where_query(
+            "app.fn_line_items",
+            &[json!("a1")],
+            None,
+            &[],
+            fraiseql_db::types::ReadRouting::Any,
+        )
+        .await
+        .unwrap();
+    assert_eq!(total, 17);
 }
 
 /// The server wraps every adapter in the cache, so the trait's default here would print

@@ -2101,6 +2101,64 @@ fn changelog_prepare_hint(detail: &str) -> &'static str {
 }
 
 impl PostgresAdapter {
+    /// Run `sql`, a `SELECT COUNT(*)` binding `source_params` then `typed_params`, with
+    /// `session_vars` applied on the connection that runs it.
+    async fn count_statement(
+        &self,
+        sql: &str,
+        source_params: &[FlexParam],
+        typed_params: &[QueryParam],
+        session_vars: &[(&str, &str)],
+        routing: ReadRouting,
+    ) -> Result<u64> {
+        let param_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = source_params
+            .iter()
+            .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
+            .chain(crate::types::as_sql_param_refs(typed_params))
+            .collect();
+
+        // Structurally read-only: replica-eligible, and `set_config` + SELECT are
+        // both fine inside a hot-standby read-only transaction (#407).
+        let row = if session_vars.is_empty() {
+            let client = self.acquire_read_connection_with_retry(routing).await?;
+            client.query_one(sql, &param_refs).await.map_err(|e| {
+                crate::postgres::database_error(
+                    format!("Count query failed: {}", pg_detail(&e)),
+                    &e,
+                )
+            })?
+        } else {
+            // Session variables must land on the *same* connection as the count,
+            // or an RLS-filtered page gets an unfiltered total beside it (#329).
+            let mut client = self.acquire_read_connection_with_retry(routing).await?;
+            let txn = client.build_transaction().start().await.map_err(|e| {
+                crate::postgres::database_error(
+                    format!("Failed to start count session-var transaction: {}", pg_detail(&e)),
+                    &e,
+                )
+            })?;
+            super::database::apply_session_vars(&txn, session_vars).await?;
+            let row = txn.query_one(sql, &param_refs).await.map_err(|e| {
+                crate::postgres::database_error(
+                    format!("Count query failed: {}", pg_detail(&e)),
+                    &e,
+                )
+            })?;
+            txn.commit().await.map_err(|e| {
+                crate::postgres::database_error(
+                    format!("Failed to commit count session-var transaction: {}", pg_detail(&e)),
+                    &e,
+                )
+            })?;
+            row
+        };
+
+        let total: i64 = row.get(0);
+        // COUNT(*) is never negative, so the bit pattern is the value; `cast_unsigned`
+        // states that intent where `as u64` would only imply it.
+        Ok(total.cast_unsigned())
+    }
+
     /// [`DatabaseAdapter::execute_raw_query`], with each column as PostgreSQL described it
     /// and each `numeric` cell a string of the digits PostgreSQL printed.
     ///
@@ -2569,49 +2627,25 @@ impl DatabaseAdapter for PostgresAdapter {
         session_vars: &[(&str, &str)],
         routing: ReadRouting,
     ) -> Result<u64> {
-        let (sql, typed_params) = super::build_count_sql(view, where_clause)?;
-        let param_refs = crate::types::as_sql_param_refs(&typed_params);
+        let (sql, typed_params) =
+            super::build_count_sql(super::ReadFrom::relation(view), where_clause)?;
+        self.count_statement(&sql, &[], &typed_params, session_vars, routing).await
+    }
 
-        // Structurally read-only: replica-eligible, and `set_config` + SELECT are
-        // both fine inside a hot-standby read-only transaction (#407).
-        let row = if session_vars.is_empty() {
-            let client = self.acquire_read_connection_with_retry(routing).await?;
-            client.query_one(&sql, &param_refs).await.map_err(|e| {
-                crate::postgres::database_error(
-                    format!("Count query failed: {}", pg_detail(&e)),
-                    &e,
-                )
-            })?
-        } else {
-            // Session variables must land on the *same* connection as the count,
-            // or an RLS-filtered page gets an unfiltered total beside it (#329).
-            let mut client = self.acquire_read_connection_with_retry(routing).await?;
-            let txn = client.build_transaction().start().await.map_err(|e| {
-                crate::postgres::database_error(
-                    format!("Failed to start count session-var transaction: {}", pg_detail(&e)),
-                    &e,
-                )
-            })?;
-            super::database::apply_session_vars(&txn, session_vars).await?;
-            let row = txn.query_one(&sql, &param_refs).await.map_err(|e| {
-                crate::postgres::database_error(
-                    format!("Count query failed: {}", pg_detail(&e)),
-                    &e,
-                )
-            })?;
-            txn.commit().await.map_err(|e| {
-                crate::postgres::database_error(
-                    format!("Failed to commit count session-var transaction: {}", pg_detail(&e)),
-                    &e,
-                )
-            })?;
-            row
-        };
-
-        let total: i64 = row.get(0);
-        // COUNT(*) is never negative, so the bit pattern is the value; `cast_unsigned`
-        // states that intent where `as u64` would only imply it.
-        Ok(total.cast_unsigned())
+    /// `SELECT COUNT(*) FROM function($1, …)`: the call's arguments bound first, as the
+    /// read it counts binds them, then the predicate's.
+    async fn count_call_where_query(
+        &self,
+        function: &str,
+        args: &[serde_json::Value],
+        where_clause: Option<&WhereClause>,
+        session_vars: &[(&str, &str)],
+        routing: ReadRouting,
+    ) -> Result<u64> {
+        let (sql, typed_params) =
+            super::build_count_sql(super::ReadFrom::function(function, args.len()), where_clause)?;
+        self.count_statement(&sql, &bound_values(args), &typed_params, session_vars, routing)
+            .await
     }
 
     async fn execute_with_projection_arc_with_session(

@@ -2,9 +2,9 @@
 //!
 //! A function root binds its arguments, then its `inject_params`, to the function's
 //! parameters, and is otherwise read like the relation it returns: the row policy and the
-//! client's filter scope its rows, and the page caps bound them. What it cannot serve —
-//! a count, a stream, a Relay page, a composed nested level, a row-shaped read — is
-//! refused, never read as a relation of the function's name.
+//! client's filter scope its rows, and the page caps bound them. A count counts the rows of
+//! the call. What it cannot serve — a stream, a Relay page, a composed nested level, a
+//! row-shaped read — is refused, never read as a relation of the function's name.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -308,19 +308,78 @@ fn is_unsupported(err: &FraiseQLError) -> bool {
     matches!(err, FraiseQLError::Unsupported { .. })
 }
 
+/// `lineItems` with its `lineItemsCount` sibling, as the compiler emits it.
+fn with_count(mut schema: CompiledSchema) -> CompiledSchema {
+    let count = schema.queries[0].count_sibling();
+    schema.queries.push(count);
+    schema
+}
+
 #[tokio::test]
-async fn a_count_of_a_function_root_is_refused() {
+async fn a_count_of_a_function_root_counts_the_rows_of_its_call() {
     let (executor, adapter) = executor(plain_schema(), RuntimeConfig::default());
     let qm = executor
         .matcher()
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
-    let err = executor
+    let total = executor
         .count_rows(&qm, None, Some(&principal()))
         .await
-        .expect_err("a function root has no count");
-    assert!(is_unsupported(&err), "{err:?}");
-    assert!(adapter.captured_where().is_none());
+        .expect("a count of a function root");
+    assert_eq!(total, 2);
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![serde_json::json!("a1"), serde_json::json!("2026-01-01")]),
+        "the count reads the call, not a relation of the function's name"
+    );
+}
+
+#[tokio::test]
+async fn a_count_sibling_of_a_function_root_counts_its_call_under_the_same_filter() {
+    let (executor, adapter) = executor(with_count(plain_schema()), RuntimeConfig::default());
+    let response = executor
+        .execute_with_security(
+            r#"{ lineItemsCount(assetId: "a1", where: { label: { eq: "Rental" } }) }"#,
+            None,
+            &principal(),
+        )
+        .await
+        .expect("a count sibling of a function root");
+    assert_eq!(response["data"]["lineItemsCount"], 2, "{response}");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![serde_json::json!("a1"), serde_json::json!("today")])
+    );
+    assert!(where_text(&adapter).contains("Rental"), "{}", where_text(&adapter));
+}
+
+#[tokio::test]
+async fn a_count_sibling_binds_the_tenant_its_list_binds() {
+    let (executor, adapter) =
+        executor(with_count(schema_with(tenant_scoped)), RuntimeConfig::default());
+    executor
+        .execute_with_security(r#"{ lineItemsCount(assetId: "a1") }"#, None, &principal())
+        .await
+        .expect("a tenant-bound count");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::json!("today"),
+            serde_json::json!("tenant-abc")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_count_sibling_is_scoped_by_the_row_policy() {
+    let config = RuntimeConfig::default().with_rls_policy(Arc::new(OwnerPolicy));
+    let (executor, adapter) = executor(with_count(plain_schema()), config);
+    executor
+        .execute_with_security(r#"{ lineItemsCount(assetId: "a1") }"#, None, &principal())
+        .await
+        .expect("a scoped count");
+    assert!(where_text(&adapter).contains("user-42"), "{}", where_text(&adapter));
 }
 
 #[tokio::test]
@@ -706,4 +765,25 @@ fn a_bound_parameter_counts_toward_the_functions_arity_at_its_position() {
     assert_eq!(query.function_arity(), 3);
     let names: Vec<&str> = query.function_parameters().iter().map(|p| p.name()).collect();
     assert_eq!(names, ["assetId", "labelFrom", "asOf"]);
+}
+
+#[tokio::test]
+async fn a_count_sibling_binds_the_parameters_its_list_fills_from_where() {
+    let (executor, adapter) = executor(with_count(bound_schema(|_| {})), RuntimeConfig::default());
+    executor
+        .execute_with_security(
+            r#"{ lineItemsCount(assetId: "a1", where: { label: { gte: "R" } }) }"#,
+            None,
+            &principal(),
+        )
+        .await
+        .expect("a count bound to its where");
+    assert_eq!(
+        adapter.captured_source(),
+        function_read(vec![
+            serde_json::json!("a1"),
+            serde_json::json!("R"),
+            serde_json::json!("today")
+        ])
+    );
 }

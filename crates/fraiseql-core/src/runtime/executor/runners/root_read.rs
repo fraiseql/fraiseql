@@ -655,11 +655,11 @@ impl QueryRunner {
 
         // 2. A document's root that is not a plain read goes to its own runner, gated above and
         //    before anything composes a statement for it.
-        // A function root is read only as the rows of its call: what would read it as a
-        // relation of its name, or number its rows across requests, is refused.
+        // A function root is read only as the rows of its call, and counted as them: what
+        // would read it as a relation of its name, or number its rows across requests, is
+        // refused.
         if !query_def.sql_source_kind.is_relation() {
             let refused = match door {
-                Door::Count => Some("a count"),
                 Door::Direct {
                     cost: DirectReadCost::Composed,
                     ..
@@ -669,7 +669,7 @@ impl QueryRunner {
                     ..
                 } => Some("a row-shaped read"),
                 Door::Document | Door::Connection if query_def.relay => Some("a Relay connection"),
-                Door::Document | Door::Direct { .. } | Door::Connection => None,
+                Door::Document | Door::Direct { .. } | Door::Count | Door::Connection => None,
             };
             if let Some(what) = refused {
                 return Err(refuse_function_root(&query_def.name, what));

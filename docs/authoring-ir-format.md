@@ -350,11 +350,15 @@ The compiler derives no page order for a function root: the entity identity it f
 `orderBy` comes in the order the function returns rows. Declare `pagination_order` to name a
 unique column the function returns; `[query_defaults] pagination_order = "refuse"` requires it.
 
-Refused at compile time beside `relay`, `count`, `rest_stream` and a `rest` block, and when
-`sql_source` is absent. Each of those reads the relation's rows with a statement of its own,
-and a function root's rows exist only as the result of one call. The server refuses a Relay
-connection, a count, a streamed export and a composed or row-shaped read of one, and the node
-lookup never picks a function root as "the query that reads" a type. `compile --database` and `validate --against-db` check the function against the
+`"count": true` emits a `<name>Count` sibling that counts the rows of the same call, bound to
+the same arguments and inject params, after the same `where` and row policy:
+`SELECT count(*) FROM billing.fn_line_items($1, $2) WHERE …`.
+
+Refused at compile time beside `relay`, `rest_stream` and a `rest` block, and when `sql_source`
+is absent. Each of those reads the relation's rows with a statement of its own, and a function
+root's rows exist only as the result of one call. The server refuses a Relay connection, a
+streamed export and a composed or row-shaped read of one, and the node lookup never picks a
+function root as "the query that reads" a type. `compile --database` and `validate --against-db` check the function against the
 catalog ([database contract](guides/database-contract-validation.md#the-function-a-query-reads-1690)).
 
 ### A Parameter Filled From `where`

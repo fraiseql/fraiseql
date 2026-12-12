@@ -474,9 +474,10 @@ impl SchemaConverter {
     /// setting.
     ///
     /// A function root's rows exist only as the result of one call bound to the request's
-    /// arguments. Every read below issues a statement of its own over the query's relation —
-    /// a keyset page, a `COUNT(*)`, a streamed export — so each would have nothing to read.
-    /// The server refuses those three too; refusing here says so before the first request does.
+    /// arguments; its count sibling counts the rows of that same call. Every read below
+    /// issues a statement of its own over the query's relation — a keyset page, a streamed
+    /// export — so each would have nothing to read. The server refuses those two too;
+    /// refusing here says so before the first request does.
     /// A REST block is refused here only: the surface derives a detail route by id over the
     /// relation, which the server refuses as a row-shaped read.
     fn refuse_reads_a_function_root_cannot_serve(query: &IntermediateQuery) -> Result<()> {
@@ -495,8 +496,6 @@ impl SchemaConverter {
                 "relay = true",
                 "a Relay connection pages by keyset over a cursor column of the relation",
             ))
-        } else if query.count {
-            Some(("count = true", "the count sibling is a SELECT COUNT(*) over the relation"))
         } else if query.rest_stream {
             Some(("rest_stream = true", "a streamed export reads the relation by a cursor"))
         } else if query.rest.is_some() {

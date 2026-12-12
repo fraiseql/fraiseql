@@ -927,6 +927,21 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         self.adapter.count_where_query(view, where_clause, session_vars, routing).await
     }
 
+    async fn count_call_where_query(
+        &self,
+        function: &str,
+        args: &[serde_json::Value],
+        where_clause: Option<&WhereClause>,
+        session_vars: &[(&str, &str)],
+        routing: ReadRouting,
+    ) -> Result<u64> {
+        // Straight through and uncached, as `count_where_query`: the inner adapter's
+        // `SELECT COUNT(*)` over the call rather than the default's read of its rows.
+        self.adapter
+            .count_call_where_query(function, args, where_clause, session_vars, routing)
+            .await
+    }
+
     async fn execute_where_query_arc_with_session(
         &self,
         view: &str,

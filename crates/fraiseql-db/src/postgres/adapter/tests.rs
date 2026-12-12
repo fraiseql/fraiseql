@@ -6,8 +6,9 @@ use fraiseql_error::FraiseQLError;
 
 use super::{
     HnswIterativeScan, IvfflatIterativeScan, PoolPrewarmConfig, PostgresAdapter, PostgresTlsConfig,
-    ReadFrom, SearchPath, VectorScanConfig, build_projection_select_sql, build_where_select_sql,
-    build_where_select_sql_ordered, compose_startup_options, with_matched_count,
+    ReadFrom, SearchPath, VectorScanConfig, build_count_sql, build_projection_select_sql,
+    build_where_select_sql, build_where_select_sql_ordered, compose_startup_options,
+    with_matched_count,
 };
 
 // ── build_where_select_sql ─────────────────────────────────────────────────
@@ -723,6 +724,27 @@ fn a_counted_function_source_counts_the_same_call() {
     );
     assert!(sql.contains("LIMIT $4"), "the bound follows the page's placeholders: {sql}");
     assert_eq!(params.len(), 3);
+}
+
+#[test]
+fn the_count_of_a_function_root_counts_its_call_with_the_filter_after_the_parameters() {
+    let (sql, params) =
+        build_count_sql(ReadFrom::function("app.fn_line_items", 2), Some(&label_is("Rental")))
+            .unwrap();
+    assert!(
+        sql.starts_with(r#"SELECT COUNT(*) FROM "app"."fn_line_items"($1, $2) WHERE "#),
+        "{sql}"
+    );
+    assert!(sql.contains("= $3"), "{sql}");
+    assert_eq!(params.len(), 1, "the function's own arguments are bound by the caller");
+}
+
+#[test]
+fn the_count_of_a_relation_numbers_its_filter_from_one() {
+    let (sql, _) =
+        build_count_sql(ReadFrom::relation("app.v_line_item"), Some(&label_is("Rental"))).unwrap();
+    assert!(sql.starts_with(r#"SELECT COUNT(*) FROM "app"."v_line_item" WHERE "#), "{sql}");
+    assert!(sql.contains("= $1"), "{sql}");
 }
 
 // ── decode_cell: the time rungs and the undecoded interval ─────────────────

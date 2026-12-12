@@ -1989,14 +1989,18 @@ pub(super) fn build_where_select_sql(
 /// would stop agreeing. No `ORDER BY` (it cannot change a count, and sorting the
 /// rows first is pure cost) and no `LIMIT`/`OFFSET` (the total is the whole
 /// point).
+///
+/// A function's call binds its arguments first, as `$1 … $n`; the predicate's placeholders
+/// are numbered after them, as the row query's are.
 pub(super) fn build_count_sql(
-    view: &str,
+    from: ReadFrom<'_>,
     where_clause: Option<&WhereClause>,
 ) -> Result<(String, Vec<QueryParam>)> {
-    let mut sql = format!("SELECT COUNT(*) FROM {}", quote_postgres_identifier(view));
+    let mut sql = format!("SELECT COUNT(*) FROM {}", from.sql());
     let typed_params: Vec<QueryParam> = if let Some(clause) = where_clause {
         let generator = PostgresWhereGenerator::new(PostgresDialect);
-        let (where_sql, where_params) = generator.generate(clause)?;
+        let (where_sql, where_params) =
+            generator.generate_with_param_offset(clause, from.bound())?;
         sql.push_str(" WHERE ");
         sql.push_str(&where_sql);
         where_params.into_iter().map(QueryParam::from).collect()
