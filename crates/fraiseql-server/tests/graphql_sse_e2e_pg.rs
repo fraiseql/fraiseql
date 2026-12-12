@@ -224,7 +224,7 @@ async fn boot_schema(config: ServerConfig, schema: CompiledSchema) -> Option<Tes
     let url = try_database_url()?;
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
     seed(&adapter).await;
-    Some(Box::pin(TestServer::start_with_config(config, schema, adapter)).await)
+    Some(Box::pin(TestServer::start_with_config(&url, config, schema)).await)
 }
 
 /// The schema under a compiled `[validation] max_offset`.
@@ -1107,9 +1107,9 @@ async fn assert_revocation_cuts_the_delivery(
     let adapter = Arc::new(PostgresAdapter::new(url).await.expect("adapter"));
     seed(&adapter).await;
     let server = Box::pin(TestServer::start_with_revocation(
+        url,
         auth_config(issuer, 1),
         schema(),
-        adapter,
         Arc::clone(&revocation),
     ))
     .await;

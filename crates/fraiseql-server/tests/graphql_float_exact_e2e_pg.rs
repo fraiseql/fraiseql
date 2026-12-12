@@ -84,7 +84,7 @@ async fn boot() -> Option<TestServer> {
     let url = try_database_url()?;
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
     seed(&adapter).await;
-    Some(Box::pin(TestServer::start_with_config(config(), schema(), adapter)).await)
+    Some(Box::pin(TestServer::start_with_config(&url, config(), schema())).await)
 }
 
 /// POST `body` as it is, byte for byte: the operand's text must reach the server unchanged.

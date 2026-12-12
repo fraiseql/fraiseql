@@ -17,109 +17,26 @@
 //!    functions at all**. A whole dispatch surface that no in-process test could reach, which is
 //!    exactly the shape #748 was about.
 //!
-//! The functions section now travels with the server (`with_functions_config`), so
-//! every entry point provisions from the same value and none reads `schema_path`.
+//! The functions section now travels with the server, in the artifact it is built from,
+//! so every entry point provisions from the same value and none reads `schema_path`.
 //!
 //! #1332 was the same defect one entry point later: `serve_mcp_stdio` never provisioned,
 //! so on the stdio transport no function was loaded and no before-mutation chain ran.
 //!
-//! **Execution engine:** in-memory (no database required)
-//! **Infrastructure:** none
+//! Each server is built as the binary builds one, by `build_server`, on a database of
+//! its own; nothing here reads from it.
+//!
+//! **Execution engine:** `PostgreSQL` (a fresh database per case)
+//! **Infrastructure:** `DATABASE_URL`
 //! **Parallelism:** safe (ephemeral port per entry point)
 
 #![cfg(feature = "functions-runtime")]
 
-use std::{collections::HashMap, sync::Arc};
-
-use async_trait::async_trait;
-use fraiseql_core::{
-    db::{
-        DatabaseAdapter, DatabaseType, WhereClause,
-        types::{JsonbValue, OrderByClause, PoolMetrics},
-    },
-    error::Result as FraiseQLResult,
-    schema::{CompiledSchema, SqlProjectionHint},
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::{
+    Artifact, Server, build_server, schema::loader::FunctionsConfig, server_config::ServerConfig,
 };
-use fraiseql_server::{Server, schema::loader::FunctionsConfig, server_config::ServerConfig};
-
-#[derive(Debug, Clone)]
-struct NoopAdapter;
-
-#[async_trait]
-impl DatabaseAdapter for NoopAdapter {
-    // A test double: the session variables a read carries are accepted (#1115).
-    fn applies_session_variables(&self) -> bool {
-        true
-    }
-
-    async fn execute_where_query(
-        &self,
-        _view: &str,
-        _where_clause: Option<&WhereClause>,
-        _limit: Option<u32>,
-        _offset: Option<u32>,
-        _order_by: Option<&[OrderByClause]>,
-    ) -> FraiseQLResult<Vec<JsonbValue>> {
-        Ok(vec![])
-    }
-
-    async fn execute_with_projection(
-        &self,
-        _view: &str,
-        _projection: Option<&SqlProjectionHint>,
-        _where_clause: Option<&WhereClause>,
-        _limit: Option<u32>,
-        _offset: Option<u32>,
-        _order_by: Option<&[OrderByClause]>,
-    ) -> FraiseQLResult<Vec<JsonbValue>> {
-        Ok(vec![])
-    }
-
-    fn database_type(&self) -> DatabaseType {
-        DatabaseType::PostgreSQL
-    }
-
-    async fn health_check(&self) -> FraiseQLResult<()> {
-        Ok(())
-    }
-
-    fn pool_metrics(&self) -> PoolMetrics {
-        PoolMetrics::default()
-    }
-
-    async fn execute_raw_query(
-        &self,
-        _sql: &str,
-    ) -> FraiseQLResult<Vec<HashMap<String, serde_json::Value>>> {
-        Ok(vec![])
-    }
-
-    async fn execute_parameterized_aggregate(
-        &self,
-        _sql: &str,
-        _params: &[serde_json::Value],
-    ) -> FraiseQLResult<Vec<HashMap<String, serde_json::Value>>> {
-        Ok(vec![])
-    }
-}
-
-// async_trait: dyn-dispatch required; remove when RTN + Send is stable (RFC 3425)
-#[async_trait::async_trait]
-impl fraiseql_core::db::traits::Writer for NoopAdapter {
-    async fn execute_write(
-        &self,
-        request: &fraiseql_core::db::traits::WriteRequest<'_>,
-        gate: fraiseql_core::db::traits::MutationRowGate<'_>,
-    ) -> std::result::Result<
-        Vec<std::collections::HashMap<String, serde_json::Value>>,
-        fraiseql_core::error::FraiseQLError,
-    > {
-        let _ = (request, gate);
-        Err(fraiseql_core::error::FraiseQLError::Unsupported {
-            message: "this test double does not write".to_string(),
-        })
-    }
-}
+use fraiseql_test_support::boot_locks::{FreshDatabase, fresh_database};
 
 /// A functions section declaring one WASM function whose module does not exist.
 ///
@@ -138,8 +55,9 @@ fn functions_with_a_missing_module() -> FunctionsConfig {
 /// `schema_path` deliberately names a file that is not there: after #896 nothing on
 /// the serve path reads it, so boot must not depend on it. The bind address is an
 /// ephemeral loopback port, for the entry point that binds its own listener.
-fn config_with_no_schema_file() -> ServerConfig {
+fn config_with_no_schema_file(database: &FreshDatabase) -> ServerConfig {
     ServerConfig {
+        database_url: database.url(),
         schema_path: "/nonexistent/schema.compiled.json".into(),
         bind_addr: "127.0.0.1:0".parse().expect("loopback address"),
         // #874: production validate() refuses cors_enabled = true with empty origins
@@ -163,11 +81,14 @@ fn schema_with_mcp() -> CompiledSchema {
     }
 }
 
-async fn server(functions: Option<FunctionsConfig>) -> Server {
-    Server::new(config_with_no_schema_file(), schema_with_mcp(), Arc::new(NoopAdapter), None)
+async fn server(database: &FreshDatabase, functions: Option<FunctionsConfig>) -> Server {
+    let artifact = Artifact {
+        schema: schema_with_mcp(),
+        functions,
+    };
+    Box::pin(build_server(config_with_no_schema_file(database), artifact))
         .await
-        .expect("Server::new must not need a schema file")
-        .with_functions_config(functions)
+        .expect("the server must build without a schema file")
 }
 
 /// The ways a built `Server` starts serving. Each is driven to the end of its boot
@@ -225,12 +146,14 @@ impl EntryPoint {
 /// point that drifted from the others, so the assertion is that none can.
 #[tokio::test]
 async fn every_serve_entry_point_provisions_functions_from_the_supplied_section() {
+    let Some(database) = fresh_database("functions_entry_points").await else {
+        return;
+    };
     for &entry in EntryPoint::ALL {
-        let err = Box::pin(entry.boot(server(Some(functions_with_a_missing_module())).await))
-            .await
-            .expect_err(&format!(
-                "{entry:?}: a declared function whose module is missing must fail the boot"
-            ));
+        let server = Box::pin(server(&database, Some(functions_with_a_missing_module()))).await;
+        let err = Box::pin(entry.boot(server)).await.expect_err(&format!(
+            "{entry:?}: a declared function whose module is missing must fail the boot"
+        ));
         let msg = err.to_string();
         assert!(
             msg.contains("on_create_user"),
@@ -250,8 +173,12 @@ async fn every_serve_entry_point_provisions_functions_from_the_supplied_section(
 /// a stdio server that boots goes on to serve stdin, which is the test's own.
 #[tokio::test]
 async fn without_a_functions_section_the_same_server_boots() {
+    let Some(database) = fresh_database("functions_no_section").await else {
+        return;
+    };
     for entry in [EntryPoint::WithShutdown, EntryPoint::OnListener] {
-        Box::pin(entry.boot(server(None).await)).await.unwrap_or_else(|e| {
+        let server = Box::pin(server(&database, None)).await;
+        Box::pin(entry.boot(server)).await.unwrap_or_else(|e| {
             panic!("{entry:?}: no functions declared ⇒ nothing to provision: {e}")
         });
     }

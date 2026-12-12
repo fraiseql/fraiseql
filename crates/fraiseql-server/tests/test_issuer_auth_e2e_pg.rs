@@ -1,18 +1,15 @@
 //! A server whose `[auth]` section comes from the shared test issuer boots by
 //! discovery, admits the issuer's tokens and refuses everything else.
 //!
-//! No database: the adapter fails every query, and none of these requests reaches
-//! one.
-
-use std::sync::Arc;
+//! Each case boots the server as a program does, through `build_server`, on a
+//! database of its own; none of these requests reads from it.
 
 use fraiseql_core::{
     schema::CompiledSchema,
     security::{OidcConfig, oidc::MeEndpointConfig},
 };
 use fraiseql_server::server_config::ServerConfig;
-use fraiseql_test_support::issuer::TestIssuer;
-use fraiseql_test_utils::failing_adapter::FailingAdapter;
+use fraiseql_test_support::{boot_locks::fresh_database, issuer::TestIssuer};
 use serde_json::Value;
 
 mod common;
@@ -20,8 +17,8 @@ mod common;
 use crate::common::{server_harness::TestServer, test_issuer::oidc_config};
 
 /// A server whose `[auth]` is the helper's, with `/auth/me` mounted so a request
-/// can show which subject the server saw.
-async fn server(issuer: &TestIssuer, required: bool) -> TestServer {
+/// can show which subject the server saw. `None` when there is no PostgreSQL.
+async fn server(issuer: &TestIssuer, required: bool) -> Option<TestServer> {
     let auth = OidcConfig {
         me: Some(MeEndpointConfig {
             enabled:       true,
@@ -34,10 +31,10 @@ async fn server(issuer: &TestIssuer, required: bool) -> TestServer {
         cors_enabled: false,
         ..ServerConfig::default()
     };
-    Box::pin(TestServer::start_with_config(
+    Box::pin(TestServer::on_database(
+        fresh_database("issuer_auth").await,
         config,
         CompiledSchema::default(),
-        Arc::new(FailingAdapter::new()),
     ))
     .await
 }
@@ -59,7 +56,9 @@ async fn me(server: &TestServer, token: &str) -> (u16, Value) {
 #[tokio::test]
 async fn a_token_the_issuer_mints_is_admitted_as_its_subject() {
     let issuer = TestIssuer::start().await;
-    let server = server(&issuer, true).await;
+    let Some(server) = server(&issuer, true).await else {
+        return;
+    };
 
     let (status, body) = me(&server, &issuer.mint(&issuer.claims().set("sub", "alice"))).await;
 
@@ -70,7 +69,9 @@ async fn a_token_the_issuer_mints_is_admitted_as_its_subject() {
 #[tokio::test]
 async fn a_token_signed_by_a_key_the_issuer_does_not_publish_is_refused() {
     let issuer = TestIssuer::start().await;
-    let server = server(&issuer, true).await;
+    let Some(server) = server(&issuer, true).await else {
+        return;
+    };
 
     let (status, body) = me(&server, &issuer.foreign_token(&issuer.claims())).await;
 
@@ -80,7 +81,9 @@ async fn a_token_signed_by_a_key_the_issuer_does_not_publish_is_refused() {
 #[tokio::test]
 async fn a_token_naming_another_issuer_is_refused() {
     let issuer = TestIssuer::start().await;
-    let server = server(&issuer, true).await;
+    let Some(server) = server(&issuer, true).await else {
+        return;
+    };
 
     let token = issuer.mint(&issuer.claims().set("iss", "http://127.0.0.1:1"));
     let (status, body) = me(&server, &token).await;
@@ -91,7 +94,9 @@ async fn a_token_naming_another_issuer_is_refused() {
 #[tokio::test]
 async fn a_token_for_another_audience_is_refused() {
     let issuer = TestIssuer::start().await;
-    let server = server(&issuer, true).await;
+    let Some(server) = server(&issuer, true).await else {
+        return;
+    };
 
     let token = issuer.mint(&issuer.claims().set("aud", "another-api"));
     let (status, body) = me(&server, &token).await;
@@ -102,7 +107,9 @@ async fn a_token_for_another_audience_is_refused() {
 #[tokio::test]
 async fn a_request_without_a_bearer_is_refused_when_auth_is_required() {
     let issuer = TestIssuer::start().await;
-    let server = server(&issuer, true).await;
+    let Some(server) = server(&issuer, true).await else {
+        return;
+    };
 
     let response = reqwest::Client::new()
         .post(format!("{}/graphql", server.url))

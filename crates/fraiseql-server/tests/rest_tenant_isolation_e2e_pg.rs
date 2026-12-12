@@ -33,8 +33,6 @@
 #![cfg(feature = "rest")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
-use std::sync::Arc;
-
 use fraiseql_core::{
     db::postgres::PostgresAdapter,
     prelude::DatabaseAdapter as _,
@@ -287,7 +285,7 @@ async fn start_with_schema(authenticated: bool, schema: CompiledSchema) -> Optio
     };
     // Boxed: `Server::new`'s future is ~18 KiB and `clippy::large_futures` (pedantic,
     // denied) rejects awaiting it inline at every call site.
-    let server = Box::pin(TestServer::start_with_config(config, schema, Arc::new(adapter))).await;
+    let server = Box::pin(TestServer::start_with_config(&url, config, schema)).await;
     Some(Rig { server, issuer })
 }
 

@@ -118,7 +118,7 @@ const (
 	// integration legs, loud-panic on a missing DATABASE_URL by contract).
 	// The suite-coverage gate (tools/check-suite-coverage.py, preflight)
 	// fails when a new binary lands in no leg, so this list cannot rot (#992).
-	serverInProcessTests = " --test admin_api_security_test --test admin_authz_test --test admission_control_test --test api_admin_tests --test api_design_audit_tests --test api_design_security_tests --test api_federation_tests --test api_infrastructure_tests --test api_query_tests --test api_schema_tests --test apq_mutation_e2e_test --test auth_me_integration_test --test auth_regression_test --test backpressure_overload_test --test backpressure_test --test changelog_cascade_compose_boot --test config_struct_test --test endpoint_auth_defaults_test --test endpoint_health_tests --test error_handling_validation_test --test example_validation_test --test functions_platform_pins_test --test graphql_http_layer_test --test graphql_request_validation_test --test grpc_transport_e2e_test --test introspection_gate_e2e_test --test introspection_mutation_authz_test --test introspection_security_test --test metrics_facade_scrape --test metrics_integration_test --test multitenancy_test --test observability_test --test platform_e2e_test --test production_safety_test --test profile_error_redaction_test --test profile_query_limits_test --test rate_limiting_integration_test --test rate_limit_rejected_total_test --test rate_limit_sweep_is_scheduled_test --test rest_transport_e2e_test --test security --test property --test security_stack_integration_test --test service_account_conformance_test --test studio_admin_api_test --test studio_e2e_test --test studio_metrics_test --test studio_shell_test --test subscription_trusted_documents_ws_test --test tracing_integration_test --test typename_e2e_test --test v230_integration_tests"
+	serverInProcessTests = " --test admin_api_security_test --test admin_authz_test --test admission_control_test --test api_admin_tests --test api_design_audit_tests --test api_design_security_tests --test api_federation_tests --test api_infrastructure_tests --test api_query_tests --test api_schema_tests --test apq_mutation_e2e_test --test auth_me_integration_test --test auth_regression_test --test backpressure_overload_test --test backpressure_test --test config_struct_test --test endpoint_health_tests --test error_handling_validation_test --test example_validation_test --test functions_platform_pins_test --test graphql_http_layer_test --test graphql_request_validation_test --test grpc_transport_e2e_test --test introspection_gate_e2e_test --test introspection_mutation_authz_test --test introspection_security_test --test metrics_facade_scrape --test metrics_integration_test --test multitenancy_test --test observability_test --test platform_e2e_test --test production_safety_test --test profile_error_redaction_test --test profile_query_limits_test --test rate_limiting_integration_test --test rest_transport_e2e_test --test security --test property --test security_stack_integration_test --test service_account_conformance_test --test studio_admin_api_test --test studio_e2e_test --test studio_metrics_test --test studio_shell_test --test subscription_trusted_documents_ws_test --test tracing_integration_test --test typename_e2e_test --test v230_integration_tests"
 )
 
 // suiteCountPrelude makes a shard's per-suite test counts readable from its log.
@@ -885,8 +885,6 @@ func (m *FraiseqlCi) Test(
 		// connections, and that a closed socket gives its slot back.
 		"echo '### cargo test -p fraiseql-server subscription test binaries (SYNC:SERVER_FEATURES; not covered by --lib) — P18 verification gate'",
 		"cargo test -p fraiseql-server --features '" + serverTestFeatures + "' --test subscription_ws_e2e_test --test subscription_protocol_test --test subscription_integration_test --test graphql_ws_row_visibility_pin_test --test subscription_lifecycle_ws_test --test subscription_connection_caps_ws_test",
-		"echo '### cargo test -p fraiseql-server test-issuer auth binary (SYNC:SERVER_FEATURES; not covered by --lib)'",
-		"cargo test -p fraiseql-server --features '" + serverTestFeatures + "' --test test_issuer_auth_test",
 		// P19 (#747): the GraphQL Idempotency-Key receiver contract — a saga
 		// peer's at-least-once retries deduplicate to one logical effect.
 		// Docker-free (mock adapter), but a tests/* binary no other invocation
@@ -922,7 +920,7 @@ func (m *FraiseqlCi) Test(
 		// `#![cfg(feature = "functions-runtime")]`, which cargo cannot see — naming
 		// it on any line without the feature builds an empty binary that reports
 		// "0 passed" and reads as covered (#1082).
-		"cargo test -p fraiseql-server --features functions-runtime --test functions_authoring_round_trip_test --test function_backed_query_seam_test",
+		"cargo test -p fraiseql-server --features functions-runtime --test functions_authoring_round_trip_test",
 		"cargo test -p fraiseql-server --features cdc-outbound --lib -- cdc_outbound:: server::provision_tests::each_configured_capability_plans_its_own_tables",
 		// #975: the same module again with the Kafka sink compiled in. Both runs
 		// are needed and neither substitutes for the other — validate_kind's
@@ -960,12 +958,12 @@ func (m *FraiseqlCi) Test(
 		// run. It needs the export/sources/inbound features on top of
 		// SYNC:SERVER_FEATURES so every feature-gated manifest entry matches a
 		// real leaf.
-		"echo '### cargo test -p fraiseql-server config coverage manifest + doc config examples + project security keys honoured (not covered by --lib)'",
+		"echo '### cargo test -p fraiseql-server config coverage manifest + doc config examples (not covered by --lib)'",
 		// Every `cfg`-gated `ServerConfig` field must be COMPILED IN here, or the
 		// manifest gate's two directions disagree: a leaf that does not exist has
 		// no consumer to name, and its manifest entry reads as stale. Grow this
 		// list whenever a new feature adds a config section (#381 added `saml`).
-		"cargo test -p fraiseql-server --features '" + serverTestFeatures + ",export-csv,export-xlsx,sources,inbound,inbound-email,auth-saml,cdc-outbound,subscription-kafka' --test config_coverage_manifest_test --test doc_config_examples_test --test project_security_keys_honoured_test",
+		"cargo test -p fraiseql-server --features '" + serverTestFeatures + ",export-csv,export-xlsx,sources,inbound,inbound-email,auth-saml,cdc-outbound,subscription-kafka' --test config_coverage_manifest_test --test doc_config_examples_test",
 		// fraiseql-observers --lib: the Docker-free unit tests (config, executor,
 		// DLQ, email). DB/redis/nats tests are #[ignore]d (or skip-on-None)
 		// and run in the integration legs. Previously observers was excluded from the workspace
@@ -1666,7 +1664,7 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// functions-runtime-gated, so it belongs on this line rather than in
 		// serverInProcessTests — which omits the feature and would run zero tests.
 		// `mcp` adds the third entry point, serve_mcp_stdio (#1332).
-		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --test functions_schema_seam_test",
+		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --test functions_schema_seam_e2e_pg",
 		// #1082: same argument as the line above, and the case that proved the gate
 		// blind. This binary is `#![cfg(feature = "functions-runtime")]` at file level,
 		// which cargo cannot see, so naming it in serverInProcessTests built an EMPTY
@@ -2470,6 +2468,12 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// `#![cfg(feature = "functions-runtime-deno")]`; one booted server with a V8
 		// isolate → serial.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test embedded_server_functions_e2e_pg -- --test-threads=1",
+		// Servers built as the binary builds them, by `build_server`, each case on a
+		// database of its own (`fresh_database`), so the binaries run in parallel: the
+		// test issuer's tokens, each endpoint's default auth, the project config's
+		// `[security]` keys, the rate-limit counter and sweep, the change-log + cascade
+		// boot, the function-backed query resolver, and the subscription drain on shutdown.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test changelog_cascade_compose_boot_e2e_pg --test endpoint_auth_defaults_e2e_pg --test function_backed_query_seam_e2e_pg --test project_security_keys_honoured_e2e_pg --test rate_limit_rejected_total_e2e_pg --test rate_limit_sweep_is_scheduled_e2e_pg --test subscription_drain_e2e_pg --test test_issuer_auth_e2e_pg",
 		// #1628: an after:mutation / after:capture dispatch the server was retrying when it
 		// was killed runs again after a restart, with its token, exactly once more. Each test
 		// re-executes this binary as its server process (one V8 isolate each) → serial.

@@ -337,7 +337,7 @@ async fn start(authenticated: bool, schema: CompiledSchema) -> Option<Rig> {
         }
     };
     // Boxed: `Server::new`'s future trips `clippy::large_futures` when awaited inline.
-    let server = Box::pin(TestServer::start_with_config(config, schema, Arc::new(adapter))).await;
+    let server = Box::pin(TestServer::start_with_config(&url, config, schema)).await;
     Some(Rig { server, issuer })
 }
 
@@ -352,7 +352,7 @@ async fn start_multi_tenant(schema: CompiledSchema) -> Option<Rig> {
         cache_enabled: false,
         ..auth_config(&issuer)
     };
-    let server = Box::pin(TestServer::start_with_config(config, schema, Arc::new(adapter))).await;
+    let server = Box::pin(TestServer::start_with_config(&url, config, schema)).await;
     Some(Rig { server, issuer })
 }
 
@@ -562,12 +562,8 @@ async fn a_relation_scoped_fact_table_its_relation_does_not_filter_is_refused_at
     ))
     .await;
     let Err(refusal) = booted else {
-        let server = Box::pin(TestServer::start_with_config(
-            auth_config(&issuer),
-            schema,
-            Arc::new(adapter),
-        ))
-        .await;
+        let server =
+            Box::pin(TestServer::start_with_config(&url, auth_config(&issuer), schema)).await;
         let rig = Rig { server, issuer };
         let body = aggregate_body_over("tenant_unfiltered");
         let response = post_graphql(&rig.url, Some(&rig.token_for(TENANT_B)), &body).await;

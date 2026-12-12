@@ -18,15 +18,13 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
 mod common;
 
-use std::sync::Arc;
-
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
+use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::server_config::ServerConfig;
-use fraiseql_test_utils::failing_adapter::FailingAdapter;
+use fraiseql_test_support::boot_locks::fresh_database;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::common::server_harness::TestServer;
+use crate::common::server_harness::{TestServer, base_config};
 
 /// Read an env var, returning `None` (so the caller skips) when unset or blank.
 fn env_opt(name: &str) -> Option<String> {
@@ -135,21 +133,23 @@ async fn setup_users_table(db_url: &str) -> tokio_postgres::Client {
 
 /// `_service { sdl }` returns SDL with proper inline `@key` directives.
 ///
-/// Does NOT require Docker — uses `FailingAdapter` (no DB needed for SDL generation).
-/// The server serves the SDL to anyone (`service_sdl_require_auth = false`): this test
-/// asks as a gateway with no credential would.
+/// Built on a database of its own, which the SDL never reads. The server serves the SDL to anyone
+/// (`service_sdl_require_auth = false`): this test asks as a gateway with no credential would.
 #[tokio::test]
 async fn service_sdl_contains_federation_directives() {
     let schema = user_schema_with_federation();
     // #1427: what `fraiseql federation sdl` prints from the same artifact.
     let offline = schema.federation_service_sdl().expect("a federated schema renders its SDL");
-    let adapter = Arc::new(FailingAdapter::new());
     let config = ServerConfig {
-        cors_enabled: false,
         service_sdl_require_auth: Some(false),
-        ..ServerConfig::default()
+        ..base_config()
     };
-    let server = Box::pin(TestServer::start_with_config(config, schema, adapter)).await;
+    let Some(server) =
+        Box::pin(TestServer::on_database(fresh_database("federation_sdl").await, config, schema))
+            .await
+    else {
+        return;
+    };
 
     let client = Client::new();
     let resp = client
@@ -181,8 +181,15 @@ async fn service_sdl_contains_federation_directives() {
 /// through the whole HTTP stack.
 #[tokio::test]
 async fn the_service_sdl_is_refused_to_an_anonymous_caller_by_default() {
-    let adapter = Arc::new(FailingAdapter::new());
-    let server = TestServer::start(user_schema_with_federation(), adapter).await;
+    let Some(server) = Box::pin(TestServer::on_database(
+        fresh_database("federation_sdl_default").await,
+        base_config(),
+        user_schema_with_federation(),
+    ))
+    .await
+    else {
+        return;
+    };
 
     let resp =
         post_gql(&Client::new(), &server.url, json!({"query": "{ _service { sdl } }"})).await;
@@ -200,7 +207,15 @@ async fn a_gateway_presenting_its_service_account_is_served_the_sdl() {
     temp_env::async_with_vars([(GATEWAY_SECRET_ENV, Some(SECRET))], async {
         let schema = user_schema_with_federation();
         let offline = schema.federation_service_sdl().expect("a federated schema renders its SDL");
-        let server = TestServer::start(schema, Arc::new(FailingAdapter::new())).await;
+        let Some(server) = Box::pin(TestServer::on_database(
+            fresh_database("federation_gateway").await,
+            base_config(),
+            schema,
+        ))
+        .await
+        else {
+            return;
+        };
         let http = Client::new();
 
         let anonymous =
@@ -244,19 +259,15 @@ async fn a_federated_server_with_strict_trusted_documents_refuses_to_boot() {
         });
         schema
     };
-    let boot = |schema| async {
+    let Some(database) = fresh_database("federation_strict_docs").await else {
+        return;
+    };
+    let boot = |schema: CompiledSchema| async {
         let config = ServerConfig {
-            cors_enabled: false,
-            ..ServerConfig::default()
+            database_url: database.url(),
+            ..base_config()
         };
-        Box::pin(fraiseql_server::Server::new(
-            config,
-            schema,
-            Arc::new(FailingAdapter::new()),
-            None,
-        ))
-        .await
-        .map(drop)
+        Box::pin(fraiseql_server::build_server(config, schema.into())).await.map(drop)
     };
 
     for (mode, persisted_queries_only) in [
@@ -300,10 +311,8 @@ async fn entities_resolves_user_by_id() {
         .await
         .expect("insert test user");
 
-    let adapter = Arc::new(PostgresAdapter::new(db_url).await.expect("postgres adapter"));
-
     let schema = user_schema_with_federation();
-    let server = TestServer::start(schema, adapter).await;
+    let server = TestServer::start(db_url, schema).await;
 
     let http = Client::new();
     let resp = http
@@ -380,8 +389,7 @@ async fn an_extending_subgraph_answers_a_key_it_holds_no_row_for_with_the_key_an
         .await
         .expect("create fed_stub_user");
 
-    let adapter = Arc::new(PostgresAdapter::new(db_url).await.expect("postgres adapter"));
-    let server = TestServer::start(orders_subgraph_extending_user(), adapter).await;
+    let server = TestServer::start(db_url, orders_subgraph_extending_user()).await;
 
     let resp = post_gql(
         &Client::new(),
@@ -545,14 +553,24 @@ async fn cross_subgraph_entity_resolution_e2e() {
 
 /// `_entities` returns `null` (not an error) when an entity is not found.
 ///
-/// `FailingAdapter.execute_raw_query` returns `Ok(vec![])` (empty result set),
-/// which the resolver maps to `null` for the missing entity.
-/// No Docker or real database required.
+/// `v_user` exists and holds no row for the key, so the lookup returns an empty result set, which
+/// the resolver maps to `null` for the missing entity.
 #[tokio::test]
 async fn entities_returns_null_for_missing_entity() {
+    let Some(database) = fresh_database("federation_missing").await else {
+        return;
+    };
+    // The seed the federation leg applies to its database: `v_user`, which `_entities` reads.
+    let (pg_client, conn) = tokio_postgres::connect(&database.url(), tokio_postgres::NoTls)
+        .await
+        .expect("connect to the fresh database");
+    tokio::spawn(async move { conn.await.ok() });
+    pg_client
+        .batch_execute(include_str!("fixtures/federation/init_users.sql"))
+        .await
+        .expect("seed the users subgraph");
     let schema = user_schema_with_federation();
-    let adapter = Arc::new(FailingAdapter::new());
-    let server = TestServer::start(schema, adapter).await;
+    let server = TestServer::start(&database.url(), schema).await;
 
     let http = Client::new();
     let resp = http

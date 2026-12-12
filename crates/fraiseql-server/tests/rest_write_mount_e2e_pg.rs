@@ -332,12 +332,8 @@ async fn rig_with_writes() -> Option<Rig> {
     seed(&adapter).await;
 
     let issuer = TestIssuer::start().await;
-    let server = Box::pin(TestServer::start_with_rest_writes(
-        auth_config(&issuer),
-        schema(),
-        Arc::new(PostgresAdapter::new(&url).await.expect("connect")),
-    ))
-    .await;
+    let server =
+        Box::pin(TestServer::start_with_config(&url, auth_config(&issuer), schema())).await;
 
     Some(Rig {
         server,
@@ -348,18 +344,22 @@ async fn rig_with_writes() -> Option<Rig> {
 }
 
 /// A server built the read-only way — the posture a `FraiseWireAdapter` deployment gets.
+/// `build_server` always mounts the write surface, so this one is built by `Server::new`.
 async fn rig_read_only() -> Option<Rig> {
     let url = try_database_url()?;
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
     seed(&adapter).await;
 
     let issuer = TestIssuer::start().await;
-    let server = Box::pin(TestServer::start_with_config(
+    let built = Box::pin(fraiseql_server::Server::new(
         auth_config(&issuer),
         schema(),
         Arc::new(PostgresAdapter::new(&url).await.expect("connect")),
+        None,
     ))
-    .await;
+    .await
+    .expect("the read-only server builds");
+    let server = TestServer::serve(built).await;
 
     Some(Rig {
         server,
@@ -670,12 +670,8 @@ async fn an_authored_rest_path_serves_at_the_path_it_names() {
     overridden.build_indexes();
 
     let issuer = TestIssuer::start().await;
-    let server = Box::pin(TestServer::start_with_rest_writes(
-        auth_config(&issuer),
-        overridden,
-        Arc::new(PostgresAdapter::new(&url).await.expect("connect")),
-    ))
-    .await;
+    let server =
+        Box::pin(TestServer::start_with_config(&url, auth_config(&issuer), overridden)).await;
     let rig = Rig {
         server,
         adapter,

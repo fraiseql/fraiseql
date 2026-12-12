@@ -331,7 +331,6 @@ mod tests;
 #[path = "whole_schema_readers_tests.rs"]
 mod whole_schema_readers_tests;
 
-#[cfg(feature = "cli")]
 pub use boot::build_server;
 #[cfg(feature = "cli")]
 pub use cli::{Cli, ServerArgs};

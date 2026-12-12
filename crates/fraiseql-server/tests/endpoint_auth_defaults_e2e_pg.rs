@@ -5,27 +5,28 @@
 //! metadata endpoint, the federation service SDL) requires a credential unless its own
 //! switch says otherwise, and none of them follows another's switch.
 //!
-//! Every case boots the real server (`Server::new`, its mounts and auth layers) over a
-//! `FailingAdapter`, with an `[auth]` validator whose JWKS URI is pinned so it is built
-//! without a network round-trip. Each request is anonymous: no case needs a token.
+//! Every case boots the server as a program does (`build_server`, its mounts and auth
+//! layers) on a database of its own, with an `[auth]` validator whose JWKS URI is pinned
+//! so it is built without a network round-trip. Each request is anonymous: no case needs
+//! a token, and none reads from the database.
 //!
-//! **Execution engine:** none
-//! **Infrastructure:** none
-//! **Parallelism:** safe (the playground cases hold `temp_env`'s lock for `FRAISEQL_ENV`)
+//! **Execution engine:** `PostgreSQL`
+//! **Infrastructure:** `DATABASE_URL`
+//! **Parallelism:** safe (a database per case; the playground cases hold `temp_env`'s
+//! lock for `FRAISEQL_ENV`)
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 #![allow(clippy::panic)] // Reason: test code, panics are acceptable
 #![allow(missing_docs)] // Reason: test code
 #![allow(clippy::future_not_send)] // Reason: `temp_env` holds its non-`Send` lock across the await; tests run on one thread
+#![allow(clippy::large_futures)] // Reason: each case boots a whole server from a `ServerConfig` held in its future; boxing every call would obscure the case
 
 mod common;
-
-use std::sync::Arc;
 
 use common::server_harness::TestServer;
 use fraiseql_core::{schema::CompiledSchema, security::OidcConfig};
 use fraiseql_server::server_config::ServerConfig;
-use fraiseql_test_utils::failing_adapter::FailingAdapter;
+use fraiseql_test_support::boot_locks::fresh_database;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,12 +51,14 @@ fn config(auth: Option<OidcConfig>) -> ServerConfig {
     }
 }
 
-async fn serve(config: ServerConfig) -> TestServer {
+/// `None` when there is no PostgreSQL.
+async fn serve(config: ServerConfig) -> Option<TestServer> {
     serve_schema(config, CompiledSchema::new()).await
 }
 
-async fn serve_schema(config: ServerConfig, schema: CompiledSchema) -> TestServer {
-    Box::pin(TestServer::start_with_config(config, schema, Arc::new(FailingAdapter::new()))).await
+/// `None` when there is no PostgreSQL.
+async fn serve_schema(config: ServerConfig, schema: CompiledSchema) -> Option<TestServer> {
+    Box::pin(TestServer::on_database(fresh_database("endpoint_auth").await, config, schema)).await
 }
 
 fn federated_schema() -> CompiledSchema {
@@ -114,7 +117,9 @@ async fn in_development<F: std::future::Future<Output = ()>>(case: F) {
 
 #[tokio::test]
 async fn where_auth_admits_anonymous_callers_a_subscription_admits_them_as_graphql_does() {
-    let server = serve(config(Some(auth(false)))).await;
+    let Some(server) = serve(config(Some(auth(false)))).await else {
+        return;
+    };
 
     let (graphql, _) = anonymous_graphql(&server, "{ __typename }").await;
     assert_eq!(graphql, StatusCode::OK, "precondition: /graphql serves an anonymous caller");
@@ -127,14 +132,18 @@ async fn where_auth_admits_anonymous_callers_a_subscription_admits_them_as_graph
 
 #[tokio::test]
 async fn where_auth_requires_a_credential_a_subscription_refuses_an_anonymous_caller() {
-    let server = serve(config(Some(auth(true)))).await;
+    let Some(server) = serve(config(Some(auth(true)))).await else {
+        return;
+    };
 
     assert_eq!(anonymous_upgrade(&server).await, 401);
 }
 
 #[tokio::test]
 async fn without_auth_a_subscription_is_served_as_graphql_is() {
-    let server = serve(config(None)).await;
+    let Some(server) = serve(config(None)).await else {
+        return;
+    };
 
     let (graphql, _) = anonymous_graphql(&server, "{ __typename }").await;
     assert_eq!(graphql, StatusCode::OK, "precondition: /graphql serves an anonymous caller");
@@ -147,11 +156,14 @@ async fn without_auth_a_subscription_is_served_as_graphql_is() {
 
 #[tokio::test]
 async fn a_subscription_switch_set_to_required_wins_over_graphql() {
-    let server = serve(ServerConfig {
+    let Some(server) = serve(ServerConfig {
         subscription_require_auth: Some(true),
         ..config(Some(auth(false)))
     })
-    .await;
+    .await
+    else {
+        return;
+    };
 
     assert_eq!(anonymous_upgrade(&server).await, 401);
 }
@@ -159,11 +171,14 @@ async fn a_subscription_switch_set_to_required_wins_over_graphql() {
 #[tokio::test]
 async fn where_auth_admits_anonymous_callers_the_playground_admits_them() {
     in_development(Box::pin(async {
-        let server = serve(ServerConfig {
+        let Some(server) = serve(ServerConfig {
             playground_enabled: true,
             ..config(Some(auth(false)))
         })
-        .await;
+        .await
+        else {
+            return;
+        };
 
         assert_eq!(anonymous_get(&server, "/playground").await, StatusCode::OK);
     }))
@@ -173,11 +188,14 @@ async fn where_auth_admits_anonymous_callers_the_playground_admits_them() {
 #[tokio::test]
 async fn without_auth_the_playground_is_served() {
     in_development(Box::pin(async {
-        let server = serve(ServerConfig {
+        let Some(server) = serve(ServerConfig {
             playground_enabled: true,
             ..config(None)
         })
-        .await;
+        .await
+        else {
+            return;
+        };
 
         assert_eq!(anonymous_get(&server, "/playground").await, StatusCode::OK);
     }))
@@ -190,12 +208,15 @@ async fn without_auth_the_playground_is_served() {
 
 #[tokio::test]
 async fn opening_introspection_opens_neither_schema_export_nor_metadata() {
-    let server = serve(ServerConfig {
+    let Some(server) = serve(ServerConfig {
         introspection_enabled: true,
         introspection_require_auth: false,
         ..config(Some(auth(true)))
     })
-    .await;
+    .await
+    else {
+        return;
+    };
 
     assert_eq!(
         anonymous_get(&server, "/introspection").await,
@@ -217,11 +238,14 @@ async fn opening_introspection_opens_neither_schema_export_nor_metadata() {
 
 #[tokio::test]
 async fn introspection_left_at_its_default_requires_a_credential() {
-    let server = serve(ServerConfig {
+    let Some(server) = serve(ServerConfig {
         introspection_enabled: true,
         ..config(Some(auth(true)))
     })
-    .await;
+    .await
+    else {
+        return;
+    };
 
     for path in [
         "/introspection",
@@ -235,14 +259,17 @@ async fn introspection_left_at_its_default_requires_a_credential() {
 
 #[tokio::test]
 async fn opening_introspection_does_not_serve_the_service_sdl_to_an_anonymous_caller() {
-    let server = serve_schema(
+    let Some(server) = serve_schema(
         ServerConfig {
             introspection_require_auth: false,
             ..config(Some(auth(false)))
         },
         federated_schema(),
     )
-    .await;
+    .await
+    else {
+        return;
+    };
 
     let (_, body) = anonymous_graphql(&server, "{ _service { sdl } }").await;
     assert!(
@@ -253,7 +280,9 @@ async fn opening_introspection_does_not_serve_the_service_sdl_to_an_anonymous_ca
 
 #[tokio::test]
 async fn the_service_sdl_left_at_its_default_requires_a_credential() {
-    let server = serve_schema(config(Some(auth(false))), federated_schema()).await;
+    let Some(server) = serve_schema(config(Some(auth(false))), federated_schema()).await else {
+        return;
+    };
 
     let (_, body) = anonymous_graphql(&server, "{ _service { sdl } }").await;
     assert!(body["data"]["_service"]["sdl"].is_null() && !body["errors"].is_null(), "{body}");

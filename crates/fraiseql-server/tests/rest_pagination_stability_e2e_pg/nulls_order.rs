@@ -3,8 +3,6 @@
 //!
 //! **Parallelism:** creates and drops its own `tf_rest_nulls`.
 
-use std::sync::Arc;
-
 use fraiseql_core::{
     db::postgres::PostgresAdapter,
     prelude::DatabaseAdapter as _,
@@ -78,8 +76,7 @@ async fn start() -> Option<(PostgresAdapter, TestServer)> {
         cors_enabled: false,
         ..ServerConfig::default()
     };
-    let served = PostgresAdapter::new(&url).await.expect("connect to the test database");
-    let server = Box::pin(TestServer::start_with_config(config, schema(), Arc::new(served))).await;
+    let server = Box::pin(TestServer::start_with_config(&url, config, schema())).await;
     Some((adapter, server))
 }
 

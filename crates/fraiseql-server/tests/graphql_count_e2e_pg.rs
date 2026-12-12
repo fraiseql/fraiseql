@@ -203,7 +203,7 @@ async fn boot() -> Option<Rig> {
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
     seed(&adapter).await;
     let issuer = TestIssuer::start().await;
-    let server = Box::pin(TestServer::start_with_config(config(&issuer), schema(), adapter)).await;
+    let server = Box::pin(TestServer::start_with_config(&url, config(&issuer), schema())).await;
     Some(Rig { server, issuer })
 }
 

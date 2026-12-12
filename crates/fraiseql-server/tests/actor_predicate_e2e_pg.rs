@@ -282,12 +282,7 @@ async fn boot() -> Option<Rig> {
     drop(adapter);
 
     let issuer = TestIssuer::start().await;
-    let server = Box::pin(TestServer::start_with_rest_writes(
-        config(&issuer),
-        schema(),
-        Arc::new(PostgresAdapter::new(&url).await.expect("server adapter")),
-    ))
-    .await;
+    let server = Box::pin(TestServer::start_with_config(&url, config(&issuer), schema())).await;
     Some(Rig {
         server,
         client: reqwest::Client::new(),

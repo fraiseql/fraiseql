@@ -26,8 +26,6 @@
 //! **Infrastructure:** none
 //! **Parallelism:** safe (ephemeral ports)
 
-mod common;
-
 use std::sync::Arc;
 
 use fraiseql_core::{
@@ -692,88 +690,6 @@ async fn drain_sends_complete_frames_and_closes_1001() {
         );
         tokio::task::yield_now().await;
     }
-}
-
-/// The same guarantee through the REAL server: `Server::new` mounts `/ws` with the
-/// drain signal, and the lifecycle's graceful shutdown flips it. A client
-/// subscribed to a full in-process server must see `Complete` + close 1001 when
-/// the server shuts down — this pins the mount + lifecycle wiring, not just the
-/// handler loop.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn full_server_shutdown_drains_live_subscription_gracefully() {
-    use fraiseql_test_utils::failing_adapter::FailingAdapter;
-
-    use crate::common::server_harness::TestServer;
-
-    // No OIDC in this harness: an unauthenticated /ws mount is required.
-    let config = fraiseql_server::server_config::ServerConfig {
-        // #874: production validate() refuses cors_enabled=true + empty origins
-        cors_enabled: false,
-        subscription_require_auth: Some(false),
-        ..Default::default()
-    };
-
-    // The server plans each subscription, so the subscribed type is declared, with a view.
-    let mut schema = schema_with_subscription("orderChanged", "Order");
-    let mut order = fraiseql_core::schema::TypeDefinition::new("Order", "v_order");
-    order.fields = vec![
-        fraiseql_core::schema::FieldDefinition::new("id", fraiseql_core::schema::FieldType::Id),
-        fraiseql_core::schema::FieldDefinition::nullable(
-            "status",
-            fraiseql_core::schema::FieldType::String,
-        ),
-    ];
-    schema.types.push(order);
-    schema.build_indexes();
-    let server =
-        Box::pin(TestServer::start_with_config(config, schema, Arc::new(FailingAdapter::new())))
-            .await;
-
-    let (mut sink, mut stream) = connect_ws(&format!("ws://127.0.0.1:{}/ws", server.port)).await;
-    send_json(&mut sink, json!({"type": "connection_init"})).await;
-    let ack = recv_json_or_close(&mut stream).await.expect("expected connection_ack");
-    assert_eq!(ack["type"], "connection_ack", "expected connection_ack, got {ack}");
-    send_json(
-        &mut sink,
-        json!({
-            "type": "subscribe",
-            "id": "op_1",
-            "payload": { "query": "subscription { orderChanged { id status } }" }
-        }),
-    )
-    .await;
-    // No server-side handle to poll here; give the subscribe a moment to register.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-    // Dropping the TestServer resolves the shutdown future → graceful drain.
-    drop(server);
-
-    let mut saw_complete = false;
-    let code = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let msg = (stream.next().await)?;
-            match msg {
-                Ok(tungstenite::Message::Text(text)) => {
-                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    match value.get("type").and_then(|t| t.as_str()) {
-                        Some("ping") => continue,
-                        Some("complete") => saw_complete = true,
-                        other => panic!("unexpected frame during shutdown: {other:?} {value}"),
-                    }
-                },
-                Ok(tungstenite::Message::Close(frame)) => {
-                    return frame.map(|f| u16::from(f.code));
-                },
-                Ok(_) => {},
-                Err(_) => return None,
-            }
-        }
-    })
-    .await
-    .expect("server shutdown did not drain the live subscription (#571)");
-
-    assert!(saw_complete, "full-server shutdown must send Complete before closing (#571)");
-    assert_eq!(code, Some(1001), "full-server shutdown must close with 1001 Going Away");
 }
 
 // ---------------------------------------------------------------------------

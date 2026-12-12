@@ -1,175 +1,129 @@
 //! In-process test server that binds to an ephemeral port.
 //!
+//! Every server here is built by [`fraiseql_server::build_server`], the one way a program
+//! builds a server: over PostgreSQL at the configuration's `database_url`, with the pools,
+//! storage, revocation, tenancy and REST write surface the binary attaches.
+//!
 //! # Usage
 //!
 //! ```no_run
-//! let server = TestServer::start(schema, adapter).await;
+//! // `database` is the suite's own `Option<FreshDatabase>`, `None` without PostgreSQL.
+//! let Some(server) = TestServer::on_database(database, config, schema).await else {
+//!     return;
+//! };
 //! // server.url is "http://127.0.0.1:{port}"
 //! // Server shuts down when TestServer is dropped.
 //! ```
 
 use std::sync::Arc;
 
-use fraiseql_core::{db::traits::Writer, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::{Server, build_server, server_config::ServerConfig};
+use fraiseql_test_support::boot_locks::FreshDatabase;
 use tokio::{net::TcpListener, sync::oneshot};
 
 /// An in-process HTTP server bound to an ephemeral port for integration testing.
 pub struct TestServer {
     /// Base URL of the running server (e.g., `"http://127.0.0.1:12345"`).
-    pub url:   String,
+    pub url:      String,
     /// Bound port.
-    pub port:  u16,
+    pub port:     u16,
+    /// The database the server was built on, when the harness created it: dropped (and
+    /// the database with it) after the server.
+    pub database: Option<FreshDatabase>,
     // Dropping this sender triggers graceful shutdown via the oneshot channel.
-    _shutdown: oneshot::Sender<()>,
+    _shutdown:    oneshot::Sender<()>,
+}
+
+/// The default configuration, with `cors_enabled` off: the default `cors_enabled = true`
+/// with no origins is refused in production mode (#874).
+pub fn base_config() -> ServerConfig {
+    ServerConfig {
+        cors_enabled: false,
+        ..ServerConfig::default()
+    }
 }
 
 impl TestServer {
-    /// Start a server with the given schema and database adapter.
-    ///
-    /// Binds to `127.0.0.1:0` (OS-assigned ephemeral port), spawns the server as
-    /// a background Tokio task, and waits briefly for it to be ready.
+    /// Start a server over the database at `database_url` with the default configuration.
     ///
     /// # Panics
     ///
     /// Panics if the listener cannot be bound or the server fails to start.
-    pub async fn start<A: Writer + Clone + Send + Sync + 'static>(
-        schema: CompiledSchema,
-        adapter: Arc<A>,
-    ) -> Self {
-        // Boxed so callers of `start` do not await a ~19 KiB future on the stack:
-        // delegating to `start_with_config` nests the `Server::new` future inside this
-        // one, and `clippy::large_futures` (pedantic, denied) rejects the result at every
-        // call site otherwise.
-        Box::pin(Self::start_with_config(
-            // #874: Server::new now runs ServerConfig::validate(); the default
-            // cors_enabled=true with empty origins is refused in production mode.
-            ServerConfig {
-                cors_enabled: false,
-                ..ServerConfig::default()
-            },
-            schema,
-            adapter,
-        ))
-        .await
+    pub async fn start(database_url: &str, schema: CompiledSchema) -> Self {
+        Box::pin(Self::start_with_config(database_url, base_config(), schema)).await
     }
 
-    /// Start a server with an explicit [`ServerConfig`].
-    ///
-    /// Needed by suites that must exercise a configured subsystem through the
-    /// real mount — notably authentication, which is attached during
-    /// `build_router` and is therefore invisible to any test that constructs a
-    /// sub-router directly.
+    /// Start a server from `config`, over the database at `database_url` (which replaces
+    /// `config.database_url`).
     ///
     /// # Panics
     ///
     /// Panics if the listener cannot be bound or the server fails to start.
-    pub async fn start_with_config<A: Writer + Clone + Send + Sync + 'static>(
-        config: ServerConfig,
+    pub async fn start_with_config(
+        database_url: &str,
+        mut config: ServerConfig,
         schema: CompiledSchema,
-        adapter: Arc<A>,
     ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind to ephemeral port");
-        let port = listener.local_addr().expect("local addr").port();
-
-        let server = Server::new(config, schema, adapter, None).await.expect("Server::new");
-
-        let (tx, rx) = oneshot::channel::<()>();
-
-        tokio::spawn(async move {
-            server
-                .serve_on_listener(listener, async {
-                    let _ = rx.await; // intentional
-                })
-                .await
-                .expect("server task failed");
-        });
-
-        // Give the Tokio task time to enter the accept loop.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        Self {
-            url: format!("http://127.0.0.1:{port}"),
-            port,
-            _shutdown: tx,
-        }
+        config.database_url = database_url.to_string();
+        let server =
+            Box::pin(build_server(config, schema.into())).await.expect("the server builds");
+        Self::serve(server).await
     }
 
-    /// Start a server with an explicit [`ServerConfig`] **and** a caller-held token
-    /// revocation manager, so a test can revoke through the very manager the mount
-    /// enforces.
+    /// Start a server from `config` on `database`, a database of the test's own, which
+    /// the server holds until it is dropped; `None` when there is none (no PostgreSQL),
+    /// so the test skips.
     ///
-    /// `[security.token_revocation]` with the `memory` backend builds a manager the
-    /// test cannot reach; this installs one it can, exactly as the binary's PostgreSQL
-    /// boot path installs the Postgres-backed store.
+    /// The caller creates the database (`fresh_database`), so a suite's own source shows
+    /// that it needs PostgreSQL: this module is compiled into every suite, DB-less ones too.
     ///
     /// # Panics
     ///
     /// Panics if the listener cannot be bound or the server fails to start.
-    pub async fn start_with_revocation<A: Writer + Clone + Send + Sync + 'static>(
+    pub async fn on_database(
+        database: Option<FreshDatabase>,
         config: ServerConfig,
         schema: CompiledSchema,
-        adapter: Arc<A>,
+    ) -> Option<Self> {
+        let database = database?;
+        let mut server = Box::pin(Self::start_with_config(&database.url(), config, schema)).await;
+        server.database = Some(database);
+        Some(server)
+    }
+
+    /// Start a server from `config` over `database_url` **and** a caller-held token revocation
+    /// manager, so a test can revoke through the very manager the mount enforces.
+    ///
+    /// `[security.token_revocation]` with the `memory` backend builds a manager the test
+    /// cannot reach; this installs one it can, exactly as the binary's PostgreSQL boot
+    /// path installs the Postgres-backed store.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the listener cannot be bound or the server fails to start.
+    pub async fn start_with_revocation(
+        database_url: &str,
+        mut config: ServerConfig,
+        schema: CompiledSchema,
         revocation: Arc<fraiseql_server::token_revocation::TokenRevocationManager>,
     ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind to ephemeral port");
-        let port = listener.local_addr().expect("local addr").port();
-
-        let server = Server::new(config, schema, adapter, None)
+        config.database_url = database_url.to_string();
+        let server = Box::pin(build_server(config, schema.into()))
             .await
-            .expect("Server::new")
+            .expect("the server builds")
             .with_revocation_manager(revocation);
-
-        let (tx, rx) = oneshot::channel::<()>();
-
-        tokio::spawn(async move {
-            server
-                .serve_on_listener(listener, async {
-                    let _ = rx.await; // intentional
-                })
-                .await
-                .expect("server task failed");
-        });
-
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        Self {
-            url: format!("http://127.0.0.1:{port}"),
-            port,
-            _shutdown: tx,
-        }
+        Self::serve(server).await
     }
 
-    /// Start a server whose REST transport includes its **write** half, exactly as
-    /// the binary's PostgreSQL boot path does.
-    ///
-    /// This is a separate entry point rather than a flag because
-    /// `Writer` is not a bound on `Server`'s lifecycle — the write
-    /// router can only be installed where the concrete adapter is known. A test that
-    /// short-circuited this by merging `rest_router` itself would be exercising a
-    /// router the binary never serves, which is exactly how #812 (no auth on the REST
-    /// mount) and #865 (no write routes at all) each survived two releases.
+    /// Serve `server` on an ephemeral port until the returned handle is dropped.
     ///
     /// # Panics
     ///
-    /// Panics if the listener cannot be bound or the server fails to start.
-    #[cfg(feature = "rest")]
-    pub async fn start_with_rest_writes<A>(
-        config: ServerConfig,
-        schema: CompiledSchema,
-        adapter: Arc<A>,
-    ) -> Self
-    where
-        A: fraiseql_core::db::traits::Writer + Clone + Send + Sync + 'static,
-    {
+    /// Panics if the listener cannot be bound.
+    pub async fn serve(server: Server) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind to ephemeral port");
         let port = listener.local_addr().expect("local addr").port();
-
-        let server = Box::pin(Server::new(config, schema, adapter, None))
-            .await
-            .expect("Server::new")
-            .with_rest_write_surface();
-
         let (tx, rx) = oneshot::channel::<()>();
 
         tokio::spawn(async move {
@@ -187,6 +141,7 @@ impl TestServer {
         Self {
             url: format!("http://127.0.0.1:{port}"),
             port,
+            database: None,
             _shutdown: tx,
         }
     }

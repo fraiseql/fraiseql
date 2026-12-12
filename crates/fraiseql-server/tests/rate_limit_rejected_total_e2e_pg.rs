@@ -9,29 +9,31 @@
 //!
 //! gRPC's cell is in `grpc_transport_e2e_test`, next to the service builder it needs.
 //!
-//! **Execution engine:** none · **Infrastructure:** none · **Parallelism:** serialized on
-//! [`SERIAL`].
+//! The served cases build the server as the binary does, through `build_server`, on a
+//! database of their own; no request reads from it.
+//!
+//! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
+//! **Parallelism:** serialized on [`SERIAL`].
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code
 
 mod common;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 use fraiseql_arrow::arrow_flight::{HandshakeRequest, flight_service_client::FlightServiceClient};
-use fraiseql_core::{
-    schema::{CompiledSchema, RateLimitingSecurityConfig},
-    security::OidcValidator,
-};
+use fraiseql_core::schema::{CompiledSchema, RateLimitingSecurityConfig};
 use fraiseql_server::{
-    Server,
+    build_server,
     middleware::{
         RateLimitConfig, RateLimiter, ServerRateLimitingConfig,
         rate_limit::{RejectedScope, rate_limit_rejected_total},
     },
     server_config::ServerConfig,
 };
-use fraiseql_test_support::issuer::TestIssuer;
-use fraiseql_test_utils::failing_adapter::FailingAdapter;
+use fraiseql_test_support::{
+    boot_locks::{FreshDatabase, fresh_database},
+    issuer::TestIssuer,
+};
 use tokio::sync::Mutex;
 use tonic::{Code, transport::Channel};
 
@@ -134,12 +136,17 @@ struct Served {
     client: reqwest::Client,
     _stop:  tokio::sync::oneshot::Sender<()>,
     _idp:   TestIssuer,
+    _db:    FreshDatabase,
 }
 
 /// The server serving HTTP and Flight as the binary does: one token a second per client
 /// address, proxy headers believed from loopback so each test names its own client, and
-/// the admin plane refusing a peer after [`ADMIN_FAILURES`] failed credentials.
-async fn served() -> Served {
+/// the admin plane refusing a peer after [`ADMIN_FAILURES`] failed credentials. `None`
+/// when there is no PostgreSQL.
+async fn served() -> Option<Served> {
+    let db = fresh_database("rate_limit_rejected").await?;
+    // Read when the Flight service is built.
+    std::env::set_var("FLIGHT_SESSION_SECRET", SESSION_SECRET);
     let idp = TestIssuer::start().await;
     // Both ports are chosen here, ones the system just handed out and released: the
     // binary's entry point binds them itself, and the Flight port it bound is not public.
@@ -150,6 +157,7 @@ async fn served() -> Served {
     let (http_addr, flight_addr) = (free_port(), free_port());
     let config = ServerConfig {
         cors_enabled: false,
+        database_url: db.url(),
         bind_addr: http_addr,
         flight_bind_addr: flight_addr,
         auth: Some(common::test_issuer::oidc_config(&idp, false)),
@@ -171,23 +179,7 @@ async fn served() -> Served {
         }),
         ..ServerConfig::default()
     };
-    let validator = OidcValidator::with_jwks_uri(
-        common::test_issuer::oidc_config(&idp, false),
-        &idp.jwks_uri(),
-    )
-    .unwrap();
-    let mut service =
-        fraiseql_arrow::FraiseQLFlightService::new().with_session_secret(SESSION_SECRET);
-    service.set_oidc_validator(Arc::new(validator));
-    let server = Box::pin(Server::with_flight_service(
-        config,
-        schema(),
-        Arc::new(FailingAdapter::new()),
-        None,
-        Some(service),
-    ))
-    .await
-    .unwrap();
+    let server = Box::pin(build_server(config, schema().into())).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -210,13 +202,14 @@ async fn served() -> Served {
             Err(e) => panic!("Flight did not listen on {flight_addr} within 10s: {e}"),
         }
     };
-    Served {
+    Some(Served {
         http:   format!("http://{http_addr}"),
         flight: FlightServiceClient::new(channel),
         client: reqwest::Client::new(),
         _stop:  stop,
         _idp:   idp,
-    }
+        _db:    db,
+    })
 }
 
 /// A schema with one list query, `orders`, over `v_order`.
@@ -251,7 +244,9 @@ async fn handshake_from(served: &mut Served, client: &str) -> Result<(), tonic::
 #[tokio::test]
 async fn an_http_refusal_is_counted() {
     let _serial = SERIAL.lock().await;
-    let served = Box::pin(served()).await;
+    let Some(served) = Box::pin(served()).await else {
+        return;
+    };
 
     let before = counts();
     let mut refused = 0;
@@ -273,7 +268,9 @@ async fn an_http_refusal_is_counted() {
 #[tokio::test]
 async fn a_flight_refusal_is_counted() {
     let _serial = SERIAL.lock().await;
-    let mut served = Box::pin(served()).await;
+    let Some(mut served) = Box::pin(served()).await else {
+        return;
+    };
 
     let before = counts();
     let mut refused = 0;
@@ -292,7 +289,9 @@ async fn a_flight_refusal_is_counted() {
 #[tokio::test]
 async fn an_admin_failure_refusal_is_counted() {
     let _serial = SERIAL.lock().await;
-    let served = Box::pin(served()).await;
+    let Some(served) = Box::pin(served()).await else {
+        return;
+    };
 
     let before = counts();
     let mut refused = 0;
@@ -316,7 +315,9 @@ async fn an_admin_failure_refusal_is_counted() {
 #[tokio::test]
 async fn metrics_lists_every_scope_with_its_count() {
     let _serial = SERIAL.lock().await;
-    let served = Box::pin(served()).await;
+    let Some(served) = Box::pin(served()).await else {
+        return;
+    };
     let body = served
         .client
         .get(format!("{}/metrics", served.http))

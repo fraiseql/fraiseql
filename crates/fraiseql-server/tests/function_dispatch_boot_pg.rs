@@ -8,12 +8,11 @@
 #![cfg(feature = "functions-runtime")]
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code — panics/skips are fine
 
-use std::{str::FromStr as _, sync::Arc};
+use std::str::FromStr as _;
 
 use fraiseql_core::schema::CompiledSchema;
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::{Artifact, build_server, server_config::ServerConfig};
 use fraiseql_test_support::try_database_url;
-use fraiseql_test_utils::failing_adapter::FailingAdapter;
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgConnectOptions};
 
@@ -54,9 +53,12 @@ async fn a_role_that_cannot_create_the_ledger_stops_the_boot_naming_the_table_an
     .await
     .unwrap();
     owner.close().await;
-    let pool = PgPool::connect_with(options.database(DB).username(ROLE).password(PASSWORD))
-        .await
-        .unwrap();
+    // The server connects as that role, as a least-privilege deployment's does.
+    let as_role = format!(
+        "postgres://{ROLE}:{PASSWORD}@{}:{}/{DB}",
+        options.get_host(),
+        options.get_port()
+    );
 
     let modules = tempfile::tempdir().unwrap();
     std::fs::write(modules.path().join("onOrder.wasm"), b"\0asm\x01\0\0\0").unwrap();
@@ -67,17 +69,14 @@ async fn a_role_that_cannot_create_the_ledger_stops_the_boot_naming_the_table_an
     .unwrap();
     let config = ServerConfig {
         cors_enabled: false,
+        database_url: as_role,
         ..ServerConfig::default()
     };
-    let server = Box::pin(Server::new(
-        config,
-        CompiledSchema::new(),
-        Arc::new(FailingAdapter::new()),
-        Some(pool.clone()),
-    ))
-    .await
-    .expect("the server is built")
-    .with_functions_config(Some(functions));
+    let artifact = Artifact {
+        schema:    CompiledSchema::new(),
+        functions: Some(functions),
+    };
+    let server = Box::pin(build_server(config, artifact)).await.expect("the server is built");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 
     let error = server
@@ -86,7 +85,6 @@ async fn a_role_that_cannot_create_the_ledger_stops_the_boot_naming_the_table_an
         .expect_err("the boot stops")
         .to_string();
 
-    pool.close().await;
     for statement in [
         format!("DROP DATABASE IF EXISTS {DB} WITH (FORCE)"),
         format!("DROP ROLE IF EXISTS {ROLE}"),

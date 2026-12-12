@@ -32,7 +32,7 @@
 #![cfg(feature = "rest")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::HashSet, time::Duration};
 
 use fraiseql_core::{
     db::postgres::PostgresAdapter,
@@ -211,7 +211,7 @@ async fn start_with_export(
         ..ServerConfig::default()
     };
 
-    Some(Box::pin(TestServer::start_with_config(config, build_schema(), Arc::new(adapter))).await)
+    Some(Box::pin(TestServer::start_with_config(&url, config, build_schema())).await)
 }
 
 /// Issue an export and return the raw body, failing the test if it does not terminate.

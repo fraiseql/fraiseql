@@ -44,7 +44,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use fraiseql_core::{
     db::postgres::PostgresAdapter,
@@ -149,7 +149,7 @@ async fn start() -> Option<TestServer> {
         ..ServerConfig::default()
     };
 
-    Some(Box::pin(TestServer::start_with_config(config, build_schema(), Arc::new(adapter))).await)
+    Some(Box::pin(TestServer::start_with_config(&url, config, build_schema())).await)
 }
 
 async fn get(base: &str, query: &str, accept: &str) -> (reqwest::StatusCode, String) {

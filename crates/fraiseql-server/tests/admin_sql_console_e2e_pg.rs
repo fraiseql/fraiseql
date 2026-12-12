@@ -264,8 +264,7 @@ async fn boot(admin_sql: Option<AdminSqlConfig>) -> Option<Rig> {
     let url = try_database_url()?;
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
     seed(&adapter).await;
-    let server =
-        Box::pin(TestServer::start_with_config(config(admin_sql), schema(), adapter.clone())).await;
+    let server = Box::pin(TestServer::start_with_config(&url, config(admin_sql), schema())).await;
     Some(Rig { server, adapter })
 }
 
@@ -345,27 +344,30 @@ async fn commit_opt_in_persists_the_write() {
 
 // ── Nothing a console call does outlives it ──────────────────────────────────
 
-/// [`boot_console`] over a pool of one connection, so a request after a console call is
-/// served by the pool's one slot: by the console's connection, if it was given back.
+/// [`boot_console`] over a server pool of one connection, so a request after a console
+/// call is served by the pool's one slot: by the console's connection, if it was given
+/// back.
 async fn boot_console_on_one_connection() -> Option<Rig> {
     let _ = ledger();
     let url = try_database_url()?;
-    let adapter = Arc::new(PostgresAdapter::with_pool_size(&url, 1).await.expect("adapter"));
+    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
     seed(&adapter).await;
-    let server = Box::pin(TestServer::start_with_config(
-        config(Some(console_config())),
-        schema(),
-        adapter.clone(),
-    ))
-    .await;
+    let one_connection = ServerConfig {
+        pool_min_size: 1,
+        pool_max_size: 1,
+        ..config(Some(console_config()))
+    };
+    let server = Box::pin(TestServer::start_with_config(&url, one_connection, schema())).await;
     Some(Rig { server, adapter })
 }
 
-/// One row, one column, read outside the console on the server's pool.
-async fn read_on_the_pool(adapter: &PostgresAdapter, sql: &str) -> Value {
-    let rows: Vec<std::collections::HashMap<String, Value>> =
-        adapter.execute_raw_query(sql).await.expect("read on the pool");
-    rows[0]["v"].clone()
+/// One row, one column, read by the next request on the server's pool: a rolled-back
+/// console call. The console starts from the connection the pool hands it and resets
+/// nothing first, so it sees whatever the previous call left on that connection.
+async fn read_on_the_pool(server: &TestServer, sql: &str) -> Value {
+    let data = ok_sql(server, WRITE_TOKEN, json!({ "sql": sql })).await;
+    assert_eq!(data["committed"], json!(false), "the read rolled back: {data}");
+    data["rows"][0][0].clone()
 }
 
 /// A committed session setting stays with the console call: the next request on the
@@ -389,7 +391,7 @@ async fn a_committed_session_setting_does_not_reach_the_next_request() {
     assert_eq!(data["committed"], json!(true), "the setting was committed: {data}");
 
     let seen =
-        read_on_the_pool(&rig.adapter, "SELECT current_setting('app.console_left', true) AS v")
+        read_on_the_pool(&rig.server, "SELECT current_setting('app.console_left', true) AS v")
             .await;
     assert_ne!(seen, json!("set"), "the next request runs under the console's setting");
 }
@@ -411,7 +413,7 @@ async fn a_session_lock_taken_in_a_rolled_back_call_is_not_held_by_the_next_requ
     assert_eq!(data["committed"], json!(false), "the call rolled back: {data}");
 
     let held = read_on_the_pool(
-        &rig.adapter,
+        &rig.server,
         "SELECT count(*)::bigint AS v FROM pg_locks WHERE objid = 962020 \
          AND pid = pg_backend_pid()",
     )

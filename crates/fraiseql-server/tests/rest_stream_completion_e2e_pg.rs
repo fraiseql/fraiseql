@@ -21,8 +21,6 @@
 //! `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
-use std::sync::Arc;
-
 use fraiseql_core::{
     db::postgres::PostgresAdapter,
     prelude::DatabaseAdapter as _,
@@ -150,9 +148,7 @@ async fn start(sanitized: bool) -> Option<TestServer> {
         cors_enabled: false,
         ..ServerConfig::default()
     };
-    Some(
-        Box::pin(TestServer::start_with_config(config, schema(sanitized), Arc::new(adapter))).await,
-    )
+    Some(Box::pin(TestServer::start_with_config(&url, config, schema(sanitized))).await)
 }
 
 /// `GET /rest/v1/{case}?sort=id` with `accept`: the status and the body.

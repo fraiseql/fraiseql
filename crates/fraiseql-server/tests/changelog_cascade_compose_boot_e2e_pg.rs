@@ -1,23 +1,23 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
 //! Boot proof for the change-log + cascade composition (#665): a schema that turns on
 //! `[observers]`, `[changelog] expose = true`, AND a `cascade = true` mutation together
-//! compiles, and a `Server` loads the compiled schema and boots on it.
+//! compiles, and a server built from it the way the binary builds one boots and serves.
 //!
-//! This is the DB-free "loads and boots" half of the Phase 03 e2e: `SchemaConverter::convert`
-//! runs the full compile pipeline (the #665 unblock), `Server::new` then loads the combined
-//! compiled schema and mounts every subsystem on it, and the always-on `/health` liveness
-//! probe confirms the process is serving. It uses a `FailingAdapter` (no database) — the DB
-//! round-trip halves (cascade delivery, `entityChangeLogs` pagination) run in the
-//! Dagger integration leg against real Postgres via the existing changelog/cascade harnesses.
+//! `SchemaConverter::convert` runs the full compile pipeline (the #665 unblock),
+//! `build_server` loads the combined compiled schema over PostgreSQL and mounts every
+//! subsystem on it, and the always-on `/health` liveness probe confirms the process is
+//! serving. The database is a fresh one holding only the change log `[observers]` reads,
+//! as `fraiseql setup` installs it: the DB round-trip halves (cascade delivery,
+//! `entityChangeLogs` pagination) run in the existing changelog/cascade suites.
 
 mod common;
 
-use std::sync::Arc;
-
 use fraiseql_cli::schema::{IntermediateSchema, converter::SchemaConverter};
-use fraiseql_test_utils::failing_adapter::FailingAdapter;
+use fraiseql_test_support::{
+    boot_locks::fresh_database, changelog::entity_change_log_provision_sql,
+};
 
-use crate::common::server_harness::TestServer;
+use crate::common::server_harness::{TestServer, base_config};
 
 /// SDK-shaped `schema.json` with all three features on at once. Observers must be enabled
 /// or the converter rejects an exposed change-log.
@@ -59,11 +59,20 @@ async fn changelog_cascade_schema_loads_and_boots() {
     let schema = SchemaConverter::convert(intermediate)
         .expect("#665: changelog + observers + cascade must compile together");
 
-    // `Server::new` (inside TestServer::start) must load the combined compiled schema and
-    // mount every subsystem without panicking — the "loads and boots" proof. A `FailingAdapter`
-    // keeps this DB-free; its default `health_check` succeeds, so `/health` returns 200.
-    let server = TestServer::start(schema, Arc::new(FailingAdapter::new())).await;
-
+    // `build_server` (inside the harness) must load the combined compiled schema and
+    // mount every subsystem without panicking: the "loads and boots" proof.
+    let Some(database) = fresh_database("changelog_cascade").await else {
+        return;
+    };
+    let pool = database.pool().await;
+    // Reason: the change-log contract DDL, as `fraiseql setup` installs it.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(entity_change_log_provision_sql()))
+        .execute(&pool)
+        .await
+        .expect("install the change log");
+    pool.close().await;
+    let server =
+        Box::pin(TestServer::start_with_config(&database.url(), base_config(), schema)).await;
     let resp = reqwest::Client::new()
         .get(format!("{}/health", server.url))
         .send()

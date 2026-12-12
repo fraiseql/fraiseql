@@ -1,9 +1,9 @@
 //! #1173 — the in-memory rate limiter's bucket sweep must be SCHEDULED, not merely
 //! callable.
 //!
-//! **Execution engine:** none (`NoopAdapter`)
-//! **Infrastructure:** none — in-process HTTP over an ephemeral port
-//! **Parallelism:** safe (no process-global state, no fixed port)
+//! **Execution engine:** `PostgreSQL` (a fresh database; nothing is read from it)
+//! **Infrastructure:** `DATABASE_URL`; in-process HTTP over an ephemeral port
+//! **Parallelism:** safe (a database of its own, no process-global state, no fixed port)
 //!
 //! #1080's defect was that `InMemoryRateLimiter::cleanup()` and the
 //! `cleanup_interval_secs` knob both existed while **nothing in the server ever called
@@ -37,101 +37,15 @@
 //! so the config below makes a bucket stale after 1s and the ticker fire every 1s, and
 //! the rate limit itself never fires — a denial here would make the test ambiguous.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
-use async_trait::async_trait;
-use fraiseql_core::{
-    db::{
-        DatabaseAdapter, DatabaseType, WhereClause,
-        types::{JsonbValue, OrderByClause, PoolMetrics},
-    },
-    error::Result as FraiseQLResult,
-    schema::{CompiledSchema, SqlProjectionHint},
-};
+use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::{
-    Server,
+    build_server,
     middleware::{RateLimitingSecurityConfig, ServerRateLimitingConfig},
     server_config::ServerConfig,
 };
-
-#[derive(Debug, Clone)]
-struct NoopAdapter;
-
-#[async_trait]
-impl DatabaseAdapter for NoopAdapter {
-    // A test double: the session variables a read carries are accepted (#1115).
-    fn applies_session_variables(&self) -> bool {
-        true
-    }
-
-    async fn execute_where_query(
-        &self,
-        _view: &str,
-        _where_clause: Option<&WhereClause>,
-        _limit: Option<u32>,
-        _offset: Option<u32>,
-        _order_by: Option<&[OrderByClause]>,
-    ) -> FraiseQLResult<Vec<JsonbValue>> {
-        Ok(vec![])
-    }
-
-    async fn execute_with_projection(
-        &self,
-        _view: &str,
-        _projection: Option<&SqlProjectionHint>,
-        _where_clause: Option<&WhereClause>,
-        _limit: Option<u32>,
-        _offset: Option<u32>,
-        _order_by: Option<&[OrderByClause]>,
-    ) -> FraiseQLResult<Vec<JsonbValue>> {
-        Ok(vec![])
-    }
-
-    fn database_type(&self) -> DatabaseType {
-        DatabaseType::PostgreSQL
-    }
-
-    async fn health_check(&self) -> FraiseQLResult<()> {
-        Ok(())
-    }
-
-    fn pool_metrics(&self) -> PoolMetrics {
-        PoolMetrics::default()
-    }
-
-    async fn execute_raw_query(
-        &self,
-        _sql: &str,
-    ) -> FraiseQLResult<Vec<HashMap<String, serde_json::Value>>> {
-        Ok(vec![])
-    }
-
-    async fn execute_parameterized_aggregate(
-        &self,
-        _sql: &str,
-        _params: &[serde_json::Value],
-    ) -> FraiseQLResult<Vec<HashMap<String, serde_json::Value>>> {
-        Ok(vec![])
-    }
-}
-
-// async_trait: dyn-dispatch required; remove when RTN + Send is stable (RFC 3425)
-#[async_trait::async_trait]
-impl fraiseql_core::db::traits::Writer for NoopAdapter {
-    async fn execute_write(
-        &self,
-        request: &fraiseql_core::db::traits::WriteRequest<'_>,
-        gate: fraiseql_core::db::traits::MutationRowGate<'_>,
-    ) -> std::result::Result<
-        Vec<std::collections::HashMap<String, serde_json::Value>>,
-        fraiseql_core::error::FraiseQLError,
-    > {
-        let _ = (request, gate);
-        Err(fraiseql_core::error::FraiseQLError::Unsupported {
-            message: "this test double does not write".to_string(),
-        })
-    }
-}
+use fraiseql_test_support::boot_locks::fresh_database;
 
 /// A bucket goes stale after `burst_size / requests_per_second` seconds — `10_000/10_000` =
 /// **1s** — and the ticker fires every `cleanup_interval_secs` = **1s**.
@@ -165,9 +79,16 @@ fn config() -> ServerConfig {
 
 #[tokio::test]
 async fn the_bucket_sweep_is_scheduled_by_the_server_that_configures_it() {
-    let server = Server::new(config(), CompiledSchema::default(), Arc::new(NoopAdapter), None)
+    let Some(database) = fresh_database("rate_limit_sweep").await else {
+        return;
+    };
+    let config = ServerConfig {
+        database_url: database.url(),
+        ..config()
+    };
+    let server = Box::pin(build_server(config, CompiledSchema::default().into()))
         .await
-        .expect("Server::new");
+        .expect("the server builds");
 
     // Cloned BEFORE the server moves into serve_on_listener: this Arc is the only way to
     // observe the sweep's effect from outside the `rate_limit` module.
