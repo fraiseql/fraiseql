@@ -438,6 +438,16 @@ name = "server-lib-admission"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- admission:: --test-threads=1"
 
+[[shard]]
+name = "server-lib-tenant-refusal"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features arrow,auth --lib -- gets_the_tenant_refusal --test-threads=1"
+
+[[shard]]
+name = "server-lib-ws-upgrade-records"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- routes::subscriptions::tests::unauthenticated_upgrades --test-threads=1"
+
 # ── Held: not inventoried until their hold lifts ─────────────────────────────────────
 
 [[held]]
@@ -4675,6 +4685,39 @@ anchor = "Some(self.key().unwrap_or(audit::DEFAULT_TENANT_NAME)),"
 mutant = "self.key(),"
 killers = ["a_refusal_after_resolution_names_the_tenant_the_request_runs_as"]
 shard = "server-lib-admission"
+
+[[site]]
+id = "audit.tenant.executor"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "Tenant::executor"
+anchor = '.map_err(|error| self.refused(Refusal::Dispatch(error), "dispatch"))'
+mutant = ".map_err(Refusal::Dispatch)"
+killers = [
+  "a_request_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal",
+  "a_request_refused_for_its_tenant_and_its_stream_gets_the_tenant_refusal",
+  "a_submission_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal",
+  "a_ticket_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal",
+  "a_subscription_refused_for_its_tenant_and_its_document_gets_the_tenant_refusal",
+]
+shard = "server-lib-tenant-refusal"
+
+[[site]]
+id = "audit.ws.unmatched-secret"
+file = "crates/fraiseql-server/src/routes/subscriptions.rs"
+function = "subscription_handler"
+anchor = "warn!(\"Subscription upgrade rejected: unmatched service-account secret\");\n        return refuse_unauthenticated(&state, &headers, peer);"
+mutant = "warn!(\"Subscription upgrade rejected: unmatched service-account secret\");\n        return axum::http::StatusCode::UNAUTHORIZED.into_response();"
+killers = ["an_upgrade_with_a_secret_no_account_matches_is_recorded"]
+shard = "server-lib-ws-upgrade-records"
+
+[[site]]
+id = "audit.ws.no-principal"
+file = "crates/fraiseql-server/src/routes/subscriptions.rs"
+function = "subscription_handler"
+anchor = "warn!(\"Subscription upgrade rejected: no principal\");\n        return refuse_unauthenticated(&state, &headers, peer);"
+mutant = "warn!(\"Subscription upgrade rejected: no principal\");\n        return axum::http::StatusCode::UNAUTHORIZED.into_response();"
+killers = ["an_anonymous_upgrade_where_one_is_required_is_recorded"]
+shard = "server-lib-ws-upgrade-records"
 
 [[site]]
 id = "default-name.no-tenant-known.tenant"

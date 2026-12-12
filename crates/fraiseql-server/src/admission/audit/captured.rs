@@ -41,3 +41,14 @@ pub fn take() -> Vec<String> {
             .collect()
     })
 }
+
+/// The one record written on this thread since the last call, which must refuse a request
+/// for its tenant at `step`; its context, which names the tenant.
+pub fn take_the_tenant_refusal(step: &str) -> String {
+    let entries = take_entries();
+    assert_eq!(entries.len(), 1, "one record: {entries:?}");
+    let entry = &entries[0];
+    assert_eq!(entry.event_type.as_str(), "admission_refused", "{entry:?}");
+    assert_eq!(entry.operation, step, "{entry:?}");
+    entry.context.clone().unwrap_or_default()
+}
