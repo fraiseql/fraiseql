@@ -26,7 +26,7 @@ use fraiseql_core::{
     prelude::DatabaseAdapter as _,
     schema::{CompiledSchema, FieldType, RICH_SCALARS},
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -152,9 +152,9 @@ async fn serve() -> Option<impl Fn(&'static str) -> futures::future::BoxFuture<'
         introspection_require_auth: false,
         ..ServerConfig::default()
     };
-    let server = Box::pin(Server::new(config, compile().await, adapter, None))
+    let server = Box::pin(fraiseql_server::build_server(config, (compile().await).into()))
         .await
-        .expect("Server::new");
+        .expect("the server builds");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { server.serve_on_listener(listener, std::future::pending()).await });

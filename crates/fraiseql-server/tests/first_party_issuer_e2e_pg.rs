@@ -32,12 +32,8 @@ mod common;
 use std::sync::Arc;
 
 use common::first_party::{FirstPartyAuth, SESSION_TTL_SECS};
-use fraiseql_core::{
-    db::postgres::PostgresAdapter,
-    schema::{AuthClientConfig, CompiledSchema, LocalAuthConfig},
-};
+use fraiseql_core::schema::{AuthClientConfig, CompiledSchema, LocalAuthConfig};
 use fraiseql_server::{
-    Server,
     server_config::{AsyncOperationsConfig, ServerConfig},
     token_revocation::{InMemoryRevocationStore, TokenRevocationManager},
 };
@@ -207,13 +203,12 @@ async fn wait_until_serving(base: &str) {
         .expect("the server answers within 30s");
 }
 
-async fn boot(config: ServerConfig, pool: PgPool, scratch_url: &str) -> RunningServer {
-    let adapter = Arc::new(PostgresAdapter::new(scratch_url).await.expect("PostgresAdapter::new"));
+async fn boot(config: ServerConfig) -> RunningServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config, schema(), adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into()))
         .await
-        .expect("Server::new with [auth_issuer] must succeed")
+        .expect("the server builds with [auth_issuer] must succeed")
         .with_revocation_manager(Arc::new(TokenRevocationManager::new(
             Arc::new(InMemoryRevocationStore::new()),
             false,
@@ -247,7 +242,7 @@ async fn start_with(
     set_test_env();
     let pool = scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
-    let server = boot(config(server_config(&scratch_url)), pool.clone(), &scratch_url).await;
+    let server = boot(config(server_config(&scratch_url))).await;
     Some((url, pool, server))
 }
 

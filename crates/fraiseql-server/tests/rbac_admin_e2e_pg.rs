@@ -38,8 +38,6 @@
 #![cfg(feature = "observers")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
-use std::sync::Arc;
-
 use fraiseql_server::api::rbac_management::db_backend::{RbacDbBackend, RbacDbError};
 use fraiseql_test_support::try_database_url;
 use sqlx::PgPool;
@@ -403,8 +401,7 @@ impl RbacServer {
     }
 
     async fn boot(admin_url: &str, db: &'static str, principals: bool) -> Self {
-        use fraiseql_core::db::postgres::PostgresAdapter;
-        use fraiseql_server::{Server, server_config::ServerConfig};
+        use fraiseql_server::server_config::ServerConfig;
         use fraiseql_test_support::issuer::TestIssuer;
 
         let pool = scratch_pool(admin_url, db).await;
@@ -427,17 +424,14 @@ impl RbacServer {
             empty_schema()
         };
 
-        let adapter =
-            Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
         let port = listener.local_addr().expect("local addr").port();
 
         // #748's assertion: constructing and serving must not fail on the RBAC DDL.
-        let server = Box::pin(Server::new(config, schema, adapter, Some(pool.clone())))
+        let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
             .await
-            .expect("Server::new with admin_token must succeed");
+            .expect("the server builds with admin_token must succeed");
 
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let handle = tokio::spawn(async move {

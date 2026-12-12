@@ -37,12 +37,10 @@ mod common;
 use std::{fmt::Write as _, sync::Arc};
 
 use common::first_party::FirstPartyAuth;
-use fraiseql_core::{
-    db::postgres::PostgresAdapter,
-    schema::{AuthClientConfig, CompiledSchema, LocalAuthConfig, SessionConfig, SessionTransport},
+use fraiseql_core::schema::{
+    AuthClientConfig, CompiledSchema, LocalAuthConfig, SessionConfig, SessionTransport,
 };
 use fraiseql_server::{
-    Server,
     server_config::{AsyncOperationsConfig, ServerConfig},
     token_revocation::{
         InMemoryRevocationStore, RevocationError, RevocationStore, TokenRevocationManager,
@@ -227,28 +225,24 @@ async fn wait_until_serving(base: &str) {
 
 async fn boot(
     schema: CompiledSchema,
-    pool: PgPool,
     scratch_url: &str,
     revocation: Option<Arc<TokenRevocationManager>>,
 ) -> RunningServer {
     // Boxed: `boot_with`'s future is large enough to trip `clippy::large_futures` at every
     // caller.
-    Box::pin(boot_with(server_config(scratch_url), schema, pool, scratch_url, revocation)).await
+    Box::pin(boot_with(server_config(scratch_url), schema, revocation)).await
 }
 
 async fn boot_with(
     config: ServerConfig,
     schema: CompiledSchema,
-    pool: PgPool,
-    scratch_url: &str,
     revocation: Option<Arc<TokenRevocationManager>>,
 ) -> RunningServer {
-    let adapter = Arc::new(PostgresAdapter::new(scratch_url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
-    let mut server = Box::pin(Server::new(config, schema, adapter, Some(pool)))
+    let mut server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new with [auth.local] + [auth.session] must succeed");
+        .expect("the server builds with [auth.local] + [auth.session] must succeed");
     if let Some(revocation) = revocation {
         server = server.with_revocation_manager(revocation);
     }
@@ -279,7 +273,7 @@ async fn start(
     let url = database_url_or_skip(test)?;
     set_test_env();
     let pool = scratch_pool(&url, db).await;
-    let server = boot(schema, pool.clone(), &with_database(&url, db), revocation).await;
+    let server = boot(schema, &with_database(&url, db), revocation).await;
     Some((url, pool, server))
 }
 
@@ -827,7 +821,7 @@ async fn a_logout_that_cannot_deny_its_access_token_says_so() {
 
 // ── Credential and account changes end the access tokens ──────────────────────
 
-/// An in-memory token revocation, installed after `Server::new` the way the binary
+/// An in-memory token revocation, installed on the built server the way the binary
 /// installs its `postgres` backend.
 fn in_memory_revocation() -> Arc<TokenRevocationManager> {
     Arc::new(TokenRevocationManager::new(
@@ -866,7 +860,7 @@ async fn plant_reset_token(pool: &PgPool) -> String {
 }
 
 /// A password reset ends the access tokens the account already holds. The revocation is
-/// installed after `Server::new`, as the binary installs its `postgres` backend, so the
+/// installed on the built server, as the binary installs its `postgres` backend, so the
 /// reset must reach the store the server ends up with, not the one it was built with.
 #[tokio::test]
 async fn with_token_revocation_a_password_reset_ends_the_access_token() {
@@ -919,21 +913,14 @@ async fn the_studio_revoke_ends_the_users_refresh_tokens() {
         return;
     };
     set_test_env();
-    let pool = scratch_pool(&url, db).await;
+    scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
     let config = ServerConfig {
         admin_api_enabled: true,
         admin_token: Some(ADMIN_TOKEN.to_string()),
         ..server_config(&scratch_url)
     };
-    let server = Box::pin(boot_with(
-        config,
-        refreshable(),
-        pool,
-        &scratch_url,
-        Some(in_memory_revocation()),
-    ))
-    .await;
+    let server = Box::pin(boot_with(config, refreshable(), Some(in_memory_revocation()))).await;
     let base = &server.base;
 
     let session = signup(base, "studio-revoke@example.com").await;
@@ -1176,10 +1163,8 @@ async fn a_session_section_that_could_not_work_does_not_boot() {
         ("no [auth.session]", schema_with(None), "[auth.session] ttl_secs"),
         ("absolute_ttl_secs alone", unbounded, "[auth.session] ttl_secs"),
     ] {
-        let adapter =
-            Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
         let refused =
-            Box::pin(Server::new(server_config(&scratch_url), schema, adapter, Some(pool.clone())))
+            Box::pin(fraiseql_server::build_server(server_config(&scratch_url), schema.into()))
                 .await;
         let Err(error) = refused else {
             panic!("{what} must refuse to boot");
@@ -1494,14 +1479,9 @@ async fn the_access_cookie_is_accepted_only_behind_a_json_guard() {
     let db = "fraiseql_session_cookie_routes";
     let pool = scratch_pool(&url, db).await;
     let scratch_url = with_database(&url, db);
-    let server = Box::pin(boot_with(
-        cookie_server_config(&scratch_url),
-        cookie_mode_with_rest(),
-        pool.clone(),
-        &scratch_url,
-        None,
-    ))
-    .await;
+    let server =
+        Box::pin(boot_with(cookie_server_config(&scratch_url), cookie_mode_with_rest(), None))
+            .await;
     let base = &server.base;
     let client = reqwest::Client::new();
     let session = cookie_signup(base, "routes@example.com").await;
@@ -1681,9 +1661,7 @@ async fn cookie_transport_that_could_not_be_safe_does_not_boot() {
             "require_json_content_type",
         ),
     ] {
-        let adapter =
-            Arc::new(PostgresAdapter::new(&scratch_url).await.expect("PostgresAdapter::new"));
-        let refused = Box::pin(Server::new(config, schema, adapter, Some(pool.clone()))).await;
+        let refused = Box::pin(fraiseql_server::build_server(config, schema.into())).await;
         let Err(error) = refused else {
             panic!("cookie transport with {what} must refuse to boot");
         };
