@@ -19,11 +19,9 @@
 //! · **Parallelism:** drops and recreates its own `p1575` schema → run `--test-threads=1`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
 
-use std::sync::Arc;
-
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::ServerConfig;
 use serde_json::{Value, json};
 
 const SCHEMA: &str = "p1575";
@@ -370,7 +368,6 @@ async fn serve(shape: Shape) -> Option<Running> {
         "{url}{}options=-csearch_path%3D{SCHEMA}%2Cpublic",
         if url.contains('?') { "&" } else { "?" }
     );
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
     let config = ServerConfig {
         database_url: url.clone(),
         cors_enabled: false,
@@ -379,7 +376,9 @@ async fn serve(shape: Shape) -> Option<Running> {
     assert!(config.cache_enabled, "the result cache is on by default");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema(shape), adapter, None)).await.unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, schema(shape).into()))
+        .await
+        .unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server

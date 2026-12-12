@@ -25,11 +25,11 @@
 #![cfg(feature = "auth")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics and skip diagnostics are acceptable
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_core::schema::CompiledSchema;
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use serde_json::{Value, json};
 
@@ -123,11 +123,9 @@ async fn start(url: &str, schema: CompiledSchema) -> Running {
         }
     }))
     .unwrap();
-    let adapter = Arc::new(PostgresAdapter::new(url).await.unwrap());
-    let pool = Some(sqlx::PgPool::connect(url).await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, pool))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .unwrap_or_else(|e| panic!("boot the example: {e}"));
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

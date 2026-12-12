@@ -44,7 +44,6 @@ use fraiseql_core::{
     security::OidcValidator,
 };
 use fraiseql_server::{
-    Server,
     identity::{EnrichmentQueryConfig, IdentityResolver},
     mcp::handler::{FraiseQLMcpService, McpTokenValidator},
     routes::graphql::AppState,
@@ -314,17 +313,15 @@ async fn start_over(
     adjust(&mut config);
     config.database_url = url;
 
-    // The pool is what makes `[identity.enrichment]` live: `enrichment_pool` is this
-    // argument, and with `None` the resolver is never constructed — the server logs
-    // "enrichment cannot run" and serves every subject. That is a fixture failure mode
-    // the control cases below exist to catch.
-    let pool = sqlx::PgPool::connect(&config.database_url).await.expect("enrichment pool");
-
+    // The application pool `build_server` opens on `database_url` is what makes
+    // `[identity.enrichment]` live: without one the resolver is never constructed, the
+    // server logs "enrichment cannot run" and serves every subject. That is a fixture
+    // failure mode the control cases below exist to catch.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config, schema, adapter, Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
-        .expect("Server::new with [auth] and [identity.enrichment]");
+        .expect("the server builds with [auth] and [identity.enrichment]");
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -752,7 +749,6 @@ async fn a_schema_that_reads_enriched_identity_refuses_to_boot_without_a_resolve
         eprintln!("skipping #1336 enrichment parity: DATABASE_URL not set");
         return;
     };
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
 
     // The same schema the cases above serve — it injects `enrichment:org_id` — but a
     // deployment that never enabled `[identity.enrichment]`.
@@ -762,7 +758,7 @@ async fn a_schema_that_reads_enriched_identity_refuses_to_boot_without_a_resolve
         ..ServerConfig::default()
     };
 
-    let outcome = Box::pin(Server::new(config, build_schema(), adapter, None)).await;
+    let outcome = Box::pin(fraiseql_server::build_server(config, build_schema().into())).await;
 
     let Err(error) = outcome else {
         panic!(
@@ -789,15 +785,13 @@ async fn the_same_schema_boots_once_a_resolver_is_configured() {
         eprintln!("skipping #1336 enrichment parity: DATABASE_URL not set");
         return;
     };
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
     // Boot validates `[auth]` by discovery, so the issuer it names must be serving.
     let issuer = TestIssuer::start().await;
 
     let mut config = server_config(&issuer);
     config.database_url = url.clone();
-    let pool = sqlx::PgPool::connect(&url).await.expect("enrichment pool");
 
-    Box::pin(Server::new(config, build_schema(), adapter, Some(pool)))
+    Box::pin(fraiseql_server::build_server(config, build_schema().into()))
         .await
         .expect("the identical schema must boot when [identity.enrichment] is enabled");
 }

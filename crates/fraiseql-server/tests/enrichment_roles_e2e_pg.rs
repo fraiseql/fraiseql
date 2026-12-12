@@ -36,7 +36,7 @@ use fraiseql_core::{
         CompiledSchema, FieldDenyPolicy, FieldType, RestConfig, RoleDefinition, SecurityConfig,
     },
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use fraiseql_test_utils::schema_builder::{
     TestFieldBuilder, TestQueryBuilder, TestSchemaBuilder, TestTypeBuilder,
@@ -166,13 +166,12 @@ async fn start(cache_ttl_secs: u64) -> Option<Mount> {
     let issuer = TestIssuer::start().await;
     let mut config = server_config(&issuer, cache_ttl_secs);
     config.database_url = url;
-    let pool = sqlx::PgPool::connect(&config.database_url).await.expect("enrichment pool");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
-    let server = Box::pin(Server::new(config, build_schema(), adapter.clone(), Some(pool)))
+    let server = Box::pin(fraiseql_server::build_server(config, build_schema().into()))
         .await
-        .expect("Server::new with [auth] and [identity.enrichment] roles");
+        .expect("the server builds with [auth] and [identity.enrichment] roles");
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {

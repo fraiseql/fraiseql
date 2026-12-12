@@ -32,7 +32,7 @@ use fraiseql_core::{
         SessionVariableSource, SessionVariablesConfig, TypeDefinition,
     },
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use serde_json::{Value, json};
 
@@ -279,11 +279,13 @@ async fn serve(url: &str, enrichment: bool) -> Running {
         }))
         .unwrap();
     }
-    // The pool is what makes identity enrichment live; inert otherwise.
-    let pool = Some(sqlx::PgPool::connect(url).await.unwrap());
+    // `build_server` opens the application pool on `database_url`: what makes identity
+    // enrichment live.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema(enrichment), adapter, pool)).await.unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, schema(enrichment).into()))
+        .await
+        .unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server

@@ -21,9 +21,8 @@
 
 use std::sync::Arc;
 
-use fraiseql_core::{db::postgres::PostgresAdapter, schema::CompiledSchema};
+use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::{
-    Server,
     server_config::ServerConfig,
     token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager},
 };
@@ -76,13 +75,12 @@ async fn serve(url: &str, require_jti: bool) -> Rig {
         auth: Some(oidc_config(&issuer, true)),
         ..ServerConfig::default()
     };
-    let adapter = Arc::new(PostgresAdapter::new(url).await.expect("PostgresAdapter::new"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
 
-    let server = Box::pin(Server::new(config, schema(), adapter, None))
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into()))
         .await
-        .expect("Server::new with [auth]")
+        .expect("the server builds with [auth]")
         .with_revocation_manager(Arc::clone(&revocation));
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

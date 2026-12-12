@@ -31,7 +31,6 @@ use fraiseql_core::{
     schema::CompiledSchema,
 };
 use fraiseql_server::{
-    Server,
     config::error_sanitization::{ErrorSanitizationConfig, ErrorSanitizer},
     mcp::{McpConfig, handler::FraiseQLMcpService},
     routes::graphql::AppState,
@@ -133,9 +132,9 @@ async fn graphql(ceiling: Ceiling) -> Option<(u16, Value)> {
         database_url: url,
         ..ServerConfig::default()
     };
-    let server = Box::pin(Server::new(config, compile(ceiling).await, adapter, None))
+    let server = Box::pin(fraiseql_server::build_server(config, (compile(ceiling).await).into()))
         .await
-        .expect("Server::new");
+        .expect("the server builds");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
