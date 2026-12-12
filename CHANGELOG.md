@@ -34,6 +34,21 @@ disagreed, and the promise was the part that was wrong.
   `storage_s3`, `storage_gcs`, `storage_azure` and `storage_transforms` (each Preview,
   built from source with its feature).
 
+- **A SAML response is checked for its shape, its times and a consumed assertion `ID`
+  before its signature is verified.** The ACS refuses a response whose root is not a SAML
+  protocol `Response`, that does not carry exactly one `Assertion` or `EncryptedAssertion`
+  as a direct child, whose `Response` or `Assertion` carries more than one signature, or
+  that is not well-formed, before the signature stack parses it. It also refuses there,
+  using the IdP's `max_issue_delay` and `max_clock_skew`, an `IssueInstant` too old, a
+  `Conditions` `NotOnOrAfter` that has passed, an assertion whose every bearer
+  confirmation has expired, and an assertion `ID` the replay store already holds. Each
+  refusal but the shape was already made after verification; a response is accepted on
+  exactly the terms it was before. An IdP that sends more than one assertion in one
+  response is refused: the login consumes one. `SamlReplayStore` gains a required
+  `contains(assertion_id, now)`, a read that records nothing; an implementation outside
+  this crate must add it. Recording still happens once, after verification, in
+  `check_and_record`.
+
 - **WASM function components must be rebuilt: the host interface is
   `fraiseql:host@0.2.0`.** `storage-get` and `storage-put` in `fraiseql:host/io` take a
   trailing `tenant: option<string>`, and the package version is 0.2.0 (was 0.1.0) for
@@ -2239,6 +2254,20 @@ disagreed, and the promise was the part that was wrong.
   request is: an unregistered or suspended tenant at `dispatch`, an exhausted cost
   budget at `charge`, each naming `(function)` as its address and the identity the
   function runs as.
+
+- **A `/ws` upgrade refused for want of a principal is recorded in the audit trail**,
+  as a `/graphql` request with no credential where one is required: an `auth_failure`
+  at `authenticate`, naming the client address. This covers an upgrade carrying a
+  service-account secret no account matches, and an anonymous upgrade where
+  `subscription_require_auth` asks for a principal.
+
+- **A long-lived response closed because its principal may no longer be served is
+  recorded in the audit trail**, once, at a new step `recheck`: a `/ws` subscription
+  connection, an `@stream` delivery over SSE and a REST stream. A token that expired
+  or was revoked after the response opened is an `auth_failure`, recorded with the
+  reason the auth layer gives it (`Token has expired`, `Token has been revoked`); a
+  subject identified as no one is `admission_refused`. A refusal the identity re-check
+  makes is recorded at `identify`, as before, and not again.
 
 - **`SecretType::ApiKey` and `SecretType::ServiceAccount`** (`api_key`,
   `service_account`): an audit record of a request authenticated by an API key or a
@@ -4671,6 +4700,11 @@ disagreed, and the promise was the part that was wrong.
     `@stream` response before every batch. A subject the resolver no longer admits stops
     being served within `cache_ttl_secs` plus one re-check (see
     `docs/architecture/enriched-identity-rls.md`).
+- **The schema export serves only the published schema.** `GET /api/v1/schema.json`
+  serves the types, enums, input types, interfaces, unions, queries, mutations,
+  subscriptions and directives the caller may see, and their SDL, not the compiled schema's
+  configuration sections. `/admin/v1/schema` still serves the whole compiled schema to the
+  admin token.
 
 ## [2.19.1] - 2026-11-14
 

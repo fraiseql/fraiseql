@@ -95,7 +95,12 @@ async fn schema_json_types_have_fields() {
 /// `purgeOrders` (taking `PurgeFilter`) need `admin`; the type `Secret`, which `secrets`
 /// returns, needs `auditor`.
 fn schema() -> CompiledSchema {
-    let doc = json!({
+    CompiledSchema::from_json(&document().to_string(), false).expect("fixture schema loads")
+}
+
+/// The document [`schema`] loads.
+fn document() -> Value {
+    json!({
         "types": [
             {"name": "Order", "sql_source": "v_order",
              "fields": [{"name": "id", "field_type": "ID", "nullable": false}]},
@@ -124,8 +129,7 @@ fn schema() -> CompiledSchema {
             {"name": "PurgeFilter",
              "fields": [{"name": "before", "field_type": "String", "nullable": false}]}
         ]
-    });
-    CompiledSchema::from_json(&doc.to_string(), false).expect("fixture schema loads")
+    })
 }
 
 /// The export routes, as reached by `roles` (`None`: no authenticated caller).
@@ -219,4 +223,133 @@ async fn an_export_answers_each_role_on_its_own() {
     let (_, sdl) = get_text(&router(Some(&["admin"])), "/api/v1/schema.graphql").await;
     assert!(sdl.contains("auditLog"), "{sdl}");
     assert!(!sdl.contains("Secret"), "{sdl}");
+}
+
+// ============================================================================
+// WHAT AN EXPORT CARRIES
+// ============================================================================
+//
+// An export describes the schema's declarations. The compiled schema also carries the
+// server's configuration (rate limiting, PKCE, trusted documents, observers, federation,
+// the OIDC client), which no export describes, whoever asks.
+
+/// Every value [`configured_schema`] sets in a configuration section holds this.
+const SENTINEL: &str = "CONFIG_SENTINEL";
+
+/// [`schema`] with every configuration section a value can be written to set.
+fn configured_schema() -> CompiledSchema {
+    let mut doc = document();
+    let sections = json!({
+        "security": {
+            "rate_limiting": {"enabled": true, "redis_url": "redis://:CONFIG_SENTINEL@r/0"},
+            "pkce": {"enabled": true, "redis_url": "redis://:CONFIG_SENTINEL@r/1"},
+            "token_revocation": {"enabled": true, "backend": "redis",
+                                 "redis_url": "redis://:CONFIG_SENTINEL@r/2"},
+            "trusted_documents": {"enabled": true, "mode": "permissive",
+                                  "manifest_url": "https://m.example/m.json?t=CONFIG_SENTINEL"}
+        },
+        "observers_config": {"backend": "nats", "nats_url": "nats://u:CONFIG_SENTINEL@n:4222"},
+        "federation": {"enabled": true, "schema_url": "https://u:CONFIG_SENTINEL@sg/graphql"},
+        "auth": {"pkce": {"discovery_url": "https://idp.example/CONFIG_SENTINEL",
+                          "client_id": "CONFIG_SENTINEL",
+                          "client_secret_env": "CONFIG_SENTINEL_ENV",
+                          "server_redirect_uri": "https://app.example/cb"}}
+    });
+    for (key, section) in sections.as_object().unwrap() {
+        doc[key] = section.clone();
+    }
+    let schema = CompiledSchema::from_json(&doc.to_string(), false).expect("fixture loads");
+    let written = serde_json::to_string(&schema).unwrap();
+    assert_eq!(
+        written.matches(SENTINEL).count(),
+        9,
+        "the fixture carries every sentinel, so an export without one is a real answer"
+    );
+    schema
+}
+
+/// The keys an export of the schema may carry: its declarations and their SDL.
+const DECLARATIONS: [&str; 10] = [
+    "types",
+    "enums",
+    "input_types",
+    "interfaces",
+    "unions",
+    "queries",
+    "mutations",
+    "subscriptions",
+    "directives",
+    "schema_sdl",
+];
+
+/// The callers an export answers: anonymous, a role-less service, one holding every role.
+const CALLERS: [Option<&[&str]>; 3] = [None, Some(&[]), Some(&["admin", "auditor"])];
+
+fn configured_router(roles: Option<&[&str]>) -> Router {
+    let state = make_test_state_with(FailingAdapter::new(), configured_schema());
+    let router = api_router(state.clone()).merge(
+        Router::new()
+            .route(
+                "/api/v1/schema/metadata",
+                axum::routing::get(fraiseql_server::routes::api::metadata::metadata_handler),
+            )
+            .route(
+                "/introspection",
+                axum::routing::get(fraiseql_server::routes::introspection::introspection_handler),
+            )
+            .with_state(state),
+    );
+    match roles {
+        None => router,
+        Some(roles) => router.layer(Extension(ServicePrincipal(SecurityContext::service_account(
+            "svc",
+            "req-1",
+            roles.iter().map(|r| (*r).to_string()).collect(),
+            vec![],
+            Some(TenantId::new("t1")),
+        )))),
+    }
+}
+
+#[tokio::test]
+async fn the_json_export_carries_the_declarations_and_no_configuration() {
+    for who in CALLERS {
+        let (status, json) = get_json(&configured_router(who), "/api/v1/schema.json").await;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {json}");
+        let body = json.to_string();
+        assert!(!body.contains(SENTINEL), "{who:?}: a configuration value is served: {body}");
+        let schema = json["data"]["schema"].as_object().unwrap();
+        for key in schema.keys() {
+            assert!(DECLARATIONS.contains(&key.as_str()), "{who:?}: `{key}` is served");
+        }
+        assert!(json["data"]["schema"]["types"].is_array(), "{who:?}: {body}");
+        assert!(json["data"]["schema"]["queries"].is_array(), "{who:?}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_sdl_export_carries_no_configuration() {
+    for who in CALLERS {
+        let (status, sdl) = get_text(&configured_router(who), "/api/v1/schema.graphql").await;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {sdl}");
+        assert!(!sdl.contains(SENTINEL), "{who:?}: {sdl}");
+    }
+}
+
+#[tokio::test]
+async fn the_metadata_export_carries_no_configuration() {
+    for who in CALLERS {
+        let (status, json) = get_json(&configured_router(who), "/api/v1/schema/metadata").await;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {json}");
+        assert!(!json.to_string().contains(SENTINEL), "{who:?}: {json}");
+    }
+}
+
+#[tokio::test]
+async fn the_introspection_endpoint_carries_no_configuration() {
+    for who in CALLERS {
+        let (status, json) = get_json(&configured_router(who), "/introspection").await;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {json}");
+        assert!(!json.to_string().contains(SENTINEL), "{who:?}: {json}");
+    }
 }

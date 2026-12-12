@@ -54,7 +54,9 @@ fn test_api_federation_response_types_defined() {
 /// Test API schema endpoint types are correctly defined.
 #[test]
 fn test_api_schema_response_types_defined() {
-    use fraiseql_server::routes::api::schema::{GraphQLSchemaResponse, JsonSchemaResponse};
+    use fraiseql_server::routes::api::schema::{
+        GraphQLSchemaResponse, JsonSchemaResponse, SchemaExport,
+    };
 
     let graphql_schema = GraphQLSchemaResponse {
         schema: "type Query { hello: String }".to_string(),
@@ -62,9 +64,11 @@ fn test_api_schema_response_types_defined() {
     assert!(!graphql_schema.schema.is_empty(), "expected a non-empty schema");
 
     let json_schema = JsonSchemaResponse {
-        schema: serde_json::json!({}),
+        schema: SchemaExport::from(fraiseql_core::schema::CompiledSchema::default()),
     };
-    assert!(json_schema.schema.is_object());
+    assert!(
+        serde_json::to_value(&json_schema).expect("serializes")["schema"]["queries"].is_array()
+    );
 }
 
 /// Test API error types are correctly defined.

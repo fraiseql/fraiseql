@@ -169,6 +169,21 @@ mod key_cadence {
         assert_eq!(records, [format!("peer_ip=\"{PEER}\"")], "{records:?}");
     }
 
+    /// The control: a re-check admission refused is recorded by admission alone, once,
+    /// however often the response is checked again.
+    #[cfg(feature = "auth")]
+    #[tokio::test(start_paused = true)]
+    async fn an_identity_refusal_at_a_recheck_is_not_recorded_again() {
+        let (mut principal, _store) = stream("a-key-since-removed").await;
+        tokio::time::advance(EVERY).await;
+        principal.recheck().await.unwrap_err();
+        tokio::time::advance(EVERY).await;
+        principal.recheck().await.unwrap_err();
+        principal.unexpired().unwrap_err();
+        let records = crate::admission::audit::captured::take();
+        assert_eq!(records, ["auth_failure@identify/api_key"], "{records:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_zero_interval_looks_a_key_up_at_every_recheck() {
         let (mut principal, _store) = stream(KEY).await;
@@ -180,5 +195,47 @@ mod key_cadence {
             principal.recheck().await.unwrap();
         }
         assert_eq!(lookups(&principal), 5);
+    }
+}
+
+/// A close is recorded once, at `recheck`: every later check of the closed response answers
+/// the same refusal and records nothing.
+#[cfg(feature = "auth")]
+mod close_records {
+    use fraiseql_core::security::SecurityContext;
+
+    use super::super::{StreamAuthGuard, StreamPrincipal, StreamRefusal};
+    use crate::{
+        admission::TOKEN_EXPIRED,
+        middleware::stream_auth::closes::{HOUR, bearer, take_the_close},
+    };
+
+    /// A principal whose token expired an hour ago, its guard built with no application
+    /// state.
+    fn expired() -> StreamPrincipal {
+        let context = SecurityContext::from_token_claims(&bearer(-HOUR), "r".to_string(), None);
+        StreamPrincipal::new(StreamAuthGuard::new(Some(&context), None, None), Some(context))
+    }
+
+    #[tokio::test]
+    async fn a_close_is_recorded_once_however_often_the_response_is_checked_again() {
+        let mut principal = expired();
+        let closed = StreamRefusal::Unauthenticated(TOKEN_EXPIRED);
+        assert_eq!(principal.recheck().await.unwrap_err(), closed);
+        assert_eq!(principal.recheck().await.unwrap_err(), closed);
+        assert_eq!(principal.unexpired().unwrap_err(), closed);
+        let context = take_the_close("auth_failure", TOKEN_EXPIRED);
+        // No application state names the connection's address: a request with no peer's.
+        assert!(context.starts_with("peer_ip=\"unknown\""), "{context}");
+    }
+
+    #[tokio::test]
+    async fn an_expiry_found_at_delivery_is_recorded_once() {
+        let mut principal = expired();
+        let closed = StreamRefusal::Unauthenticated(TOKEN_EXPIRED);
+        assert_eq!(principal.unexpired().unwrap_err(), closed);
+        assert_eq!(principal.unexpired().unwrap_err(), closed);
+        assert_eq!(principal.recheck().await.unwrap_err(), closed);
+        take_the_close("auth_failure", TOKEN_EXPIRED);
     }
 }
