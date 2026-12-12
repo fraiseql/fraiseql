@@ -439,7 +439,7 @@ mod federation_tests {
             fetches: None,
         };
 
-        let json = serde_json::to_value(&response).unwrap();
+        let json = serde_json::to_value(&response).expect("serializes");
         assert_eq!(json["cached"], false);
         assert!(json["fetches"].is_null());
     }
@@ -460,7 +460,7 @@ mod federation_tests {
             }]),
         };
 
-        let json = serde_json::to_value(&response).unwrap();
+        let json = serde_json::to_value(&response).expect("serializes");
         assert_eq!(json["cached"], true);
         let fetches = json["fetches"].as_array().unwrap();
         assert_eq!(fetches.len(), 1);
@@ -924,7 +924,7 @@ mod query_tests {
 }
 
 mod schema_tests {
-    use super::super::schema::{GraphQLSchemaResponse, JsonSchemaResponse};
+    use super::super::schema::{GraphQLSchemaResponse, JsonSchemaResponse, SchemaExport};
 
     #[test]
     fn test_graphql_response_creation() {
@@ -938,10 +938,11 @@ mod schema_tests {
     #[test]
     fn test_json_response_creation() {
         let response = JsonSchemaResponse {
-            schema: serde_json::json!({"types": []}),
+            schema: SchemaExport::from(fraiseql_core::schema::CompiledSchema::default()),
         };
 
-        assert!(response.schema.is_object());
+        let json = serde_json::to_value(&response).expect("serializes");
+        assert!(json["schema"]["types"].is_array(), "{json}");
     }
 }
 

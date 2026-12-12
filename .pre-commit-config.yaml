@@ -40,10 +40,12 @@ repos:
       # appending a newline (fc4bb79f7) — harmless for a GraphQL document, but the
       # same hooks would silently alter any reproducer where trailing bytes matter,
       # and a regression fixture nobody can trust is worse than none.
+      # `vendor/` is the same: a vendored crate stays byte for byte what upstream
+      # shipped, so the changes its README lists are the whole diff.
       - id: trailing-whitespace
-        exclude: '(\.md$|/fuzz/seed_corpus/)'
+        exclude: '(\.md$|/fuzz/seed_corpus/|^vendor/)'
       - id: end-of-file-fixer
-        exclude: '/fuzz/seed_corpus/'
+        exclude: '(/fuzz/seed_corpus/|^vendor/)'
       - id: check-yaml
         args: ['--allow-multiple-documents', '--unsafe']
         exclude: '(deploy/kubernetes/helm/.*templates/|vagga\.yaml|vendor-drift\.yml)'

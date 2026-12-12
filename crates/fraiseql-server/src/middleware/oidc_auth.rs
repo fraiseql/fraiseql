@@ -26,6 +26,23 @@ use crate::{
 /// The step a refusal made here is recorded at.
 pub(crate) const STEP: &str = "authenticate";
 
+/// Who sent a request no principal authenticated, as the record of its refusal names
+/// them: the client address `client_address` reads from `headers` and `peer`.
+pub(crate) fn unauthenticated_origin(
+    client_address: &ClientAddress,
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
+) -> Origin {
+    Origin::new(client_address.of(headers, peer), None)
+}
+
+/// Record the refusal of a request from `origin` for its credential, classed as
+/// `reason`, that no [`Refusal`] names: an absent or malformed one, or one the cookie
+/// may not carry. Every transport that refuses for want of a credential records here.
+pub(crate) fn record_unauthenticated(origin: &Origin, reason: &'static str) {
+    audit::record(audit::Kind::AuthFailure, reason, origin, STEP, None);
+}
+
 /// The record of a request with an `Authorization` header that is not a bearer credential.
 pub(crate) const MALFORMED: &str = "Invalid Authorization header format";
 /// The record of a request that carries no credential where one is required.
@@ -126,13 +143,13 @@ impl OidcAuthState {
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|info| info.0.ip());
-        Origin::new(self.client_address.of(request.headers(), peer), None)
+        unauthenticated_origin(&self.client_address, request.headers(), peer)
     }
 
     /// Record a refusal of `request` for its credential, classed as `reason`, that no
     /// [`Refusal`] names: an absent or malformed one, or one the cookie may not carry.
     fn record(&self, request: &Request<Body>, reason: &'static str) {
-        audit::record(audit::Kind::AuthFailure, reason, &self.origin(request), STEP, None);
+        record_unauthenticated(&self.origin(request), reason);
     }
 
     /// Refuse, in the cookie, the tokens `validator` admits. See

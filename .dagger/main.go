@@ -1912,6 +1912,11 @@ func (m *FraiseqlCi) integrationSaml(ctx context.Context, source *dagger.Directo
 		// the session it mints: lifetime, issuer, audience, tenant, and the refusals.
 		"echo '### cargo test -p fraiseql-server --test saml_acs_e2e_pg (#1913 ACS sign-in)'",
 		"cargo test -p fraiseql-server --features auth-saml,auth --test saml_acs_e2e_pg -- --test-threads=1",
+		// vendor/samael, the patched samael every build here links: a signature reduction
+		// frees the nodes it detaches and reads none of them after, counted through
+		// libxml2's own allocator hook (see its README). The crate is outside the
+		// workspace, so this line is the only one that builds its test.
+		"cargo test --manifest-path vendor/samael/Cargo.toml --locked --test xml_memory",
 		// #946 SCIM provisioning. The store suite carries the property the feature exists
 		// for — `active = false` blocks a local-password login, a credential SCIM never
 		// touches — and the e2e drives the mounted surface over HTTP.
@@ -2254,6 +2259,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// read completes it, and a refused row ends the stream with that read's message.
 		// Needs `export-csv` and `export-xlsx` (in serverLegFeatures, required-features).
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test rest_stream_completion_e2e_pg -- --test-threads=1",
+		// An export that fails mid-stream ends with a terminal line carrying the buffered
+		// read's error message, through the same error sanitization. Needs `export-csv`
+		// and `export-xlsx` (in serverLegFeatures, required-features).
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test rest_export_terminal_error_e2e_pg -- --test-threads=1",
 		// #1284: `?search=` with no `?sort=` answered 400 on every representation —
 		// the implicit relevance ordering emitted a shape no consumer parses, and no
 		// `ts_rank` existed to signal. The handler-level half runs on the required

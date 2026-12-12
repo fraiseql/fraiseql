@@ -383,7 +383,7 @@ async fn signature_wrapping_never_yields_forged_identity() {
     let test_idp = new_idp();
     let config = config_with_cert(&test_idp.cert);
     let replay = SamlReplayCache::new();
-    let b64 = signed_response(&test_idp, "victim", SP_ENTITY, SP_ACS, REQ_ID, &[]);
+    let b64 = signed_response(&test_idp, "nameid-123", SP_ENTITY, SP_ACS, REQ_ID, &[]);
 
     // Inject a forged, unsigned assertion (attacker NameID) as a sibling, right before the
     // legitimately-signed one. A naive "read an Assertion's NameID" would pick the attacker.
@@ -1602,5 +1602,147 @@ async fn verification_refuses_an_idp_config_without_a_signing_certificate() {
     assert!(
         matches!(&result, Err(SamlError::Verification(m)) if m.contains("signing certificate")),
         "got {result:?}"
+    );
+}
+
+// ─── Refused before the signature is checked ─────────────────────────────────
+//
+// An expired, replayed or multi-assertion response is refused by a pre-check on the raw
+// document, before samael's signature reduction runs. Each test breaks the signature as
+// well, so the refusal it observes can only have come from the pre-check: with the
+// signature checked first, all three would report a signature failure instead.
+
+/// The prefix every pre-check refusal carries.
+const PRECHECK: &str = "refused before signature verification";
+
+/// Flip one character of the response's first `SignatureValue`, so it no longer verifies.
+fn break_signature(xml: &str) -> String {
+    let open = xml.find("SignatureValue>").expect("a SignatureValue") + "SignatureValue>".len();
+    let mut bytes = xml.as_bytes().to_vec();
+    bytes[open] = if bytes[open] == b'A' { b'B' } else { b'A' };
+    String::from_utf8(bytes).unwrap()
+}
+
+fn is_precheck_refusal(result: &Result<super::VerifiedAssertion, SamlError>) -> bool {
+    matches!(result, Err(SamlError::Verification(message)) if message.starts_with(PRECHECK))
+}
+
+#[tokio::test]
+async fn an_expired_response_is_refused_before_its_signature_is_checked() {
+    let test_idp = new_idp();
+    let mut config = config_with_cert(&test_idp.cert);
+    config.sp.max_issue_delay = -config.sp.max_issue_delay.abs();
+    let replay = SamlReplayCache::new();
+    let xml = break_signature(&decode(&signed_response(
+        &test_idp,
+        "nameid-123",
+        SP_ENTITY,
+        SP_ACS,
+        REQ_ID,
+        &[],
+    )));
+
+    let result =
+        verify_saml_response(&config, &encode(&xml), &[REQ_ID], &replay, Timestamp::now()).await;
+    assert!(is_precheck_refusal(&result), "got {result:?}");
+}
+
+#[tokio::test]
+async fn a_replayed_assertion_is_refused_before_its_signature_is_checked() {
+    let test_idp = new_idp();
+    let config = config_with_cert(&test_idp.cert);
+    let replay = SamlReplayCache::new();
+    let b64 = signed_response(&test_idp, "nameid-123", SP_ENTITY, SP_ACS, REQ_ID, &[]);
+    let first = verify_saml_response(&config, &b64, &[REQ_ID], &replay, Timestamp::now()).await;
+    assert!(first.is_ok(), "first presentation should verify: {first:?}");
+
+    let resent = encode(&break_signature(&decode(&b64)));
+    let second = verify_saml_response(&config, &resent, &[REQ_ID], &replay, Timestamp::now()).await;
+    assert!(matches!(second, Err(SamlError::Replay)), "got {second:?}");
+}
+
+#[tokio::test]
+async fn a_response_carrying_a_second_assertion_is_refused_before_its_signature_is_checked() {
+    let test_idp = new_idp();
+    let config = config_with_cert(&test_idp.cert);
+    let replay = SamlReplayCache::new();
+    let xml = decode(&signed_response(&test_idp, "nameid-123", SP_ENTITY, SP_ACS, REQ_ID, &[]));
+    let start = xml.find("<saml2:Assertion").expect("assertion start");
+    let end = xml.find("</saml2:Assertion>").expect("assertion end") + "</saml2:Assertion>".len();
+    let doubled = format!("{}{}{}", &xml[..end], &xml[start..end], &xml[end..]);
+
+    let result =
+        verify_saml_response(&config, &encode(&doubled), &[REQ_ID], &replay, Timestamp::now())
+            .await;
+    assert!(is_precheck_refusal(&result), "got {result:?}");
+}
+
+/// Mint a response whose Assertion alone is signed, the shape many IdPs send.
+fn assertion_signed_response(test_idp: &TestIdp, confirmations_expired_first: bool) -> String {
+    let mut response = build_response_template(
+        &test_idp.cert,
+        "nameid-123",
+        SP_ENTITY,
+        IDP_ENTITY,
+        SP_ACS,
+        REQ_ID,
+        &[],
+    );
+    response.signature = None;
+    let assertion = response.assertion.as_mut().unwrap();
+    assertion.signature =
+        Some(samael::signature::Signature::template(&assertion.id, &test_idp.cert));
+    let confirmations = assertion.subject.as_mut().unwrap().subject_confirmations.as_mut().unwrap();
+    confirmations[0].subject_confirmation_data.as_mut().unwrap().not_on_or_after =
+        Some((std::time::SystemTime::now() + std::time::Duration::from_mins(5)).into());
+    if confirmations_expired_first {
+        // A second bearer confirmation, long expired, ahead of the valid one. samael
+        // accepts an assertion when ANY bearer confirmation holds, so the pre-check must
+        // not refuse on this one alone.
+        let mut expired = confirmations[0].clone();
+        expired.subject_confirmation_data.as_mut().unwrap().not_on_or_after =
+            Some((std::time::SystemTime::now() - std::time::Duration::from_hours(1)).into());
+        confirmations.insert(0, expired);
+    }
+    let xml = response.to_string().unwrap();
+    let signed = Crypto::sign_xml(xml, &test_idp.idp.export_private_key_der().unwrap()).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(signed)
+}
+
+#[tokio::test]
+async fn an_assertion_signed_response_still_verifies() {
+    let test_idp = new_idp();
+    let config = config_with_cert(&test_idp.cert);
+    let replay = SamlReplayCache::new();
+    let b64 = assertion_signed_response(&test_idp, false);
+
+    let result = verify_saml_response(&config, &b64, &[REQ_ID], &replay, Timestamp::now()).await;
+    assert_eq!(result.map(|v| v.name_id).ok().as_deref(), Some("nameid-123"));
+}
+
+#[tokio::test]
+async fn one_expired_bearer_confirmation_beside_a_valid_one_still_verifies() {
+    let test_idp = new_idp();
+    let config = config_with_cert(&test_idp.cert);
+    let replay = SamlReplayCache::new();
+    let b64 = assertion_signed_response(&test_idp, true);
+
+    let result = verify_saml_response(&config, &b64, &[REQ_ID], &replay, Timestamp::now()).await;
+    assert_eq!(result.map(|v| v.name_id).ok().as_deref(), Some("nameid-123"));
+}
+
+#[tokio::test]
+async fn the_replay_cache_answers_contains_without_recording() {
+    let cache = SamlReplayCache::new();
+    let now = Timestamp::now();
+    let exp = now + SignedDuration::from_mins(5);
+
+    assert!(!cache.contains("a1", now).await.unwrap(), "nothing recorded yet");
+    assert!(cache.is_empty(), "contains must not record");
+    assert!(cache.check_and_record("a1", exp, now).await.unwrap());
+    assert!(cache.contains("a1", now).await.unwrap(), "recorded and inside its window");
+    assert!(
+        !cache.contains("a1", exp).await.unwrap(),
+        "at the instant its window closes the ID is reclaimable, as check_and_record treats it"
     );
 }

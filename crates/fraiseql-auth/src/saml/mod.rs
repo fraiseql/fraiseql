@@ -45,6 +45,7 @@
 mod config;
 mod handler;
 mod linking;
+mod precheck;
 mod registry;
 mod replay;
 mod store;

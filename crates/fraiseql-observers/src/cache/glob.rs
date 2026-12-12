@@ -65,7 +65,7 @@ pub fn has_unescaped_glob(pattern: &str) -> bool {
 
 /// Render a `{{ key }}` template against a JSON object's top-level fields.
 ///
-/// Mirrors the Slack/email text renderer, with one addition: when `escape` is
+/// The Slack/email/log text renderer, with one addition: when `escape` is
 /// `true` each substituted *value* is passed through [`escape_redis_glob`] so a
 /// wildcard in event data cannot alter the resulting Redis glob (escape-then-
 /// substitute). Template literals are never escaped, preserving any glob the
@@ -74,21 +74,15 @@ pub fn has_unescaped_glob(pattern: &str) -> bool {
 /// Call with `escape = true` to build the `SCAN MATCH` glob, and with
 /// `escape = false` to build the literal key for a direct `UNLINK`.
 pub fn render_key_pattern(template: &str, data: &Value, escape: bool) -> String {
-    let mut rendered = template.to_string();
-    if let Value::Object(map) = data {
-        for (key, value) in map {
-            let placeholder = format!("{{{{ {key} }}}}");
-            let value_str = match value {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            let replacement = if escape {
-                escape_redis_glob(&value_str)
-            } else {
-                value_str
-            };
-            rendered = rendered.replace(&placeholder, &replacement);
-        }
-    }
+    let Ok(rendered) =
+        crate::actions::fill_placeholders::<std::convert::Infallible>(template, |key| {
+            Ok(crate::actions::top_level_text(data, key).map(|value| {
+                if escape {
+                    escape_redis_glob(&value)
+                } else {
+                    value
+                }
+            }))
+        });
     rendered
 }

@@ -55,6 +55,9 @@ COPY deploy ./deploy
 # resolve. The example crates are members so `cargo clippy --workspace` covers
 # them; they are not built here. Gated by tools/check-dockerfile-workspace-members.sh.
 COPY examples ./examples
+# A `[patch]` path source (`vendor/samael`) is resolved when the workspace loads, as a
+# member is. Gated by the same script.
+COPY vendor ./vendor
 
 RUN TARGET=$(cat /tmp/rust_target.txt) && \
     if [ -n "$CARGO_FEATURES" ]; then \

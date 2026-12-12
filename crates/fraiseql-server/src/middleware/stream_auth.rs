@@ -19,8 +19,13 @@ use axum::http::HeaderMap;
 use fraiseql_core::security::SecurityContext;
 
 use crate::{
-    admission::AdmissionPolicy, middleware::oidc_auth::SessionTokenClaims,
-    routes::graphql::AppState, token_revocation::TokenRevocationManager,
+    admission::{
+        AdmissionPolicy, Origin,
+        audit::{self, Kind},
+    },
+    middleware::oidc_auth::SessionTokenClaims,
+    routes::graphql::AppState,
+    token_revocation::TokenRevocationManager,
 };
 
 /// Why a long-lived response stops being served. Each transport words it on its own wire.
@@ -197,14 +202,31 @@ impl StreamAuthGuard {
         self.expires_at.is_some()
     }
 
-    /// Cheap per-delivery check: has the principal's token expired?
-    #[must_use]
-    pub fn expired(&self) -> bool {
+    /// Has the principal's token expired?
+    fn expired(&self) -> bool {
         self.expires_at.is_some_and(|exp| exp <= fraiseql_time::Timestamp::now())
     }
 
-    /// The full re-check: expiry, revocation, and the subject's identity, answering how
-    /// the subject is identified now.
+    /// Record that the response served as `principal` is closed, at [`audit::RECHECK`]:
+    /// from the client address its request was admitted from, as admission names it. A
+    /// guard with no application state names the address of a request with no peer.
+    fn record(&self, kind: Kind, reason: &'static str, principal: Option<&SecurityContext>) {
+        let address = match self.identity.as_ref() {
+            Some(identity) => identity.app.client_address.of(&identity.headers, identity.peer),
+            None => crate::middleware::ClientAddress::default().of(&HeaderMap::new(), None),
+        };
+        audit::record(kind, reason, &Origin::new(address, principal), audit::RECHECK, None);
+    }
+
+    /// Refuse an expired principal, recording the close.
+    fn refuse_expired(&self, principal: Option<&SecurityContext>) -> StreamRefusal {
+        self.record(Kind::AuthFailure, crate::admission::TOKEN_EXPIRED, principal);
+        StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED)
+    }
+
+    /// The full re-check of the response served as `principal`: expiry, revocation, and
+    /// the subject's identity, answering how the subject is identified now. An expiry or
+    /// a revocation is recorded here; an identity refusal is recorded by admission.
     ///
     /// # Errors
     ///
@@ -212,13 +234,16 @@ impl StreamAuthGuard {
     /// revoked, lacks a required `jti`, or could not be checked under a fail-closed
     /// revocation posture; [`StreamRefusal::Forbidden`] when the identity resolver now
     /// denies the subject; [`StreamRefusal::Unavailable`] when it cannot answer.
-    async fn reidentify(&mut self) -> Result<Reidentified, StreamRefusal> {
+    async fn reidentify(
+        &mut self,
+        principal: Option<&SecurityContext>,
+    ) -> Result<Reidentified, StreamRefusal> {
         use fraiseql_core::security::EnrichmentOutcome;
 
         use crate::admission::Refusal;
 
         if self.expired() {
-            return Err(StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED));
+            return Err(self.refuse_expired(principal));
         }
         if let (Some(revocation), Some(sub), Some(claims)) =
             (self.revocation.as_ref(), self.sub.as_deref(), self.claims.as_ref())
@@ -226,10 +251,13 @@ impl StreamAuthGuard {
             // The manager already applied its fail-open posture internally; an error here
             // (a revoked token, a missing required jti, or a store outage under
             // fail-closed) terminates.
-            revocation
-                .check_token(claims.jti.as_deref(), sub, claims.iat)
-                .await
-                .map_err(|rejection| StreamRefusal::Unauthenticated(rejection.reason()))?;
+            // Recorded as the auth layer records a token its revocation check refuses.
+            if let Err(rejection) =
+                revocation.check_token(claims.jti.as_deref(), sub, claims.iat).await
+            {
+                self.record(Kind::AuthFailure, crate::admission::TOKEN_REVOKED, principal);
+                return Err(StreamRefusal::Unauthenticated(rejection.reason()));
+            }
         }
         let Some(identity) = self.identity.as_mut() else {
             return Ok(Reidentified::NothingToIdentify);
@@ -285,13 +313,20 @@ enum Reidentified {
 pub struct StreamPrincipal {
     guard:     StreamAuthGuard,
     principal: Option<SecurityContext>,
+    /// The refusal that closed the response: answered again to every later check, which
+    /// records nothing, so a close is recorded once.
+    closed:    Option<StreamRefusal>,
 }
 
 impl StreamPrincipal {
     /// Serve `principal`, re-checked by `guard`.
     #[must_use]
     pub const fn new(guard: StreamAuthGuard, principal: Option<SecurityContext>) -> Self {
-        Self { guard, principal }
+        Self {
+            guard,
+            principal,
+            closed: None,
+        }
     }
 
     /// The principal the response is served as now.
@@ -306,10 +341,22 @@ impl StreamPrincipal {
         self.guard.applies()
     }
 
-    /// Cheap per-delivery check: has the principal's token expired?
-    #[must_use]
-    pub fn expired(&self) -> bool {
-        self.guard.expired()
+    /// Cheap per-delivery check: the principal's token has not expired.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamRefusal::Unauthenticated`] when it has, the close recorded; the refusal
+    /// that closed the response, recorded once, when it is already closed.
+    pub fn unexpired(&mut self) -> Result<(), StreamRefusal> {
+        if let Some(refusal) = self.closed {
+            return Err(refusal);
+        }
+        if self.guard.expired() {
+            let refusal = self.guard.refuse_expired(self.principal.as_ref());
+            self.closed = Some(refusal);
+            return Err(refusal);
+        }
+        Ok(())
     }
 
     /// Re-check the principal and serve as the subject is identified now. The caller
@@ -320,9 +367,26 @@ impl StreamPrincipal {
     /// The guard's [`StreamRefusal`]; and [`StreamRefusal::Forbidden`] when a response
     /// opened by a principal finds its subject identified as no one: it is never served
     /// on as the principal it held, nor as an anonymous reader.
+    ///
+    /// A close is recorded once: the refusal that closed the response is answered again to
+    /// every later re-check, which records nothing.
     pub async fn recheck(&mut self) -> Result<Option<&SecurityContext>, StreamRefusal> {
-        let found = self.guard.reidentify().await?;
-        settle(&mut self.principal, found)?;
+        if let Some(refusal) = self.closed {
+            return Err(refusal);
+        }
+        let found = match self.guard.reidentify(self.principal.as_ref()).await {
+            Ok(found) => found,
+            Err(refusal) => {
+                self.closed = Some(refusal);
+                return Err(refusal);
+            },
+        };
+        if let Err(refusal) = settle(&mut self.principal, found) {
+            self.guard
+                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_ref());
+            self.closed = Some(refusal);
+            return Err(refusal);
+        }
         Ok(self.principal.as_ref())
     }
 }
@@ -345,3 +409,6 @@ fn settle(held: &mut Option<SecurityContext>, found: Reidentified) -> Result<(),
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "auth"))]
+pub(crate) mod closes;

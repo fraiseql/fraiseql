@@ -483,3 +483,6 @@ mod terminal_tests;
 
 #[cfg(test)]
 mod repeat_tests;
+
+#[cfg(all(test, feature = "auth"))]
+mod close_records_tests;

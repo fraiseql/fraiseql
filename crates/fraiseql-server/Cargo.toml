@@ -532,6 +532,13 @@ required-features = ["grpc"]
 name = "grpc_cost_budget_e2e_pg"
 required-features = ["grpc", "auth"]
 
+# An export's terminal error line carries the buffered read's error message. Drives
+# NDJSON, CSV and XLSX, so it needs both export writers compiled in rather than a
+# file-level `#![cfg]`, which would compile to an empty binary reading green without them.
+[[test]]
+name = "rest_export_terminal_error_e2e_pg"
+required-features = ["rest", "export-csv", "export-xlsx"]
+
 [[test]]
 name = "secrets_manager_integration_test"
 required-features = ["secrets"]

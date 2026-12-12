@@ -169,6 +169,18 @@ mod glob_tests {
     }
 
     #[test]
+    fn a_value_holding_a_placeholder_is_substituted_as_written() {
+        // One pass over the template: the key never takes another field the template
+        // did not name, raw or escaped.
+        let data = json!({ "name": "{{ secret }}", "secret": "s3cr3t" });
+        assert_eq!(
+            render_key_pattern("app:user:{{ name }}", &data, false),
+            "app:user:{{ secret }}"
+        );
+        assert_eq!(render_key_pattern("app:user:{{ name }}", &data, true), "app:user:{{ secret }}");
+    }
+
+    #[test]
     fn template_glob_with_no_value_glob_takes_the_scan_path() {
         let data = json!({ "id": 7 });
         let escaped = render_key_pattern("app:user:{{ id }}:*", &data, true);

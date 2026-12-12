@@ -121,13 +121,12 @@ impl SignatureVerifier for StripeVerifier {
         // Verify timestamp is recent (replay protection) via the shared seam.
         check_timestamp_freshness(self.clock.now(), timestamp, self.tolerance)?;
 
-        // Compute expected signature
-        // signed_payload = timestamp + "." + payload
-        let signed_payload = format!("{}.{}", timestamp, String::from_utf8_lossy(payload));
-
+        // The signed content is `{timestamp}.{body}`, over the body's bytes as sent: a body
+        // is arbitrary bytes and that is what the sender signed.
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
             .map_err(|e| SignatureError::KeyMaterial(e.to_string()))?;
-        mac.update(signed_payload.as_bytes());
+        mac.update(format!("{timestamp}.").as_bytes());
+        mac.update(payload);
 
         let expected = hex::encode(mac.finalize().into_bytes());
 

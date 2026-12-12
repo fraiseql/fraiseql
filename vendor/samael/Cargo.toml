@@ -1,0 +1,60 @@
+[package]
+name = "samael"
+version = "0.0.22"
+authors = ["Nathan Jaremko <nathan@jaremko.ca>"]
+edition = "2021"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/njaremko/samael"
+description = "A SAML2 library for Rust"
+keywords = ["saml", "saml2", "xml", "sso"]
+categories = ["authentication"]
+build = "bindings.rs"
+publish = false
+
+[lib]
+# Disabling doctests because they cause nix build check phase to fail
+doctest = false
+# The upstream unit tests read `test_vectors/`, which this copy does not carry.
+test = false
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["xmlsec"]
+xmlsec = ["libc", "lazy_static", "libxml"]
+
+[build-dependencies]
+pkg-config = "^0.3.17"
+bindgen = "^0.72.1"
+
+[dependencies]
+openssl = "^0.10.0"
+openssl-sys = "^0.9.0"
+openssl-probe = "^0.1.2"
+url = "^2.1.1"
+quick-xml = { version = "^0.41.0", features = ["serialize"] }
+serde = { version = "^1.0.0", features = ["derive"] }
+chrono = { version = "^0.4.0", features = ["serde"] }
+base64 = "^0.22.0"
+flate2 = "^1.0.0"
+rand = "^0.9.0"
+derive_builder = "^0.20.0"
+# 0.3.21 frees the namespace list `Node::get_namespaces` returns (0.3.3 did not). Pinned, as
+# upstream pins it. 0.3.22 moves to bindgen 0.73 (syn 3), which this build does not otherwise
+# need; the memory fixes after 0.3.21 are in calls samael does not make: `get_namespace` on
+# non-element nodes, XPath node lists, and `set_rust_owned`.
+libxml = { version = "=0.3.21", optional = true }
+uuid = { version = "^1.3.0", features = ["v4"] }
+data-encoding = "2.9.0"
+libc = { version = "^0.2.66", optional = true }
+lazy_static = { version = "^1.4.0", optional = true }
+thiserror = "^2.0.11"
+
+# Upstream's own warnings, in code kept as upstream wrote it (and, for the transmutes, in
+# bindings bindgen generates). A crates.io build caps a dependency's lints; a path
+# dependency does not, so these are allowed here rather than shown in every build.
+[lints.rust]
+dead_code = "allow"
+mismatched_lifetime_syntaxes = "allow"
+unnecessary_transmutes = "allow"
+unused_imports = "allow"
