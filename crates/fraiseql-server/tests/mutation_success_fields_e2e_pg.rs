@@ -30,7 +30,7 @@ use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::Interm
 use fraiseql_core::{
     db::postgres::PostgresAdapter, prelude::DatabaseAdapter as _, schema::CompiledSchema,
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 
@@ -188,7 +188,6 @@ struct Running {
 async fn serve() -> Option<Running> {
     let url = try_database_url()?;
     provision(&url).await;
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
     let config = ServerConfig {
         database_url: url.clone(),
         cors_enabled: false,
@@ -196,10 +195,7 @@ async fn serve() -> Option<Running> {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema(), adapter, None))
-        .await
-        .unwrap()
-        .with_rest_write_surface();
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into())).await.unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server

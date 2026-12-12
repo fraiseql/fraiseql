@@ -33,8 +33,7 @@ use fraiseql_core::{
     },
 };
 use fraiseql_server::{
-    Server, mcp::handler::FraiseQLMcpService, routes::graphql::AppState,
-    server_config::ServerConfig,
+    mcp::handler::FraiseQLMcpService, routes::graphql::AppState, server_config::ServerConfig,
 };
 use fraiseql_test_support::try_database_url;
 use prost_reflect::{
@@ -243,10 +242,7 @@ async fn serve(url: &str, strict: bool) -> Running {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, None))
-        .await
-        .unwrap()
-        .with_rest_write_surface();
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into())).await.unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server

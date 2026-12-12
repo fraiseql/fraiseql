@@ -36,7 +36,6 @@ use fraiseql_core::{
     security::SecurityContext,
 };
 use fraiseql_server::{
-    Server,
     async_operations::{AsyncOperationStore, AsyncOperationsRuntime, worker},
     request_scope::RequestScope,
     routes::graphql::{AppState, tenant_registry::TenantExecutorRegistry},
@@ -234,14 +233,13 @@ async fn boot_over(schema: CompiledSchema) -> Option<Rig> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let issuer = TestIssuer::start().await;
-    let server = Box::pin(Server::new(
-        config(&issuer),
-        schema,
-        Arc::new(PostgresAdapter::new(&url).await.expect("server adapter")),
-        Some(pool.clone()),
-    ))
-    .await
-    .expect("Server::new");
+    let config = ServerConfig {
+        database_url: url.clone(),
+        ..config(&issuer)
+    };
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
+        .await
+        .expect("the server builds");
 
     // Fresh slate for the assertions below.
     sqlx::query("TRUNCATE _system.async_operations")
@@ -1089,23 +1087,17 @@ mod standing_changed_after_submission {
             }
         }))
         .expect("[identity.enrichment] config");
-        let pool = PgPoolOptions::new().max_connections(4).connect(url).await.expect("pool");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let server = Box::pin(Server::new(
-            config,
-            guarded_schema(),
-            Arc::new(PostgresAdapter::new(url).await.expect("server adapter")),
-            Some(pool),
-        ))
-        .await
-        .expect("Server::new")
-        .with_revocation_manager(Arc::new(TokenRevocationManager::new(
-            Arc::clone(revoked) as Arc<dyn RevocationStore>,
-            false,
-            false,
-            3600,
-        )));
+        let server = Box::pin(fraiseql_server::build_server(config, guarded_schema().into()))
+            .await
+            .expect("the server builds")
+            .with_revocation_manager(Arc::new(TokenRevocationManager::new(
+                Arc::clone(revoked) as Arc<dyn RevocationStore>,
+                false,
+                false,
+                3600,
+            )));
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
             server

@@ -40,7 +40,7 @@ use fraiseql_core::{
         MutationOperation, QueryDefinition, RestConfig, TypeDefinition, UnionDefinition,
     },
 };
-use fraiseql_server::{Server, server_config::ServerConfig};
+use fraiseql_server::server_config::ServerConfig;
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 
@@ -240,10 +240,7 @@ async fn serve(metadata: ConstraintMetadata) -> Option<Running> {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema(), adapter, None))
-        .await
-        .unwrap()
-        .with_rest_write_surface();
+    let server = Box::pin(fraiseql_server::build_server(config, schema().into())).await.unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -477,7 +474,7 @@ async fn the_synthesized_error_member_serves_the_entry() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Box::pin(Server::new(config, schema, adapter, None)).await.unwrap();
+    let server = Box::pin(fraiseql_server::build_server(config, schema.into())).await.unwrap();
     let (shutdown, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
