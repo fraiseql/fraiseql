@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# check-dockerfile-workspace-members.sh — every Cargo workspace member must be present
-# in the release Dockerfile's builder stage.
+# check-dockerfile-workspace-members.sh — every Cargo workspace member, and every
+# `[patch]` path source, must be present in the release Dockerfile's builder stage.
 #
 # Background. `cargo build -p fraiseql-server` loads the WHOLE workspace manifest before
 # it builds anything, so a member directory that was never COPYed into the builder is a
@@ -53,6 +53,14 @@ if [ -z "$members" ]; then
   exit 1
 fi
 
+# ── `[patch]` path sources ───────────────────────────────────────────────────────
+# A patched dependency's path is resolved when the workspace loads, exactly as a member
+# is: absent, every cargo command fails before building anything. Only path values inside
+# a `[patch.<source>]` table count; a `path` in any other table is not one.
+patches="$(awk '/^\[patch\./ { p = 1; next } /^\[/ { p = 0 } p' Cargo.toml \
+           | grep -oE 'path[[:space:]]*=[[:space:]]*"[^"]+"' \
+           | sed -E 's/.*"([^"]+)"/\1/; s#^\./##; s#/$##' || true)"
+
 # ── The builder stage's COPY sources ─────────────────────────────────────────────
 # The stage runs from the first `FROM … AS builder` to the next `FROM`. `COPY --from=…`
 # copies between stages, not from the build context, so those lines are excluded.
@@ -87,7 +95,11 @@ if [ -f .dockerignore ]; then
 fi
 
 fail=0
-for member in $members; do
+for entry in $(printf '%s\n' "$members" | sed 's/^/member:/') \
+             $(printf '%s\n' "$patches" | sed '/^$/d; s/^/patch:/'); do
+  kind="${entry%%:*}"
+  member="${entry#*:}"
+  if [ "$kind" = patch ]; then what="[patch] path source"; else what="workspace member"; fi
   root="${member%%/*}"
   covered=0
   for src in $copy_sources; do
@@ -98,7 +110,7 @@ for member in $members; do
   done
 
   if [ "$covered" -ne 1 ]; then
-    echo "✗ workspace member '$member' is never COPYed into the Dockerfile builder stage." >&2
+    echo "✗ $what '$member' is never COPYed into the Dockerfile builder stage." >&2
     echo "    cargo loads the whole workspace manifest before building anything, so this" >&2
     echo "    is not a partial build — the release image cannot be built at all." >&2
     echo "    Add:  COPY $root ./$root" >&2
@@ -108,8 +120,8 @@ for member in $members; do
 
   for ig in $ignored; do
     if [ "$ig" = "$root" ] || [ "$ig" = "$member" ]; then
-      echo "✗ workspace member '$member' is COPYed but excluded by .dockerignore ('$ig')." >&2
-      echo "    The COPY succeeds and copies nothing; cargo then fails to load the member." >&2
+      echo "✗ $what '$member' is COPYed but excluded by .dockerignore ('$ig')." >&2
+      echo "    The COPY succeeds and copies nothing; cargo then fails to load it." >&2
       fail=1
       break
     fi
@@ -126,4 +138,5 @@ if [ "$fail" -ne 0 ]; then
 fi
 
 count="$(echo "$members" | wc -l | tr -d ' ')"
-echo "OK: all $count workspace member(s) reach the Dockerfile builder stage."
+patch_count="$(printf '%s\n' "$patches" | sed '/^$/d' | wc -l | tr -d ' ')"
+echo "OK: all $count workspace member(s) and $patch_count [patch] path source(s) reach the Dockerfile builder stage."

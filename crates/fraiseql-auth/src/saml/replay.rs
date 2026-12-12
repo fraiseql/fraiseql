@@ -62,6 +62,19 @@ pub trait SamlReplayStore: Send + Sync + std::fmt::Debug {
         now: Timestamp,
     ) -> Result<bool, SamlError>;
 
+    /// Whether `assertion_id` is recorded and still inside its window at `now`. Records
+    /// nothing.
+    ///
+    /// This lets a replayed response be refused before its signature is verified; the
+    /// atomic [`check_and_record`](Self::check_and_record) after verification stays the
+    /// replay guard. An ID past its window reads as absent, as `check_and_record` would
+    /// reclaim it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SamlError::Verification`] if the backend fails.
+    async fn contains(&self, assertion_id: &str, now: Timestamp) -> Result<bool, SamlError>;
+
     /// Whether this store is shared across processes.
     ///
     /// The server refuses to boot a multi-replica posture on a single-process store, the
@@ -118,6 +131,10 @@ impl SamlReplayStore for SamlReplayCache {
                 true
             },
         })
+    }
+
+    async fn contains(&self, assertion_id: &str, now: Timestamp) -> Result<bool, SamlError> {
+        Ok(self.seen.get(assertion_id).is_some_and(|expiry| *expiry > now))
     }
 
     fn is_distributed(&self) -> bool {
@@ -229,6 +246,20 @@ impl SamlReplayStore for PgSamlReplayStore {
         .rows_affected();
 
         Ok(inserted > 0)
+    }
+
+    async fn contains(&self, assertion_id: &str, now: Timestamp) -> Result<bool, SamlError> {
+        // The same boundary as the reclaim above: a row with `expires_at <= now` is one
+        // `check_and_record` would treat as fresh, so it is not a replay here either.
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM auth.tb_saml_replay
+                             WHERE assertion_id = $1 AND expires_at > $2)",
+        )
+        .bind(assertion_id)
+        .bind(now)
+        .fetch_one(&self.db)
+        .await
+        .map_err(|e| SamlError::Verification(format!("saml replay lookup: {e}")))
     }
 
     fn is_distributed(&self) -> bool {
