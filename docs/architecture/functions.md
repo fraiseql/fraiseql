@@ -31,10 +31,11 @@ dispatches execution.
 - `after:capture` triggers (#366) fire on **externally-captured** writes (a
   third-party daemon / `psql` INSERT) via the change-log reader — the ingress dual
   of `after:mutation`; see [external-write-capture.md](./external-write-capture.md).
-- `request:query` (#1329) is the one trigger that is **not an event**: it names a
-  capability, and the binding lives on the query that declares
-  `function = "<name>"`. See [Answering a request from a
-  function](#answering-a-request-from-a-function-1329).
+- `request:query` (#1329) and `request:mutation` (#1653) are the triggers that are
+  **not events**: each names a capability, and the binding lives on the query or
+  mutation that declares `function = "<name>"`. See [Answering a request from a
+  function](#answering-a-request-from-a-function-1329) and [Answering a
+  mutation](#answering-a-mutation-1653).
 
 ### Before-Mutation Enforcement (#1327)
 
@@ -373,10 +374,13 @@ The host surface (`HostContext`) exposes:
   (function, caller, tenant, bucket, key, lifetime; never the URL) and counted in
   `fraiseql_function_download_links_total{function, bucket}`. A Deno guest passes an
   optional trailing `{ tenant, filename }`.
-- `env_var` — read allowlisted secrets/config (granted via
-  `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, or `[sources] allowed_env_vars` /
-  `FRAISEQL_SOURCES_ALLOWED_ENV_VARS` for sources). A non-allowlisted name is a
-  loud authorization error, never a silent `null`.
+- `env_var` — read secrets/config. A function reads a variable only when it
+  **declares** it in its own `env` and the operator **grants** it in
+  `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, which stays the ceiling over every function
+  (#1653). A source declares nothing, and reads what `[sources] allowed_env_vars` /
+  `FRAISEQL_SOURCES_ALLOWED_ENV_VARS` grants it. A refused name is a loud
+  authorization error that names what is missing (the function's `env`, or the
+  operator's grant), never a silent `null`.
 - `sql_query` — **not implemented**: statements are classified but never
   executed; every call fails loud. Use `query` instead.
 - `auth_context` — the caller's authenticated context (RLS-aware execution).
@@ -388,20 +392,20 @@ The list above is the *union*. No trigger kind has all of it, and until #1328 th
 docs never said which had what — `before:mutation` in particular had **none**, and
 nothing wrote that down.
 
-| host call | `before:mutation` | `request:query` | `after:mutation` / `after:capture` | `after:ingest` | `cron` / scheduled source |
-|---|---|---|---|---|---|
-| `fraiseql_query` | **read-only, as the caller** | **read-only, as the caller** | yes, under `run_as` | yes, under `run_as` | yes, under `run_as` |
-| `fraiseql_auth_context` | the caller's; refused on an anonymous write | the caller's; refused on an anonymous request | the dispatch identity | the dispatch identity | the `run_as` identity |
-| `fraiseql_log` | yes | yes | yes | yes | yes |
-| the event payload | the mutation's resolved **arguments** | the field's resolved **arguments** | `{event_kind, old, new}` | the inbound message | the schedule/source context |
-| `fraiseql_http_request` | **refused** | yes (SSRF allowlist) | yes (SSRF allowlist) | yes | yes |
-| `fraiseql_storage_get` / `_put` | **refused** | **refused** | yes | yes | yes |
-| `fraiseql_storage_download_url` | **refused** | yes, as the caller (anonymous refused) | yes | yes | yes |
-| `fraiseql_send_email` | **refused** | **refused** | yes (when wired) | yes | yes |
-| `fraiseql_env_var` | **refused** | **refused** | allowlisted | allowlisted | allowlisted |
-| `fraiseql_sql_query` | refused | refused | not implemented (fails loud) | not implemented | not implemented |
-| `fraiseql_idempotency_token` | none (not a durable dispatch) | none (not a durable dispatch) | yes | yes | yes |
-| `fraiseql_cursor_*` | no binding: `get` answers `null`, `advance` refuses | same | same | same | scheduled sources only |
+| host call | `before:mutation` | `request:query` | `request:mutation` | `after:mutation` / `after:capture` | `after:ingest` | `cron` / scheduled source |
+|---|---|---|---|---|---|---|
+| `fraiseql_query` | **read-only, as the caller** | **read-only, as the caller** | **reads and writes, as the caller** | yes, under `run_as` | yes, under `run_as` | yes, under `run_as` |
+| `fraiseql_auth_context` | the caller's; refused on an anonymous write | the caller's; refused on an anonymous request | the caller's; refused on an anonymous request | the dispatch identity | the dispatch identity | the `run_as` identity |
+| `fraiseql_log` | yes | yes | yes | yes | yes | yes |
+| the event payload | the mutation's resolved **arguments** | the field's resolved **arguments** | the field's resolved **arguments** | `{event_kind, old, new}` | the inbound message | the schedule/source context |
+| `fraiseql_http_request` | **refused** | yes (SSRF allowlist) | yes (SSRF allowlist) | yes (SSRF allowlist) | yes | yes |
+| `fraiseql_storage_get` / `_put` | **refused** | **refused** | **refused** | yes | yes | yes |
+| `fraiseql_storage_download_url` | **refused** | yes, as the caller (anonymous refused) | yes, as the caller (anonymous refused) | yes | yes | yes |
+| `fraiseql_send_email` | **refused** | **refused** | **refused** | yes (when wired) | yes | yes |
+| `fraiseql_env_var` | **refused** | declared and granted | declared and granted | declared and granted | declared and granted | declared and granted |
+| `fraiseql_sql_query` | refused | refused | refused | not implemented (fails loud) | not implemented | not implemented |
+| `fraiseql_idempotency_token` | none (not a durable dispatch) | none (not a durable dispatch) | none (not a durable dispatch) | yes | yes | yes |
+| `fraiseql_cursor_*` | no binding: `get` answers `null`, `advance` refuses | same | same | same | same | scheduled sources only |
 
 `before:mutation`'s column is narrow on purpose, and the reason is one sentence: it
 is the only kind that runs **synchronously on the write path**, and its side effects
@@ -415,7 +419,8 @@ dead-lettered.
 not apply — it gets the outbound call, and #1329's own examples (an LLM-backed
 answer, a BFF-style aggregation) are outbound calls. What it must not do is **cause**
 anything: it answers a read, on a path that is cached, that clients retry freely, and
-that anyone who can issue the query can reach. So no store, no mail, no env. Minting a
+that anyone who can issue the query can reach. So no store and no mail; a variable it
+declares and the operator grants is configuration, not an effect, so it reads that. Minting a
 download link causes nothing (it reads and writes nothing), so it is allowed, confined
 as above; it is the reason a function-backed root field always answers
 `Cache-Control: no-store`, since its answer can be minted for one caller alone.
@@ -709,6 +714,7 @@ unapplied `retry` as a delivery guarantee.
 | `cron:` | applied | refused: a firing is handed its schedule window, not a row image | refused: a firing is not dispatched durably | refused: a failed firing waits for the next window |
 | `before:mutation` | refused: the hook reads as the caller whose write it gates | refused: the hook is handed the mutation's arguments, before there is a row image | refused: the write waits on the hook | refused: the hook's failure refuses the write |
 | `request:query` | refused: the function reads as its caller | refused: it is handed the query's arguments | refused: it answers a waiting client | refused: a failed read is reported to the caller |
+| `request:mutation` | refused: the function writes as its caller | refused: it is handed the mutation's arguments | refused: it answers a waiting client | refused: a failed write is reported to the caller |
 
 `timeout_ms` applies to every kind (see [Timeouts](#timeouts)), and `timezone` only to
 `cron:`.
@@ -921,6 +927,9 @@ A bad declaration fails `fraiseql compile`, not server boot:
 | …whose trigger is `request:query` | a query bound to an `after:mutation` handler |
 | every `request:query` function is named by a query | a declared function no field points at — it would load, the server would boot, and nothing would ever call it |
 | no dispatch setting on a `request:query` function | `run_as`, `when`, `re_runnable`, `retry` — see below |
+| a mutation's `function` names a declared `request:mutation` function, and every one is named by a mutation | a mutation bound to a `request:query` function; a `request:mutation` function no mutation names |
+| nothing of a SQL write beside a mutation's `function` | `sql_source`, `operation`, `inject_params`, `invalidates_views`, `invalidates_fact_tables`, `changelog_pre_image`, `cascade`, `success_fields`, a `rest` override |
+| `env` holds variable names, each once, and not on a `before:mutation` hook | `env = ["STRIPE-KEY"]`, a name listed twice, `env` on a hook that reads none |
 | no setting a trigger kind does not apply | `run_as` on a `before:mutation` hook, `retry` on a `cron:` function — see [the table](#which-settings-each-trigger-kind-applies-1869) |
 | nothing that lowers into SQL beside a `function` | `relay`, `count`, `inject_params`, `pagination_order`, `auto_params`, `rest_stream`, `jsonb_column`, `read_routing`, `cache_ttl_seconds`, `additional_views`, a `rest` override |
 | `function` on a **nested** field | root fields only — see below |
@@ -942,7 +951,8 @@ kinds behind — `after:capture:` (#366) and `after:ingest:` were parsed and dis
 the registry and refused by the loader, so a valid schema could not boot.
 
 The query ↔ function pairing is the same shape: `validate_query_bindings`, called by
-the compiler and again by the loader.
+the compiler and again by the loader; and so is the mutation ↔ function pairing,
+`validate_mutation_bindings`.
 
 ### Sharing code between functions (#1651)
 
@@ -1152,6 +1162,51 @@ function name and ignored the trigger. It was retired with this decision, so the
 one path from a request to a function rather than two that drift. `http:` triggers
 stay refused (#871); they can be revisited on evidence of a case a typed root field
 cannot serve.
+
+## Answering a mutation (#1653)
+
+A `request:mutation` function answers a root mutation field the way a `request:query`
+function answers a query. The mutation declares `function = "<name>"` in place of
+`sql_source`:
+
+```python
+# schema.py
+@fraiseql.function(trigger="request:mutation", env=["TAX_REGION"])
+def place_order_fn() -> None:
+    """functions/place_order_fn.ts writes the order and its lines."""
+
+@fraiseql.mutation(function="place_order_fn")
+def place_order(label: str) -> Order: ...
+```
+
+**The mutation's own gates run first**: its role, its actor types, its argument
+validation and its `before:mutation` chain, on the arguments the function will be
+handed. A refusal there means the function never runs.
+
+**The function writes as its caller.** Its `fraiseql_query` bridge is caller-scoped
+like the `request:query` one, but it also carries mutations. Each write goes through
+the engine's security path as the caller, and meets that mutation's gates and RLS. The
+change log records the caller as the actor. That is why `run_as` is a compile error on
+a `request:mutation` function: a ceiling would let anyone who may call the mutation
+write as another identity.
+
+**Its answer is the mutation's data.** The engine projects it through the selection,
+with field-level authorization, as it does a query function's answer.
+
+**Each write fires its observers once.** A write the function makes fires the
+`after:mutation` functions for that entity, as a client's write would. A function
+dispatched from one of those writes through its own bridge at depth 1, and a
+depth-1 write fires nothing, so a function that writes the entity that fired it stops
+there rather than looping.
+
+**Writes are not one transaction.** Each `fraiseql_query` call commits on its own. A
+function that needs all-or-nothing calls one mutation whose SQL function does all of
+it. For the same reason, a REST bulk insert of a function-answered mutation is
+refused: it could not commit all items or none.
+
+As with queries, a function may not call a field another function answers through
+its bridge, and a function-answered mutation's timeout falls back to the request
+budget (see [Timeouts](#timeouts)).
 
 ## Crate Dependencies
 

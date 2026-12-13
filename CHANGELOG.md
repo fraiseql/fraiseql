@@ -18,6 +18,19 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A function reads only the environment variables it declares (#1653).** A function
+  reads a variable through `env_var` when it lists it in its own `env` **and** the operator
+  grants it in `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, which stays the ceiling. That one rule
+  applies to `after:mutation`, `after:capture`, `after:ingest`, `cron` and `request:query`.
+  An `after:*` or `cron` function that read a granted variable must now declare it, or the
+  read is refused. A refusal names what is missing: "is not declared in this function's
+  `env`" or "is not on this function's allowlist". A scheduled source declares nothing and
+  reads what `[sources]` grants it, as before. For embedders, `FunctionDefinition` gains
+  `env` and `HostContextConfig` gains `declared_env_vars`; `MutationDefinition` and the
+  CLI's `IntermediateMutation` gain `function: Option<String>`, and `ParsedTrigger` gains
+  `RequestMutation`. A struct literal adds the field, and an exhaustive match adds the
+  arm.
+
 - **A server is built from its whole artifact, through `fraiseql_server::build_server`
   (#2706); embedders only.** `schema.compiled.json` is read as one
   `fraiseql_server::Artifact { schema, functions }` (formerly `ExtendedCompiledSchema`), by
@@ -2159,6 +2172,19 @@ disagreed, and the promise was the part that was wrong.
   and `operations: HashMap::new()` on the hooks declares none for any function.
 
 ### Added
+
+- **A mutation can be answered by a function (#1653).** A mutation declares
+  `function = "<name>"` in place of `sql_source`, naming a function whose trigger is the new
+  `request:mutation`. The mutation's own gates run first: role, actor types, argument
+  validation and its `before:mutation` chain. Then the function writes through
+  `fraiseql_query` as its caller, so each write meets that mutation's gates and RLS, the
+  change log records the caller, and each write fires its `after:mutation` functions once.
+  The function's answer is the mutation's data, projected through the selection.
+  `fraiseql compile` and the server's loader pair each such mutation with its function both
+  ways. They refuse `run_as`, `when`, `re_runnable` and `retry` on the function, and the
+  settings of a SQL write beside `function`. A REST bulk insert of such a mutation is
+  refused, as is a function's own bridge call to a field another function answers. The
+  Python and TypeScript SDKs author it, along with a function's `env`.
 
 - **A query read from a function can have a count sibling (#1729).** `"count": true` beside
   `"sql_source_kind": "function"` compiles, and `<name>Count` counts the rows of the same call

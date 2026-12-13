@@ -358,8 +358,8 @@ too:
 | `FRAISEQL_FUNCTIONS_RETRY_MAX_ATTEMPTS` / `_INITIAL_DELAY_MS` / `_MAX_DELAY_MS` | The retry for a function that declares no `retry` (defaults 3, 1000 ms, 60000 ms); a function's own `retry` wins |
 | `FRAISEQL_FUNCTIONS_DLQ_MAX_SIZE` | The functions dead-letter cap (unset: no cap) |
 | `FRAISEQL_FUNCTIONS_BEFORE_MUTATION_BUDGET_MS` | The `before:mutation` chain's wall-clock ceiling (default 500 ms; `0` disables it, logged loudly at startup) |
-| `FRAISEQL_FUNCTIONS_REQUEST_QUERY_BUDGET_MS` | The ceiling on a `request:query` invocation that declares no `timeout_ms` (default 5 000 ms; `0` disables it, logged loudly at startup). A function's own `timeout_ms` wins over it — see [functions.md](./functions.md#answering-a-request-from-a-function-1329) |
-| `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS` | The variables a function may read (comma-separated; unset: none) |
+| `FRAISEQL_FUNCTIONS_REQUEST_QUERY_BUDGET_MS` | The ceiling on a `request:query` or `request:mutation` invocation that declares no `timeout_ms` (default 5 000 ms; `0` disables it, logged loudly at startup). A function's own `timeout_ms` wins over it — see [functions.md](./functions.md#answering-a-request-from-a-function-1329) |
+| `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS` | The ceiling on the variables a function may read: it reads one it declares in its `env` and this grants (comma-separated; unset: none) |
 
 A few variables are read only to be **refused**: they name settings the server no longer
 has (`FRAISEQL_BRIDGE_TRANSPORT_NAME`, `FRAISEQL_BRIDGE_BATCH_SIZE`,
