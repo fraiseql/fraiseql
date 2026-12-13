@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     # Only the annotation and `.to_dict()` are needed, the same arrangement `types.py`
     # uses for `FieldConfig`.
     from fraiseql.decorators import Relationship
+    from fraiseql.period import Period
 
 type SchemaElement = dict[str, Any]
 
@@ -30,6 +31,16 @@ def _subscribable_keys(tables: list[str] | None, pre_image: bool) -> dict[str, A
     if pre_image:
         keys["subscribable_pre_image"] = True
     return keys
+
+
+def _period_keys(periods: list[tuple[str, Period]] | None) -> dict[str, Any]:
+    """A type's ``periods`` key, its field names recased as the fields are; nothing when the
+    type declares none."""
+    if not periods:
+        return {}
+    return {
+        "periods": [period.to_dict(attribute, _snake_to_camel) for attribute, period in periods]
+    }
 
 
 _CAMEL_RE = re.compile(r"(?<!^)(?=[A-Z])")
@@ -185,6 +196,7 @@ class SchemaRegistry:
         embedded: bool = False,
         relationships: list[Relationship] | None = None,
         subscription_policy: dict[str, Any] | None = None,
+        periods: list[tuple[str, Period]] | None = None,
     ) -> None:
         """Register a GraphQL type.
 
@@ -219,6 +231,9 @@ class SchemaRegistry:
             relationships: Relationships to other types, followed by REST resource
                 embedding (#1266). Emitted as ``relationships`` only when non-empty,
                 so a type that declares none is byte-identical to pre-#1266 output.
+            periods: The type's ``fraiseql.Period`` attributes, by attribute name. Emitted
+                as ``periods``, their field names recased as the fields are, only when
+                non-empty; the compiler adds each period's flags.
         """
         field_list = [cls._build_field_def(k, v) for k, v in fields.items()]
 
@@ -276,6 +291,8 @@ class SchemaRegistry:
         # checks the owner field. Emitted only when set.
         if subscription_policy is not None:
             type_def["subscription_policy"] = dict(subscription_policy)
+
+        type_def.update(_period_keys(periods))
 
         cls._types[name] = type_def
 

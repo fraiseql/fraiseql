@@ -14,6 +14,7 @@ import {
   Relationship,
   SubscriptionOptions,
   SubscriptionPolicy,
+  Period,
   SuccessField,
 } from "./registry";
 import { CustomScalar } from "./scalars";
@@ -558,6 +559,8 @@ export function registerTypeFields(
     relationships?: Relationship[];
     /** Per-row visibility for this type's subscription deliveries (#1657). */
     subscriptionPolicy?: SubscriptionPolicy;
+    /** Periods whose flags the compiler adds and the server computes when a row is read. */
+    periods?: Period[];
   }
 ): void {
   SchemaRegistry.registerType(typeName, fields, description, options);

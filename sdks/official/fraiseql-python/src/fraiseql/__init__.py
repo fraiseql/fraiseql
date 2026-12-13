@@ -84,6 +84,7 @@ from fraiseql.observers import (
     slack,
     webhook,
 )
+from fraiseql.period import Period
 from fraiseql.registry import SchemaRegistry, generate_schema_json
 from fraiseql.retry import RetryConfig
 from fraiseql.scalars import (
@@ -152,6 +153,7 @@ __all__ = [
     "NetworkError",
     "ObserverAction",
     "ObserverRetry",
+    "Period",
     "RateLimitError",
     "Relationship",
     "RetryConfig",

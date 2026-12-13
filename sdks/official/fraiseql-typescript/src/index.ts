@@ -60,6 +60,7 @@ export type {
   Cardinality,
   Relationship,
   SubscriptionPolicy,
+  Period,
   TypeDefinition,
   QueryDefinition,
   MutationDefinition,

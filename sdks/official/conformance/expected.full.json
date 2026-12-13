@@ -892,6 +892,78 @@
   "type_is_error": [
     "UserNotFound"
   ],
+  "type_periods": {
+    "fields": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "ID"
+      },
+      {
+        "name": "startDate",
+        "nullable": false,
+        "type": "Date"
+      },
+      {
+        "name": "endDate",
+        "nullable": true,
+        "type": "Date"
+      },
+      {
+        "name": "timeZone",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "cancelled",
+        "nullable": true,
+        "type": "Boolean"
+      },
+      {
+        "name": "isActive",
+        "nullable": false,
+        "period": {
+          "default_zone": "Europe/Paris",
+          "end": "endDate",
+          "exclude_when": "cancelled",
+          "flag": "current",
+          "name": "stay",
+          "start": "startDate",
+          "zone": "timeZone"
+        },
+        "type": "Boolean"
+      },
+      {
+        "name": "isPast",
+        "nullable": false,
+        "period": {
+          "default_zone": "Europe/Paris",
+          "end": "endDate",
+          "exclude_when": "cancelled",
+          "flag": "past",
+          "name": "stay",
+          "start": "startDate",
+          "zone": "timeZone"
+        },
+        "type": "Boolean"
+      },
+      {
+        "name": "isFuture",
+        "nullable": false,
+        "period": {
+          "default_zone": "Europe/Paris",
+          "end": "endDate",
+          "exclude_when": "cancelled",
+          "flag": "future",
+          "name": "stay",
+          "start": "startDate",
+          "zone": "timeZone"
+        },
+        "type": "Boolean"
+      }
+    ],
+    "sql_source": "v_booking"
+  },
   "type_relationships": {
     "Order": [
       {

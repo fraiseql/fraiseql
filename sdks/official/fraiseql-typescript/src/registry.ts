@@ -98,6 +98,73 @@ export interface TypeDefinition {
   implements?: string[];
   relationships?: Relationship[];
   subscription_policy?: { owner_path: string; identity_field: string; bypass_roles?: string[] };
+  periods?: unknown[];
+}
+
+/**
+ * A period of a type: a start date, an end date (or none) and the row's time zone. Each
+ * key names a field of the type. The compiler adds three `Boolean!` fields, `isCurrent`,
+ * `isPast` and `isFuture` (renamed with `flags`), and the server computes them when a row
+ * is read, with today the date of the read's `now()` in the row's zone, inclusive at both
+ * ends: current when `start <= today` and (no end, or `end >= today`) and `excludeWhen` is
+ * not true; past when `end < today`; future when `start > today`. `excludeWhen` affects
+ * the current flag only. A row with no zone is read in `[periods] default_zone`, which
+ * `fraiseql.toml` must declare.
+ *
+ * @example
+ * ```ts
+ * registerTypeFields("Booking", fields, undefined, {
+ *   sqlSource: "tv_booking",
+ *   periods: [{ name: "stay", start: "startDate", end: "endDate", zone: "timeZone" }],
+ * });
+ * ```
+ */
+export interface Period {
+  /** The period's name. */
+  name: string;
+  /** The `Date` field the period starts on. */
+  start: string;
+  /** The `Date` field it ends on; without one, it never ends. */
+  end?: string;
+  /** The `String` field naming the row's time zone (`"Europe/Paris"`). */
+  zone?: string;
+  /** A `Boolean` field that, when true, makes a current period not current. */
+  excludeWhen?: string;
+  /** The names of its flags, each defaulting to `isCurrent`, `isPast` or `isFuture`. */
+  flags?: { current?: string; past?: string; future?: string };
+}
+
+/**
+ * Check one type's periods and render them in the AuthoringIR's snake_case spelling. Only
+ * their shape is checked here; the compiler checks them against the type's fields.
+ */
+function projectPeriods(typeName: string, periods: Period[]): unknown[] {
+  const refuse = (what: string): never => {
+    throw new Error(`registerType('${typeName}'): ${what} must be a non-empty string.`);
+  };
+  const named = (value: unknown, what: string, optional: boolean): void => {
+    if (optional && value === undefined) return;
+    if (typeof value !== "string" || value.length === 0) refuse(what);
+  };
+  return periods.map((period) => {
+    named(period.name, "period name", false);
+    const at = `period '${period.name}'`;
+    named(period.start, `${at} start`, false);
+    named(period.end, `${at} end`, true);
+    named(period.zone, `${at} zone`, true);
+    named(period.excludeWhen, `${at} excludeWhen`, true);
+    for (const kind of ["current", "past", "future"] as const) {
+      named(period.flags?.[kind], `${at} flags.${kind}`, true);
+    }
+    return {
+      name: period.name,
+      start: period.start,
+      ...(period.end !== undefined ? { end: period.end } : {}),
+      ...(period.zone !== undefined ? { zone: period.zone } : {}),
+      ...(period.excludeWhen !== undefined ? { exclude_when: period.excludeWhen } : {}),
+      ...(period.flags !== undefined ? { flags: { ...period.flags } } : {}),
+    };
+  });
 }
 
 /**
@@ -1134,6 +1201,7 @@ export class SchemaRegistry {
       implements?: string[];
       relationships?: Relationship[];
       subscriptionPolicy?: SubscriptionPolicy;
+      periods?: Period[];
     }
   ): void {
     // `@Type()` registers the name with no fields, because TypeScript erases field
@@ -1182,6 +1250,9 @@ export class SchemaRegistry {
         identity_field: policy.identityField,
         ...(policy.bypassRoles?.length ? { bypass_roles: policy.bypassRoles } : {}),
       };
+    }
+    if (options?.periods?.length) {
+      typeDef.periods = projectPeriods(name, options.periods);
     }
     this.types.set(name, typeDef);
   }

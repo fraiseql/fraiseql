@@ -23,6 +23,7 @@ from enum import Enum as PythonEnum
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, cast, overload
 
+from fraiseql.period import Period
 from fraiseql.registry import SchemaRegistry, _pascal_to_snake, _snake_to_camel
 from fraiseql.scope import validate_scope
 from fraiseql.types import (
@@ -580,6 +581,11 @@ class VectorConfig:
 CARDINALITIES = ("OneToMany", "ManyToOne", "OneToOne")
 
 
+def _declared_periods(cls: builtins.type) -> list[tuple[str, Period]]:
+    """The ``fraiseql.Period`` attributes ``cls`` declares, by attribute name, in order."""
+    return [(name, value) for name, value in vars(cls).items() if isinstance(value, Period)]
+
+
 @dataclass(frozen=True)
 class Relationship:
     """A relationship to another type, followed by REST resource embedding (#1266).
@@ -1000,6 +1006,7 @@ def type[T](  # noqa: PLR0913 — public API; all parameters are meaningful
 
         # Extract field information from class annotations
         fields = extract_field_info(c)
+        periods = _declared_periods(c)
 
         # Validate key_fields if provided
         if key_fields is not None:
@@ -1099,6 +1106,7 @@ def type[T](  # noqa: PLR0913 — public API; all parameters are meaningful
             embedded=embedded,
             relationships=relationships,
             subscription_policy=subscription_policy,
+            periods=periods,
         )
 
         # Generate CRUD operations if requested
@@ -1762,6 +1770,13 @@ def input[T](cls: builtins.type[T]) -> builtins.type[T]:
         - Supports default values
         - Use docstrings on the class for descriptions
     """
+    if declared := _declared_periods(cls):
+        msg = (
+            f"@fraiseql.input {cls.__name__}.{declared[0][0]}: a period's flags are computed "
+            "when a row is read; an input object takes no period"
+        )
+        raise TypeError(msg)
+
     # Extract field information from class annotations
     field_info = extract_field_info(cls)
 

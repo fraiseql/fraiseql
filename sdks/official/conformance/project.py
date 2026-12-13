@@ -159,6 +159,13 @@ BIGINT_QUERY = "ledgerEntriesByAccount"
 # declared: a non-null field, a nullable one and a list's item, and on the query a non-null
 # argument and a nullable list of them. Owned and split for `BIGINT_TYPE`'s reasons.
 LOCALDATETIME_TYPE = "ShiftSlot"
+
+# The `type_periods` construct owns `Booking`, for `BIGINT_TYPE`'s reasons: a period's keys
+# name `Date` fields, so an SDK that cannot author the period has no use for the type. The
+# compiler adds the period's three flags as `Boolean!` fields carrying the period and the
+# project's default zone, which is what is observed: a flag that compiled without its
+# period would be a plain column read, and the read would find no such column.
+PERIOD_TYPE = "Booking"
 LOCALDATETIME_QUERY = "shiftSlotsStartingAfter"
 
 # The `exact_scalar_field` construct owns `PriceQuote`, and `exact_scalar_argument` the query
@@ -261,6 +268,7 @@ CONSTRUCTS = (
     "type_is_error",
     "type_relationships",
     "type_subscription_policy",
+    "type_periods",
     "type_crud",
     "input_types",
     "unions",
@@ -950,6 +958,20 @@ def project(compiled: dict[str, Any]) -> dict[str, Any]:
             "fields": _fields(types[LOCALDATETIME_TYPE]),
         }
         if LOCALDATETIME_TYPE in types
+        else {}
+    )
+
+    observations["type_periods"] = (
+        {
+            "sql_source": types[PERIOD_TYPE].get("sql_source"),
+            "fields": [
+                {**field, "period": f.get("period")} if f.get("period") else field
+                for field, f in zip(
+                    _fields(types[PERIOD_TYPE]), types[PERIOD_TYPE]["fields"], strict=True
+                )
+            ],
+        }
+        if PERIOD_TYPE in types
         else {}
     )
 

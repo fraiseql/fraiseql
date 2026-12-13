@@ -91,6 +91,7 @@ SDK authors should pin to a minor version and test against the current compiler.
 | `hierarchies_config` | `HierarchiesConfig?` | no | ltree hierarchy definitions |
 | `changelog_config` | `ChangelogConfig?` | no | Change-log GraphQL exposure |
 | `query_defaults` | `IntermediateQueryDefaults?` | no | Global auto-param defaults |
+| `periods` | `{default_zone: string}?` | no | The zone a period's row with none is read in (from `[periods]`); a copy that differs from the project config's is refused |
 
 ---
 
@@ -116,6 +117,7 @@ A GraphQL object type (e.g. `User`, `Post`).
 | `subscribable_tables` | `string[]?` | no | Base tables whose external writes feed this type's subscriptions (#366) |
 | `subscribable_pre_image` | `bool` | no | Whether those capture triggers also record the pre-image |
 | `relationships` | `IntermediateRelationship[]` | no | Relationships followed by REST resource embedding (#1266); see below |
+| `periods` | `IntermediatePeriod[]` | no | Periods whose `Boolean!` flags the compiler adds; see below |
 
 #### Relationships (#1266)
 
@@ -172,6 +174,25 @@ carry one:
   ]
 }
 ```
+
+#### Periods
+
+A period names the fields of a type a date range is read from. The compiler adds its three
+flags to the type as `Boolean!` fields, each carrying the period and the project's
+`[periods] default_zone`; the server computes them when a row is read.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | `string` | yes | The period's name, unique on the type |
+| `start` | `string` | yes | A `Date` field of the type |
+| `end` | `string?` | no | A `Date` field; without one the period never ends |
+| `zone` | `string?` | no | A `String` field holding the row's time zone |
+| `exclude_when` | `string?` | no | A `Boolean` field that, when true, makes the period not current |
+| `flags` | `{current?, past?, future?}` | no | The flags' names, `isCurrent`, `isPast` and `isFuture` by default |
+
+A flag named like a field of the type or like another period's flag is refused, naming
+both by position, and so is a period in a project that declares no default zone. An input
+object takes no period.
 
 #### Scoping an entity no query returns (#1142)
 

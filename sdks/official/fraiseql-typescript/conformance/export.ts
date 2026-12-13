@@ -308,6 +308,32 @@ function authorFull(): void {
     { sqlSource: "v_shift_slot" }
   );
 
+  // A period: the compiler adds its flags, `isActive` (renamed), `isPast` and `isFuture`.
+  registerTypeFields(
+    "Booking",
+    asFields({
+      id: "ID",
+      startDate: "Date",
+      endDate: "Date | null",
+      timeZone: "string | null",
+      cancelled: "boolean | null",
+    }),
+    undefined,
+    {
+      sqlSource: "v_booking",
+      periods: [
+        {
+          name: "stay",
+          start: "startDate",
+          end: "endDate",
+          zone: "timeZone",
+          excludeWhen: "cancelled",
+          flags: { current: "isActive" },
+        },
+      ],
+    }
+  );
+
   // #2274: the exact scalars are `Decimal` and `UUID`, by name; an `id` is `ID`.
   registerTypeFields(
     "PriceQuote",

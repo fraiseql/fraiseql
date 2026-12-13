@@ -25,6 +25,7 @@ from fraiseql.scalars import (
     ID,
     BigInt,
     BitVector,
+    Date,
     HalfVector,
     LocalDateTime,
     SparseVector,
@@ -195,6 +196,23 @@ class ShiftSlot:
     starts_at: LocalDateTime
     ends_at: LocalDateTime | None = None
     breaks_at: list[LocalDateTime]
+
+
+# A period: the compiler adds its flags, `isActive` (renamed), `isPast` and `isFuture`.
+@fraiseql.type(sql_source="v_booking")
+class Booking:
+    id: ID
+    start_date: Date
+    end_date: Date | None = None
+    time_zone: str | None = None
+    cancelled: bool | None = None
+    stay = fraiseql.Period(
+        start="start_date",
+        end="end_date",
+        zone="time_zone",
+        exclude_when="cancelled",
+        flags=("is_active", "is_past", "is_future"),
+    )
 
 
 # #2274: the stdlib's `decimal.Decimal` and `uuid.UUID` are `Decimal` and `UUID`; an `id`

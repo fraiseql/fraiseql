@@ -507,6 +507,52 @@ naming no field of the side it is read from, a `target_type` returned by no **li
 an empty key, or one name declared twice on a type. The compiled schema is checked again at
 load, so a hand-edited artifact cannot carry one either.
 
+## Periods
+
+A type may declare a period: the fields its start date, end date and time zone are read
+from. The compiler adds three `Boolean!` fields, `isCurrent`, `isPast` and `isFuture`
+(renamed with `flags`), and the server computes them when a row is read, with today the
+date of the read's `now()` in the row's zone, inclusive at both ends:
+
+```json
+{
+  "name": "Booking",
+  "sql_source": "v_booking",
+  "fields": [
+    { "name": "id", "type": "ID", "nullable": false },
+    { "name": "startDate", "type": "Date", "nullable": false },
+    { "name": "endDate", "type": "Date", "nullable": true },
+    { "name": "timeZone", "type": "String", "nullable": true },
+    { "name": "cancelled", "type": "Boolean", "nullable": true }
+  ],
+  "periods": [
+    {
+      "name": "stay",
+      "start": "startDate",
+      "end": "endDate",
+      "zone": "timeZone",
+      "exclude_when": "cancelled",
+      "flags": { "current": "isActive" }
+    }
+  ]
+}
+```
+
+Each key names a field of the type, as declared: `start` and `end` a `Date`, `zone` a
+`String`, `exclude_when` a `Boolean`. Only `name` and `start` are required; without an
+`end` the period never ends. `exclude_when` affects the current flag only. A row with no
+zone is read in the project's default zone, which `fraiseql.toml` declares:
+
+```toml
+# fraiseql.toml
+[periods]
+default_zone = "Europe/Paris"
+```
+
+`fraiseql compile` refuses a period in a project without one, a zone the time-zone
+database does not know, a flag named like a field of the type or like another period's
+flag, and two periods of one name.
+
 ## Server-Injected Parameters
 
 Use `inject_params` to pass server-side context (e.g. JWT claims) as SQL parameters

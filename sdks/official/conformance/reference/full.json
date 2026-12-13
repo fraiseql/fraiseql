@@ -288,6 +288,49 @@
       ]
     },
     {
+      "name": "Booking",
+      "sql_source": "v_booking",
+      "fields": [
+        {
+          "name": "id",
+          "type": "ID",
+          "nullable": false
+        },
+        {
+          "name": "startDate",
+          "type": "Date",
+          "nullable": false
+        },
+        {
+          "name": "endDate",
+          "type": "Date",
+          "nullable": true
+        },
+        {
+          "name": "timeZone",
+          "type": "String",
+          "nullable": true
+        },
+        {
+          "name": "cancelled",
+          "type": "Boolean",
+          "nullable": true
+        }
+      ],
+      "periods": [
+        {
+          "name": "stay",
+          "start": "startDate",
+          "end": "endDate",
+          "zone": "timeZone",
+          "exclude_when": "cancelled",
+          "flags": {
+            "current": "isActive"
+          }
+        }
+      ]
+    },
+    {
       "name": "PriceQuote",
       "sql_source": "v_price_quote",
       "fields": [
