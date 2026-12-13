@@ -180,7 +180,7 @@ impl QueryRunner {
             .schema
             .find_type(&query_def.return_type)
             .map_or_default(|t| t.fields.iter().map(|f| f.name.as_str()).collect());
-        let rows = Self::rows_from_function_result(
+        let mut rows = Self::rows_from_function_result(
             field,
             function,
             value,
@@ -188,6 +188,15 @@ impl QueryRunner {
             &query_def.return_type,
             &declared,
         )?;
+        // A function's documents carry no period flag: each is computed here, against the
+        // database's clock.
+        crate::runtime::period::stamp_rows(
+            &*self.ctx.adapter,
+            &self.ctx.schema,
+            &query_def.return_type,
+            &mut rows,
+        )
+        .await?;
 
         // A function's documents were never projected by SQL, at any depth: each is
         // projected whole through the selection, as a gated read's stored documents are.

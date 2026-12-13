@@ -381,6 +381,16 @@ impl QueryRunner {
             (had_before, has_extra)
         };
 
+        // Each node is read whole: its period flags are computed here, against the database's
+        // clock, read once for the page.
+        let clock = if !rows.is_empty()
+            && crate::runtime::period::reaches_period(&self.ctx.schema, &query_def.return_type)
+        {
+            Some(crate::runtime::period::database_now(&*self.ctx.adapter).await?)
+        } else {
+            None
+        };
+
         // Build edges: each edge has { cursor, node }.
         let mut edges = Vec::with_capacity(rows.len());
         let mut start_cursor_str: Option<String> = None;
@@ -393,6 +403,14 @@ impl QueryRunner {
                 .data
                 .as_object_mut()
                 .and_then(|obj| obj.remove(crate::backend::keyset::SORT_KEYS_KEY));
+            if let Some(now) = clock {
+                crate::runtime::period::stamp(
+                    &mut row.data,
+                    &query_def.return_type,
+                    &self.ctx.schema,
+                    now,
+                )?;
+            }
             let data = &row.data;
 
             let col_val = data.as_object().and_then(|obj| obj.get(cursor_column));
@@ -806,7 +824,10 @@ impl QueryRunner {
                     &session_pairs,
                     read_routing,
                 )
-                .await?;
+                .await
+                .map_err(|e| {
+                    crate::runtime::period::name_the_zone_key(e, &self.ctx.schema, &type_name)
+                })?;
             self.charge_node_budget(&rows)?;
             // When the Arc is exclusively owned (uncached path, refcount = 1) the data is
             // moved out; when the cache also holds it, this one row is cloned.
@@ -847,6 +868,14 @@ impl QueryRunner {
                 )
                 .await?;
             self.charge_node_budget(&rows)?;
+            let mut rows = rows;
+            crate::runtime::period::stamp_rows(
+                &*self.ctx.adapter,
+                &self.ctx.schema,
+                &type_name,
+                Arc::make_mut(&mut rows).as_mut_slice(),
+            )
+            .await?;
             let mut value = super::query_nested::project_documents(
                 &rows,
                 &type_name,

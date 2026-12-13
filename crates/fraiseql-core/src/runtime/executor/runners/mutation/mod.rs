@@ -1866,6 +1866,9 @@ async fn prepare_write<'a>(
         };
         let (selections, payload_gates) =
             payload_selection(ctx, security_ctx, mutation_def, selections, selection_variables)?;
+        let payload_gates = payload_gates.with_clock(
+            crate::runtime::period::clock_if_declared(&*ctx.adapter, &ctx.schema).await?,
+        );
         return Ok(Prepared::Function(FunctionWrite {
             ctx,
             mutation_def,
@@ -2133,6 +2136,8 @@ async fn prepare_write<'a>(
     };
     let (filtered_selections, payload_gates) =
         payload_selection(ctx, security_ctx, mutation_def, selections, selection_variables)?;
+    let payload_gates = payload_gates
+        .with_clock(crate::runtime::period::clock_if_declared(&*ctx.adapter, &ctx.schema).await?);
 
     // 3b. Resolve session variables once and pass them to the adapter call so
     //     they are applied on the same connection / transaction as the function

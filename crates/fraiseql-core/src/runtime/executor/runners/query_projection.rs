@@ -82,10 +82,18 @@ pub fn build_typed_projection_fields(
                     localized:  crate::runtime::translations_read(schema, sel),
                     computed:   None,
                     page:       None,
+                    period:     None,
                 }));
             }
             let field_def =
                 type_def.and_then(|td| td.fields.iter().find(|f| f.name == sel.name.as_str()));
+            // A period flag is computed from the keys of the object it sits in, never read.
+            if let Some(period) = field_def.and_then(|fd| fd.period.as_ref()) {
+                return Some(
+                    crate::runtime::period::period_read(period)
+                        .map(|read| ProjectionField::period(sel.response_key(), read)),
+                );
+            }
 
             let is_composite = field_def.is_some_and(|fd| !fd.field_type.is_scalar());
             // A `Decimal` is read as text: `->>` prints the digits jsonb stored, which a
@@ -157,6 +165,7 @@ pub fn build_typed_projection_fields(
                     .map(fraiseql_db::LocalizedRead::Label),
                 computed: None,
                 page,
+                period: None,
             }))
         })
         .collect()

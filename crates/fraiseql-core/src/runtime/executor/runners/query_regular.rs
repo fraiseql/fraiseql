@@ -519,9 +519,12 @@ impl QueryRunner {
                     &session_pairs,
                     query_match.query_def.read_routing,
                 )
-                .await?
+                .await
+                .map_err(|e| {
+                    crate::runtime::period::name_the_zone_key(e, &self.ctx.schema, return_type)
+                })?
         };
-        let results = self.settle_nearest(
+        let mut results = self.settle_nearest(
             &query_match,
             read.nearest_k,
             read.nearest_count.is_some(),
@@ -544,6 +547,27 @@ impl QueryRunner {
         } else {
             None
         };
+        // A document read whole, not built by the projection, carries no period flag: each is
+        // computed here, against the database's clock, before the walk below reads it.
+        // An abstract read's row is stamped as the object type it is read as.
+        if !read.built_in_sql {
+            // A copy of its own when the row cache holds these rows too.
+            let rows = std::sync::Arc::make_mut(&mut results).as_mut_slice();
+            match &abstract_read {
+                Some(abstract_read) => {
+                    abstract_read.stamp_periods(&*self.ctx.adapter, &self.ctx.schema, rows).await?;
+                },
+                None => {
+                    crate::runtime::period::stamp_rows(
+                        &*self.ctx.adapter,
+                        &self.ctx.schema,
+                        return_type,
+                        rows,
+                    )
+                    .await?;
+                },
+            }
+        }
         let mut authorizer_rows = None;
         let mut projected = if let Some(abstract_read) = &abstract_read {
             // Each row as the object type it is, its own masks applied (#1612).
@@ -764,7 +788,15 @@ impl QueryRunner {
             self.execute_composed_document_read(resolved.composed_level(), &session_pairs, routing)
                 .await?
         };
-        let results = self.settle_nearest(query_match, resolved.nearest_k, counted, results)?;
+        let mut results = self.settle_nearest(query_match, resolved.nearest_k, counted, results)?;
+        // A direct read takes its documents whole: their period flags are computed here.
+        crate::runtime::period::stamp_rows(
+            &*self.ctx.adapter,
+            &self.ctx.schema,
+            &query_match.query_def.return_type,
+            std::sync::Arc::make_mut(&mut results).as_mut_slice(),
+        )
+        .await?;
 
         // The response-bytes ceiling, charged on what came back.
         //
@@ -1341,6 +1373,16 @@ impl QueryRunner {
                 .await?
         };
 
+        // Each streamed document is read whole: its period flags are computed against the
+        // database's clock, read once for the stream.
+        let clock = if crate::runtime::period::reaches_period(
+            &self.ctx.schema,
+            &query_match.query_def.return_type,
+        ) {
+            Some(crate::runtime::period::database_now(&*self.ctx.adapter).await?)
+        } else {
+            None
+        };
         let runner = Self::new(Arc::clone(&self.ctx));
         // One budget for the whole export, kept across frames. An NDJSON/CSV/XLSX
         // export is the largest read this engine serves on purpose, so the ceiling
@@ -1354,7 +1396,15 @@ impl QueryRunner {
         // export. A row it refuses ends the stream with the buffered read's error.
         let mut index = 0_usize;
         Ok(Box::pin(rows.map(move |row| {
-            let row = row?;
+            let mut row = row?;
+            if let Some(now) = clock {
+                crate::runtime::period::stamp(
+                    &mut row.data,
+                    &query_match.query_def.return_type,
+                    &runner.ctx.schema,
+                    now,
+                )?;
+            }
             let at = index;
             index += 1;
             if let Some(ref budget) = budget {

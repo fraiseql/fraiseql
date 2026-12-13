@@ -188,6 +188,12 @@ pub struct ProjectionField {
     /// `offset`, at most `limit` of them. `None` for a field that is not a list, and
     /// for a list read whole.
     pub page: Option<ElementPage>,
+
+    /// The period flag this field's value is computed from, instead of a stored key. Like
+    /// [`computed`](Self::computed) it wins over [`kind`](Self::kind) and
+    /// [`source`](Self::source), but it reads the keys of the object it sits in, at any
+    /// depth.
+    pub period: Option<PeriodRead>,
 }
 
 /// How a read that takes a stored document whole cuts one of its keys before it leaves
@@ -244,6 +250,7 @@ impl ProjectionField {
             localized: None,
             computed: None,
             page: None,
+            period: None,
         }
     }
 
@@ -263,6 +270,7 @@ impl ProjectionField {
             localized: None,
             computed: None,
             page: None,
+            period: None,
         }
     }
 
@@ -278,6 +286,7 @@ impl ProjectionField {
             localized: None,
             computed: None,
             page: None,
+            period: None,
         }
     }
 
@@ -296,6 +305,7 @@ impl ProjectionField {
             localized: None,
             computed: None,
             page: None,
+            period: None,
         }
     }
 
@@ -316,6 +326,7 @@ impl ProjectionField {
             localized: None,
             computed: Some(expr),
             page: None,
+            period: None,
         }
     }
 
@@ -342,6 +353,16 @@ impl ProjectionField {
     pub fn masked(name: impl Into<String>, list: bool) -> Self {
         let value = if list { "'[]'::json" } else { "NULL::json" };
         Self::computed(name, ComputedExpr::from_validated_parts(value.to_string()))
+    }
+
+    /// A period flag under the response key `name`, computed from the keys of the object it
+    /// sits in (see [`PeriodRead`]).
+    #[must_use]
+    pub fn period(name: impl Into<String>, period: PeriodRead) -> Self {
+        Self {
+            period: Some(period),
+            ..Self::native(name)
+        }
     }
 
     /// A list of objects whose elements are each built from `sub_fields`.
@@ -394,6 +415,109 @@ fn validate_field_name(field: &str) -> Result<()> {
 }
 
 use crate::utils::to_snake_case;
+
+/// Which flag of a period a field reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodKind {
+    /// The period holds today: started, not ended, and not excluded.
+    Current,
+    /// The period ended before today.
+    Past,
+    /// The period starts after today.
+    Future,
+}
+
+/// A period flag computed when the row is read, from stored keys of the object it sits in.
+///
+/// Today is the date of the statement's `now()` in the object's own time zone, read from
+/// its `zone` key, or in `default_zone` when the object has none. A zone the database does
+/// not know fails the statement. Bounds are inclusive: current when `start <= today` and
+/// the period has no end or `end >= today`, and its `exclude_when` key is not JSON `true`;
+/// past when `end < today`; future when `start > today`. A missing bound reads `false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeriodRead {
+    kind:         PeriodKind,
+    start:        String,
+    end:          Option<String>,
+    zone:         Option<String>,
+    exclude_when: Option<String>,
+    default_zone: String,
+}
+
+impl PeriodRead {
+    /// A period flag read from the stored keys `start`, `end`, `zone` and `exclude_when`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FraiseQLError::Validation` for a stored key that is not a field name, or a
+    /// default zone not spelled as a zone name (letters, digits and `/`, `_`, `+`, `-`).
+    pub fn new(
+        kind: PeriodKind,
+        start: &str,
+        end: Option<&str>,
+        zone: Option<&str>,
+        exclude_when: Option<&str>,
+        default_zone: &str,
+    ) -> Result<Self> {
+        let key = |k: &str| -> Result<String> {
+            if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                Ok(k.to_string())
+            } else {
+                Err(FraiseQLError::Validation {
+                    message: format!("a period's stored key `{k}` is not a field name"),
+                    path:    None,
+                })
+            }
+        };
+        let spelled = !default_zone.is_empty()
+            && default_zone
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'+' | b'-'));
+        if !spelled {
+            return Err(FraiseQLError::Validation {
+                message: format!("a period's default zone `{default_zone}` is not a zone name"),
+                path:    None,
+            });
+        }
+        Ok(Self {
+            kind,
+            start: key(start)?,
+            end: end.map(key).transpose()?,
+            zone: zone.map(key).transpose()?,
+            exclude_when: exclude_when.map(key).transpose()?,
+            default_zone: default_zone.to_string(),
+        })
+    }
+
+    /// The flag, as a SQL boolean, of the object at the JSONB path `path`.
+    fn sql(&self, path: &str) -> String {
+        let zone = self.zone.as_ref().map_or_else(
+            || format!("'{}'", self.default_zone),
+            |key| format!("COALESCE({path}->>'{key}', '{}')", self.default_zone),
+        );
+        let today = format!("((now() AT TIME ZONE {zone})::date)");
+        let start = format!("(({path}->>'{}')::date)", self.start);
+        let end = self.end.as_ref().map(|key| format!("(({path}->>'{key}')::date)"));
+        let condition = match self.kind {
+            PeriodKind::Current => {
+                let open = end.map_or_else(
+                    || "true".to_string(),
+                    |end| format!("({end} IS NULL OR {end} >= {today})"),
+                );
+                let kept = self.exclude_when.as_ref().map_or_else(
+                    || "true".to_string(),
+                    |key| format!("({path}->'{key}') IS DISTINCT FROM 'true'::jsonb"),
+                );
+                format!("{start} <= {today} AND {open} AND {kept}")
+            },
+            PeriodKind::Past => {
+                end.map_or_else(|| "false".to_string(), |end| format!("{end} < {today}"))
+            },
+            PeriodKind::Future => format!("{start} > {today}"),
+        };
+        format!("COALESCE({condition}, false)")
+    }
+}
 
 /// How a localized field's stored locale map is projected (#1513).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -787,6 +911,9 @@ impl PostgresProjectionGenerator {
         // whatever depth the field appears (#959).
         if let Some(expr) = &field.computed {
             return Ok(ObjectPair::new(format!("'{resp_key}'"), format!("({})", expr.as_sql())));
+        }
+        if let Some(period) = &field.period {
+            return Ok(ObjectPair::new(format!("'{resp_key}'"), period.sql(path)));
         }
         let jsonb_key = to_snake_case(&field.source);
         let safe_jsonb_key = Self::escape_sql_string(&jsonb_key);

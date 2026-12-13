@@ -135,7 +135,9 @@ pub mod db {
         // JSONB path escaping and projection SQL, which the CLI's generators and the
         // projection parity tests build against.
         path_escape,
-        projection_generator::{self, PostgresProjectionGenerator},
+        projection_generator::{
+            self, PeriodKind, PeriodRead, PostgresProjectionGenerator, ProjectionField,
+        },
         // The traits a transport bounds on, and the types that appear in those bounds.
         // `ResultCacheStats` is here as the return type of `Executor::result_cache_stats`,
         // not as a way to reach the cache: the executor mediates every operation on it.

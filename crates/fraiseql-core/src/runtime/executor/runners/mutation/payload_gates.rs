@@ -95,6 +95,9 @@ pub(super) struct PayloadGates {
     /// What the function may stamp, per arm: the classified root and cascade-entity sets are
     /// drawn from it.
     contract:   StampContract,
+    /// The database's clock, which the period flags of a served entity are computed against;
+    /// `None` when the schema declares no period.
+    clock:      Option<fraiseql_time::jiff::Timestamp>,
 }
 
 impl PayloadGates {
@@ -121,7 +124,17 @@ impl PayloadGates {
             plan,
             classified: roots.iter().map(|(p, t, _)| (*p, t.clone())).collect(),
             contract,
+            clock: None,
         })
+    }
+
+    /// These gates, serving each entity's period flags against `clock`.
+    pub(super) const fn with_clock(
+        mut self,
+        clock: Option<fraiseql_time::jiff::Timestamp>,
+    ) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// What the function may stamp (ruling AJ 1).
@@ -135,7 +148,8 @@ impl PayloadGates {
     ///
     /// `Validation` when `type_name` is not a type `position` can hold — the function broke its
     /// contract (ruling AA 1); `Authorization` when `type_name` requires a role the request
-    /// does not hold; what [`ReadPlan::serve`] refuses.
+    /// does not hold; what [`ReadPlan::serve`] refuses, and a period flag that cannot be
+    /// computed.
     // Reason: the entity, where it sits, and the request's principal and variables are each
     // a separate input to one decision; a struct would only relocate them.
     #[allow(clippy::too_many_arguments)]
@@ -153,6 +167,18 @@ impl PayloadGates {
             return Err(off_contract(position, type_name, &self.holdable(position)));
         }
         refuse_unless_type_readable(ctx, security_ctx, position, type_name)?;
+        // The function's entity carries no period flag: each is computed against the clock
+        // before the plan reads it.
+        let stamped;
+        let entity = match self.clock {
+            Some(now) => {
+                let mut copy = entity.clone();
+                crate::runtime::period::stamp(&mut copy, type_name, &ctx.schema, now)?;
+                stamped = copy;
+                &stamped
+            },
+            None => entity,
+        };
         self.plan.serve(ctx, security_ctx, type_name, selections, entity, variables)
     }
 

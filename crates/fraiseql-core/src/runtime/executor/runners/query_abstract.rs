@@ -118,6 +118,32 @@ impl<'s> AbstractRead<'s> {
         }
     }
 
+    /// Compute the period flags of each document, as the object type it is, against the
+    /// database's clock; nothing is read when no possible type reaches a period.
+    ///
+    /// # Errors
+    ///
+    /// `FraiseQLError::Validation` for a row whose type cannot be told, and as
+    /// [`crate::runtime::period::stamp`].
+    pub(super) async fn stamp_periods<A: crate::db::traits::DatabaseAdapter + ?Sized>(
+        &self,
+        adapter: &A,
+        schema: &CompiledSchema,
+        documents: &mut [crate::backend::JsonbValue],
+    ) -> Result<()> {
+        if documents.is_empty()
+            || !crate::runtime::period::reaches_period(schema, &self.query.return_type)
+        {
+            return Ok(());
+        }
+        let now = crate::runtime::period::database_now(adapter).await?;
+        for document in documents {
+            let type_name = self.type_of(&document.data)?;
+            crate::runtime::period::stamp(&mut document.data, type_name, schema, now)?;
+        }
+        Ok(())
+    }
+
     fn refusal(&self, why: &str) -> FraiseQLError {
         FraiseQLError::Validation {
             message: format!(

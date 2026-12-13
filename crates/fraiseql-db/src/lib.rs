@@ -84,8 +84,8 @@ pub use postgres::{
     PostgresAdapter, PostgresIntrospector, RetryEvent, TransactionRetry, TransactionRetryConfig,
 };
 pub use projection_generator::{
-    DocumentCut, ElementPage, FieldKind, LocalizedRead, PostgresProjectionGenerator,
-    ProjectionField, TranslationPart,
+    DocumentCut, ElementPage, FieldKind, LocalizedRead, PeriodKind, PeriodRead,
+    PostgresProjectionGenerator, ProjectionField, TranslationPart,
 };
 /// The `serde_json` this crate's public API is built against (#1198).
 pub use serde_json;

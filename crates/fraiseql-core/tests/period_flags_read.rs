@@ -190,8 +190,25 @@ fn schema(view: &str, default_zone: &str) -> CompiledSchema {
             {
                 "name": "bookingsConnection", "return_type": "Booking", "returns_list": true,
                 "sql_source": view, "relay": true, "relay_cursor_column": "pk"
+            },
+            {
+                "name": "nodes", "return_type": "Node", "returns_list": true,
+                "sql_source": view
+            },
+            {
+                "name": "bookingsFromFunction", "return_type": "Booking", "returns_list": true,
+                "function": "listBookings"
             }
-        ]
+        ],
+        "mutations": [
+            {
+                "name": "touchBooking", "return_type": "Booking",
+                "sql_source": format!("fn_{view}"),
+                "operation": { "Update": { "table": view } }, "changelog": false,
+                "arguments": [{ "name": "pk", "arg_type": "Int", "nullable": false }]
+            }
+        ],
+        "subscriptions": [{ "name": "bookingChanged", "return_type": "Booking" }]
     });
     CompiledSchema::from_json(&document.to_string(), false)
         .unwrap_or_else(|e| panic!("load the schema: {e}"))
@@ -284,7 +301,10 @@ async fn cell(tag: &str, rows: &[Spec]) -> Option<Cell> {
         format!("DROP TABLE IF EXISTS {view}"),
         format!("CREATE TABLE {view} (pk bigint, data jsonb)"),
         format!("INSERT INTO {view} VALUES {}", values.join(", ")),
-    ] {
+    ]
+    .into_iter()
+    .chain(touch_function(&view))
+    {
         let _: Vec<HashMap<String, Value>> = adapter.execute_raw_query(&ddl).await.unwrap();
     }
     let executor = Executor::new_with_relay(
@@ -292,6 +312,38 @@ async fn cell(tag: &str, rows: &[Spec]) -> Option<Cell> {
         Arc::new(PostgresAdapter::new(&url).await.unwrap()),
     );
     Some(Cell { adapter, executor })
+}
+
+/// The mutation response contract, and `fn_<view>(pk)`: a write that changes nothing and
+/// answers row `pk`'s document whole, as a mutation's function returns its entity.
+fn touch_function(view: &str) -> Vec<String> {
+    let response_columns = "succeeded BOOLEAN, state_changed BOOLEAN, \
+         error_class app.mutation_error_class, status_detail TEXT, http_status SMALLINT, \
+         message TEXT, entity_id UUID, entity_type TEXT, entity JSONB, updated_fields TEXT[], \
+         cascade JSONB, error_detail JSONB, metadata JSONB";
+    vec![
+        "DO $$ BEGIN CREATE SCHEMA IF NOT EXISTS app; \
+         EXCEPTION WHEN duplicate_schema OR unique_violation THEN NULL; END $$"
+            .to_string(),
+        "DO $$ BEGIN CREATE TYPE app.mutation_error_class AS ENUM ('validation','conflict',\
+         'not_found','unauthorized','forbidden','internal','transaction_failed','timeout',\
+         'rate_limited','service_unavailable'); \
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
+            .to_string(),
+        format!(
+            "DO $$ BEGIN CREATE TYPE app.mutation_response AS ({response_columns}); \
+             EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
+        ),
+        format!("DROP FUNCTION IF EXISTS fn_{view}(int)"),
+        format!(
+            "CREATE FUNCTION fn_{view}(p_pk int) RETURNS app.mutation_response \
+             LANGUAGE plpgsql AS $$ DECLARE r app.mutation_response; BEGIN \
+             r.succeeded := true; r.state_changed := false; r.message := ''; \
+             r.entity_type := 'Booking'; \
+             r.entity := (SELECT data FROM {view} WHERE pk = p_pk); \
+             RETURN r; END; $$"
+        ),
+    ]
 }
 
 /// `read` over a fresh cell, run again when a zone's date moved between seeding and reading.
@@ -385,6 +437,226 @@ async fn a_connection_read_computes_the_same_flags() {
         return;
     };
     assert_flags(&data, "bookingsConnection");
+}
+
+/// The match of `query` over the executor's schema, as REST resolves a route to one.
+fn matched(executor: &Executor, query: &str) -> fraiseql_core::runtime::QueryMatch {
+    fraiseql_core::runtime::QueryMatcher::new(executor.whole_schema().clone())
+        .match_query(query, None)
+        .unwrap_or_else(|e| panic!("{query}: {e}"))
+}
+
+/// A direct read, as REST makes one, takes each document whole and computes its flags after
+/// the fetch: they agree with the document read's.
+#[tokio::test]
+async fn a_direct_read_computes_the_same_flags() {
+    let query =
+        format!("{{ bookings {{ id {FLAGS} contract {{ {FLAGS} }} slots {{ {FLAGS} }} }} }}");
+    let Some(rows) = stable("period_direct", &ROWS, async |executor| {
+        executor
+            .execute_query_direct(&matched(executor, &query), None, None, None)
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+    })
+    .await
+    else {
+        return;
+    };
+    let rows = rows.get("data").map_or(rows.clone(), |data| data["bookings"].clone());
+    assert_flags(&json!({ "bookings": rows }), "bookings");
+}
+
+/// A streamed read, as a REST export makes one, computes each row's flags as the row
+/// arrives: they agree with the document read's.
+#[tokio::test]
+async fn a_streamed_read_computes_the_same_flags() {
+    use futures::StreamExt;
+
+    let query =
+        format!("{{ bookings {{ id {FLAGS} contract {{ {FLAGS} }} slots {{ {FLAGS} }} }} }}");
+    let Some(rows) = stable("period_stream", &ROWS, async |executor| {
+        let stream = executor
+            .stream_query_direct(matched(executor, &query), None, None)
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        stream.map(Result::unwrap).collect::<Vec<Value>>().await
+    })
+    .await
+    else {
+        return;
+    };
+    assert_flags(&json!({ "bookings": rows }), "bookings");
+}
+
+/// A mutation's function returns its entity whole: its flags are computed when it is
+/// served, and agree with the document read's.
+#[tokio::test]
+async fn a_mutations_entity_carries_the_same_flags() {
+    let Some(rows) = stable("period_mutation", &ROWS, async |executor| {
+        let mut rows = Vec::new();
+        for pk in 1..=ROWS.len() {
+            let data = data(
+                executor,
+                &format!(
+                    "mutation {{ touchBooking(pk: {pk}) {{ id {FLAGS} contract {{ {FLAGS} }} \
+                     slots {{ {FLAGS} }} }} }}"
+                ),
+            )
+            .await;
+            rows.push(data["touchBooking"].clone());
+        }
+        rows
+    })
+    .await
+    else {
+        return;
+    };
+    assert_flags(&json!({ "bookings": rows }), "bookings");
+}
+
+/// A subscriber is served each changed row from its own read of the row whole: the flags
+/// agree with the document read's.
+#[tokio::test]
+async fn a_subscription_event_carries_the_same_flags() {
+    use fraiseql_core::runtime::{Change, DeliveredRows, SubscriberReads};
+
+    let document = fraiseql_core::graphql::parse_query(&format!(
+        "subscription {{ bookingChanged {{ id {FLAGS} contract {{ {FLAGS} }} \
+         slots {{ {FLAGS} }} }} }}"
+    ))
+    .unwrap();
+    let Some(rows) = stable("period_subscription", &ROWS, async |executor| {
+        let plan = executor.plan_subscription(&document, None, None).unwrap();
+        let mut rows = Vec::new();
+        for pk in 1..=ROWS.len() {
+            let id = pk.to_string();
+            let change = Change {
+                event_id:  &id,
+                entity_id: &id,
+                deleted:   false,
+                captured:  false,
+            };
+            let served = plan
+                .serve_change(
+                    change,
+                    &mut DeliveredRows::default(),
+                    &mut SubscriberReads::default(),
+                    |_| true,
+                )
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("row {pk} is served"));
+            assert!(served.errors.is_empty(), "{served:?}");
+            rows.push(served.data);
+        }
+        rows
+    })
+    .await
+    else {
+        return;
+    };
+    assert_flags(&json!({ "bookings": rows }), "bookings");
+}
+
+/// A read typed as an interface takes each document whole to type it: its flags are
+/// computed after the fetch, and agree with the document read's.
+#[tokio::test]
+async fn an_abstract_read_computes_the_same_flags() {
+    let query = format!(
+        "{{ nodes {{ ... on Booking {{ id {FLAGS} contract {{ {FLAGS} }} slots {{ {FLAGS} }} }} \
+         }} }}"
+    );
+    let Some(data) =
+        stable("period_abstract", &ROWS, async |executor| data(executor, &query).await).await
+    else {
+        return;
+    };
+    assert_flags(&data, "nodes");
+}
+
+/// A relay `node` lookup reads its row whole: its flags agree with the document read's.
+#[tokio::test]
+async fn a_node_lookup_computes_the_same_flags() {
+    let Some(rows) = stable("period_node", &ROWS, async |executor| {
+        let mut rows = Vec::new();
+        for pk in 1..=ROWS.len() {
+            let id = fraiseql_core::runtime::relay::encode_node_id("Booking", &pk.to_string());
+            let data = data(
+                executor,
+                &format!(
+                    "{{ node(id: \"{id}\") {{ ... on Booking {{ id {FLAGS} \
+                     contract {{ {FLAGS} }} slots {{ {FLAGS} }} }} }} }}"
+                ),
+            )
+            .await;
+            rows.push(data["node"].clone());
+        }
+        rows
+    })
+    .await
+    else {
+        return;
+    };
+    assert_flags(&json!({ "bookings": rows }), "bookings");
+}
+
+/// Answers every call with the documents it was built with.
+struct Documents(Value);
+
+impl fraiseql_core::runtime::QueryFunctionResolver for Documents {
+    fn resolve<'a>(
+        &'a self,
+        _request: fraiseql_core::runtime::QueryFunctionRequest<'a>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = fraiseql_core::error::Result<Value>> + Send + 'a>,
+    > {
+        let value = self.0.clone();
+        Box::pin(async move { Ok(value) })
+    }
+}
+
+/// A function-backed query answers with documents the function returns, which carry no
+/// flag: they are computed when the documents are served, and agree with the document
+/// read's.
+#[tokio::test]
+async fn a_function_backed_query_computes_the_same_flags() {
+    let query = format!(
+        "{{ bookingsFromFunction {{ id {FLAGS} contract {{ {FLAGS} }} slots {{ {FLAGS} }} }} }}"
+    );
+    for _ in 0..3 {
+        let Some(cell) = cell("period_function", &ROWS).await else {
+            return;
+        };
+        let before = dates(&cell.adapter).await;
+        let stored = cell
+            .adapter
+            .execute_raw_query("SELECT jsonb_agg(data ORDER BY pk) AS rows FROM tv_period_function")
+            .await
+            .unwrap();
+        let config = fraiseql_core::runtime::RuntimeConfig::default()
+            .with_query_function_resolver(Arc::new(Documents(stored[0]["rows"].clone())));
+        let executor = Executor::with_config(
+            cell.executor.whole_schema().clone(),
+            Arc::new(
+                PostgresAdapter::new(&fraiseql_test_support::try_database_url().unwrap())
+                    .await
+                    .unwrap(),
+            ),
+            config,
+        );
+        let data = data(&executor, &query).await;
+        if dates(&cell.adapter).await == before {
+            assert_flags(&data, "bookingsFromFunction");
+            return;
+        }
+    }
+    panic!("a zone's date moved during each of three runs");
+}
+
+/// The suite's schema loads with no database.
+#[test]
+fn the_document_loads_without_a_database() {
+    schema("tv_period_document", "UTC");
 }
 
 /// A row whose zone the database does not know is a read error naming the period and the

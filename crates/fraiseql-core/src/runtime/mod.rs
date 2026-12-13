@@ -73,6 +73,7 @@ mod matcher;
 pub mod mutation_result;
 pub(crate) mod native_columns;
 pub mod notices;
+pub mod period;
 mod planner;
 pub(crate) mod projection;
 pub mod query_function;
@@ -173,7 +174,9 @@ pub use planner::{ExecutionPlan, PlannedProjection, QueryPlanner};
 pub use projection::{
     FieldMapping, ProjectionMapper, ResultProjector, project_entity, stored_key_candidates,
 };
-pub(crate) use projection::{project_entity_paged, shape_projected, shape_unprojected_root};
+pub(crate) use projection::{
+    named_member, project_entity_paged, shape_projected, shape_unprojected_root,
+};
 pub use query_function::{QueryFunctionRequest, QueryFunctionResolver, RequestFunctionKind};
 pub use request_locale::{
     localization_chain, localize, request_locale, scoped_request_locale, with_request_locale,
