@@ -79,8 +79,16 @@ def test_rules_keep_their_declared_order():
     assert kinds == ["length", "email"]
 
 
-@pytest.mark.parametrize("decorator", ["type", "interface", "error"])
-def test_an_output_field_cannot_declare_rules(decorator):
+@pytest.mark.parametrize(
+    ("decorator", "options"),
+    [
+        ("type", {"sql_source": "v_contact"}),
+        ("type", {"sql_source": "v_contact", "crud": True}),
+        ("interface", None),
+        ("error", None),
+    ],
+)
+def test_an_output_field_cannot_declare_rules(decorator, options):
     def declare():
         class Contact:
             id: int
@@ -89,9 +97,9 @@ def test_an_output_field_cannot_declare_rules(decorator):
         return Contact
 
     apply = getattr(fraiseql, decorator)
-    if decorator == "type":
-        apply = apply(sql_source="v_contact")
-    with pytest.raises(TypeError, match=r"Contact\.email.*rules.*input"):
+    if options is not None:
+        apply = apply(**options)
+    with pytest.raises(TypeError, match=r"Contact\.email.*rules.*input.*#3339"):
         apply(declare())
 
 

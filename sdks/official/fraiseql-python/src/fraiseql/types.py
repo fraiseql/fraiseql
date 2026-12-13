@@ -451,7 +451,8 @@ def extract_field_info(cls: type, *, input_fields: bool = False) -> dict[str, di
             if config.rules and not input_fields:
                 msg = (
                     f"{cls.__name__}.{field_name}: rules hold the values written at an "
-                    "input field; declare them on a field of an @fraiseql.input class"
+                    "input field; declare them on a field of an @fraiseql.input class "
+                    "(a crud type's generated inputs carrying them: #3339)"
                 )
                 raise TypeError(msg)
             if config.rules:

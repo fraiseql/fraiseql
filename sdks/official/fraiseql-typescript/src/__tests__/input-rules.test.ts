@@ -113,7 +113,7 @@ describe("input field rules", () => {
         undefined,
         { sqlSource: "v_contact" }
       )
-    ).toThrow(/Contact\.email.*rules.*input/);
+    ).toThrow(/Contact\.email.*rules.*input.*#3339/);
   });
 
   it("refuses rules on an interface's field, naming it", () => {
@@ -121,7 +121,7 @@ describe("input field rules", () => {
       SchemaRegistry.registerInterface("Named", [
         { name: "email", type: "String", nullable: false, rules: [rule.email()] },
       ])
-    ).toThrow(/Named\.email.*rules.*input/);
+    ).toThrow(/Named\.email.*rules.*input.*#3339/);
   });
 
   it("refuses a rule the rule builders did not make", () => {

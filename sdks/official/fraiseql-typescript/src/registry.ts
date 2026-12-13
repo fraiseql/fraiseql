@@ -1690,7 +1690,8 @@ export class SchemaRegistry {
     if (declaring) {
       throw new Error(
         `${owner}.${declaring.name}: rules hold the values written at an input field; ` +
-          "declare them on a field passed to input(...)"
+          "declare them on a field passed to input(...) " +
+          "(a crud type's generated inputs carrying them: #3339)"
       );
     }
   }

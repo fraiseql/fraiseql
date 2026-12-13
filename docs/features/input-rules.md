@@ -101,8 +101,9 @@ Each of these is refused by name at compile and at load:
   SQL function. Rules on arguments are #3336.
 - Rules on a custom scalar: declare them on the input fields of the scalar's base type.
   Rules on custom scalars are #3337.
-- Rules on an output field, and on a `types` entry marked `is_input`: declare the type under
-  `input_types`.
+- Rules on an output field, a crud type's included, and on a `types` entry marked
+  `is_input`: declare the type under `input_types`. A crud type's generated
+  `Create…Input` and `Update…Input` carrying its fields' rules is #3339.
 
 The generated clients do not check rules before sending (#3338): the server is where they
 hold.

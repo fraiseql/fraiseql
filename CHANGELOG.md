@@ -28,7 +28,8 @@ disagreed, and the promise was the part that was wrong.
   `conditional_required` and `required_if_absent` (#3335). `conditional`, which nothing
   evaluated, is gone: `ValidationRule::Conditional` is deleted and a schema declaring it is
   refused as naming an unknown rule. Rules stay refused on an operation's argument (#3336),
-  a custom scalar (#3337) and a field of a `types` entry marked `is_input`. A `pattern` now
+  a custom scalar (#3337) and a field of a `types` entry marked `is_input`; the Python and
+  TypeScript SDKs refuse them on an output field, a crud type's included (#3339). A `pattern` now
   matches the whole value, as if written `^(?:…)$`: a pattern that relied on matching a
   substring must say so (`.*abc.*`). For embedders, `fraiseql_core::validation` loses the
   modules no request reached: `compile_time`, `composite`, `cross_field`, `custom_scalar`,
