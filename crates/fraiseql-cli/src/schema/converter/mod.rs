@@ -320,9 +320,28 @@ impl SchemaConverter {
             intermediate.types.into_iter().partition(|t| t.is_input);
         let inaccessible_fields = Self::take_inaccessible_fields(&mut object_types);
 
+        // A period's flags are read in the project's default zone where a row has none:
+        // checked once, as written into every flag.
+        let default_zone = intermediate.periods.as_ref().map(|p| p.default_zone.as_str());
+        if let Some(zone) = default_zone {
+            if !fraiseql_core::schema::period::is_known_zone(zone) {
+                anyhow::bail!(
+                    "`[periods] default_zone` {zone:?} is not a time zone the time-zone \
+                     database knows: name one as it does, such as \"Europe/Paris\" or \"UTC\""
+                );
+            }
+        }
+        if let Some(input) = input_marked_types.iter().find(|t| !t.periods.is_empty()) {
+            anyhow::bail!(
+                "Input object '{}' declares `periods`. A period's flags are computed when a row \
+                 is read; an input object is a value the client sends. Remove `periods`.",
+                input.name
+            );
+        }
+
         let types = object_types
             .into_iter()
-            .map(|t| Self::convert_type(t, &declared))
+            .map(|t| Self::convert_type(t, &declared, default_zone))
             .collect::<Result<Vec<_>>>()
             .context("Failed to convert types")?;
 

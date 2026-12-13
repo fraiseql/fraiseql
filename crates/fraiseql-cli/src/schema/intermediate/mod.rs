@@ -38,7 +38,8 @@ pub use subscriptions::{
 };
 pub use types::{
     IntermediateDeprecation, IntermediateEnum, IntermediateEnumValue, IntermediateField,
-    IntermediateRelationship, IntermediateScalar, IntermediateType,
+    IntermediatePeriod, IntermediatePeriodFlags, IntermediateRelationship, IntermediateScalar,
+    IntermediateType,
 };
 
 /// The `[functions]` settings lowered into the intermediate schema (#1325).
@@ -301,6 +302,11 @@ pub struct IntermediateSchema {
     /// same `LocaleConfig::validate` the server runs at load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<fraiseql_core::schema::LocaleConfig>,
+
+    /// The project's period settings (`[periods]`), carried from `fraiseql.toml`: the zone a
+    /// row with none of its own is read in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub periods: Option<fraiseql_core::schema::PeriodsConfig>,
 
     /// Accent-insensitive string filters (`[accent_insensitive]`), carried from
     /// `fraiseql.toml`.

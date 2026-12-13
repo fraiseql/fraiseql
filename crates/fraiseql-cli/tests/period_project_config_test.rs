@@ -1,0 +1,88 @@
+#![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
+//! `[periods]` in `fraiseql.toml` beside an SDK `schema.json`, through the real binary: the
+//! default zone reaches every flag a type's periods compile to, and a period in a project
+//! without one is refused.
+//!
+//! **Execution engine:** none · **Infrastructure:** none · **Parallelism:** safe
+
+use std::{fs, process::Command};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// A `Booking` with one period, and its list query.
+fn document() -> Value {
+    json!({
+        "types": [{
+            "name": "Booking", "sql_source": "v_booking",
+            "fields": [
+                {"name": "id", "type": "ID", "nullable": false},
+                {"name": "start_date", "type": "Date", "nullable": false},
+                {"name": "end_date", "type": "Date", "nullable": true},
+                {"name": "time_zone", "type": "String", "nullable": true}
+            ],
+            "periods": [{"name": "stay", "start": "start_date", "end": "end_date",
+                         "zone": "time_zone"}]
+        }],
+        "queries": [{"name": "bookings", "return_type": "Booking", "returns_list": true,
+                     "sql_source": "v_booking"}],
+        "mutations": []
+    })
+}
+
+/// Compile the document beside a `fraiseql.toml` holding `section`: whether it succeeded,
+/// its output, and the compiled schema.
+fn compile(section: &str) -> (bool, String, Value) {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("schema.json"), document().to_string()).unwrap();
+    fs::write(
+        dir.path().join("fraiseql.toml"),
+        format!("{section}\n[project]\nname = \"app\"\n"),
+    )
+    .unwrap();
+    let out = dir.path().join("schema.compiled.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"))
+        .args(["compile", "schema.json", "--output", out.to_str().unwrap()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let schema = fs::read_to_string(&out)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    (result.status.success(), log, schema)
+}
+
+#[test]
+fn the_default_zone_reaches_every_flag() {
+    let (ok, log, schema) = compile("[periods]\ndefault_zone = \"Pacific/Chatham\"\n");
+    assert!(ok, "{log}");
+    let flags: Vec<(&str, &str)> = schema["types"][0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f.get("period").is_some())
+        .map(|f| (f["name"].as_str().unwrap(), f["period"]["default_zone"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("isCurrent", "Pacific/Chatham"),
+            ("isPast", "Pacific/Chatham"),
+            ("isFuture", "Pacific/Chatham")
+        ],
+        "{schema}"
+    );
+}
+
+#[test]
+fn a_period_without_the_section_is_refused() {
+    let (ok, log, _) = compile("");
+    assert!(!ok, "compiles without [periods]: {log}");
+    assert!(log.contains("[periods] default_zone") && log.contains("stay"), "{log}");
+}

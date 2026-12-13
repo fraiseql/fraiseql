@@ -26,6 +26,7 @@ fn relay_intermediate_schema() -> IntermediateSchema {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![
@@ -139,6 +140,7 @@ fn relay_intermediate_schema() -> IntermediateSchema {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,

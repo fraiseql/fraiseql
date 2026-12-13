@@ -85,6 +85,23 @@ impl TomlSchema {
             schema.locale = Some(locale);
         }
 
+        // `[periods]` is configuration too, under the same rule.
+        if let Some(periods) = self.periods.clone() {
+            if schema.periods.as_ref().is_some_and(|p| *p != periods) {
+                return Err(crate::config::refusal(
+                    fraiseql_core::utils::config_diagnostic::DiagnosticCode::Disagrees,
+                    "periods",
+                    "",
+                    format!(
+                        "[periods] in {} disagrees with the `periods` {} declares; declare it \
+                         once, in fraiseql.toml",
+                        labels.toml, labels.document
+                    ),
+                ));
+            }
+            schema.periods = Some(periods);
+        }
+
         // `[accent_insensitive]`: a document copy must agree with it, key by key.
         if let Some(accent) = self.accent_insensitive.clone() {
             super::runtime_sections::reconcile_values(

@@ -31,6 +31,7 @@ impl SchemaExtractor for KotlinExtractor {
 
             types.push(IntermediateType {
                 subscription_policy: None,
+                periods: Vec::new(),
                 sql_source: None,
                 name,
                 fields,

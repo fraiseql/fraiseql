@@ -132,7 +132,7 @@ pub use locale::{
 };
 pub use locale_collations::missing_locale_collations;
 pub use observer_types::{ObserverDefinition, RetryConfig};
-pub use period::{PeriodFlag, PeriodFlagKind};
+pub use period::{PeriodFlag, PeriodFlagKind, PeriodsConfig};
 pub use relation_scope_gate::refuse_unfiltered_relation_scopes;
 pub use rls_gate::refuse_unbound_rls_sources;
 pub use scalar_types::{RICH_SCALARS, is_known_scalar};

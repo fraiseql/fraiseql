@@ -398,6 +398,11 @@ const DISAGREEING: &[(&str, &str, &str)] = &[
         "locale",
     ),
     (
+        "[periods]\ndefault_zone = \"Europe/Paris\"\n",
+        r#"{"periods": {"default_zone": "Asia/Kolkata"}}"#,
+        "periods",
+    ),
+    (
         "[functions]\nmodule_dir = \"fns\"\n",
         r#"{"functions_config": {"module_dir": "elsewhere"}}"#,
         "module_dir",

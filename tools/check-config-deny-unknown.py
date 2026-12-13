@@ -102,7 +102,7 @@ TOML_CRATES = set(
         "CONFIG_DENY_UNKNOWN_TOML_CRATES", "fraiseql-cli,fraiseql-core,fraiseql-db"
     ).split(",")
 )
-TOML_EXPECTED_REACHABLE = int(os.environ.get("CONFIG_DENY_UNKNOWN_TOML_EXPECTED", "99"))
+TOML_EXPECTED_REACHABLE = int(os.environ.get("CONFIG_DENY_UNKNOWN_TOML_EXPECTED", "100"))
 
 # Each table `TomlSchema` reaches that is open on purpose, its keys chosen by the author:
 # `<type> <file> <reason>` per line.

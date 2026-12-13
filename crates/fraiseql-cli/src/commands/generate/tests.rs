@@ -163,6 +163,7 @@ fn sample_schema() -> IntermediateSchema {
         version: "2.0.0".to_string(),
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Author".to_string(),
             sql_source:             None,
             fields:                 vec![

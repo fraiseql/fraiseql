@@ -29,6 +29,7 @@ impl SchemaExtractor for TypeScriptExtractor {
                 let fields = extract_ts_fields(&body);
                 types.push(IntermediateType {
                     subscription_policy: None,
+                    periods: Vec::new(),
                     sql_source: None,
                     name,
                     fields,

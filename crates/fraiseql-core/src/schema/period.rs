@@ -22,6 +22,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{FieldDefinition, FieldType, TypeDefinition};
 
+/// `[periods]`: the project's settings for every period it declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodsConfig {
+    /// The time zone a row with no zone of its own is read in, as the time-zone database
+    /// names it (`"Europe/Paris"`, `"UTC"`). Required once any type declares a period.
+    pub default_zone: String,
+}
+
 /// Which of a period's flags a field is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

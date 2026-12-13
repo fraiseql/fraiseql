@@ -57,6 +57,11 @@ const KNOWN_UNAUTHORED: &[(&str, &str)] = &[
          carries a different one is refused",
     ),
     (
+        "periods",
+        "configuration, not schema: set by the compiler from `[periods]` in fraiseql.toml, \
+         as `locale` is; a schema document that carries a different one is refused",
+    ),
+    (
         "accent_insensitive",
         "configuration, not schema: set by the compiler from `[accent_insensitive]` in \
          fraiseql.toml, as `locale` is; a schema document that carries a different one is \
@@ -156,6 +161,9 @@ fn every_field_is_classified() {
             )
             .unwrap(),
         ),
+        periods:              Some(fraiseql_core::schema::PeriodsConfig {
+            default_zone: "UTC".to_string(),
+        }),
         accent_insensitive:   Some(AccentInsensitiveConfig::default()),
         hierarchies_config:   Some(HierarchiesConfig::default()),
         changelog_config:     Some(ChangelogConfig::default()),

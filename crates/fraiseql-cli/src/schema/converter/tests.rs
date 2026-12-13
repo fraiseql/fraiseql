@@ -272,6 +272,7 @@ fn test_convert_minimal_schema() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -547,6 +548,7 @@ fn test_convert_type_with_fields() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![
@@ -630,6 +632,7 @@ fn test_convert_type_with_fields() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -708,6 +711,7 @@ fn test_validate_unknown_type_reference() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -727,6 +731,7 @@ fn test_convert_query_with_arguments() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -813,6 +818,7 @@ fn test_convert_query_with_arguments() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -834,6 +840,7 @@ fn test_list_query_without_auto_params_defaults_to_all() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Item".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -906,6 +913,7 @@ fn test_list_query_without_auto_params_defaults_to_all() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -928,6 +936,7 @@ fn test_single_item_query_without_auto_params_defaults_to_none() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Item".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -1000,6 +1009,7 @@ fn test_single_item_query_without_auto_params_defaults_to_none() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1024,6 +1034,7 @@ fn test_convert_field_with_deprecated_directive() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![
@@ -1110,6 +1121,7 @@ fn test_convert_field_with_deprecated_directive() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1198,6 +1210,7 @@ fn test_convert_enum() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1299,6 +1312,7 @@ fn test_convert_input_object() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1388,6 +1402,7 @@ fn compiled_schema_advertises_no_unservable_where_operators() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1482,6 +1497,7 @@ fn test_convert_interface() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1509,6 +1525,7 @@ fn test_convert_type_implements_interface() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![
@@ -1614,6 +1631,7 @@ fn test_convert_type_implements_interface() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1641,6 +1659,7 @@ fn test_validate_unknown_interface() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![IntermediateField {
@@ -1703,6 +1722,7 @@ fn test_validate_unknown_interface() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1724,6 +1744,7 @@ fn test_validate_missing_interface_field() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![
@@ -1811,6 +1832,7 @@ fn test_validate_missing_interface_field() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1833,6 +1855,7 @@ fn test_convert_union() {
         types:             vec![
             IntermediateType {
                 subscription_policy:    None,
+                periods:                Vec::new(),
                 name:                   "User".to_string(),
                 sql_source:             None,
                 fields:                 vec![IntermediateField {
@@ -1868,6 +1891,7 @@ fn test_convert_union() {
             },
             IntermediateType {
                 subscription_policy:    None,
+                periods:                Vec::new(),
                 name:                   "Post".to_string(),
                 sql_source:             None,
                 fields:                 vec![IntermediateField {
@@ -1935,6 +1959,7 @@ fn test_convert_union() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -1961,6 +1986,7 @@ fn test_convert_field_requires_scope() {
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Employee".to_string(),
             sql_source:             None,
             fields:                 vec![
@@ -2084,6 +2110,7 @@ fn test_convert_field_requires_scope() {
         naming_convention:    NamingConvention::default(),
         session_variables:    None,
         locale:               None,
+        periods:              None,
         accent_insensitive:   None,
         hierarchies_config:   None,
         changelog_config:     None,
@@ -2186,6 +2213,7 @@ mod tenancy_tests {
     fn make_type(name: &str, fields: Vec<IntermediateField>) -> IntermediateType {
         IntermediateType {
             subscription_policy: None,
+            periods: Vec::new(),
             name: name.to_string(),
             sql_source: None,
             fields,
@@ -4264,6 +4292,7 @@ mod auto_params_parity_tests {
             version:           "2.0.0".to_string(),
             types:             vec![IntermediateType {
                 subscription_policy:    None,
+                periods:                Vec::new(),
                 name:                   "Item".to_string(),
                 sql_source:             Some("v_item".to_string()),
                 fields:                 vec![],
@@ -4336,6 +4365,7 @@ mod auto_params_parity_tests {
             naming_convention:    NamingConvention::default(),
             session_variables:    None,
             locale:               None,
+            periods:              None,
             accent_insensitive:   None,
             hierarchies_config:   None,
             changelog_config:     None,

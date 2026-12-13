@@ -215,6 +215,7 @@ const ALREADY_HONOURED: &[&str] = &[
     "observers",
     "functions",
     "locale",
+    "periods",
     "inject_defaults",
     "server",
     "database",

@@ -12,7 +12,7 @@ use super::{DeclaredTypeNames, SchemaConverter};
 use crate::schema::intermediate::{
     IntermediateAppliedDirective, IntermediateDeprecation, IntermediateEnum, IntermediateEnumValue,
     IntermediateField, IntermediateInputField, IntermediateInputObject, IntermediateInterface,
-    IntermediateRest, IntermediateScalar, IntermediateType, IntermediateUnion,
+    IntermediatePeriod, IntermediateRest, IntermediateScalar, IntermediateType, IntermediateUnion,
 };
 
 impl SchemaConverter {
@@ -42,6 +42,75 @@ impl SchemaConverter {
         hidden
     }
 
+    /// `fields` with the flags of each of `periods` appended: three `Boolean!` fields per
+    /// period, each carrying the period and the project's `default_zone`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the type declares a period and the project no default zone,
+    /// when two periods share a name, or when a flag's name is already a field's or another
+    /// flag's, naming both declarations by position.
+    fn with_period_flags(
+        type_name: &str,
+        mut fields: Vec<FieldDefinition>,
+        periods: &[IntermediatePeriod],
+        default_zone: Option<&str>,
+    ) -> Result<Vec<FieldDefinition>> {
+        use fraiseql_core::schema::PeriodFlag;
+
+        let Some(first) = periods.first() else {
+            return Ok(fields);
+        };
+        let Some(default_zone) = default_zone else {
+            anyhow::bail!(
+                "Type '{type_name}' declares the period `{}`, but the project declares no zone \
+                 for a row without one: add `[periods] default_zone = \"<zone>\"` to \
+                 fraiseql.toml",
+                first.name
+            );
+        };
+        // Every name the type already answers, and where it was declared.
+        let mut taken: std::collections::HashMap<String, String> = fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.to_string(), format!("{type_name}.fields[{i}]")))
+            .collect();
+        let mut period_names: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for (index, period) in periods.iter().enumerate() {
+            let at = format!("{type_name}.periods[{index}]");
+            if let Some(first) = period_names.insert(&period.name, index) {
+                anyhow::bail!(
+                    "`{at}`: a second period named `{}` (the first is \
+                     `{type_name}.periods[{first}]`); give each period of a type its own name",
+                    period.name
+                );
+            }
+            for (kind, name) in period.flags.names() {
+                let declared = format!("{at}'s `{}` flag", kind.as_str());
+                if let Some(other) = taken.insert(name.to_string(), declared) {
+                    anyhow::bail!(
+                        "`{at}`: its `{}` flag `{name}` is also the name of `{other}`; name the \
+                         flag in the period's `flags`",
+                        kind.as_str()
+                    );
+                }
+                let mut flag = FieldDefinition::new(name, FieldType::Boolean);
+                flag.period = Some(PeriodFlag {
+                    name:         period.name.clone(),
+                    flag:         kind,
+                    start:        period.start.clone(),
+                    end:          period.end.clone(),
+                    zone:         period.zone.clone(),
+                    default_zone: default_zone.to_string(),
+                    exclude_when: period.exclude_when.clone(),
+                });
+                fields.push(flag);
+            }
+        }
+        Ok(fields)
+    }
+
     /// Convert an `IntermediateType` to a compiled `TypeDefinition`.
     ///
     /// # Errors
@@ -50,6 +119,7 @@ impl SchemaConverter {
     pub(super) fn convert_type(
         intermediate: IntermediateType,
         declared: &DeclaredTypeNames,
+        default_zone: Option<&str>,
     ) -> Result<TypeDefinition> {
         // `@tenant_id` on an object type's field is read off the authored schema by the
         // tenancy validation that runs before conversion (`AnnotatedTypeIndex`), and it
@@ -69,6 +139,12 @@ impl SchemaConverter {
             .context(format!("Failed to convert type '{}'", intermediate.name))?;
 
         Self::validate_vector_distance_fields(&intermediate.name, &fields)?;
+        let fields = Self::with_period_flags(
+            &intermediate.name,
+            fields,
+            &intermediate.periods,
+            default_zone,
+        )?;
 
         // A type-level `sql_source` becomes the `_entities` resolver's fallback relation
         // when no query supplies one (#507).

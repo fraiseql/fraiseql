@@ -163,6 +163,67 @@ pub struct IntermediateType {
     /// this type, checked at compile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_policy: Option<fraiseql_core::schema::SubscriptionPolicy>,
+
+    /// The periods the type's rows carry. Each compiles to three `Boolean!` flag fields,
+    /// computed when a row is read against today in the row's time zone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub periods: Vec<IntermediatePeriod>,
+}
+
+/// A period in intermediate format: a start date, an end date (or none) and the row's time
+/// zone, each a stored key (a field) of the type.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntermediatePeriod {
+    /// The period's name, unique within its type.
+    pub name:         String,
+    /// The `Date` field the period starts on.
+    pub start:        String,
+    /// The `Date` field the period ends on (inclusive); `None`, it never ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end:          Option<String>,
+    /// The `String` field naming the row's time zone; `None`, every row is read in the
+    /// project's default zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone:         Option<String>,
+    /// The `Boolean` field that, when `true`, makes a current period not current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_when: Option<String>,
+    /// The names of the period's flags; each defaults to `isCurrent`, `isPast`, `isFuture`.
+    #[serde(default, skip_serializing_if = "IntermediatePeriodFlags::is_default")]
+    pub flags:        IntermediatePeriodFlags,
+}
+
+/// The names of a period's three flag fields.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntermediatePeriodFlags {
+    /// The current flag's name; `isCurrent` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// The past flag's name; `isPast` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past:    Option<String>,
+    /// The future flag's name; `isFuture` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub future:  Option<String>,
+}
+
+impl IntermediatePeriodFlags {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Each flag's kind and name, in the order the flags are compiled.
+    #[must_use]
+    pub fn names(&self) -> [(fraiseql_core::schema::PeriodFlagKind, &str); 3] {
+        use fraiseql_core::schema::PeriodFlagKind;
+        [
+            (PeriodFlagKind::Current, self.current.as_deref().unwrap_or("isCurrent")),
+            (PeriodFlagKind::Past, self.past.as_deref().unwrap_or("isPast")),
+            (PeriodFlagKind::Future, self.future.as_deref().unwrap_or("isFuture")),
+        ]
+    }
 }
 
 /// A relationship in intermediate format (#1266).

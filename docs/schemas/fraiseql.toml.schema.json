@@ -138,6 +138,17 @@
         }
       ]
     },
+    "periods": {
+      "description": "The project's period settings (`[periods]`): the zone a row with no zone of its own\nis read in, for every period a type declares.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PeriodsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "accent_insensitive": {
       "description": "Accent-insensitive string filters (`[accent_insensitive]`): the function their\noperators fold through. Absent, the `ai*` operators are neither published nor accepted.",
       "anyOf": [
@@ -2457,6 +2468,20 @@
             "enrichment"
           ]
         }
+      ]
+    },
+    "PeriodsConfig": {
+      "description": "`[periods]`: the project's settings for every period it declares.",
+      "type": "object",
+      "properties": {
+        "default_zone": {
+          "description": "The time zone a row with no zone of its own is read in, as the time-zone database\nnames it (`\"Europe/Paris\"`, `\"UTC\"`). Required once any type declares a period.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default_zone"
       ]
     },
     "AccentInsensitiveConfig": {

@@ -60,6 +60,7 @@ fn test_detect_duplicate_query_names() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -148,6 +149,7 @@ fn test_warning_for_query_without_sql_source() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -210,6 +212,7 @@ fn test_valid_observer() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Order".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -286,6 +289,7 @@ fn test_observer_with_invalid_event() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Order".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -331,6 +335,7 @@ fn test_observer_with_invalid_retry_config() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Order".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -376,6 +381,7 @@ fn schema_with_observer_retry(
     IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "Order".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -441,6 +447,7 @@ fn test_query_injection_in_sql_source_rejected() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![],
@@ -498,6 +505,7 @@ fn test_query_schema_qualified_sql_source_passes() {
     let schema = IntermediateSchema {
         types: vec![IntermediateType {
             subscription_policy:    None,
+            periods:                Vec::new(),
             name:                   "User".to_string(),
             sql_source:             None,
             fields:                 vec![],
