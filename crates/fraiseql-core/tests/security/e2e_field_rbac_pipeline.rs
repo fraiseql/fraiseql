@@ -57,6 +57,7 @@ fn create_user_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "name".into(),
@@ -76,6 +77,7 @@ fn create_user_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             // Protected fields
             FieldDefinition {
@@ -96,6 +98,7 @@ fn create_user_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "phone".into(),
@@ -115,6 +118,7 @@ fn create_user_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             // Admin-only fields
             FieldDefinition {
@@ -135,6 +139,7 @@ fn create_user_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "ssn".into(),
@@ -154,6 +159,7 @@ fn create_user_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
         ],
         description:         Some("User type with field-level scopes".to_string()),

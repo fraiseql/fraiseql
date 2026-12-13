@@ -2517,6 +2517,7 @@ mod optimizer_tests {
                         unique:             false,
                         localized:          false,
                         scoped_like_parent: false,
+                        period:             None,
                     })
                     .collect(),
                 description:         None,
@@ -2582,6 +2583,7 @@ mod optimizer_tests {
                         unique:             false,
                         localized:          false,
                         scoped_like_parent: false,
+                        period:             None,
                     })
                     .collect(),
                 description:         None,
@@ -2657,6 +2659,7 @@ mod optimizer_tests {
                         unique:             false,
                         localized:          false,
                         scoped_like_parent: false,
+                        period:             None,
                     })
                     .collect(),
                 description:         None,

@@ -37,6 +37,7 @@ fn create_schema_with_scoped_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "name".into(),
@@ -56,6 +57,7 @@ fn create_schema_with_scoped_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "email".into(),
@@ -75,6 +77,7 @@ fn create_schema_with_scoped_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "password_hash".into(),
@@ -94,6 +97,7 @@ fn create_schema_with_scoped_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
         ],
         description:         None,

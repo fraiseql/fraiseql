@@ -488,6 +488,16 @@ impl CompiledSchema {
                 path:    Some("types.fields.localized".to_string()),
             });
         }
+        let periods = crate::schema::period::period_violations(&self.types);
+        if !periods.is_empty() {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "period flags cannot be computed:\n  - {}",
+                    periods.join("\n  - ")
+                ),
+                path:    Some("types.fields.period".to_string()),
+            });
+        }
         // The `fraiseql.` setting namespace is the server's own: `fraiseql.locale` on every
         // read, `fraiseql.started_at` before a mutation. A session variable there would
         // overwrite it, from a header any caller controls. PostgreSQL resolves a setting

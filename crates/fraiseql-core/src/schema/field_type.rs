@@ -400,6 +400,7 @@ pub enum FieldDenyPolicy {
 ///     unique: false,
 ///     localized: false,
 ///     scoped_like_parent: false,
+///     period: None,
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -479,6 +480,7 @@ pub struct FieldDefinition {
     ///     unique: false,
     ///     localized: false,
     ///     scoped_like_parent: false,
+    ///     period: None,
     /// };
     /// ```
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,6 +565,11 @@ pub struct FieldDefinition {
     /// [`embedded_scope_violations`](crate::schema::CompiledSchema::embedded_scope_violations).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scoped_like_parent: bool,
+
+    /// A period flag: a `Boolean!` computed when the row is read, against today in
+    /// the row's time zone, from the period this carries. Never a stored key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<super::PeriodFlag>,
 }
 
 /// Encryption configuration for a field in the compiled schema.
@@ -638,6 +645,7 @@ impl FieldDefinition {
             unique: false,
             localized: false,
             scoped_like_parent: false,
+            period: None,
         }
     }
 
@@ -662,6 +670,7 @@ impl FieldDefinition {
             unique: false,
             localized: false,
             scoped_like_parent: false,
+            period: None,
         }
     }
 
@@ -694,6 +703,7 @@ impl FieldDefinition {
             unique:             false,
             localized:          false,
             scoped_like_parent: false,
+            period:             None,
         }
     }
 

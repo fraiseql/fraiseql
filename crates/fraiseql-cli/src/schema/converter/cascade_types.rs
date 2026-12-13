@@ -339,6 +339,7 @@ fn synth_field(name: &str, field_type: FieldType, nullable: bool, desc: &str) ->
         unique: false,
         localized: false,
         scoped_like_parent: false,
+        period: None,
     }
 }
 

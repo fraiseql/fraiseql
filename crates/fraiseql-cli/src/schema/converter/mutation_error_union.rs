@@ -141,6 +141,7 @@ fn mutation_error_type() -> TypeDefinition {
         unique: false,
         localized: false,
         scoped_like_parent: false,
+        period: None,
     };
     TypeDefinition {
         name:                ERROR_TYPE.into(),

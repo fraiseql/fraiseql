@@ -2273,6 +2273,7 @@ mod field_rbac {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "name".into(),
@@ -2292,6 +2293,7 @@ mod field_rbac {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             // Protected field: reject when unauthorized
             FieldDefinition {
@@ -2312,6 +2314,7 @@ mod field_rbac {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             // Protected field: mask when unauthorized
             FieldDefinition {
@@ -2332,6 +2335,7 @@ mod field_rbac {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
         ];
 

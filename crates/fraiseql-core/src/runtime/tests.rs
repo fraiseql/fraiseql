@@ -1012,6 +1012,7 @@ mod field_filter_tests {
             unique:             false,
             localized:          false,
             scoped_like_parent: false,
+            period:             None,
         }
     }
 
@@ -1143,6 +1144,7 @@ mod field_filter_tests {
             unique: false,
             localized: false,
             scoped_like_parent: false,
+            period: None,
         }
     }
 

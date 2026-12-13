@@ -56,6 +56,7 @@ pub(super) fn inject_relay_types(schema: &mut CompiledSchema) -> anyhow::Result<
             unique:             false,
             localized:          false,
             scoped_like_parent: false,
+            period:             None,
         };
         schema.interfaces.push(
             InterfaceDefinition::new("Node")
@@ -85,6 +86,7 @@ pub(super) fn inject_relay_types(schema: &mut CompiledSchema) -> anyhow::Result<
             unique: false,
             localized: false,
             scoped_like_parent: false,
+            period: None,
         };
         let page_info = TypeDefinition {
             name:                "PageInfo".into(),
@@ -157,6 +159,7 @@ pub(super) fn inject_relay_types(schema: &mut CompiledSchema) -> anyhow::Result<
         unique: false,
         localized: false,
         scoped_like_parent: false,
+        period: None,
     };
 
     let mut new_types: Vec<TypeDefinition> = Vec::new();

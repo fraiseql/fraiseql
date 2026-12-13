@@ -49,6 +49,7 @@ fn create_schema_with_mixed_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "publicInfo".into(),
@@ -68,6 +69,7 @@ fn create_schema_with_mixed_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "email".into(),
@@ -87,6 +89,7 @@ fn create_schema_with_mixed_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "phone".into(),
@@ -106,6 +109,7 @@ fn create_schema_with_mixed_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "ssn".into(),
@@ -125,6 +129,7 @@ fn create_schema_with_mixed_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "bankAccount".into(),
@@ -144,6 +149,7 @@ fn create_schema_with_mixed_fields() -> CompiledSchema {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
         ],
         description:         Some("User with mixed access levels".to_string()),

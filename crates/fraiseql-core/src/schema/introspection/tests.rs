@@ -274,6 +274,7 @@ fn test_deprecated_field_introspection() {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition::new("sku", FieldType::String),
         ],

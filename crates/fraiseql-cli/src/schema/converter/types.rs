@@ -599,6 +599,7 @@ impl SchemaConverter {
             unique: intermediate.unique.unwrap_or(false),
             localized: intermediate.localized,
             scoped_like_parent: intermediate.scoped_like_parent,
+            period: None,
         })
     }
 

@@ -706,6 +706,7 @@ mod compile_tests {
                         unique:             false,
                         localized:          false,
                         scoped_like_parent: false,
+                        period:             None,
                     },
                     FieldDefinition {
                         name:               "email".into(),
@@ -725,6 +726,7 @@ mod compile_tests {
                         unique:             false,
                         localized:          false,
                         scoped_like_parent: false,
+                        period:             None,
                     },
                 ],
                 description:         Some("Test type".to_string()),

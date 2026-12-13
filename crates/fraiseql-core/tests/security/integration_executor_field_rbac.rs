@@ -48,6 +48,7 @@ fn create_post_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "title".into(),
@@ -67,6 +68,7 @@ fn create_post_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             // Protected fields
             FieldDefinition {
@@ -87,6 +89,7 @@ fn create_post_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             FieldDefinition {
                 name:               "draft".into(),
@@ -106,6 +109,7 @@ fn create_post_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
             // Admin-only fields
             FieldDefinition {
@@ -126,6 +130,7 @@ fn create_post_type_with_scopes() -> TypeDefinition {
                 unique:             false,
                 localized:          false,
                 scoped_like_parent: false,
+                period:             None,
             },
         ],
         description:         Some("Post type with field-level scopes".to_string()),
