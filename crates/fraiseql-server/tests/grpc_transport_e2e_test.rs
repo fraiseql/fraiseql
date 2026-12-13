@@ -2430,6 +2430,105 @@ async fn a_wrong_typed_grpc_mutation_argument_is_refused_before_the_function() {
     );
 }
 
+/// A declared input rule holds a gRPC write as it holds every other: `CreateUserRequest`
+/// carries `input`, a `ContactInput` message whose `contact` declares `email`. `"x"` is
+/// refused before any function call; an address runs the function (the control).
+#[tokio::test]
+async fn a_declared_input_rule_refuses_a_grpc_write_before_the_function() {
+    use fraiseql_core::{
+        schema::{ArgumentDefinition, FieldType, InputFieldDefinition, InputObjectDefinition},
+        validation::ValidationRule,
+    };
+
+    let mut fds = build_descriptor_set();
+    let file = &mut fds.file[0];
+    file.message_type.push(DescriptorProto {
+        name: Some("ContactInput".into()),
+        field: vec![FieldDescriptorProto {
+            name: Some("contact".into()),
+            number: Some(1),
+            r#type: Some(field_descriptor_proto::Type::String.into()),
+            label: Some(field_descriptor_proto::Label::Optional.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let request = file
+        .message_type
+        .iter_mut()
+        .find(|m| m.name.as_deref() == Some("CreateUserRequest"))
+        .unwrap();
+    request.field.push(FieldDescriptorProto {
+        name: Some("input".into()),
+        number: Some(3),
+        r#type: Some(field_descriptor_proto::Type::Message.into()),
+        type_name: Some(format!(".{PACKAGE}.ContactInput")),
+        label: Some(field_descriptor_proto::Label::Optional.into()),
+        ..Default::default()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let desc_path = tmp.path().join("descriptor.binpb");
+    std::fs::write(&desc_path, fds.encode_to_vec()).unwrap();
+
+    let mut schema = build_grpc_schema(&desc_path.to_string_lossy());
+    schema.input_types.push(InputObjectDefinition::new("ContactInput").with_field(
+        InputFieldDefinition::new("contact", "String").with_validation_rule(ValidationRule::Email),
+    ));
+    let create = schema.mutations.iter_mut().find(|m| m.name == "createUser").unwrap();
+    create.arguments = vec![ArgumentDefinition::optional(
+        "input",
+        FieldType::Object("ContactInput".to_string()),
+    )];
+    schema.build_indexes();
+
+    let pool = prost_reflect::DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
+    let req_desc = pool.get_message_by_name(&format!("{PACKAGE}.CreateUserRequest")).unwrap();
+    let contact_desc = pool.get_message_by_name(&format!("{PACKAGE}.ContactInput")).unwrap();
+    let message = |contact: &str| {
+        let mut input = prost_reflect::DynamicMessage::new(contact_desc.clone());
+        input.set_field(
+            &contact_desc.get_field_by_name("contact").unwrap(),
+            prost_reflect::Value::String(contact.into()),
+        );
+        let mut req = prost_reflect::DynamicMessage::new(req_desc.clone());
+        req.set_field(
+            &req_desc.get_field_by_name("input").unwrap(),
+            prost_reflect::Value::Message(input),
+        );
+        req.encode_to_vec()
+    };
+
+    for (contact, refused) in [("x", true), ("ada@example.org", false)] {
+        let adapter =
+            Arc::new(FailingAdapter::new().with_function_response(
+                "fn_create_user",
+                vec![std::collections::HashMap::default()],
+            ));
+        let svc = service_for_test(
+            Arc::new(Executor::new(schema.clone(), Arc::clone(&adapter))),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .service;
+        let response = svc.oneshot(grpc_request("CreateUser", &message(contact))).await.unwrap();
+        let header = |name: &str| {
+            response.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from)
+        };
+        let (grpc_status, grpc_message) = (header("grpc-status"), header("grpc-message"));
+        let ran = adapter.recorded_queries().iter().any(|q| q.contains("fn_create_user"));
+        if refused {
+            assert_eq!(grpc_status.as_deref(), Some("3"), "INVALID_ARGUMENT: {grpc_message:?}");
+            let text = grpc_message.unwrap_or_default();
+            assert!(text.contains("input.contact") && text.contains("email"), "{text}");
+            assert!(!ran, "the function never ran: {:?}", adapter.recorded_queries());
+        } else {
+            assert!(ran, "the control runs the function: {grpc_status:?} {grpc_message:?}");
+        }
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // #1638 — the client IP follows proxy trust; engine text never reaches a status
 // ═══════════════════════════════════════════════════════════════════════════

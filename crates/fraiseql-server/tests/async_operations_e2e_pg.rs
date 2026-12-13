@@ -422,6 +422,63 @@ async fn submit_executes_through_the_real_pipeline_and_succeeds() {
     assert_eq!(n, 1, "the mutation executed exactly once");
 }
 
+/// A declared input rule holds a submitted operation as it holds a `/graphql` write:
+/// `createItem` takes `input: LabelInput`, whose `label` declares `email`. `"x"` fails
+/// the operation and writes no row; an address succeeds (the control).
+#[tokio::test]
+async fn a_declared_input_rule_refuses_an_async_write_before_sql() {
+    let mut schema = schema();
+    schema.input_types.push(
+        fraiseql_core::schema::InputObjectDefinition::new("LabelInput").with_field(
+            fraiseql_core::schema::InputFieldDefinition::new("label", "String")
+                .with_validation_rule(fraiseql_core::validation::ValidationRule::Email),
+        ),
+    );
+    let create = schema.mutations.iter_mut().find(|m| m.name == "createItem").unwrap();
+    create.arguments = vec![ArgumentDefinition::new(
+        "input",
+        FieldType::Object("LabelInput".to_string()),
+    )];
+    schema.build_indexes();
+    let Some(rig) = Box::pin(boot_over(schema)).await else {
+        eprintln!("SKIP a_declared_input_rule: no DATABASE_URL");
+        return;
+    };
+    let token = rig.mint_token("async-rules");
+    let document = "mutation Label($input: LabelInput!) { createItem(input: $input) { id } }";
+    let rows = |label: &'static str| {
+        let pool = rig.pool.clone();
+        async move {
+            // Reason: test SQL built from names and values this test defines.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) AS n FROM {SCHEMA}.tb_item WHERE label = '{label}'"
+            )))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get::<i64, _>("n")
+        }
+    };
+
+    for (label, refused) in [("x", true), ("ada@example.org", false)] {
+        let (code, body) = rig
+            .submit("createItem", document, json!({ "input": { "label": label } }), &token, None)
+            .await;
+        assert_eq!(code, 202, "{body}");
+        let op_id = body["op_id"].as_str().unwrap().to_string();
+        let terminal = rig.wait_terminal(&op_id, &token).await;
+        if refused {
+            assert_eq!(terminal["status"], "failed", "{terminal}");
+            let error = terminal["error"].as_str().unwrap_or_default();
+            assert!(error.contains("input.label") && error.contains("`email`"), "{terminal}");
+            assert_eq!(rows(label).await, 0, "the function never ran");
+        } else {
+            assert_eq!(terminal["status"], "succeeded", "the control runs: {terminal}");
+            assert_eq!(rows(label).await, 1, "the control's row is written");
+        }
+    }
+}
+
 /// P19 mode 4: the same `Idempotency-Key` + body replays the same `op_id`; the
 /// operation is stored and executed once.
 #[tokio::test]

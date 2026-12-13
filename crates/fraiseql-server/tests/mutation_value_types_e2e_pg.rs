@@ -24,6 +24,7 @@ use fraiseql_core::{
         InputObjectDefinition, McpConfig, MutationDefinition, MutationOperation, QueryDefinition,
         RestConfig, TypeDefinition,
     },
+    validation::ValidationRule,
 };
 use fraiseql_server::{
     mcp::handler::FraiseQLMcpService, routes::graphql::AppState, server_config::ServerConfig,
@@ -66,10 +67,11 @@ async fn provision(adapter: &PostgresAdapter) {
              RETURN v; END; $$"
         ),
         format!(
-            "CREATE FUNCTION {SCHEMA}.fn_create_order(p_name text, p_lines jsonb) \
-             RETURNS app.mutation_response LANGUAGE plpgsql AS $$ \
+            "CREATE FUNCTION {SCHEMA}.fn_create_order(p_name text, p_lines jsonb, p_contact \
+             text) RETURNS app.mutation_response LANGUAGE plpgsql AS $$ \
              DECLARE v app.mutation_response; n uuid := gen_random_uuid(); BEGIN \
-             INSERT INTO {SCHEMA}.tb_call VALUES ('order', jsonb_build_array(p_name, p_lines)); \
+             INSERT INTO {SCHEMA}.tb_call VALUES ('order', \
+             jsonb_build_array(p_name, p_lines, p_contact)); \
              INSERT INTO {SCHEMA}.tb_thing VALUES (n, p_name); \
              v.succeeded := true; v.state_changed := true; v.entity_type := 'Thing'; \
              v.entity_id := n; v.entity := jsonb_build_object('id', n, 'name', p_name); \
@@ -87,8 +89,8 @@ fn input_field(name: &str, field_type: &str) -> InputFieldDefinition {
 }
 
 /// `createThing(name: String, qty: Int, ref: UUID)`, flat; `createOrder(input: OrderInput!)`
-/// with `OrderInput { name: String!, lines: [LineInput!] }` and
-/// `LineInput { sku: String!, qty: Int! }`.
+/// with `OrderInput { name: String!, lines: [LineInput!], contact: String }`, `contact`
+/// declaring an `email` rule, and `LineInput { sku: String!, qty: Int! }`.
 fn schema() -> CompiledSchema {
     let mut schema = CompiledSchema::new();
     let mut thing = TypeDefinition::new("Thing", format!("{SCHEMA}.v_thing"));
@@ -113,6 +115,7 @@ fn schema() -> CompiledSchema {
     order.fields = vec![
         input_field("name", "String!"),
         input_field("lines", "[LineInput!]"),
+        input_field("contact", "String").with_validation_rule(ValidationRule::Email),
     ];
     schema.input_types.extend([line, order]);
 
@@ -353,4 +356,129 @@ async fn rest_and_mcp_writes_are_type_checked() {
     assert_eq!(result.is_error, Some(true), "MCP refuses: {text}");
     assert!(text.contains("`name`") && text.contains("`String`"), "MCP: {text}");
     assert_eq!(calls(&url).await, Vec::<Value>::new(), "MCP: the function never ran");
+}
+
+/// A value that breaks a declared input rule, refused at its path: the issue's acceptance
+/// case, `contact` declared `email` and written `"x"`.
+fn refuses_the_contact_rule(text: &str) -> bool {
+    text.contains("`input.contact`") && text.contains("`email`")
+}
+
+/// GraphQL: a field declared `email` refuses `"x"` at `input.contact`, and the function
+/// never runs; an address runs it (the control).
+#[tokio::test]
+async fn a_declared_input_rule_refuses_a_graphql_write_before_sql() {
+    let Some(url) = try_database_url() else {
+        return;
+    };
+    let server = serve(&url).await;
+    let body =
+        graphql(&server, CREATE_ORDER, &json!({ "input": { "name": "o", "contact": "x" } })).await;
+    let message = refusal(&body);
+    assert!(refuses_the_contact_rule(&message), "{message}");
+    assert!(!message.contains("\"x\""), "the value is never quoted: {message}");
+    assert_eq!(calls(&url).await, Vec::<Value>::new(), "the function never ran");
+
+    let ok = graphql(
+        &server,
+        CREATE_ORDER,
+        &json!({ "input": { "name": "o", "contact": "ada@example.org" } }),
+    )
+    .await;
+    assert!(ok.get("errors").is_none(), "the control runs: {ok}");
+    assert_eq!(calls(&url).await.len(), 1, "the control's call is logged");
+    clear_calls(&url).await;
+}
+
+/// REST: the same body field, refused before the function runs.
+#[tokio::test]
+async fn a_declared_input_rule_refuses_a_rest_write_before_sql() {
+    let Some(url) = try_database_url() else {
+        return;
+    };
+    let server = serve(&url).await;
+    let response = reqwest::Client::new()
+        .post(format!("{}/rest/v1/orders", server.base))
+        .json(&json!({ "input": { "name": "o", "contact": "x" } }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(
+        status.is_client_error() && refuses_the_contact_rule(&text),
+        "REST: {status} {text}"
+    );
+    assert_eq!(calls(&url).await, Vec::<Value>::new(), "REST: the function never ran");
+}
+
+/// MCP: the same tool argument, refused before the function runs.
+#[tokio::test]
+async fn a_declared_input_rule_refuses_an_mcp_write_before_sql() {
+    let Some(url) = try_database_url() else {
+        return;
+    };
+    let _server = serve(&url).await;
+    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
+    let service = FraiseQLMcpService::new(
+        AppState::new(Arc::new(Executor::new(schema(), adapter))),
+        McpConfig {
+            enabled: true,
+            require_auth: false,
+            read_only: false,
+            ..McpConfig::default()
+        },
+    );
+    let arguments = json!({ "input": { "name": "o", "contact": "x" } });
+    let result = service
+        .call_tool_authenticated(
+            "createOrder",
+            arguments.as_object(),
+            None,
+            "mcp-rules".to_string(),
+            &axum::http::HeaderMap::new(),
+        )
+        .await;
+    let text = result
+        .content
+        .first()
+        .and_then(|c| c.as_text().map(|t| t.text.clone()))
+        .unwrap_or_default();
+    assert_eq!(result.is_error, Some(true), "MCP refuses: {text}");
+    assert!(refuses_the_contact_rule(&text), "MCP: {text}");
+    assert_eq!(calls(&url).await, Vec::<Value>::new(), "MCP: the function never ran");
+}
+
+/// The functions bridge: a deployed function's GraphQL write, run under its `run_as`
+/// identity, is held to the same rule and refused before the function runs.
+#[cfg(feature = "functions-runtime")]
+#[tokio::test]
+async fn a_declared_input_rule_refuses_a_function_bridge_write_before_sql() {
+    use fraiseql_functions::host::live::QueryExecutor as _;
+    use fraiseql_server::query_bridge::{ExecutorSource, RunAsQueryExecutor};
+
+    let Some(url) = try_database_url() else {
+        return;
+    };
+    let _server = serve(&url).await;
+    let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
+    let state = AppState::new(Arc::new(Executor::new(schema(), adapter)));
+    let identity = fraiseql_functions::RunAs::default().identity("rules-probe", "rules-probe-req");
+    let bridge = RunAsQueryExecutor::new(ExecutorSource::of(&state), identity);
+
+    let variables = json!({ "input": { "name": "o", "contact": "x" } });
+    // The refusal comes back as the call's error or as the response's `errors`, as the
+    // bridge answers the function either way.
+    let answer = match bridge
+        .execute_query(
+            "mutation($input: OrderInput!) { createOrder(input: $input) { id } }",
+            Some(&variables),
+        )
+        .await
+    {
+        Err(error) => error.to_string(),
+        Ok(response) => response.to_string(),
+    };
+    assert!(refuses_the_contact_rule(&answer), "bridge: {answer}");
+    assert_eq!(calls(&url).await, Vec::<Value>::new(), "bridge: the function never ran");
 }
