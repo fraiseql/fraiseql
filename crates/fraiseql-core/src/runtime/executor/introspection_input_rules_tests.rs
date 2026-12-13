@@ -126,3 +126,33 @@ async fn a_published_pattern_matches_what_the_server_matches() {
     assert!(client.is_match("abc"));
     assert!(!client.is_match("abc1"), "the server refuses `abc1` at `code`");
 }
+
+/// The published schema reads back into the introspection types, rules included: a client
+/// library mapping the answer onto them (Apollo Sandbox, a generated client) loses none.
+#[test]
+fn the_published_schema_reads_back_with_its_rules() {
+    use crate::schema::{IntrospectionBuilder, IntrospectionSchema};
+
+    let rules_of = |schema: &IntrospectionSchema| {
+        let input = schema
+            .types
+            .iter()
+            .find(|t| t.name.as_deref() == Some("CreateContactInput"))
+            .unwrap();
+        serde_json::to_value(
+            input
+                .input_fields
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|f| (f.name.clone(), f.validation_rules.clone()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let built = IntrospectionBuilder::build(&schema());
+    let read_back: IntrospectionSchema =
+        serde_json::from_str(&serde_json::to_string(&built).unwrap()).unwrap();
+    assert_eq!(rules_of(&read_back), rules_of(&built));
+    assert_eq!(rules_of(&read_back)[8][1][0]["rules"].as_array().map(Vec::len), Some(2));
+}
