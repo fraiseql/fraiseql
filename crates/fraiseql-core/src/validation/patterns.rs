@@ -1,7 +1,7 @@
 //! Shared regex patterns for field validation.
 //!
-//! Single source of truth for patterns used across both the synchronous
-//! (`rich_scalars`) and async (`async_validators`) validation layers.
+//! Single source of truth for the email pattern the `email` rule checks
+//! ([`crate::validation::rich_scalars`]).
 
 /// Email address pattern (RFC 5321 practical subset).
 ///
@@ -13,9 +13,3 @@ pub const EMAIL: &str = concat!(
     r"@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", // first domain label
     r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$", // one or more further labels
 );
-
-/// Lenient phone number pattern for rich scalar validation.
-///
-/// Accepts an optional leading `+` with 2–15 digits. Used by
-/// [`crate::validation::rich_scalars`] where exact E.164 compliance is not required.
-pub const PHONE_LENIENT: &str = r"^\+?[1-9]\d{1,14}$";

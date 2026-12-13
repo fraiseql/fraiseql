@@ -14,7 +14,7 @@ pub mod rules;
 
 pub use checksum::{LuhnValidator, Mod97Validator};
 pub use custom_type_registry::{CustomTypeDef, CustomTypeRegistry, CustomTypeRegistryConfig};
-pub use rich_scalars::{CountryCodeValidator, EmailValidator, PhoneNumberValidator, VinValidator};
+pub use rich_scalars::EmailValidator;
 pub use rules::{CompiledPattern, LengthCheck, ValidationRule, check_length};
 
 #[cfg(test)]
