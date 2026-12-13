@@ -2173,6 +2173,24 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **A type can declare a period, and its rows carry `isCurrent`, `isPast` and `isFuture`
+  (#1552).** A period names the fields a row's start date, end date and time zone are read
+  from, with `fraiseql.Period(...)` in Python or `periods` in TypeScript, and
+  `[periods] default_zone` in `fraiseql.toml` for a row with no zone. The flags are computed
+  when the row is read, with today the date of the database's `now()` in the row's own zone,
+  inclusive at both ends; `exclude_when` names a `Boolean` field that, when `true`, makes a
+  current period not current. Every read computes them by the same rules: a projected read
+  in its SQL, and a read that takes the document whole (a connection, REST, an export, a
+  mutation's entity, a subscription event, a function's answer) against the database's
+  `now()`, read once for that read. A zone the
+  time-zone database does not know is a read error naming the period and its zone key. A
+  read with period flags is never cached: the row cache skips it, its responses are sent
+  `no-store`, and `fraiseql compile` refuses `cache_ttl_seconds` on its query. A `where` on
+  a flag is refused by name; filtering on period flags lands next. The gRPC transport and
+  federation `_entities` do not compute the flags, and refuse a read selecting one by name.
+  For embedders, `FieldDefinition` and `ProjectionField` gain `period`; a struct literal
+  adds the field.
+
 - **A mutation can be answered by a function (#1653).** A mutation declares
   `function = "<name>"` in place of `sql_source`, naming a function whose trigger is the new
   `request:mutation`. The mutation's own gates run first: role, actor types, argument

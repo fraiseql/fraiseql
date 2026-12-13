@@ -553,6 +553,23 @@ default_zone = "Europe/Paris"
 database does not know, a flag named like a field of the type or like another period's
 flag, and two periods of one name.
 
+Every read computes the flags by these rules. A read the server projects in SQL computes
+them there, from `now()`. A read that takes each document whole (a relay connection, a
+REST read or export, a mutation's entity, a subscription event, a function's answer)
+computes them in the server, against the database's `now()`, read once for that read. The
+database converts a zone with its own time-zone database and the server with the one it
+ships, so the two agree while both are current; a zone either does not know is a read
+error naming the period and its zone key.
+
+A read with period flags is never cached. The row cache skips it, its responses are sent
+`Cache-Control: no-store`, and `fraiseql compile` refuses `cache_ttl_seconds` on a query
+whose documents carry a flag, at any depth.
+
+A flag is computed, not stored, so a `where` or an `orderBy` on one is refused, naming the
+flag and its period; filter on the period's dates instead. The gRPC transport and
+federation `_entities` read stored keys only: each refuses a read selecting a flag, by
+name.
+
 ## Server-Injected Parameters
 
 Use `inject_params` to pass server-side context (e.g. JWT claims) as SQL parameters
