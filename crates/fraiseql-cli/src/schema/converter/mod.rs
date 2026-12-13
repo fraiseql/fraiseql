@@ -20,6 +20,8 @@ mod types;
 #[cfg(test)]
 mod expose_tests;
 #[cfg(test)]
+mod period_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;
