@@ -371,6 +371,41 @@
     ],
     "preview_quote": []
   },
+  "input_field_rules": {
+    "CreateUserInput.displayName": [
+      {
+        "type": "all",
+        "value": [
+          {
+            "type": "length",
+            "value": {
+              "max": 64,
+              "min": 1
+            }
+          },
+          {
+            "type": "pattern",
+            "value": {
+              "message": "letters and spaces",
+              "pattern": "[A-Za-z ]+"
+            }
+          }
+        ]
+      }
+    ],
+    "CreateUserInput.email": [
+      {
+        "type": "email"
+      },
+      {
+        "type": "length",
+        "value": {
+          "max": 255,
+          "min": null
+        }
+      }
+    ]
+  },
   "input_types": {
     "CreateUserInput": {
       "fields": [

@@ -493,7 +493,19 @@
         {
           "name": "email",
           "type": "String",
-          "nullable": false
+          "nullable": false,
+          "validation_rules": [
+            {
+              "type": "email"
+            },
+            {
+              "type": "length",
+              "value": {
+                "min": null,
+                "max": 255
+              }
+            }
+          ]
         },
         {
           "name": "name",
@@ -503,7 +515,28 @@
         {
           "name": "displayName",
           "type": "String",
-          "nullable": true
+          "nullable": true,
+          "validation_rules": [
+            {
+              "type": "all",
+              "value": [
+                {
+                  "type": "length",
+                  "value": {
+                    "min": 1,
+                    "max": 64
+                  }
+                },
+                {
+                  "type": "pattern",
+                  "value": {
+                    "pattern": "[A-Za-z ]+",
+                    "message": "letters and spaces"
+                  }
+                }
+              ]
+            }
+          ]
         }
       ]
     },

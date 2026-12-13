@@ -271,6 +271,7 @@ CONSTRUCTS = (
     "type_periods",
     "type_crud",
     "input_types",
+    "input_field_rules",
     "unions",
     "federation_entities",
     "federation_composite_key",
@@ -660,6 +661,17 @@ def project(compiled: dict[str, Any]) -> dict[str, Any]:
         name: {"fields": _fields(input_types[name])}
         for name in AUTHORED_INPUT_TYPES
         if name in input_types
+    }
+
+    # #1635: the rules an input field declares compile onto the field, in the compiled
+    # spelling; the server holds every value written at the field to them. Keyed by
+    # `Input.field`, so a rule an SDK drops, reorders or misspells names its field.
+    observations["input_field_rules"] = {
+        f"{name}.{f['name']}": f["validation_rules"]
+        for name in AUTHORED_INPUT_TYPES
+        if name in input_types
+        for f in input_types[name].get("fields", [])
+        if isinstance(f, dict) and f.get("validation_rules")
     }
 
     observations["enums"] = {

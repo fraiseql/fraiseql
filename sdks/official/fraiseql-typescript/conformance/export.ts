@@ -23,6 +23,7 @@ import {
   enum_,
   union,
   input,
+  rule,
   exportSchema,
   webhook,
   slack,
@@ -41,7 +42,9 @@ import {
 } from "../src/index";
 
 /** `extractFieldInfo`'s map as the `{name, type, nullable}` list the registry takes. */
-function asFields(declared: Record<string, unknown>): { name: string; type: string; nullable: boolean }[] {
+function asFields(
+  declared: Record<string, unknown>
+): { name: string; type: string; nullable: boolean }[] {
   return Object.entries(extractFieldInfo(declared)).map(([name, info]) => ({
     name,
     type: info.type,
@@ -387,12 +390,27 @@ function authorFull(): void {
   enum_("Delivery", { IN_TRANSIT: "transit", ARRIVED: "ARRIVED" });
 
   input("CreateUserInput", [
-    { name: "email", type: "String", nullable: false },
+    {
+      name: "email",
+      type: "String",
+      nullable: false,
+      rules: [rule.email(), rule.length({ max: 255 })],
+    },
     { name: "name", type: "String", nullable: true },
     // Two words: a hand-authored input type's field names are a third registration path,
     // distinct from a type's fields and from a `crud` type's generated input objects
     // (#1249 covered those two), and no fixture name reached it (#1255).
-    { name: "displayName", type: "String", nullable: true },
+    {
+      name: "displayName",
+      type: "String",
+      nullable: true,
+      rules: [
+        rule.allOf(
+          rule.length({ min: 1, max: 64 }),
+          rule.pattern("[A-Za-z ]+", { message: "letters and spaces" })
+        ),
+      ],
+    },
   ]);
 
   registerQuery("users", "User", true, false, [], undefined, { sql_source: "v_user" });

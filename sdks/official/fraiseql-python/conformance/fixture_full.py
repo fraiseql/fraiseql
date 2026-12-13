@@ -290,12 +290,24 @@ class Delivery(Enum):
 
 @fraiseql.input
 class CreateUserInput:
-    email: str
+    email: Annotated[
+        str, fraiseql.field(rules=[fraiseql.rule.email(), fraiseql.rule.length(max=255)])
+    ]
     name: str | None = None
     # A hand-authored input type's field names are a third registration path, distinct
     # from a type's fields and from the input objects a `crud` type generates (#1249
     # covered those two). `display_name` is two words so the path is exercised at all.
-    display_name: str | None = None
+    display_name: Annotated[
+        str | None,
+        fraiseql.field(
+            rules=[
+                fraiseql.rule.all_of(
+                    fraiseql.rule.length(min=1, max=64),
+                    fraiseql.rule.pattern("[A-Za-z ]+", message="letters and spaces"),
+                )
+            ]
+        ),
+    ] = None
 
 
 @fraiseql.query(sql_source="v_user")

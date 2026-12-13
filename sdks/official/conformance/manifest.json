@@ -72,7 +72,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "golang:1.26",
       "container_env": [
@@ -104,7 +105,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "composer:2",
       "container_env": [
@@ -139,7 +141,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "maven:3.9-eclipse-temurin-21",
       "container_env": [
@@ -176,7 +179,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "mcr.microsoft.com/dotnet/sdk:9.0",
       "container_env": [
@@ -217,7 +221,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "mcr.microsoft.com/dotnet/sdk:9.0",
       "container_env": [
@@ -254,7 +259,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "elixir:1.17",
       "container_env": [
@@ -288,7 +294,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "ruby:3.3"
     },
@@ -319,7 +326,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which."
+        "function_operations": "the SDK has no `operations` authoring surface on a function: #3176 added it to Python and TypeScript. Without it a function declares nothing, so it may call any operation and compile cannot check which.",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       },
       "container": "dart:stable",
       "container_env": [
@@ -384,7 +392,8 @@
         "federation_refuses_override": "no federation markers, so no `@override` to refuse (#1713)",
         "federation_refuses_second_key": "no federation authoring surface, so no key to repeat (#1713)",
         "operation_expose": "the SDK has no `expose` authoring surface: #3176 added `expose=\"functions\"` to Python and TypeScript. Without it an operation authored for functions only compiles public, so the gap is declared rather than left silent.",
-        "function_operations": "the Rust SDK is field-level-RBAC focused: it registers types and their field scopes and ships no builder for this construct"
+        "function_operations": "the Rust SDK is field-level-RBAC focused: it registers types and their field scopes and ships no builder for this construct",
+        "input_field_rules": "the SDK has no input-field rules authoring surface: #1635 added `rules` to Python (`fraiseql.field(rules=[...])`) and TypeScript (the field's `rules` option). Without it an input field's values are held to no rule, so the gap is declared rather than left silent."
       }
     }
   }
