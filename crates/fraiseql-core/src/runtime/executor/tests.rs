@@ -4629,6 +4629,40 @@ mod response_cache_ttl {
         Executor::new(schema, Arc::new(MockAdapter::new(mock_user_results())))
     }
 
+    /// A root whose documents carry a period flag is never reusable, even when its query
+    /// declares a TTL: its flags are computed against the read's own `now()`.
+    #[test]
+    fn a_root_with_period_flags_is_not_reusable() {
+        for (with_period, ttl) in [(true, None), (false, Some(60))] {
+            let mut schema = test_schema();
+            schema.queries[0].cache_ttl_seconds = Some(60);
+            let mut user = TypeDefinition::new("User", "v_user");
+            user.fields.push(FieldDefinition::new("id", FieldType::Id));
+            user.fields.push(FieldDefinition::new("startsOn", FieldType::Date));
+            if with_period {
+                let mut flag = FieldDefinition::new("isCurrent", FieldType::Boolean);
+                flag.period = Some(crate::schema::PeriodFlag {
+                    name:         "stay".to_string(),
+                    flag:         crate::schema::PeriodFlagKind::Current,
+                    start:        "startsOn".to_string(),
+                    end:          None,
+                    zone:         None,
+                    default_zone: "UTC".to_string(),
+                    exclude_when: None,
+                });
+                user.fields.push(flag);
+            }
+            schema.types.push(user);
+            schema.build_indexes();
+            let executor = Executor::new(schema, Arc::new(MockAdapter::new(mock_user_results())));
+            assert_eq!(
+                executor.response_cache_ttl("{ users { id } }", None),
+                ttl,
+                "with a period: {with_period}"
+            );
+        }
+    }
+
     #[test]
     fn a_root_with_a_ttl_is_reusable_for_it() {
         assert_eq!(executor().response_cache_ttl("{ users { id } }", None), Some(60));

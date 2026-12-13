@@ -1347,6 +1347,44 @@ mod cache_visibility {
         vary.split(',').any(|name| name.trim().eq_ignore_ascii_case(header))
     }
 
+    /// A read whose documents carry period flags is stored by no cache: its flags are
+    /// computed against the read's own `now()`, and the REST default TTL does not apply.
+    #[tokio::test]
+    async fn a_read_with_period_flags_is_not_stored() {
+        for (with_period, stored) in [(true, false), (false, true)] {
+            let adapter = FailingAdapter::new().with_response("v_user", Vec::new());
+            let mut schema = build_rest_schema();
+            schema.rest_config.as_mut().unwrap().default_cache_ttl = 60;
+            if with_period {
+                let user = schema.types.iter_mut().find(|t| t.name == "User").unwrap();
+                user.fields.push(fraiseql_core::schema::FieldDefinition::new(
+                    "joinedOn",
+                    fraiseql_core::schema::FieldType::Date,
+                ));
+                let mut flag = fraiseql_core::schema::FieldDefinition::new(
+                    "isMember",
+                    fraiseql_core::schema::FieldType::Boolean,
+                );
+                flag.period = Some(fraiseql_core::schema::PeriodFlag {
+                    name:         "membership".to_string(),
+                    flag:         fraiseql_core::schema::PeriodFlagKind::Current,
+                    start:        "joinedOn".to_string(),
+                    end:          None,
+                    zone:         None,
+                    default_zone: "UTC".to_string(),
+                    exclude_when: None,
+                });
+                user.fields.push(flag);
+            }
+            let router = build_router(adapter, schema);
+            let request = Request::builder().uri("/rest/v1/users").body(Body::empty()).unwrap();
+            let (status, headers, _) = send_request(&router, request).await;
+            assert_eq!(status, StatusCode::OK, "with a period: {with_period}");
+            let value = headers.get("cache-control").unwrap().to_str().unwrap();
+            assert_eq!(value != "no-store", stored, "with a period: {with_period}: {value}");
+        }
+    }
+
     /// Control: an anonymous read is the same for every anonymous caller — public.
     #[tokio::test]
     async fn an_anonymous_read_is_public() {

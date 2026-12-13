@@ -498,6 +498,23 @@ impl CompiledSchema {
                 path:    Some("types.fields.period".to_string()),
             });
         }
+        // A period flag is computed against the read's own `now()`: a cached answer would keep
+        // it after the day turns, so a period read is never cached, and a TTL on one would be
+        // a number accepted and never applied.
+        if let Some(query) = self.queries.iter().find(|q| {
+            q.cache_ttl_seconds.is_some()
+                && crate::runtime::period::reaches_period(self, &q.return_type)
+        }) {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "query `{}` declares `cache_ttl_seconds`, and the `{}` documents it reads \
+                     carry period flags, computed when a row is read: a read with period flags \
+                     is never cached; remove `cache_ttl_seconds`",
+                    query.name, query.return_type
+                ),
+                path:    Some(format!("queries.{}.cache_ttl_seconds", query.name)),
+            });
+        }
         // The `fraiseql.` setting namespace is the server's own: `fraiseql.locale` on every
         // read, `fraiseql.started_at` before a mutation. A session variable there would
         // overwrite it, from a header any caller controls. PostgreSQL resolves a setting

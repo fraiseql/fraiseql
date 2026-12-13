@@ -448,7 +448,8 @@ impl Executor {
     ///
     /// A function-backed root is never reusable, whatever TTL its definition carries: the
     /// function runs per request, as its caller, and may answer with something minted for
-    /// that caller alone, such as a download link.
+    /// that caller alone, such as a download link. Nor is a root whose documents carry a
+    /// period flag, computed against the read's own `now()`.
     #[must_use]
     pub fn response_cache_ttl(&self, query: &str, operation_name: Option<&str>) -> Option<u64> {
         // Asked of a document already answered: its routing is the same in every view, and a
@@ -464,7 +465,10 @@ impl Executor {
             .iter()
             .map(|root| {
                 let query = self.ctx.schema.find_query(&root.name)?;
-                if query.function.is_some() {
+                // A read carrying period flags is as fresh as the day it was read on.
+                if query.function.is_some()
+                    || crate::runtime::period::reaches_period(&self.ctx.schema, &query.return_type)
+                {
                     return None;
                 }
                 query.cache_ttl_seconds.filter(|ttl| *ttl > 0)

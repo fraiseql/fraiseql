@@ -848,14 +848,20 @@ impl RestHandler<'_> {
         // principal, addressed to a tenant, or selected by a header the schema reads a
         // session variable from is never offered to a shared cache, and `Vary` names every
         // header that can change the answer. An undeclared TTL falls back to the REST
-        // default; a zero TTL stores nothing.
+        // default; a zero TTL stores nothing, and neither does a read with period flags,
+        // which are computed against the read's own `now()`.
+        let period_flags = fraiseql_core::runtime::period::reaches_period(
+            self.schema,
+            &query_match.query_def.return_type,
+        );
         let caching = crate::routes::http_cache::decide(
             &crate::routes::http_cache::Answered {
                 body:      &body,
-                ttl:       query_match
-                    .query_def
-                    .cache_ttl_seconds
-                    .or(Some(self.config.default_cache_ttl)),
+                ttl:       if period_flags {
+                    None
+                } else {
+                    query_match.query_def.cache_ttl_seconds.or(Some(self.config.default_cache_ttl))
+                },
                 principal: security_context.is_some(),
                 tenant:    self.tenant.is_some(),
                 s_maxage:  self.config.cdn_max_age,

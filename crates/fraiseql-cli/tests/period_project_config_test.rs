@@ -33,8 +33,13 @@ fn document() -> Value {
 /// Compile the document beside a `fraiseql.toml` holding `section`: whether it succeeded,
 /// its output, and the compiled schema.
 fn compile(section: &str) -> (bool, String, Value) {
+    compile_document(&document(), section)
+}
+
+/// [`compile`], of `document`.
+fn compile_document(document: &Value, section: &str) -> (bool, String, Value) {
     let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("schema.json"), document().to_string()).unwrap();
+    fs::write(dir.path().join("schema.json"), document.to_string()).unwrap();
     fs::write(
         dir.path().join("fraiseql.toml"),
         format!("{section}\n[project]\nname = \"app\"\n"),
@@ -85,4 +90,21 @@ fn a_period_without_the_section_is_refused() {
     let (ok, log, _) = compile("");
     assert!(!ok, "compiles without [periods]: {log}");
     assert!(log.contains("[periods] default_zone") && log.contains("stay"), "{log}");
+}
+
+/// A read with period flags is never cached: a query over one declaring a TTL is refused,
+/// by name, at compile; the same query without it compiles.
+#[test]
+fn a_cache_ttl_on_a_read_with_period_flags_is_refused() {
+    let section = "[periods]\ndefault_zone = \"UTC\"\n";
+    let mut cached = document();
+    cached["queries"][0]["cache_ttl_seconds"] = json!(60);
+    let (ok, log, _) = compile_document(&cached, section);
+    assert!(!ok, "compiled: {log}");
+    assert!(
+        log.contains("`bookings`") && log.contains("cache_ttl_seconds") && log.contains("period"),
+        "{log}"
+    );
+    let (ok, log, _) = compile_document(&document(), section);
+    assert!(ok, "{log}");
 }

@@ -1985,6 +1985,64 @@ async fn a_cached_function_source_is_evicted_by_the_views_its_query_lists() {
     assert_eq!(adapter.inner().call_count(), 2, "a write to v_price re-reads the call");
 }
 
+/// A `Booking` whose documents carry a period flag when `with_period`, read by `bookings`
+/// with a TTL of 60.
+fn bookings_schema(with_period: bool) -> CompiledSchema {
+    let mut booking = crate::schema::TypeDefinition::new("Booking", "v_booking");
+    booking
+        .fields
+        .push(crate::schema::FieldDefinition::new("startsOn", crate::schema::FieldType::Date));
+    if with_period {
+        booking.fields.push(period_flag("isCurrent"));
+    }
+    let mut bookings = crate::schema::QueryDefinition::new("bookings", "Booking").returning_list();
+    bookings.sql_source = Some("v_booking".to_string());
+    bookings.cache_ttl_seconds = Some(60);
+    CompiledSchema {
+        types: vec![booking],
+        queries: vec![bookings],
+        ..Default::default()
+    }
+}
+
+fn period_flag(name: &str) -> crate::schema::FieldDefinition {
+    let mut flag = crate::schema::FieldDefinition::new(name, crate::schema::FieldType::Boolean);
+    flag.period = Some(crate::schema::PeriodFlag {
+        name:         "stay".to_string(),
+        flag:         crate::schema::PeriodFlagKind::Current,
+        start:        "startsOn".to_string(),
+        end:          None,
+        zone:         None,
+        default_zone: "UTC".to_string(),
+        exclude_when: None,
+    });
+    flag
+}
+
+/// A read whose documents carry a period flag is never cached, whatever TTL its query
+/// declares: the flags are computed against the read's own `now()`.
+#[tokio::test]
+async fn a_read_with_period_flags_is_never_cached() {
+    for (with_period, reads) in [(true, 2), (false, 1)] {
+        let adapter = CachedDatabaseAdapter::new(
+            MockAdapter::new(),
+            QueryResultCache::new(CacheConfig::enabled()),
+            "1.0.0".to_string(),
+        )
+        .with_cache_metadata_from_schema(&bookings_schema(with_period));
+        for _ in 0..2 {
+            adapter
+                .execute_with_projection_impl(
+                    &crate::backend::ProjectionRequest::new("v_booking"),
+                    &[],
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(adapter.inner().call_count(), reads, "with a period: {with_period}");
+    }
+}
+
 // ── a read answered as text ────────────────────────────────────────────────────
 
 /// Whether the wrapper hands a read of `v_user` to the inner adapter as text.

@@ -469,6 +469,19 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
                 }
             }
         }
+        // A read whose documents carry a period flag is never cached, whatever TTL it
+        // declares: the flags are computed against the read's own `now()`, and a stored
+        // answer keeps them after the day turns.
+        let period_views = schema.queries.iter().filter_map(|query| {
+            query
+                .sql_source
+                .as_ref()
+                .filter(|_| crate::runtime::period::reaches_period(schema, &query.return_type))
+        });
+        for view in period_views {
+            self.cacheable_views.remove(view);
+            self.view_ttl_overrides.remove(view);
+        }
     }
 
     /// Every view a cached entry for `view` must be registered under: the view
