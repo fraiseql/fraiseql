@@ -49,6 +49,8 @@ mod fact_table_inject_tests;
 #[cfg(test)]
 mod federation_keys_tests;
 #[cfg(test)]
+mod input_rule_load_tests;
+#[cfg(test)]
 mod name_violations_tests;
 #[cfg(test)]
 mod period_tests;

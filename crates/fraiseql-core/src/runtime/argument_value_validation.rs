@@ -1032,3 +1032,7 @@ fn operation_label(operation_name: Option<&str>) -> String {
 #[cfg(test)]
 #[path = "argument_value_validation_tests.rs"]
 mod argument_value_validation_tests;
+
+#[cfg(test)]
+#[path = "argument_value_rules_tests.rs"]
+mod argument_value_rules_tests;
