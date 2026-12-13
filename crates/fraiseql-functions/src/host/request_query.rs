@@ -19,7 +19,7 @@
 //! | `fraiseql_sql_query` | no | it has no execution backend anywhere (#871) |
 //! | `fraiseql_storage_download_url` | **yes**, as the caller, confined | minting a link reads and writes nothing: the function's own check decides who gets one. The store confines it to buckets that name the function, the bucket's lifetime cap and the caller's tenant, and refuses an anonymous caller |
 //! | `fraiseql_storage_get`, `fraiseql_storage_put`, `fraiseql_send_email` | **no** | a read that writes a file or sends mail is a side effect on a path that is cached, retried by clients, and reachable by anyone who can issue the query. Those belong in `after:mutation`, which is durable and dead-lettered |
-//! | `fraiseql_env_var` | no | nothing on this path needs one, and an allowlisted read is a widening to make deliberately |
+//! | `fraiseql_env_var` | **yes**, a variable the function declares in `env` that the operator grants | an LLM-backed answer needs its key. Reading a variable causes nothing, and the same rule as every other function's bounds it: the function names each variable, the operator's `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS` caps them all |
 //! | the idempotency token, the source cursor | no | a request-serving invocation is not a durable dispatch and is not bound to a source |
 //!
 //! # Why this is narrower than `after:mutation` and wider than `before:mutation`
@@ -54,10 +54,11 @@ pub struct RequestQueryHost {
     reader:        Option<Arc<dyn GuestQueryBridge>>,
     /// The principal that issued the request, or `None` when it was anonymous.
     principal:     Option<SecurityContext>,
-    /// Outbound-HTTP configuration: the SSRF allowlist, the timeouts and the
-    /// response ceiling. Carried rather than defaulted so the allowlist an operator
-    /// configured is the one this surface enforces.
-    http:          HostContextConfig,
+    /// The host configuration: for outbound HTTP the SSRF allowlist, the timeouts and the
+    /// response ceiling; for `env_var` the variables the function declares and the
+    /// operator's grant. Carried rather than defaulted so what an operator configured is
+    /// what this surface enforces.
+    config:        HostContextConfig,
     /// The shared outbound client, when the server built one.
     http_client:   Option<Arc<reqwest::Client>>,
     /// The caller's store, used only to mint download links. `None` refuses the mint:
@@ -76,13 +77,13 @@ impl RequestQueryHost {
         event_payload: EventPayload,
         reader: Option<Arc<dyn GuestQueryBridge>>,
         principal: Option<&SecurityContext>,
-        http: HostContextConfig,
+        config: HostContextConfig,
     ) -> Self {
         Self {
             event_payload,
             reader,
             principal: principal.cloned(),
-            http,
+            config,
             http_client: None,
             storage: None,
             operations: crate::host::declared_operations::DeclaredOperations::default(),
@@ -174,7 +175,7 @@ impl HostContext for RequestQueryHost {
         body: Option<&[u8]>,
     ) -> Result<HttpResponse> {
         crate::host::outbound_http::perform(
-            &self.http,
+            &self.config,
             self.http_client.as_ref(),
             method,
             url,
@@ -234,8 +235,8 @@ impl HostContext for RequestQueryHost {
         Ok(crate::host::auth_context_json(context))
     }
 
-    fn env_var(&self, _name: &str) -> Result<Option<String>> {
-        Err(Self::outside_the_surface("env_var"))
+    fn env_var(&self, name: &str) -> Result<Option<String>> {
+        self.config.read_env_var(name)
     }
 
     fn event_payload(&self) -> &EventPayload {

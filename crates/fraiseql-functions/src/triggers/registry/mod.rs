@@ -307,6 +307,28 @@ fn refuse_unapplied_settings(
     }
 }
 
+/// Refuse a function's `env` entry that is not an environment variable name, or that
+/// repeats an earlier one.
+fn refuse_malformed_env(func: &FunctionDefinition) -> Result<(), RegistryError> {
+    let mut seen = std::collections::HashSet::new();
+    for name in &func.env {
+        let shaped = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let why = if !shaped {
+            "is not an environment variable name: letters, digits and `_`, not starting with a \
+             digit"
+        } else if !seen.insert(name.as_str()) {
+            "is listed twice"
+        } else {
+            continue;
+        };
+        return Err(RegistryError {
+            message: format!("function `{}`: `env` entry `{name}` {why}", func.name),
+        });
+    }
+    Ok(())
+}
+
 impl TriggerRegistry {
     /// Create a new empty trigger registry.
     #[must_use]
@@ -516,6 +538,8 @@ impl TriggerRegistry {
                 });
             }
 
+            refuse_malformed_env(func)?;
+
             match parsed {
                 ParsedTrigger::AfterMutation {
                     entity_type,
@@ -611,6 +635,13 @@ impl TriggerRegistry {
                                 "a retry policy governs durable dispatch, and the hook is not \
                              dispatched — its failure refuses the write, which the caller may \
                              send again",
+                            ),
+                            (
+                                "env",
+                                !func.env.is_empty(),
+                                "the hook reads no environment variable: it decides on the \
+                             write's arguments and what it reads as the caller. Read \
+                             configuration in an after:mutation function",
                             ),
                         ],
                     )?;

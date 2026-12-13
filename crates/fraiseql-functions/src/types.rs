@@ -299,6 +299,17 @@ pub struct FunctionDefinition {
     /// twice, and a subscription.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operations: Option<Vec<String>>,
+
+    /// The environment variables this function reads through `env_var`, by name.
+    ///
+    /// A function reads a variable only when it declares it here **and** the operator
+    /// grants it in `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, the ceiling over every function.
+    /// Empty, the default: it reads none.
+    ///
+    /// `fraiseql compile` refuses a name that is not a variable name, a name listed twice,
+    /// and the key on a `before:mutation` hook, which reads no variable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
 }
 
 impl FunctionDefinition {
@@ -316,6 +327,7 @@ impl FunctionDefinition {
             retry: None,
             timezone: None,
             operations: None,
+            env: Vec::new(),
         }
     }
 
@@ -323,6 +335,13 @@ impl FunctionDefinition {
     #[must_use]
     pub fn with_operations(mut self, operations: Vec<String>) -> Self {
         self.operations = Some(operations);
+        self
+    }
+
+    /// Set the [`env`](Self::env) variables this function reads.
+    #[must_use]
+    pub fn with_env(mut self, env: Vec<String>) -> Self {
+        self.env = env;
         self
     }
 

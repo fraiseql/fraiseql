@@ -278,6 +278,8 @@ pub async fn build_cron_pollers(
         limits,
     } in schedulable(hooks)
     {
+        let mut function_config = host_config.clone();
+        function_config.declared_env_vars = hooks.declared_env(&trigger.function_name);
         // The function's mutations run under its `run_as` ceiling (fail-closed
         // when absent); the request-id correlates the function in the audit
         // envelope, matching the sources pattern.
@@ -305,7 +307,7 @@ pub async fn build_cron_pollers(
                     format!("cron:{}", trigger.function_name),
                 ),
                 cron_state.clone(),
-                host_config.clone(),
+                function_config,
                 limits,
                 hooks.idempotency_key.clone(),
                 initial_state,

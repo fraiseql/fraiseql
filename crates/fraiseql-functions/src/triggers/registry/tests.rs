@@ -717,6 +717,7 @@ fn declaring(trigger: &str, setting: &str) -> FunctionDefinition {
         },
         "re_runnable" => definition.re_runnable = true,
         "retry" => definition.retry = Some(fraiseql_observers::RetryConfig::default()),
+        "env" => definition.env = vec!["MODEL_KEY".to_string()],
         other => panic!("no such setting: {other}"),
     }
     definition
@@ -757,6 +758,48 @@ fn re_runnable_on_a_before_mutation_hook_is_refused() {
 #[test]
 fn retry_on_a_before_mutation_hook_is_refused() {
     refusal(BEFORE, "retry");
+}
+
+#[test]
+fn env_on_a_before_mutation_hook_is_refused() {
+    let error = refusal(BEFORE, "env");
+    assert!(error.contains("reads no environment variable"), "{error}");
+}
+
+/// Every kind that reads variables accepts `env`.
+#[test]
+fn env_is_accepted_where_a_function_reads_variables() {
+    for trigger in [
+        "after:mutation:Order",
+        "after:capture:Order",
+        INGEST,
+        CRON,
+        "request:query",
+    ] {
+        let definition = declaring(trigger, "env");
+        assert!(
+            TriggerRegistry::validate_definitions(std::slice::from_ref(&definition)).is_ok(),
+            "`env` is accepted on `{trigger}`"
+        );
+    }
+}
+
+/// An `env` entry that is no variable name, or that repeats one, is refused by name.
+#[test]
+fn a_malformed_env_entry_is_refused() {
+    for (env, why) in [
+        (vec!["MODEL-KEY"], "is not an environment variable name"),
+        (vec!["1KEY"], "is not an environment variable name"),
+        (vec![""], "is not an environment variable name"),
+        (vec!["KEY", "KEY"], "is listed twice"),
+    ] {
+        let mut definition = declaring("after:mutation:Order", "env");
+        definition.env = env.iter().map(ToString::to_string).collect();
+        let error = TriggerRegistry::validate_definitions(&[definition])
+            .expect_err(&format!("`env = {env:?}` must be refused"))
+            .message;
+        assert!(error.contains("`env` entry") && error.contains(why), "{env:?}: {error}");
+    }
 }
 
 #[test]

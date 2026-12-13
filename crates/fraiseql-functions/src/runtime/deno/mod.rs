@@ -126,9 +126,10 @@ interface FraiseqlHostOps {
   fraiseql_send_email(request: string): Promise<string>;
   // The authenticated caller's context, as a JSON string.
   fraiseql_auth_context(): string;
-  // Read a host-allowlisted environment variable (granted via
-  // FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS / [sources] allowed_env_vars). A
-  // non-allowlisted name THROWS; null means allowlisted but unset (#840).
+  // Read an environment variable: one the function declares in its `env` that
+  // FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS grants (a source: one [sources]
+  // allowed_env_vars grants). Any other name THROWS; null means readable but
+  // unset (#840).
   fraiseql_env_var(name: string): string | null;
   // Per-dispatch idempotency token, or null on a non-durably-dispatched invocation.
   fraiseql_idempotency_token(): string | null;

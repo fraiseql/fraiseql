@@ -1510,7 +1510,8 @@ fn base_dispatcher(
 /// declares none).
 ///
 /// It also runs under the function's own resource limits (#1627): a declared
-/// `timeout_ms` bounds the invocation, as it does on every other trigger kind.
+/// `timeout_ms` bounds the invocation, as it does on every other trigger kind. It reads
+/// the variables it declares in its `env` that the operator grants.
 #[cfg(feature = "functions-runtime")]
 fn plan_dispatcher(
     base: &DurableDispatcher,
@@ -1520,6 +1521,7 @@ fn plan_dispatcher(
     let mut dispatcher = base.clone();
     dispatcher.run_as = hooks.run_as.get(&plan.module.name).cloned();
     dispatcher.operations = hooks.declared_operations(&plan.module.name);
+    dispatcher.host_config.declared_env_vars = hooks.declared_env(&plan.module.name);
     dispatcher.limits = hooks.limits_for(&plan.module.name);
     let setting = hooks.dispatch_settings.get(&plan.module.name).cloned().unwrap_or_default();
     (dispatcher, setting)
@@ -1528,9 +1530,10 @@ fn plan_dispatcher(
 /// The host config a function runs on.
 ///
 /// It may call `allowed_domains` (the `[egress]` list the server resolved at boot,
-/// deny-all when empty), and read the variables `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`
-/// names (comma-separated). Without a producer for the second, `fraiseql_env_var` could
-/// never return a value on any deployment.
+/// deny-all when empty). `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS` (comma-separated) is the
+/// operator's grant, the ceiling over the variables any function reads; a function reads
+/// only those it also declares in its `env`, which
+/// [`BeforeMutationHooks::host_config_for`] sets. This configuration declares none.
 #[cfg(feature = "functions-runtime")]
 pub fn host_context_config(
     allowed_domains: &[String],

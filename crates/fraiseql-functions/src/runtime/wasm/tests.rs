@@ -388,6 +388,7 @@ async fn test_wasm_guest_calls_env_var_with_live_host() {
 
     let mut config = HostContextConfig::default();
     config.allowed_env_vars.insert("TEST_VAR".to_string());
+    config.declared_env_vars.insert("TEST_VAR".to_string());
     let host = LiveHostContext::new(event.clone(), config);
 
     let result = runtime

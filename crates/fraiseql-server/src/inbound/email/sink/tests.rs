@@ -377,6 +377,7 @@ async fn a_polled_message_records_its_dispatch_and_the_dispatch_settles_it() {
         retry:       None,
         timezone:    None,
         operations:  None,
+        env:         Vec::new(),
     }];
     let module = fraiseql_functions::FunctionModule {
         name:        "triage".to_string(),

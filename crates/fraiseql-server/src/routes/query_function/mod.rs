@@ -178,7 +178,7 @@ impl FunctionQueryResolver {
             payload.clone(),
             Some(Arc::clone(&request.reader)),
             request.principal,
-            super::after_mutation::host_context_config(&self.hooks.egress),
+            self.hooks.host_config_for(request.function),
         )
         .with_declared_operations(self.hooks.declared_operations(request.function));
         // The store acts as the caller, in the caller's tenant, and only mints links: the

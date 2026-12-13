@@ -890,6 +890,7 @@ async fn test_host_env_var_returns_allowed() {
     let mut config = HostContextConfig::default();
     config.allowed_env_vars =
         vec!["APP_URL".to_string(), "APP_NAME".to_string()].into_iter().collect();
+    config.declared_env_vars = config.allowed_env_vars.clone();
 
     let ctx = LiveHostContext::new(payload, config);
 
@@ -964,6 +965,26 @@ async fn test_host_auth_context_without_wired_identity_fails_loud() {
     );
 }
 
+/// A source declares no `env`: it reads what its own grant names.
+#[test]
+fn a_source_reads_what_its_grant_names_without_declaring_it() {
+    let payload = EventPayload {
+        trigger_type: "source:poll".to_string(),
+        entity:       "Feed".to_string(),
+        event_kind:   "poll".to_string(),
+        data:         serde_json::json!({}),
+        timestamp:    fraiseql_time::Timestamp::now(),
+    };
+    let config = HostContextConfig {
+        env_var_grant: EnvVarGrant::Sources,
+        // `PATH` is set in every process the suite runs in.
+        allowed_env_vars: std::iter::once("PATH".to_string()).collect(),
+        ..HostContextConfig::default()
+    };
+    let read = LiveHostContext::new(payload, config).env_var("PATH").unwrap();
+    assert!(read.is_some_and(|path| !path.is_empty()), "a granted variable is read");
+}
+
 #[tokio::test]
 async fn test_host_env_var_nonexistent_returns_none() {
     let payload = EventPayload {
@@ -976,6 +997,7 @@ async fn test_host_env_var_nonexistent_returns_none() {
 
     let mut config = HostContextConfig::default();
     config.allowed_env_vars = vec!["NONEXISTENT_VAR".to_string()].into_iter().collect();
+    config.declared_env_vars = config.allowed_env_vars.clone();
 
     let ctx = LiveHostContext::new(payload, config);
 

@@ -32,6 +32,7 @@ fn hooks(triggers: &[(&str, &str)], modules: &[&str]) -> BeforeMutationHooks {
             retry:       None,
             timezone:    None,
             operations:  None,
+            env:         Vec::new(),
         })
         .collect();
     let trigger_registry =
@@ -565,6 +566,7 @@ mod dispatch_config {
             retry,
             timezone: None,
             operations: None,
+            env: Vec::new(),
         }
     }
 
@@ -771,39 +773,63 @@ mod query_bridge_wiring {
         assert_eq!(config.allowed_env_vars.len(), 2);
     }
 
-    /// A function refused a variable is told where a function's allowlist is set: the
-    /// variable, which is its only setting, and nothing about the sources allowlist, which
-    /// does not grant a function.
+    /// A function refused a variable is told what is missing: the function's own `env`
+    /// when it does not declare the variable, the operator's grant when it declares it and
+    /// the grant does not name it. Neither names the sources allowlist, which does not
+    /// grant a function.
     #[test]
-    fn a_refused_variable_names_the_functions_allowlist_only() {
+    fn a_refused_variable_names_what_the_function_is_missing() {
         use fraiseql_functions::host::live::LiveHostContext;
 
         use super::super::host_context_config_from;
 
-        let payload = EventPayload {
+        let payload = || EventPayload {
             trigger_type: "after:mutation:createOrder".to_string(),
             entity:       "Order".to_string(),
             event_kind:   "insert".to_string(),
             data:         serde_json::json!({}),
             timestamp:    fraiseql_time::Timestamp::now(),
         };
-        let host = LiveHostContext::new(payload, host_context_config_from(&[], |_| None));
-        let refusal = host
-            .env_var("UNGRANTED_VARIABLE")
-            .expect_err("a variable no allowlist grants is refused")
+        let grant = |key: &str| {
+            (key == "FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS").then(|| "GRANTED_VARIABLE".to_string())
+        };
+
+        // Granted by the operator, not declared by the function.
+        let host = LiveHostContext::new(payload(), host_context_config_from(&[], grant));
+        let undeclared = host
+            .env_var("GRANTED_VARIABLE")
+            .expect_err("a variable the function does not declare is refused")
             .to_string();
         assert!(
-            refusal.contains("FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS"),
-            "the refusal names where a function's allowlist is set: {refusal}"
+            undeclared.contains("`env`")
+                && undeclared.contains("FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS"),
+            "the refusal names the function's `env`, and the grant it also needs: {undeclared}"
         );
+
+        // Declared by the function, not granted by the operator.
+        let mut config = host_context_config_from(&[], |_| None);
+        config.declared_env_vars.insert("UNGRANTED_VARIABLE".to_string());
+        let host = LiveHostContext::new(payload(), config);
+        let ungranted = host
+            .env_var("UNGRANTED_VARIABLE")
+            .expect_err("a variable the operator does not grant is refused")
+            .to_string();
         assert!(
-            !refusal.contains("allowed_env_vars`"),
-            "the refusal names no configuration key, since functions have none: {refusal}"
+            ungranted.contains("FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS")
+                && !ungranted.contains("`env`"),
+            "the refusal names the operator's grant, which is what is missing: {ungranted}"
         );
-        assert!(
-            !refusal.contains("[sources]") && !refusal.contains("FRAISEQL_SOURCES"),
-            "the refusal names no sources setting: {refusal}"
-        );
+
+        for refusal in [&undeclared, &ungranted] {
+            assert!(
+                !refusal.contains("allowed_env_vars`"),
+                "the refusal names no configuration key for the grant: {refusal}"
+            );
+            assert!(
+                !refusal.contains("[sources]") && !refusal.contains("FRAISEQL_SOURCES"),
+                "the refusal names no sources setting: {refusal}"
+            );
+        }
     }
 
     // ── #803: the dispatched host's identity ─────────────────────────────────

@@ -1198,6 +1198,7 @@ mod the_event_is_what_the_scheme_authenticated {
             retry:       None,
             timezone:    None,
             operations:  None,
+            env:         Vec::new(),
         }];
         let module = fraiseql_functions::FunctionModule {
             name:        "classify".to_string(),

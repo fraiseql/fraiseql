@@ -34,11 +34,16 @@ pub struct HostContextConfig {
     /// must explicitly allow each domain.
     pub allowed_domains: Vec<String>,
 
-    /// Allowed environment variables to expose to functions.
+    /// The environment variables the operator grants: the ceiling over every guest.
     pub allowed_env_vars: HashSet<String>,
 
     /// Where `allowed_env_vars` is granted, named when a read is refused.
     pub env_var_grant: EnvVarGrant,
+
+    /// The environment variables this function declares in its `env`. A function reads a
+    /// variable only when it declares it and `allowed_env_vars` grants it; empty, the
+    /// default, it reads none. A source declares nothing here: its grant is its own.
+    pub declared_env_vars: HashSet<String>,
 
     /// Maximum response size for HTTP requests (bytes).
     pub max_http_response_bytes: usize,
@@ -61,6 +66,7 @@ impl Default for HostContextConfig {
             allowed_domains:          vec![],
             allowed_env_vars:         HashSet::new(),
             env_var_grant:            EnvVarGrant::default(),
+            declared_env_vars:        HashSet::new(),
             max_http_response_bytes:  10 * 1024 * 1024, // 10 MB
             http_connect_timeout_ms:  5000,
             http_read_timeout_ms:     30000,
@@ -93,6 +99,41 @@ impl EnvVarGrant {
                 ("source", "`[sources] allowed_env_vars`, or FRAISEQL_SOURCES_ALLOWED_ENV_VARS")
             },
         }
+    }
+}
+
+impl HostContextConfig {
+    /// Read the environment variable `name` for the guest this configuration serves.
+    ///
+    /// A function reads a variable it declares in its `env` that the operator grants; a
+    /// source, one its grant names. Anything else is an `Authorization` refusal naming what
+    /// is missing, never a silent null (#840): `Ok(None)` is reserved for a readable but
+    /// unset variable, so "you may not" and "it is not set" stay distinguishable.
+    ///
+    /// # Errors
+    ///
+    /// `Authorization` when the function does not declare `name`, or the grant does not
+    /// name it.
+    pub fn read_env_var(&self, name: &str) -> Result<Option<String>> {
+        let (guest, grant) = self.env_var_grant.describe();
+        let refusal = |message: String| fraiseql_error::FraiseQLError::Authorization {
+            message,
+            action: Some("env_var".to_string()),
+            resource: Some(name.to_string()),
+        };
+        if self.env_var_grant == EnvVarGrant::Functions && !self.declared_env_vars.contains(name) {
+            return Err(refusal(format!(
+                "environment variable `{name}` is not declared in this function's `env` \
+                 (declare it there, and grant it in {grant})"
+            )));
+        }
+        if !self.allowed_env_vars.contains(name) {
+            return Err(refusal(format!(
+                "environment variable `{name}` is not on this {guest}'s allowlist (grant it in \
+                 {grant})"
+            )));
+        }
+        Ok(std::env::var(name).ok())
     }
 }
 
@@ -508,24 +549,7 @@ impl HostContext for LiveHostContext {
     }
 
     fn env_var(&self, name: &str) -> Result<Option<String>> {
-        // A blocked name is an Authorization refusal, never a silent null
-        // (#840): `Ok(None)` made "the allowlist refused you" indistinguishable
-        // from "the variable is unset", so a mis-scoped secret read failed with
-        // no diagnostic anywhere. `Ok(None)` is reserved for an allowlisted but
-        // genuinely absent variable.
-        if self.config.allowed_env_vars.contains(name) {
-            Ok(std::env::var(name).ok())
-        } else {
-            let (guest, grant) = self.config.env_var_grant.describe();
-            Err(fraiseql_error::FraiseQLError::Authorization {
-                message:  format!(
-                    "environment variable `{name}` is not on this {guest}'s allowlist \
-                     (grant it in {grant})"
-                ),
-                action:   Some("env_var".to_string()),
-                resource: Some(name.to_string()),
-            })
-        }
+        self.config.read_env_var(name)
     }
 
     fn event_payload(&self) -> &EventPayload {

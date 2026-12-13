@@ -506,11 +506,43 @@ async fn cron_host_over(
     .into_before_mutation_hooks();
     let source = ExecutorSource::single(Arc::new(ArcSwap::from(Arc::new(executor))));
 
-    let pollers = super::build_cron_pollers(pool, &source, &hooks, &HostContextConfig::default())
-        .await
-        .unwrap();
+    // The operator grants `PATH`, which is set in every process the suite runs in.
+    let grant = HostContextConfig {
+        allowed_env_vars: std::iter::once("PATH".to_string()).collect(),
+        ..HostContextConfig::default()
+    };
+    let pollers = super::build_cron_pollers(pool, &source, &hooks, &grant).await.unwrap();
     let poller = pollers.first().expect("one poller was built");
     poller.build_host(poller.payload(fraiseql_time::Timestamp::now()), "token")
+}
+
+/// A cron function reads a variable the operator grants only when it declares it in `env`.
+#[tokio::test]
+async fn a_cron_function_reads_the_variables_it_declares() {
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    let Some(pool) = pool().await else {
+        eprintln!("skipping cron env test: no DATABASE_URL");
+        return;
+    };
+    PgCronState::new(pool.clone()).init().await.expect("cron state DDL");
+    let executor = || {
+        fraiseql_core::runtime::Executor::read_only(
+            fraiseql_core::schema::CompiledSchema::default(),
+            std::sync::Arc::new(FailingAdapter::new()),
+        )
+    };
+
+    let declaring = cron_host_over(&pool, "p1653_declares", executor(), |definition| {
+        definition.env = vec!["PATH".to_string()];
+    })
+    .await;
+    let read = declaring.env_var("PATH").expect("a declared, granted variable is read");
+    assert!(read.is_some_and(|path| !path.is_empty()));
+
+    let silent = cron_host_over(&pool, "p1653_declares_none", executor(), |_| {}).await;
+    let refusal = silent.env_var("PATH").expect_err("an undeclared variable is refused");
+    assert!(refusal.to_string().contains("`env`"), "the refusal names `env`: {refusal}");
 }
 
 /// Issue acceptance: a cron function under a global `run_as` (no tenant) writes through a

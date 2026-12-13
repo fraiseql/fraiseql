@@ -93,13 +93,48 @@ async fn the_ops_outside_the_surface_refuse_by_name() {
         ("sql_query", host.sql_query("SELECT 1", &[]).await.err()),
         ("storage_get", host.storage_get("b", "k", None).await.err()),
         ("storage_put", host.storage_put("b", "k", b"x", "text/plain", None).await.err()),
-        ("env_var", host.env_var("PATH").err()),
     ] {
         let error = error.unwrap_or_else(|| panic!("`{op}` must refuse"));
         let message = error.to_string();
         assert!(message.contains(op), "the refusal must name the op; got: {message}");
         assert!(message.contains("request:query"), "and the trigger kind asking; got: {message}");
     }
+}
+
+/// A `request:query` function reads a variable it declares that the operator grants, and
+/// is refused one it does not declare, or one the operator does not grant, by name.
+#[test]
+fn a_variable_is_read_when_declared_and_granted() {
+    let host = |declared: &[&str], granted: &[&str]| {
+        RequestQueryHost::new(
+            request_query_payload("quotePreview", serde_json::json!({})),
+            None,
+            None,
+            HostContextConfig {
+                declared_env_vars: declared.iter().map(ToString::to_string).collect(),
+                allowed_env_vars: granted.iter().map(ToString::to_string).collect(),
+                ..HostContextConfig::default()
+            },
+        )
+    };
+    // `PATH` is set in every process the suite runs in, so a read returns a value.
+    let read = host(&["PATH"], &["PATH"]).env_var("PATH").unwrap();
+    assert!(
+        read.is_some_and(|path| !path.is_empty()),
+        "a declared, granted variable is read"
+    );
+
+    let undeclared = host(&[], &["PATH"]).env_var("PATH").unwrap_err().to_string();
+    assert!(
+        undeclared.contains("`PATH`") && undeclared.contains("`env`"),
+        "a granted variable the function does not declare is refused, naming `env`: {undeclared}"
+    );
+    let ungranted = host(&["PATH"], &[]).env_var("PATH").unwrap_err().to_string();
+    assert!(
+        ungranted.contains("`PATH`") && ungranted.contains("FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS"),
+        "a declared variable the operator does not grant is refused, naming the grant: \
+         {ungranted}"
+    );
 }
 
 fn link(tenant: Option<&str>) -> crate::host::DownloadUrlRequest {

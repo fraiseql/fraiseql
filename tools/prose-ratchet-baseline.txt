@@ -10,7 +10,7 @@ fraiseql-core 400
 fraiseql-db 87
 fraiseql-error 1
 fraiseql-federation 7
-fraiseql-functions 24
+fraiseql-functions 23
 fraiseql-guard 2
 fraiseql-jwks 2
 fraiseql-kafka 0

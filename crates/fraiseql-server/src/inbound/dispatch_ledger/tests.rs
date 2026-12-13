@@ -242,6 +242,7 @@ fn a_replayed_dispatch_carries_the_first_dispatchs_token() {
         retry:       None,
         timezone:    None,
         operations:  None,
+        env:         Vec::new(),
     }];
     let module = fraiseql_functions::FunctionModule {
         name:        "classify".to_string(),
@@ -344,6 +345,7 @@ async fn the_server_starts_the_sweep_where_an_inbound_path_records_dispatches() 
         retry:       None,
         timezone:    None,
         operations:  None,
+        env:         Vec::new(),
     }];
     let hooks = Arc::new(crate::subsystems::BeforeMutationHooks::new(
         fraiseql_functions::TriggerRegistry::load_from_definitions(&definitions).unwrap(),

@@ -127,6 +127,12 @@ pub struct BeforeMutationHooks {
     #[cfg(feature = "functions-runtime")]
     pub function_limits: std::collections::HashMap<String, fraiseql_functions::ResourceLimits>,
 
+    /// Per-function declared `env`, keyed by function name. A function absent from the map
+    /// declares none, and reads no variable. Read through
+    /// [`host_config_for`](Self::host_config_for).
+    #[cfg(feature = "functions-runtime")]
+    pub env: std::collections::HashMap<String, std::collections::HashSet<String>>,
+
     /// The object store dispatched functions reach, under each invocation's identity.
     /// `None` → `storage_get` and `storage_put` are unsupported: the server has no
     /// `[storage]`. Set via [`with_storage`](Self::with_storage).
@@ -178,6 +184,8 @@ impl BeforeMutationHooks {
             #[cfg(feature = "functions-runtime")]
             function_limits: std::collections::HashMap::new(),
             #[cfg(feature = "functions-runtime")]
+            env: std::collections::HashMap::new(),
+            #[cfg(feature = "functions-runtime")]
             storage: None,
         }
     }
@@ -190,6 +198,26 @@ impl BeforeMutationHooks {
     #[must_use]
     pub fn limits_for(&self, function: &str) -> fraiseql_functions::ResourceLimits {
         self.function_limits.get(function).cloned().unwrap_or_default()
+    }
+
+    /// The host configuration `function` runs on: the `[egress]` hosts it may call, the
+    /// operator's variable grant, and the variables it declares in its `env`.
+    #[cfg(feature = "functions-runtime")]
+    #[must_use]
+    pub fn host_config_for(
+        &self,
+        function: &str,
+    ) -> fraiseql_functions::host::live::HostContextConfig {
+        let mut config = crate::routes::after_mutation::host_context_config(&self.egress);
+        config.declared_env_vars = self.declared_env(function);
+        config
+    }
+
+    /// The variables `function` declares in its `env`: none when it declares none.
+    #[cfg(feature = "functions-runtime")]
+    #[must_use]
+    pub fn declared_env(&self, function: &str) -> std::collections::HashSet<String> {
+        self.env.get(function).cloned().unwrap_or_default()
     }
 
     /// The operations `function` declares it calls, ready for its host to admit
@@ -327,6 +355,16 @@ impl FunctionsSubsystem {
             .map(|def| (def.name.clone(), def.timeout_ms))
             .collect();
 
+        // Each function's declared variables, keyed by name. A function that declares
+        // none is absent, and reads none.
+        let env = self
+            .config
+            .definitions
+            .iter()
+            .filter(|def| !def.env.is_empty())
+            .map(|def| (def.name.clone(), def.env.iter().cloned().collect()))
+            .collect();
+
         // #1627: every function's limits, whatever its trigger kind.
         let function_limits = self
             .config
@@ -349,6 +387,7 @@ impl FunctionsSubsystem {
             run_as,
             operations,
             function_limits,
+            env,
             storage: None,
         }
     }
