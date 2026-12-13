@@ -227,6 +227,9 @@ pub mod test_support;
 
 #[cfg(test)]
 mod introspection_null_members_tests;
+
+#[cfg(test)]
+mod introspection_input_rules_tests;
 #[cfg(test)]
 mod node_fragment_condition_tests;
 
