@@ -124,3 +124,67 @@ fn the_flags_of_one_period_share_one_declaration() {
     let err = refused(|s| flag(s, "isPast")["period"]["flag"] = json!("current"));
     assert!(err.contains("period `period`") && err.contains("current"), "{err}");
 }
+
+/// The schema of [`schema`], with a `Guest` holding a `Booking`, a `Plain` type holding
+/// none, and a union of the two kinds.
+fn reaching_schema() -> Value {
+    let mut schema = schema();
+    let types = schema["types"].as_array_mut().unwrap();
+    types.push(json!({
+        "name": "Guest", "sql_source": "v_guest",
+        "fields": [
+            {"name": "id", "field_type": "ID"},
+            {"name": "stays", "field_type": {"List": {"item": {"Object": "Booking"}}}}
+        ]
+    }));
+    types.push(json!({
+        "name": "Plain", "sql_source": "v_plain",
+        "fields": [{"name": "id", "field_type": "ID"}]
+    }));
+    schema["unions"] = json!([
+        {"name": "Either", "member_types": ["Plain", "Booking"]},
+        {"name": "Neither", "member_types": ["Plain"]}
+    ]);
+    schema
+}
+
+/// A document reaches a period through its own flag, a nested object's, or a union
+/// member's; one that holds none, at any depth, does not.
+#[test]
+fn a_type_reaches_a_period_through_its_fields_and_its_members() {
+    let schema = load(&reaching_schema()).unwrap();
+    let reaches = |name| crate::runtime::period::reaches_period(&schema, name);
+    assert!(reaches("Booking"));
+    assert!(reaches("Guest"), "a list of `Booking`s holds its flags");
+    assert!(reaches("Either"), "a union member holds them");
+    assert!(!reaches("Plain"));
+    assert!(!reaches("Neither"));
+    assert!(!reaches("Unknown"));
+    assert!(crate::runtime::period::declares_periods(&schema));
+}
+
+/// The answer is kept once asked, so a schema changed after it answers for itself: a
+/// clone, and a schema re-indexed as a direct change is documented to be.
+#[test]
+fn a_changed_schema_answers_for_its_own_periods() {
+    let mut schema = load(&reaching_schema()).unwrap();
+    assert!(crate::runtime::period::reaches_period(&schema, "Guest"));
+
+    let mut clone = schema.clone();
+    clone.types.retain(|t| t.name != "Booking");
+    assert!(
+        !crate::runtime::period::reaches_period(&clone, "Guest"),
+        "the clone has no `Booking` to reach"
+    );
+    assert!(
+        crate::runtime::period::reaches_period(&schema, "Guest"),
+        "the original still does"
+    );
+
+    for td in &mut schema.types {
+        td.fields.retain(|f| f.period.is_none());
+    }
+    schema.build_indexes();
+    assert!(!crate::runtime::period::reaches_period(&schema, "Booking"));
+    assert!(!crate::runtime::period::declares_periods(&schema));
+}

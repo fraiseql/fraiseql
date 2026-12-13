@@ -72,10 +72,10 @@ pub async fn database_now<A: DatabaseAdapter + ?Sized>(adapter: &A) -> Result<Ti
         })
 }
 
-/// Whether any type of `schema` declares a period.
+/// Whether any type of `schema` declares a period: a type that declares one reaches it.
 #[must_use]
 pub fn declares_periods(schema: &CompiledSchema) -> bool {
-    schema.types.iter().any(|td| td.fields.iter().any(|f| f.period.is_some()))
+    !reaching(schema).is_empty()
 }
 
 /// The database's `now()` when `schema` declares a period, for a read whose documents can
@@ -96,10 +96,25 @@ pub async fn clock_if_declared<A: DatabaseAdapter + ?Sized>(
 }
 
 /// Whether a document of `type_name` can hold a period flag, at any depth.
+///
+/// A lookup: the walk over the schema runs once, on the first call, for every type,
+/// interface and union it names.
 #[must_use]
 pub fn reaches_period(schema: &CompiledSchema, type_name: &str) -> bool {
-    let mut seen = Vec::new();
-    reaches(schema, type_name, &mut seen)
+    reaching(schema).contains(type_name)
+}
+
+/// The names of `schema` whose documents can hold a period flag, walked on first read.
+fn reaching(schema: &CompiledSchema) -> &std::collections::HashSet<String> {
+    schema.derived.period_reach.get(|| {
+        let names = schema.types.iter().map(|t| t.name.as_str());
+        let names = names.chain(schema.interfaces.iter().map(|i| i.name.as_str()));
+        let names = names.chain(schema.unions.iter().map(|u| u.name.as_str()));
+        names
+            .filter(|name| reaches(schema, name, &mut Vec::new()))
+            .map(str::to_string)
+            .collect()
+    })
 }
 
 fn reaches<'s>(schema: &'s CompiledSchema, type_name: &'s str, seen: &mut Vec<&'s str>) -> bool {
@@ -254,6 +269,24 @@ pub async fn stamp_rows<A: DatabaseAdapter + ?Sized>(
         stamp(&mut row.data, type_name, schema, now)?;
     }
     Ok(())
+}
+
+/// [`stamp_rows`] on rows the row cache may share: they are copied for this read only
+/// when `type_name` reaches a period, never on a read with no flag to compute.
+///
+/// # Errors
+///
+/// As [`stamp_rows`].
+pub async fn stamp_shared_rows<A: DatabaseAdapter + ?Sized>(
+    adapter: &A,
+    schema: &CompiledSchema,
+    type_name: &str,
+    rows: &mut std::sync::Arc<Vec<crate::db::JsonbValue>>,
+) -> Result<()> {
+    if rows.is_empty() || !reaches_period(schema, type_name) {
+        return Ok(());
+    }
+    stamp_rows(adapter, schema, type_name, std::sync::Arc::make_mut(rows).as_mut_slice()).await
 }
 
 /// The value of `name`'s stored key in `object`.

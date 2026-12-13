@@ -85,7 +85,7 @@ pub use query::{CursorType, FunctionParameter, NativeColumn, PaginationOrder, Qu
 pub use schema::{
     AppleSocialConfig, AuthClientConfig, AuthDatabaseConfig, CURRENT_FRAISEQL_VERSION,
     CompiledSchema, DerivedState, DiscordSocialConfig, FacebookSocialConfig, GitHubSocialConfig,
-    GoogleSocialConfig, LazyFlag, LocalAuthConfig, PkceClientConfig, ProducerVersion,
+    GoogleSocialConfig, LazyFlag, LazyNames, LocalAuthConfig, PkceClientConfig, ProducerVersion,
     SessionConfig, SessionTransport, SocialAuthConfig, SubscribableEntity,
 };
 pub use schema_serde::{canonicalize_json, content_hash_of};

@@ -185,6 +185,7 @@ impl CompiledSchema {
     pub fn build_indexes(&mut self) {
         self.derived.enrichment_consumer = super::LazyFlag::default();
         self.derived.input_defaults = super::LazyFlag::default();
+        self.derived.period_reach = super::LazyNames::default();
         let derived = crate::schema::derived_inputs::derive(self);
         self.input_types.extend(derived.input_types);
         self.enums.extend(derived.enums);

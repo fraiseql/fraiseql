@@ -869,11 +869,11 @@ impl QueryRunner {
                 .await?;
             self.charge_node_budget(&rows)?;
             let mut rows = rows;
-            crate::runtime::period::stamp_rows(
+            crate::runtime::period::stamp_shared_rows(
                 &*self.ctx.adapter,
                 &self.ctx.schema,
                 &type_name,
-                Arc::make_mut(&mut rows).as_mut_slice(),
+                &mut rows,
             )
             .await?;
             let mut value = super::query_nested::project_documents(

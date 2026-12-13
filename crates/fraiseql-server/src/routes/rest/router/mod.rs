@@ -771,14 +771,16 @@ async fn rest_get_handler_in_scope(
         let schema = scope.executor.public_schema();
         let config = schema.rest_config.as_ref().expect("REST config must exist: handler is only reached via a matched REST route, which requires rest_config to be present in the schema");
         let handler = scope.handler(schema, config);
-        let result = super::streaming::handle_ndjson_get(
+        // Boxed: a stream's future is the largest this handler awaits, and held inline it
+        // would size the future every GET moves, a stream or not.
+        let result = Box::pin(super::streaming::handle_ndjson_get(
             &handler,
             &relative_path,
             &query_refs,
             &parts.headers,
             security_ctx.as_ref(),
             &rest.error_sanitizer,
-        )
+        ))
         .await;
 
         return match result {

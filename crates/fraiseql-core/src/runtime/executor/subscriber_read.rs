@@ -103,11 +103,11 @@ impl SubscriberRead {
             .await?;
         // Read whole: its period flags are computed here, against the database's clock.
         let mut rows = rows;
-        crate::runtime::period::stamp_rows(
+        crate::runtime::period::stamp_shared_rows(
             &*self.ctx.adapter,
             &self.ctx.schema,
             &self.type_name,
-            Arc::make_mut(&mut rows).as_mut_slice(),
+            &mut rows,
         )
         .await?;
         Ok(rows.first().map(|row| SubscriberRow {

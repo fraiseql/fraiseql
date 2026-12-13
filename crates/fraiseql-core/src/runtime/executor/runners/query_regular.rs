@@ -550,7 +550,9 @@ impl QueryRunner {
         // A document read whole, not built by the projection, carries no period flag: each is
         // computed here, against the database's clock, before the walk below reads it.
         // An abstract read's row is stamped as the object type it is read as.
-        if !read.built_in_sql {
+        if !read.built_in_sql
+            && crate::runtime::period::reaches_period(&self.ctx.schema, return_type)
+        {
             // A copy of its own when the row cache holds these rows too.
             let rows = std::sync::Arc::make_mut(&mut results).as_mut_slice();
             match &abstract_read {
@@ -790,11 +792,11 @@ impl QueryRunner {
         };
         let mut results = self.settle_nearest(query_match, resolved.nearest_k, counted, results)?;
         // A direct read takes its documents whole: their period flags are computed here.
-        crate::runtime::period::stamp_rows(
+        crate::runtime::period::stamp_shared_rows(
             &*self.ctx.adapter,
             &self.ctx.schema,
             &query_match.query_def.return_type,
-            std::sync::Arc::make_mut(&mut results).as_mut_slice(),
+            &mut results,
         )
         .await?;
 

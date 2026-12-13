@@ -191,6 +191,9 @@ impl Executor {
         // A period flag is computed from keys of the row the resolver's lookup does not read:
         // a selection of one is refused by name, before the read.
         for typename in representations.iter().map(|r| r.typename.as_str()) {
+            if !crate::runtime::period::reaches_period(&self.ctx.schema, typename) {
+                continue;
+            }
             if let Some((owner, field, period)) =
                 crate::runtime::period::selected_flag(&self.ctx.schema, typename, &entity_fields)
             {

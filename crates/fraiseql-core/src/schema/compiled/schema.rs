@@ -445,6 +445,12 @@ pub struct DerivedState {
     /// Whether an input type declares a field default, filled by the first
     /// [`declares_input_defaults`](CompiledSchema::declares_input_defaults).
     pub input_defaults: LazyFlag,
+
+    /// The types, interfaces and unions whose documents can hold a period flag at any
+    /// depth, filled by the first
+    /// [`reaches_period`](crate::runtime::period::reaches_period): a read asks it on every
+    /// request, so the walk runs once per schema, not once per read.
+    pub period_reach: LazyNames,
 }
 
 /// A `bool` computed on first read and kept: unfilled until then, never defaulted.
@@ -463,6 +469,27 @@ impl LazyFlag {
 
 // Reason: a clone is a new schema value, which may be changed before it is read.
 impl Clone for LazyFlag {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// A set of names computed on first read and kept, on the terms of [`LazyFlag`].
+#[derive(Debug, Default)]
+pub struct LazyNames(std::sync::OnceLock<std::collections::HashSet<String>>);
+
+impl LazyNames {
+    /// The kept set, computing it with `compute` on first read.
+    pub fn get(
+        &self,
+        compute: impl FnOnce() -> std::collections::HashSet<String>,
+    ) -> &std::collections::HashSet<String> {
+        self.0.get_or_init(compute)
+    }
+}
+
+// Reason: a clone is a new schema value, which may be changed before it is read.
+impl Clone for LazyNames {
     fn clone(&self) -> Self {
         Self::default()
     }
