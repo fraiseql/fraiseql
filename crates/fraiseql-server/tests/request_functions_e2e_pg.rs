@@ -100,9 +100,9 @@ fn audit() -> Function {
 fn place() -> Function {
     Function {
         definition: json!({ "name": "place", "trigger": "request:mutation", "runtime": "Deno" }),
-        source:     "export default async (event) => {\n  const raw = await \
+        source:     "export default async (args) => {\n  const raw = await \
                      Deno.core.ops.fraiseql_query(\n    'mutation ($l: String!) { createOrder(label: \
-                     $l) { id label } }', JSON.stringify({ l: event.data.label }));\n  const \
+                     $l) { id label } }', JSON.stringify({ l: args.label }));\n  const \
                      answer = JSON.parse(raw);\n  if (answer.errors) throw new \
                      Error(answer.errors[0].message);\n  return answer.data.createOrder;\n};\n"
             .to_string(),

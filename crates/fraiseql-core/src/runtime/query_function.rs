@@ -40,9 +40,22 @@ use crate::{
     security::{GuestQueryBridge, SecurityContext},
 };
 
+/// Which kind of root field a request-serving function answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RequestFunctionKind {
+    /// A root query field: the function reads, and may not write.
+    Query,
+    /// A root mutation field: the function's writes go through the bridge as the caller.
+    Mutation,
+}
+
 /// The field a [`QueryFunctionResolver`] is being asked to answer.
 #[non_exhaustive]
 pub struct QueryFunctionRequest<'a> {
+    /// Whether the field is a query or a mutation: what the function may do through
+    /// [`reader`](Self::reader), and how its host names itself.
+    pub kind:      RequestFunctionKind,
     /// The declared function name, from the compiled query's `function` key.
     ///
     /// Never the field name: one function may back several fields, and the compiler
@@ -60,16 +73,17 @@ pub struct QueryFunctionRequest<'a> {
     pub arguments: &'a serde_json::Value,
     /// The requesting principal, or `None` for an anonymous request.
     pub principal: Option<&'a SecurityContext>,
-    /// The caller-scoped, read-only GraphQL bridge (#1328).
+    /// The caller-scoped GraphQL bridge (#1328), built from this request's own executor
+    /// context and principal.
     ///
-    /// The same bridge a `before:mutation` hook reads through, built from this
-    /// request's own executor context and principal — deliberately not a second one.
-    /// A function-backed field that reads sees exactly what its caller could have
-    /// read, and cannot write.
+    /// For a query, the read-only bridge a `before:mutation` hook reads through: the
+    /// function sees exactly what its caller could have read, and cannot write. For a
+    /// mutation, a bridge that also writes, as the caller: each write is a mutation that
+    /// meets its own gates. Neither reaches a field another function answers.
     pub reader:    Arc<dyn GuestQueryBridge>,
 }
 
-/// Answers a function-backed root query field.
+/// Answers a function-backed root query or mutation field.
 ///
 /// Registered on [`RuntimeConfig`](crate::runtime::RuntimeConfig) via
 /// [`with_query_function_resolver`](crate::runtime::RuntimeConfig::with_query_function_resolver),

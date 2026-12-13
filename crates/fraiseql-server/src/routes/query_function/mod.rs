@@ -158,8 +158,9 @@ impl FunctionQueryResolver {
     /// invocations.
     #[cfg(feature = "functions-runtime")]
     async fn invoke(&self, request: QueryFunctionRequest<'_>) -> Result<serde_json::Value> {
-        use fraiseql_functions::host::request_query::{
-            RequestQueryHost, interpret_query_answer, request_query_payload,
+        use fraiseql_functions::{
+            host::request_query::{RequestQueryHost, interpret_query_answer, request_payload},
+            triggers::registry::RequestKind,
         };
 
         let module = self.hooks.module_registry.get(request.function).ok_or_else(|| {
@@ -173,13 +174,19 @@ impl FunctionQueryResolver {
             }
         })?;
 
-        let payload = request_query_payload(request.field, request.arguments.clone());
+        // A mutation's function is handed the engine's writing bridge, and names itself so.
+        let kind = match request.kind {
+            fraiseql_core::runtime::RequestFunctionKind::Mutation => RequestKind::Mutation,
+            _ => RequestKind::Query,
+        };
+        let payload = request_payload(kind, request.field, request.arguments.clone());
         let mut host = RequestQueryHost::new(
             payload.clone(),
             Some(Arc::clone(&request.reader)),
             request.principal,
             self.hooks.host_config_for(request.function),
         )
+        .with_kind(kind)
         .with_declared_operations(self.hooks.declared_operations(request.function));
         // The store acts as the caller, in the caller's tenant, and only mints links: the
         // host refuses every other storage op. An anonymous caller has no identity, so

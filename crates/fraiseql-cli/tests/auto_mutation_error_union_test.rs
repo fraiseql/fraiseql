@@ -35,6 +35,7 @@ fn object_mutation(name: &str, return_type: &str) -> IntermediateMutation {
         arguments:               Vec::new(),
         description:             None,
         sql_source:              Some(format!("fn_{name}")),
+        function:                None,
         operation:               Some("CUSTOM".to_string()),
         deprecated:              None,
         inject:                  IndexMap::new(),

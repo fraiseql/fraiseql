@@ -5137,3 +5137,39 @@ fn a_fact_table_declaring_its_paths_compiles_without_a_warning() {
     )));
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// A mutation answered by a function carries the binding, and refuses each setting of a SQL
+/// write beside it: no SQL function of the mutation runs for one to apply to.
+#[test]
+fn a_function_answered_mutation_refuses_the_settings_of_a_sql_write() {
+    use crate::schema::intermediate::IntermediateMutation;
+
+    let answered = || IntermediateMutation {
+        name: "placeOrder".to_string(),
+        return_type: "Order".to_string(),
+        function: Some("place".to_string()),
+        ..IntermediateMutation::default()
+    };
+    let declared = crate::schema::converter::DeclaredTypeNames::default();
+    let compiled = SchemaConverter::convert_mutation(answered(), &declared).unwrap();
+    assert_eq!(compiled.function.as_deref(), Some("place"));
+    assert_eq!(compiled.sql_source, None);
+
+    let settings: [(&str, fn(&mut IntermediateMutation)); 4] = [
+        ("sql_source", |m| m.sql_source = Some("fn_place".to_string())),
+        ("operation", |m| m.operation = Some("CREATE".to_string())),
+        ("cascade", |m| m.cascade = true),
+        ("invalidates_views", |m| m.invalidates_views = vec!["v_order".to_string()]),
+    ];
+    for (setting, declare) in settings {
+        let mut mutation = answered();
+        declare(&mut mutation);
+        let message = SchemaConverter::convert_mutation(mutation, &declared)
+            .expect_err(setting)
+            .to_string();
+        assert!(
+            message.contains(&format!("`{setting}` cannot be declared beside `function")),
+            "{setting}: {message}"
+        );
+    }
+}

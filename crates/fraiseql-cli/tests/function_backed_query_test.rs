@@ -461,3 +461,57 @@ fn two_queries_may_name_one_function() {
         2
     );
 }
+
+// ── A function-answered mutation ─────────────────────────────────────────────
+
+/// A corpus with `placeOrder` naming `function`, beside `functions` and the canonical
+/// function-backed query, so `preview_quote` is paired and only the mutation is in question.
+fn mutation_corpus(function: &str, functions: Value) -> Value {
+    let mut schema = corpus(function_backed_query(), functions);
+    schema["mutations"] = json!([{
+        "name": "placeOrder",
+        "return_type": "Quote",
+        "function": function,
+        "arguments": [{"name": "label", "type": "String", "nullable": false}]
+    }]);
+    schema
+}
+
+/// A mutation answered by a `request:mutation` function compiles, and carries the binding.
+#[test]
+fn a_function_answered_mutation_compiles_and_carries_the_binding() {
+    let place = json!([
+        {"name": "preview_quote", "trigger": "request:query", "runtime": "Deno"},
+        {"name": "place", "trigger": "request:mutation", "runtime": "Deno"}
+    ]);
+    let artifact = accepts(mutation_corpus("place", place));
+    let mutation = artifact
+        .schema
+        .mutations
+        .iter()
+        .find(|m| m.name == "placeOrder")
+        .expect("the mutation compiles");
+    assert_eq!(mutation.function.as_deref(), Some("place"));
+    assert_eq!(mutation.sql_source, None);
+}
+
+/// The compiler pairs mutations with `request:mutation` functions: a mutation naming a
+/// `request:query` function, and one naming an undeclared function, are refused by name.
+#[test]
+fn a_mutation_bound_to_the_wrong_function_does_not_compile() {
+    let wrong_kind = refusal(mutation_corpus("preview_quote", preview_quote()));
+    assert!(
+        wrong_kind.contains("mutation `placeOrder`") && wrong_kind.contains("request:query"),
+        "{wrong_kind}"
+    );
+    let missing = refusal(mutation_corpus("absent", preview_quote()));
+    assert!(missing.contains("names no declared function"), "{missing}");
+}
+
+/// A `request:mutation` function no mutation names does not compile: nothing would call it.
+#[test]
+fn a_request_mutation_function_no_mutation_names_does_not_compile() {
+    let place = json!([{"name": "place", "trigger": "request:mutation", "runtime": "Deno"}]);
+    let message = refusal(corpus(json!([]), place));
+    assert!(message.contains("function `place`"), "{message}");
+}

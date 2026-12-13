@@ -194,6 +194,23 @@ fn functions_type_specs(
                     }
                     FunctionPayloadShape::Request { fields }
                 },
+                // A `request:mutation` function is handed the same shape, for the mutation
+                // fields that name it; `validate_mutation_bindings` guarantees one.
+                ParsedTrigger::RequestMutation => {
+                    let fields: Vec<RequestQueryField> = schema
+                        .mutations
+                        .iter()
+                        .filter(|m| m.function.as_deref() == Some(def.name.as_str()))
+                        .map(|m| RequestQueryField {
+                            name:      m.name.clone(),
+                            arguments: m.arguments.clone(),
+                        })
+                        .collect();
+                    if fields.is_empty() {
+                        return None;
+                    }
+                    FunctionPayloadShape::Request { fields }
+                },
                 // http / before:mutation / after:storage: no author-facing payload yet.
                 ParsedTrigger::Http { .. }
                 | ParsedTrigger::BeforeMutation { .. }

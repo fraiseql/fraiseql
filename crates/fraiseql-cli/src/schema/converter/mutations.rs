@@ -15,6 +15,7 @@ impl SchemaConverter {
         intermediate: IntermediateMutation,
         declared: &DeclaredTypeNames,
     ) -> Result<MutationDefinition> {
+        Self::refuse_sql_settings_beside_a_function(&intermediate)?;
         let arguments = intermediate
             .arguments
             .into_iter()
@@ -101,6 +102,7 @@ impl SchemaConverter {
             operation,
             deprecation,
             sql_source: intermediate.sql_source,
+            function: intermediate.function,
             inject_params,
             invalidates_fact_tables: intermediate.invalidates_fact_tables,
             invalidates_views: intermediate.invalidates_views,
@@ -118,6 +120,35 @@ impl SchemaConverter {
             success_fields,
             cascade_source: intermediate.cascade_source,
         })
+    }
+
+    /// Refuse a mutation answered by a function that also declares a setting of a SQL
+    /// write: nothing would apply it, so it would read as configured.
+    fn refuse_sql_settings_beside_a_function(mutation: &IntermediateMutation) -> Result<()> {
+        let Some(function) = mutation.function.as_deref() else {
+            return Ok(());
+        };
+        let declared = [
+            ("sql_source", mutation.sql_source.is_some()),
+            ("operation", mutation.operation.is_some()),
+            ("inject_params", !mutation.inject.is_empty()),
+            ("invalidates_fact_tables", !mutation.invalidates_fact_tables.is_empty()),
+            ("invalidates_views", !mutation.invalidates_views.is_empty()),
+            ("changelog_pre_image", mutation.changelog_pre_image),
+            ("cascade", mutation.cascade),
+            ("success_fields", !mutation.success_fields.is_empty()),
+            ("rest", mutation.rest.is_some()),
+        ];
+        if let Some((setting, _)) = declared.iter().find(|(_, set)| *set) {
+            anyhow::bail!(
+                "Mutation `{}`: `{setting}` cannot be declared beside `function = \"{function}\"`. \
+                 The function answers the mutation and writes through `fraiseql_query`, so no SQL \
+                 function of this mutation runs for the setting to apply to: each mutation the \
+                 function calls carries its own",
+                mutation.name
+            );
+        }
+        Ok(())
     }
 
     /// Convert a mutation's `success_fields` (#1397), refusing any the cascade payload

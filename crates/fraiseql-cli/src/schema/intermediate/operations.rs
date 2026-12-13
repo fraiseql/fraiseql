@@ -553,6 +553,17 @@ pub struct IntermediateMutation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sql_source: Option<String>,
 
+    /// Answer this root field with a declared function instead of a SQL function.
+    ///
+    /// Names an entry in the `functions` section whose trigger is `request:mutation`.
+    /// Mutually exclusive with [`sql_source`](Self::sql_source). Everything that
+    /// describes the SQL function's write is refused beside it rather than ignored:
+    /// `operation`, `inject_params`, `invalidates_fact_tables`, `invalidates_views`,
+    /// `changelog_pre_image`, `cascade` and `success_fields`, and a `rest` route. The
+    /// function's own writes are mutations, and each carries those settings itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+
     /// Operation type (CREATE, UPDATE, DELETE, CUSTOM)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
@@ -704,6 +715,7 @@ impl Default for IntermediateMutation {
             arguments:               Vec::new(),
             description:             None,
             sql_source:              None,
+            function:                None,
             operation:               None,
             deprecated:              None,
             inject:                  IndexMap::new(),

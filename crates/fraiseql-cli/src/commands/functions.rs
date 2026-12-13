@@ -31,7 +31,7 @@ use fraiseql_functions::{
     runtime::deno::{DenoConfig, DenoRuntime},
     triggers::{
         mutation::{EventKind, TriggerPredicate},
-        registry::ParsedTrigger,
+        registry::{ParsedTrigger, RequestKind},
     },
 };
 use serde::Deserialize;
@@ -235,11 +235,14 @@ fn synthesize_payload(
                 new,
             })
         },
-        ParsedTrigger::RequestQuery => {
+        ParsedTrigger::RequestQuery | ParsedTrigger::RequestMutation => {
+            let kind = trigger.request_kind().unwrap_or(RequestKind::Query);
             if !fixture.is_object() {
                 bail!(
-                    "a request:query fixture is the query field's arguments object — e.g. \
+                    "a {} fixture is the {} field's arguments object — e.g. \
                      {{\"sku\": \"ABC-1\"}} — not {}",
+                    kind.trigger(),
+                    kind.field(),
                     fixture_kind(fixture)
                 );
             }
@@ -249,7 +252,8 @@ fn synthesize_payload(
             // it in — so it stands in the function's own name and says so, rather
             // than inventing a plausible field a guest might then key on.
             Ok(Synthesized {
-                payload: fraiseql_functions::host::request_query::request_query_payload(
+                payload: fraiseql_functions::host::request_query::request_payload(
+                    kind,
                     name,
                     fixture.clone(),
                 ),
@@ -259,7 +263,8 @@ fn synthesize_payload(
         },
         other => bail!(
             "the invoke harness does not yet synthesize a payload for {other:?} — supported \
-             kinds: after:mutation, after:capture, before:mutation, request:query. (cron / \
+             kinds: after:mutation, after:capture, before:mutation, request:query, \
+             request:mutation. (cron / \
              after:ingest are a tracked follow-up.)"
         ),
     }

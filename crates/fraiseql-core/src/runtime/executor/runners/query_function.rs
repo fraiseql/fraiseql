@@ -162,6 +162,7 @@ impl QueryRunner {
 
         let value = resolver
             .resolve(QueryFunctionRequest {
+                kind: crate::runtime::RequestFunctionKind::Query,
                 function,
                 field,
                 arguments: &arguments,

@@ -174,7 +174,7 @@ pub use projection::{
     FieldMapping, ProjectionMapper, ResultProjector, project_entity, stored_key_candidates,
 };
 pub(crate) use projection::{project_entity_paged, shape_projected, shape_unprojected_root};
-pub use query_function::{QueryFunctionRequest, QueryFunctionResolver};
+pub use query_function::{QueryFunctionRequest, QueryFunctionResolver, RequestFunctionKind};
 pub use request_locale::{
     localization_chain, localize, request_locale, scoped_request_locale, with_request_locale,
     with_request_locale_sync,

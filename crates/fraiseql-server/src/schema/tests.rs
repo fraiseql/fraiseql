@@ -286,6 +286,28 @@ async fn a_request_query_function_no_query_names_refuses_to_boot() {
     );
 }
 
+/// A mutation answered by a function the artifact does not declare refuses to boot, as a
+/// query bound to one does.
+#[tokio::test]
+async fn a_mutation_bound_to_a_missing_function_refuses_to_boot() {
+    let schema = r#"{
+        "types": [{"name": "Order", "sql_source": "v_order",
+                   "fields": [{"name": "id", "field_type": "ID", "nullable": false}]}],
+        "queries": [],
+        "mutations": [{"name": "placeOrder", "return_type": "Order", "function": "place"}]
+    }"#;
+    let file = write_schema(schema);
+    let error = CompiledSchemaLoader::new(file.path())
+        .load()
+        .await
+        .expect_err("a mutation bound to nothing must refuse to boot");
+    let message = error.to_string();
+    assert!(
+        message.contains("mutation `placeOrder`") && message.contains("place"),
+        "the refusal names the mutation and the function it could not resolve; got: {message}"
+    );
+}
+
 /// The paired declaration boots, and the binding survives to the loaded schema.
 #[cfg(feature = "functions-runtime")]
 #[tokio::test]

@@ -852,3 +852,87 @@ fn a_request_query_refusal_reads_as_one_sentence() {
          ceiling that bounds nothing reads as a granted authority"
     );
 }
+
+// ── `request:mutation` ───────────────────────────────────────────────────────
+
+#[test]
+fn a_request_mutation_trigger_parses_and_refuses_a_selector() {
+    let parsed = ParsedTrigger::parse("request:mutation").expect("parse");
+    assert_eq!(parsed, ParsedTrigger::RequestMutation);
+    assert_eq!(parsed.trigger_type(), "request:mutation");
+    assert_eq!(parsed.request_kind(), Some(RequestKind::Mutation));
+    assert!(!parsed.is_request_query(), "it is not the read kind");
+    ParsedTrigger::parse("request:mutation:placeOrder")
+        .expect_err("a selector must not be silently dropped");
+}
+
+#[test]
+fn loading_a_request_mutation_function_registers_it_under_its_own_list() {
+    let place = FunctionDefinition::new("place", "request:mutation", RuntimeType::Deno);
+    let registry =
+        TriggerRegistry::load_from_definitions(&[place]).expect("a bare request:mutation loads");
+    assert_eq!(registry.request_mutation_functions, ["place"]);
+    assert_eq!(registry.request_query_functions, Vec::<String>::new());
+}
+
+const REQUEST_MUTATION: &str = "request:mutation";
+
+#[test]
+fn run_as_on_a_request_mutation_function_is_refused() {
+    let error = refusal(REQUEST_MUTATION, "run_as");
+    assert!(error.contains("writes as its caller"), "{error}");
+}
+
+#[test]
+fn when_on_a_request_mutation_function_is_refused() {
+    refusal(REQUEST_MUTATION, "when");
+}
+
+#[test]
+fn re_runnable_on_a_request_mutation_function_is_refused() {
+    refusal(REQUEST_MUTATION, "re_runnable");
+}
+
+#[test]
+fn retry_on_a_request_mutation_function_is_refused() {
+    refusal(REQUEST_MUTATION, "retry");
+}
+
+/// The pairing holds in both directions, and a mutation may name only a
+/// `request:mutation` function — not a `request:query` one.
+#[test]
+fn mutation_bindings_pair_in_both_directions() {
+    let functions = [
+        FunctionDefinition::new("place", "request:mutation", RuntimeType::Deno),
+        FunctionDefinition::new("preview", "request:query", RuntimeType::Deno),
+    ];
+    let bound = [MutationFunctionBinding {
+        mutation: "placeOrder",
+        function: "place",
+    }];
+    TriggerRegistry::validate_mutation_bindings(&bound, &functions).expect("paired");
+
+    let unnamed = TriggerRegistry::validate_mutation_bindings(&[], &functions)
+        .expect_err("a request:mutation function no mutation names");
+    assert!(unnamed.message.contains("function `place`"), "{}", unnamed.message);
+
+    let wrong_kind = [MutationFunctionBinding {
+        mutation: "placeOrder",
+        function: "preview",
+    }];
+    let error = TriggerRegistry::validate_mutation_bindings(&wrong_kind, &functions)
+        .expect_err("a mutation naming a request:query function");
+    assert!(
+        error.message.contains("mutation `placeOrder`") && error.message.contains("request:query"),
+        "{}",
+        error.message
+    );
+
+    let missing = [MutationFunctionBinding {
+        mutation: "placeOrder",
+        function: "absent",
+    }];
+    let error = TriggerRegistry::validate_mutation_bindings(&missing, &functions)
+        .expect_err("a mutation naming no declared function");
+    assert!(error.message.contains("names no declared function"), "{}", error.message);
+}

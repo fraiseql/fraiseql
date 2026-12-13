@@ -384,7 +384,7 @@ impl Executor {
     ///
     /// The one place a document is turned into a [`QueryType`]. Both
     /// [`execute_dispatch`](Self::execute_dispatch) — which routes on the verdict —
-    /// and [`execute_read_only`](Self::execute_read_only) — which refuses a write
+    /// and [`execute_for_guest`](Self::execute_for_guest) — which refuses a write
     /// on it — go through here, so the refusal cannot answer a different question
     /// than the dispatch it is guarding.
     ///
@@ -474,8 +474,8 @@ impl Executor {
             .min()
     }
 
-    /// Execute a document that the engine would **not** execute as a write, as
-    /// `security_context` (#1328).
+    /// Execute a guest's document as `security_context`: one the engine would **not**
+    /// execute as a write (#1328), or, with `writes`, a write too.
     ///
     /// The engine half of the `before:mutation` read bridge. It is
     /// [`execute_with_timeout`](Self::execute_with_timeout) with one thing in
@@ -499,6 +499,13 @@ impl Executor {
     /// `runners::mutation::tests::before_mutation_read_bridge` does not fail an
     /// assertion, it overflows the stack.
     ///
+    /// # A `request:mutation` function writes
+    ///
+    /// With `writes`, the bridge a function answering a mutation writes through, a mutation
+    /// is executed rather than refused: through the same dispatch, chokepoint and gates as
+    /// the caller's own would be, as the caller. No hook reaches this with `writes`, so the
+    /// recursion above cannot form; the function-backed roots below are refused either way.
+    ///
     /// # A guest's read is charged to its request
     ///
     /// With `meter`, the request's, the read is charged the cost a transport's admission
@@ -521,20 +528,23 @@ impl Executor {
     ///
     /// # Errors
     ///
-    /// - [`FraiseQLError::Authorization`] — the document's operation is a mutation.
+    /// - [`FraiseQLError::Authorization`] — the document's operation is a mutation, and `writes` is
+    ///   off.
     /// - [`FraiseQLError::Validation`] — a root field is function-backed (#1329).
     /// - [`FraiseQLError::CostExceeded`] — `meter` refused the read's cost.
     /// - Any error returned by [`execute_with_timeout`](Self::execute_with_timeout).
-    pub(super) async fn execute_read_only(
+    pub(super) async fn execute_for_guest(
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
         security_context: Option<&SecurityContext>,
         meter: Option<&dyn crate::security::CostMeter>,
+        writes: bool,
     ) -> Result<serde_json::Value> {
         let entry = self.classify_cached(query, None, security_context)?;
         let (query_type, parsed, ..) = &entry.classification;
-        if matches!(query_type, QueryType::Mutation { .. }) {
+        let mutation = matches!(query_type, QueryType::Mutation { .. });
+        if mutation && !writes {
             return Err(FraiseQLError::Authorization {
                 message:  "the before:mutation read bridge is read-only: this document is a \
                            mutation, and a before-hook may not write"
@@ -543,9 +553,14 @@ impl Executor {
                 resource: None,
             });
         }
-        if let Some(parsed) = parsed.as_ref() {
-            self.refuse_function_backed_roots(parsed)?;
-        }
+        // A mutation's roots are classified into its `MutationRoot`s, not the parse.
+        let roots: Vec<&str> = match query_type {
+            QueryType::Mutation { roots } => roots.iter().map(|root| root.name.as_str()).collect(),
+            _ => parsed
+                .as_ref()
+                .map_or_default(|p| p.selections.iter().map(|root| root.name.as_str()).collect()),
+        };
+        self.refuse_function_backed_roots(&roots, mutation)?;
         // A guest's read is the request's: charged to its meter, before it runs, the cost
         // a transport's admission scores a document at. An unparseable document is left
         // for the dispatch's own parse-error path.
@@ -568,22 +583,23 @@ impl Executor {
     /// `before:mutation` chain is: an alias changes only the response key, and
     /// keying on it would let `alias: quotePreview` through the check that
     /// `quotePreview` fails.
-    fn refuse_function_backed_roots(&self, parsed: &crate::graphql::ParsedQuery) -> Result<()> {
-        for root in &parsed.selections {
-            let Some(query_def) = self.ctx.schema.find_query(&root.name) else {
-                continue;
+    fn refuse_function_backed_roots(&self, roots: &[&str], mutation: bool) -> Result<()> {
+        for &root in roots {
+            let function = if mutation {
+                self.ctx.schema.find_mutation(root).and_then(|m| m.function.as_deref())
+            } else {
+                self.ctx.schema.find_query(root).and_then(|q| q.function.as_deref())
             };
-            if let Some(function) = query_def.function.as_deref() {
+            if let Some(function) = function {
                 return Err(FraiseQLError::Validation {
                     message: format!(
-                        "`{}` is backed by the function `{function}`, and a function may not be \
-                         invoked from inside another one: the read bridge would spin a second \
+                        "`{root}` is backed by the function `{function}`, and a function may not be \
+                         invoked from inside another one: the bridge would spin a second \
                          isolate inside the first, and a field reading itself would recurse \
                          until the query timed out. Call what that function calls, or move the \
                          shared work into a module both import.",
-                        root.name
                     ),
-                    path:    Some(root.name.clone()),
+                    path:    Some(root.to_string()),
                 });
             }
         }

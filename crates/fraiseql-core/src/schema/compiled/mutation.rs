@@ -52,6 +52,18 @@ pub struct MutationDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_source: Option<String>,
 
+    /// The `request:mutation` function that answers this mutation, in place of a
+    /// [`sql_source`](Self::sql_source).
+    ///
+    /// The engine runs the mutation's own gates — the operation authorizer,
+    /// `requires_role`, `requires_actor`, the argument checks and its `before:mutation`
+    /// chain — then asks the function for the field's data, which it projects through
+    /// the selection as it would a written entity. The function writes through
+    /// `fraiseql_query` as the caller, so each of its writes is itself a mutation that
+    /// meets that mutation's gates and is recorded in the change log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+
     /// Server-side parameters injected from JWT claims at runtime.
     ///
     /// Keys are SQL parameter names. Values describe where to source the runtime value.
@@ -342,6 +354,7 @@ impl MutationDefinition {
             operation:               MutationOperation::default(),
             deprecation:             None,
             sql_source:              None,
+            function:                None,
             inject_params:           IndexMap::new(),
             invalidates_fact_tables: Vec::new(),
             invalidates_views:       Vec::new(),

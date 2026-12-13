@@ -374,7 +374,8 @@ fn validate_functions_config(config: &FunctionsConfig) -> Result<(), SchemaLoadE
 }
 
 /// Validate that every function-backed query pairs with a `request:query` function,
-/// and every `request:query` function with a query (#1329).
+/// and every `request:query` function with a query (#1329); and the same between
+/// function-answered mutations and `request:mutation` functions.
 ///
 /// The second call site of
 /// [`TriggerRegistry::validate_query_bindings`](fraiseql_functions::triggers::registry::TriggerRegistry::validate_query_bindings),
@@ -394,7 +395,9 @@ fn validate_query_bindings(
     schema: &CompiledSchema,
     functions: Option<&FunctionsConfig>,
 ) -> Result<(), SchemaLoadError> {
-    use fraiseql_functions::triggers::registry::{QueryFunctionBinding, TriggerRegistry};
+    use fraiseql_functions::triggers::registry::{
+        MutationFunctionBinding, QueryFunctionBinding, TriggerRegistry,
+    };
 
     let bindings: Vec<QueryFunctionBinding<'_>> = schema
         .queries
@@ -407,9 +410,20 @@ fn validate_query_bindings(
         })
         .collect();
 
-    TriggerRegistry::validate_query_bindings(
-        &bindings,
-        functions.map_or(&[], |f| f.definitions.as_slice()),
-    )
-    .map_err(|error| SchemaLoadError::ValidationError(error.message))
+    let definitions = functions.map_or(&[][..], |f| f.definitions.as_slice());
+    TriggerRegistry::validate_query_bindings(&bindings, definitions)
+        .map_err(|error| SchemaLoadError::ValidationError(error.message))?;
+
+    let mutation_bindings: Vec<MutationFunctionBinding<'_>> = schema
+        .mutations
+        .iter()
+        .filter_map(|mutation| {
+            mutation.function.as_deref().map(|function| MutationFunctionBinding {
+                mutation: mutation.name.as_str(),
+                function,
+            })
+        })
+        .collect();
+    TriggerRegistry::validate_mutation_bindings(&mutation_bindings, definitions)
+        .map_err(|error| SchemaLoadError::ValidationError(error.message))
 }

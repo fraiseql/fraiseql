@@ -68,6 +68,10 @@ pub struct RequestQueryHost {
     /// [`DeclaredOperations::admit`](crate::host::declared_operations::DeclaredOperations::admit)
     /// before the bridge sees it; the default admits any operation.
     operations:    crate::host::declared_operations::DeclaredOperations,
+    /// The kind of function this host serves: a `request:query` one, whose bridge only
+    /// reads, or a `request:mutation` one, whose bridge also writes as the caller. The
+    /// surface is otherwise the same, and a refusal names the kind.
+    kind:          crate::triggers::registry::RequestKind,
 }
 
 impl RequestQueryHost {
@@ -87,7 +91,16 @@ impl RequestQueryHost {
             http_client: None,
             storage: None,
             operations: crate::host::declared_operations::DeclaredOperations::default(),
+            kind: crate::triggers::registry::RequestKind::Query,
         }
+    }
+
+    /// Serve a function of `kind`: a `request:mutation` function is handed a bridge that
+    /// writes, and its refusals name its own kind.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: crate::triggers::registry::RequestKind) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// Admit through `query` only the operations the function declares.
@@ -122,16 +135,26 @@ impl RequestQueryHost {
     /// One constructor so the diagnosis is uniform and every refusal names the op
     /// and the trigger kind — a guest author reading a stack trace needs to know
     /// *which* surface said no, not just that something did.
-    fn outside_the_surface(op: &str) -> FraiseQLError {
+    fn outside_the_surface(&self, op: &str) -> FraiseQLError {
+        let why = match self.kind {
+            crate::triggers::registry::RequestKind::Query => {
+                "it answers a read, on a path that is cached and that any caller who can issue \
+                 the query can reach, so it must not cause anything"
+            },
+            crate::triggers::registry::RequestKind::Mutation => {
+                "its effects are its writes, each a mutation of its own with that mutation's \
+                 gates and change log; anything else it caused would be neither gated nor \
+                 recorded, and would stand when the caller's request fails"
+            },
+        };
+        let kind = self.kind.trigger();
         FraiseQLError::Authorization {
             message:  format!(
-                "`{op}` is not available to a request:query function: it answers a read, on a \
-                 path that is cached and that any caller who can issue the query can reach, so \
-                 it must not cause anything. Move the effect to an after:mutation function, \
-                 which is durable, retried and dead-lettered."
+                "`{op}` is not available to a {kind} function: {why}. Move the effect to an \
+                 after:mutation function, which is durable, retried and dead-lettered."
             ),
             action:   Some(op.to_string()),
-            resource: Some("request:query".to_string()),
+            resource: Some(kind.to_string()),
         }
     }
 }
@@ -164,7 +187,7 @@ impl HostContext for RequestQueryHost {
         _sql: &str,
         _params: &[serde_json::Value],
     ) -> Result<Vec<serde_json::Value>> {
-        Err(Self::outside_the_surface("sql_query"))
+        Err(self.outside_the_surface("sql_query"))
     }
 
     async fn http_request(
@@ -191,7 +214,7 @@ impl HostContext for RequestQueryHost {
         _key: &str,
         _tenant: Option<&str>,
     ) -> Result<Vec<u8>> {
-        Err(Self::outside_the_surface("storage_get"))
+        Err(self.outside_the_surface("storage_get"))
     }
 
     async fn storage_put(
@@ -202,7 +225,7 @@ impl HostContext for RequestQueryHost {
         _content_type: &str,
         _tenant: Option<&str>,
     ) -> Result<()> {
-        Err(Self::outside_the_surface("storage_put"))
+        Err(self.outside_the_surface("storage_put"))
     }
 
     async fn storage_download_url(
@@ -219,7 +242,7 @@ impl HostContext for RequestQueryHost {
         &self,
         _request: &crate::outbound::SendEmailRequest,
     ) -> Result<crate::outbound::SendEmailResponse> {
-        Err(Self::outside_the_surface("send_email"))
+        Err(self.outside_the_surface("send_email"))
     }
 
     fn auth_context(&self) -> Result<serde_json::Value> {
@@ -228,9 +251,12 @@ impl HostContext for RequestQueryHost {
         // absence is a fact about the request. Refused rather than answered with a
         // null-filled object, so a function cannot read `sub: null` as a user.
         let context = self.principal.as_ref().ok_or_else(|| FraiseQLError::Unsupported {
-            message: "this query was issued anonymously: a request:query function has no \
-                      authenticated context to read"
-                .to_string(),
+            message: format!(
+                "this {} was issued anonymously: a {} function has no authenticated context \
+                 to read",
+                self.kind.field(),
+                self.kind.trigger()
+            ),
         })?;
         Ok(crate::host::auth_context_json(context))
     }
@@ -261,10 +287,21 @@ impl HostContext for RequestQueryHost {
 /// defect `interpret_guest_decision` was extracted to prevent on the write side.
 #[must_use]
 pub fn request_query_payload(field: &str, arguments: serde_json::Value) -> EventPayload {
+    request_payload(crate::triggers::registry::RequestKind::Query, field, arguments)
+}
+
+/// Build the event payload a request-serving invocation of `kind` is handed: the root
+/// field it answers and that field's arguments.
+#[must_use]
+pub fn request_payload(
+    kind: crate::triggers::registry::RequestKind,
+    field: &str,
+    arguments: serde_json::Value,
+) -> EventPayload {
     EventPayload {
-        trigger_type: "request:query".to_string(),
-        // The root query field being answered. One function may back several, and
-        // this is how the guest tells which.
+        trigger_type: kind.trigger().to_string(),
+        // The root field being answered. One function may back several, and this is how
+        // the guest tells which.
         entity:       field.to_string(),
         event_kind:   "request".to_string(),
         data:         arguments,

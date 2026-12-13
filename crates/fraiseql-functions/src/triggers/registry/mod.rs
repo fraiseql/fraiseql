@@ -97,6 +97,44 @@ pub enum ParsedTrigger {
     /// fact in one place, and the pair is still checked in both directions by
     /// [`validate_query_bindings`](TriggerRegistry::validate_query_bindings).
     RequestQuery,
+    /// Request-serving: `request:mutation`.
+    ///
+    /// The write-side counterpart of [`RequestQuery`](Self::RequestQuery): the function
+    /// answers a GraphQL root mutation field, whose definition declares
+    /// `function = "<name>"` in place of `sql_source`. Its writes go through
+    /// `fraiseql_query` as the caller, so each meets the written mutation's gates and is
+    /// recorded in the change log; the pairing is checked by
+    /// [`validate_mutation_bindings`](TriggerRegistry::validate_mutation_bindings).
+    RequestMutation,
+}
+
+/// The two kinds of request-serving function, and how each names itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    /// `request:query`: answers a root query field.
+    Query,
+    /// `request:mutation`: answers a root mutation field.
+    Mutation,
+}
+
+impl RequestKind {
+    /// The trigger string that declares this kind.
+    #[must_use]
+    pub const fn trigger(self) -> &'static str {
+        match self {
+            Self::Query => "request:query",
+            Self::Mutation => "request:mutation",
+        }
+    }
+
+    /// The kind of root field this kind answers: `query` or `mutation`.
+    #[must_use]
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Mutation => "mutation",
+        }
+    }
 }
 
 impl ParsedTrigger {
@@ -171,6 +209,10 @@ impl ParsedTrigger {
             Some("request") if parts.len() == 2 && parts[1] == "query" => {
                 Ok(ParsedTrigger::RequestQuery)
             },
+            // Exactly two parts, for the same reason.
+            Some("request") if parts.len() == 2 && parts[1] == "mutation" => {
+                Ok(ParsedTrigger::RequestMutation)
+            },
             _ => Err(RegistryError {
                 message: format!("Invalid trigger format: {}", trigger),
             }),
@@ -189,6 +231,7 @@ impl ParsedTrigger {
             ParsedTrigger::Cron { .. } => "cron",
             ParsedTrigger::Http { .. } => "http",
             ParsedTrigger::RequestQuery => "request:query",
+            ParsedTrigger::RequestMutation => "request:mutation",
         }
     }
 
@@ -233,6 +276,16 @@ impl ParsedTrigger {
     pub const fn is_request_query(&self) -> bool {
         matches!(self, ParsedTrigger::RequestQuery)
     }
+
+    /// The request-serving kind this trigger declares, or `None` for an event trigger.
+    #[must_use]
+    pub const fn request_kind(&self) -> Option<RequestKind> {
+        match self {
+            ParsedTrigger::RequestQuery => Some(RequestKind::Query),
+            ParsedTrigger::RequestMutation => Some(RequestKind::Mutation),
+            _ => None,
+        }
+    }
 }
 
 /// One query's declared binding to a request-serving function (#1329).
@@ -243,6 +296,15 @@ impl ParsedTrigger {
 pub struct QueryFunctionBinding<'a> {
     /// The root query field that declares `function = "<name>"`.
     pub query:    &'a str,
+    /// The function name it declares.
+    pub function: &'a str,
+}
+
+/// One mutation's declared binding to a `request:mutation` function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MutationFunctionBinding<'a> {
+    /// The root mutation field that declares `function = "<name>"`.
+    pub mutation: &'a str,
     /// The function name it declares.
     pub function: &'a str,
 }
@@ -263,27 +325,30 @@ fn name_list<'a>(names: impl Iterator<Item = &'a str>) -> String {
 #[derive(Debug, Default)]
 pub struct TriggerRegistry {
     /// After-mutation triggers indexed by entity and operation.
-    pub after_mutation_triggers:  TriggerMatcher,
+    pub after_mutation_triggers:    TriggerMatcher,
     /// After-capture triggers (#366) — fire on externally-captured writes, indexed
     /// by entity and operation. Structurally identical to after:mutation triggers
     /// (entity + operation + `when` predicates), kept in a separate matcher because
     /// they fire from the change-log reader, not the mutation route.
-    pub after_capture_triggers:   TriggerMatcher,
+    pub after_capture_triggers:     TriggerMatcher,
     /// Before-mutation triggers indexed by mutation name.
-    pub before_mutation_triggers: Vec<BeforeMutationTrigger>,
+    pub before_mutation_triggers:   Vec<BeforeMutationTrigger>,
     /// Cron-scheduled triggers.
-    pub cron_triggers:            Vec<crate::triggers::cron::CronTrigger>,
+    pub cron_triggers:              Vec<crate::triggers::cron::CronTrigger>,
     /// `after:ingest` triggers for inbound-message ingestion.
-    pub ingest_triggers:          Vec<IngestTrigger>,
+    pub ingest_triggers:            Vec<IngestTrigger>,
     /// Names of the `request:query` functions (#1329), in declaration order.
     ///
     /// Not a matcher, because nothing matches on them: a request-serving function
     /// is reached from the compiled query that names it, never from an event. The
     /// list exists so a dispatcher can answer "may this name be invoked to serve a
     /// read?" without re-parsing every trigger string.
-    pub request_query_functions:  Vec<String>,
+    pub request_query_functions:    Vec<String>,
+    /// Names of the `request:mutation` functions, in declaration order: reached from
+    /// the compiled mutation that names each one, never from an event.
+    pub request_mutation_functions: Vec<String>,
     /// Total function definitions loaded.
-    pub function_count:           usize,
+    pub function_count:             usize,
 }
 
 /// Refuse the first setting `func` declares that its trigger kind does not apply.
@@ -417,35 +482,65 @@ impl TriggerRegistry {
         bindings: &[QueryFunctionBinding<'_>],
         functions: &[FunctionDefinition],
     ) -> Result<(), RegistryError> {
+        Self::validate_request_bindings(
+            RequestKind::Query,
+            &bindings.iter().map(|b| (b.query, b.function)).collect::<Vec<_>>(),
+            functions,
+        )
+    }
+
+    /// Validate the pairing between function-answered mutations and `request:mutation`
+    /// functions, in both directions, by the three rules
+    /// [`validate_query_bindings`](Self::validate_query_bindings) states for queries.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] naming each mutation or function that does not pair.
+    pub fn validate_mutation_bindings(
+        bindings: &[MutationFunctionBinding<'_>],
+        functions: &[FunctionDefinition],
+    ) -> Result<(), RegistryError> {
+        Self::validate_request_bindings(
+            RequestKind::Mutation,
+            &bindings.iter().map(|b| (b.mutation, b.function)).collect::<Vec<_>>(),
+            functions,
+        )
+    }
+
+    /// The pairing check both kinds share: each `(field, function)` binding of `kind`,
+    /// and each function of `kind`.
+    fn validate_request_bindings(
+        kind: RequestKind,
+        bindings: &[(&str, &str)],
+        functions: &[FunctionDefinition],
+    ) -> Result<(), RegistryError> {
+        let (field, trigger) = (kind.field(), kind.trigger());
         let mut failures: Vec<String> = Vec::new();
 
-        for binding in bindings {
-            match functions.iter().find(|f| f.name == binding.function) {
+        for &(name, function) in bindings {
+            match functions.iter().find(|f| f.name == function) {
                 None => failures.push(format!(
-                    "  query `{}`: function = `{}` names no declared function. Declared \
-                     request-serving functions are: {}",
-                    binding.query,
-                    binding.function,
-                    name_list(Self::request_query_names(functions)),
+                    "  {field} `{name}`: function = `{function}` names no declared function. \
+                     Declared {trigger} functions are: {}",
+                    name_list(Self::request_names(kind, functions)),
                 )),
-                Some(declared) if !Self::serves_requests(declared) => failures.push(format!(
-                    "  query `{}`: function = `{}` names a function whose trigger is `{}`. A \
-                     query may only be backed by a function declared `request:query` — an \
-                     event-triggered function is invoked with an event payload, not with \
-                     this query's arguments, so it would never answer the read it is bound \
-                     to",
-                    binding.query, binding.function, declared.trigger,
+                Some(declared) if !Self::serves(kind, declared) => failures.push(format!(
+                    "  {field} `{name}`: function = `{function}` names a function whose trigger \
+                     is `{}`. A {field} may only be answered by a function declared \
+                     `{trigger}` — any other function is invoked with another contract, so it \
+                     would never answer the {field} it is bound to",
+                    declared.trigger,
                 )),
                 Some(_) => {},
             }
         }
 
-        for definition in functions.iter().filter(|f| Self::serves_requests(f)) {
-            if !bindings.iter().any(|b| b.function == definition.name) {
+        for definition in functions.iter().filter(|f| Self::serves(kind, f)) {
+            if !bindings.iter().any(|&(_, function)| function == definition.name) {
                 failures.push(format!(
-                    "  function `{}`: trigger `request:query` is served by the query that \
-                     declares `function = \"{}\"`, and no query does. Declare it on a \
-                     root query field, or remove the function — as declared it loads, the \
+                    "  function `{}`: trigger `{trigger}` is served by the {field} that \
+                     declares `function = \"{}\"`, and no {field} does. Declare it on a root \
+                     {field} field, or remove the function — as declared it loads, the \
                      server boots, and nothing ever invokes it",
                     definition.name, definition.name,
                 ));
@@ -457,25 +552,28 @@ impl TriggerRegistry {
         }
         Err(RegistryError {
             message: format!(
-                "{} function-backed query binding(s) do not pair:\n{}",
+                "{} function-backed {field} binding(s) do not pair:\n{}",
                 failures.len(),
                 failures.join("\n")
             ),
         })
     }
 
-    /// Whether this definition declares the request-serving trigger.
+    /// Whether this definition declares the request-serving trigger of `kind`.
     ///
     /// A trigger that does not parse is not one: it is refused by
     /// [`validate_definitions`](Self::validate_definitions), whose diagnosis is the
     /// useful one, so treating it as "not request-serving" here cannot mask it.
-    fn serves_requests(definition: &FunctionDefinition) -> bool {
-        ParsedTrigger::parse(&definition.trigger).is_ok_and(|t| t.is_request_query())
+    fn serves(kind: RequestKind, definition: &FunctionDefinition) -> bool {
+        ParsedTrigger::parse(&definition.trigger).is_ok_and(|t| t.request_kind() == Some(kind))
     }
 
-    /// The names of the `request:query` functions, for a diagnostic.
-    fn request_query_names(functions: &[FunctionDefinition]) -> impl Iterator<Item = &str> {
-        functions.iter().filter(|f| Self::serves_requests(f)).map(|f| f.name.as_str())
+    /// The names of the functions of `kind`, for a diagnostic.
+    fn request_names(
+        kind: RequestKind,
+        functions: &[FunctionDefinition],
+    ) -> impl Iterator<Item = &str> {
+        functions.iter().filter(move |f| Self::serves(kind, f)).map(|f| f.name.as_str())
     }
 
     /// Load triggers from function definitions.
@@ -755,6 +853,45 @@ impl TriggerRegistry {
                     // pairing is checked by `validate_query_bindings`, which needs
                     // the schema this call does not have.
                     registry.request_query_functions.push(func.name.clone());
+                },
+                ParsedTrigger::RequestMutation => {
+                    // It writes as its caller, through the write bridge, and answers a client
+                    // that is waiting rather than being dispatched.
+                    refuse_unapplied_settings(
+                        func,
+                        "a request-serving function",
+                        &[
+                            (
+                                "run_as",
+                                func.run_as.is_some(),
+                                "a request:mutation function writes as its caller — a ceiling \
+                             would let anyone who may call the mutation write as another \
+                             identity",
+                            ),
+                            (
+                                "when",
+                                !func.when.is_empty(),
+                                "a `when` predicate is evaluated against a row image, and a \
+                             request-serving invocation has none: it is handed the mutation's \
+                             arguments",
+                            ),
+                            (
+                                "re_runnable",
+                                func.re_runnable,
+                                "it opts out of durable dispatch, and a request-serving invocation \
+                             is not dispatched — it answers a client that is waiting",
+                            ),
+                            (
+                                "retry",
+                                func.retry.is_some(),
+                                "a retry policy governs durable dispatch; a failed write is \
+                             reported to the caller, who decides whether to send it again",
+                            ),
+                        ],
+                    )?;
+                    // Reached from the compiled mutation that names it; the pairing is
+                    // checked by `validate_mutation_bindings`.
+                    registry.request_mutation_functions.push(func.name.clone());
                 },
                 ParsedTrigger::Cron { expression } => {
                     // A cron function runs under its `run_as`, once per window: a failed

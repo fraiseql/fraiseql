@@ -19,7 +19,7 @@
 //!   widening step to get wrong: a hook cannot read what its caller could not.
 //!
 //! Read-only enforcement lives one layer down, in
-//! [`Executor::execute_read_only`](crate::runtime::Executor), so it is decided on
+//! [`Executor::execute_for_guest`](crate::runtime::Executor), so it is decided on
 //! the same classification the dispatch would have routed on.
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -42,6 +42,9 @@ pub(in super::super) struct CallerScopedReader {
     /// The meter each read is charged to: the request's, for a write's hook and for a
     /// function-backed query's function. `None` charges nothing.
     meter:     Option<Arc<dyn CostMeter>>,
+    /// Whether a document may write: only for the function answering a mutation, whose
+    /// writes are its caller's.
+    writes:    bool,
 }
 
 impl CallerScopedReader {
@@ -57,6 +60,20 @@ impl CallerScopedReader {
             ctx,
             principal: principal.cloned(),
             meter: None,
+            writes: false,
+        }
+    }
+
+    /// Bind a bridge that also writes to `ctx`, running as `principal`: the one a
+    /// `request:mutation` function writes through. Each write it runs is a mutation of its
+    /// own, through the same chokepoint and gates as the caller's would be.
+    pub(in super::super) fn writer(
+        ctx: Arc<ExecutorContext>,
+        principal: Option<&SecurityContext>,
+    ) -> Self {
+        Self {
+            writes: true,
+            ..Self::new(ctx, principal)
         }
     }
 
@@ -76,11 +93,12 @@ impl GuestQueryBridge for CallerScopedReader {
         let executor = Executor::from_ctx(Arc::clone(&self.ctx));
         Box::pin(async move {
             executor
-                .execute_read_only(
+                .execute_for_guest(
                     graphql,
                     variables,
                     self.principal.as_ref(),
                     self.meter.as_deref(),
+                    self.writes,
                 )
                 .await
         })

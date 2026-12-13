@@ -33,8 +33,8 @@ pub enum FunctionPayloadShape {
     Cron,
     /// `after:ingest` — a normalized inbound message.
     Ingest,
-    /// `request:query` — the resolved arguments of the root query field being
-    /// answered (#1329).
+    /// `request:query` or `request:mutation` — the resolved arguments of the root query
+    /// (#1329) or mutation field being answered.
     ///
     /// Carries **every** query that names this function, because the binding runs
     /// query → function and nothing stops two from naming one aggregator. The guest
@@ -43,12 +43,12 @@ pub enum FunctionPayloadShape {
     /// each field as present-or-absent and lose exactly the fact that tells the
     /// guest which shape it received.
     Request {
-        /// The queries that declare `function = "<name>"`, in schema order.
+        /// The queries, or mutations, that declare `function = "<name>"`, in schema order.
         fields: Vec<RequestQueryField>,
     },
 }
 
-/// One root query field a `request:query` function answers, with its arguments.
+/// One root field a request-serving function answers, with its arguments.
 pub struct RequestQueryField {
     /// The query field name, as it appears in the document.
     pub name:      String,

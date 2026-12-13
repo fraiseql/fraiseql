@@ -1472,7 +1472,7 @@ pub(in super::super) async fn execute_mutation_impl(
     // reach the database further down, so this cannot decay back into a check that some
     // later entry point forgets to make.
     let writer = ctx.writer(mutation_name)?;
-    let prepared = prepare_write(
+    let prepared = match prepare_write(
         ctx,
         mutation_name,
         response_key,
@@ -1481,7 +1481,11 @@ pub(in super::super) async fn execute_mutation_impl(
         selections,
         arguments,
     )
-    .await?;
+    .await?
+    {
+        Prepared::Sql(prepared) => prepared,
+        Prepared::Function(function) => return function.answer().await,
+    };
     let parts = prepared.parts();
     let sink = dispatch_sink(ctx);
     let request = parts.request(&prepared).with_dispatch_ledger(sink.as_ref());
@@ -1561,7 +1565,7 @@ async fn prepare_write<'a>(
     security_ctx: Option<&'a SecurityContext>,
     selections: WriteSelections<'_>,
     arguments: WriteArguments<'_>,
-) -> Result<PreparedWrite<'a>> {
+) -> Result<Prepared<'a>> {
     let selections = selections.as_slice();
 
     // #633: a tenant over its storage quota writes nothing, whatever the transport. Asked
@@ -1715,35 +1719,6 @@ async fn prepare_write<'a>(
         ctx.config.suggestions,
     )?;
 
-    // 2. Require a sql_source (PostgreSQL function name).
-    //
-    // Fall back to the operation's table field when sql_source is absent.
-    // The CLI compiler stores the SQL function name in both places
-    // (sql_source and operation.{Insert|Update|Delete}.table), but older or
-    // alternate compilation paths (e.g. fraiseql-core's own codegen) may only
-    // populate operation.table and leave sql_source as None.
-    let sql_source_owned: String;
-    let sql_source: &str = if let Some(src) = mutation_def.sql_source.as_deref() {
-        src
-    } else {
-        match &mutation_def.operation {
-            MutationOperation::Insert { table }
-            | MutationOperation::Update { table }
-            | MutationOperation::Delete { table }
-                if !table.is_empty() =>
-            {
-                sql_source_owned = table.clone();
-                &sql_source_owned
-            },
-            _ => {
-                return Err(FraiseQLError::Validation {
-                    message: format!("Mutation '{mutation_name}' has no sql_source configured"),
-                    path:    None,
-                });
-            },
-        }
-    };
-
     // 3. Build positional args Vec from variables in ArgumentDefinition order. Validate that every
     //    required (non-nullable, no default) argument is present.
     //
@@ -1880,6 +1855,60 @@ async fn prepare_write<'a>(
         variables,
     );
     let variables = enum_coerced.as_ref().or(variables);
+
+    // A mutation a `request:mutation` function answers writes nothing here: its function
+    // does, through the bridge, as the caller. Every gate above has run, on the
+    // arguments the function will be handed.
+    if let Some(function) = mutation_def.function.as_deref() {
+        let selection_variables = match arguments {
+            WriteArguments::Payload => variables,
+            WriteArguments::Document(_) => request_variables,
+        };
+        let (selections, payload_gates) =
+            payload_selection(ctx, security_ctx, mutation_def, selections, selection_variables)?;
+        return Ok(Prepared::Function(FunctionWrite {
+            ctx,
+            mutation_def,
+            mutation_name,
+            security_ctx,
+            function,
+            arguments: sorted_arguments(variables),
+            response_key: response_key.to_string(),
+            selections,
+            authz_variables,
+            payload_gates,
+        }));
+    }
+
+    // 2. Require a sql_source (PostgreSQL function name).
+    //
+    // Fall back to the operation's table field when sql_source is absent.
+    // The CLI compiler stores the SQL function name in both places
+    // (sql_source and operation.{Insert|Update|Delete}.table), but older or
+    // alternate compilation paths (e.g. fraiseql-core's own codegen) may only
+    // populate operation.table and leave sql_source as None.
+    let sql_source_owned: String;
+    let sql_source: &str = if let Some(src) = mutation_def.sql_source.as_deref() {
+        src
+    } else {
+        match &mutation_def.operation {
+            MutationOperation::Insert { table }
+            | MutationOperation::Update { table }
+            | MutationOperation::Delete { table }
+                if !table.is_empty() =>
+            {
+                sql_source_owned = table.clone();
+                &sql_source_owned
+            },
+            _ => {
+                return Err(FraiseQLError::Validation {
+                    message: format!("Mutation '{mutation_name}' has no sql_source configured"),
+                    path:    None,
+                });
+            },
+        }
+    };
+
     let vars_obj = variables.and_then(|v| v.as_object());
 
     let mut missing_required: Vec<&str> = Vec::new();
@@ -2102,24 +2131,8 @@ async fn prepare_write<'a>(
         WriteArguments::Payload => variables,
         WriteArguments::Document(_) => request_variables,
     };
-    let variables_map = crate::graphql::selection_set::variables_map(selection_variables);
-    let filtered_selections = crate::graphql::selection_set::filter(selections, &variables_map)?;
-    let selections: &[FieldSelection] = &filtered_selections;
-
-    // 4a. The payload selection meets the read gates a query of the same entities meets —
-    //      `requires_scope` at every level, a nested level's read role, actor type and #422
-    //      authorizer, and its row security over the returned document (`payload_gates`).
-    //      Everything that can refuse is decided here, before the write, so a refused
-    //      selection never runs the function; masking and the row filter follow it. On the
-    //      post-directive selection, as the query path classifies.
-    let payload_gates = PayloadGates::classify(
-        ctx,
-        security_ctx,
-        selection_variables,
-        &mutation_def.return_type,
-        mutation_def.cascade,
-        selections,
-    )?;
+    let (filtered_selections, payload_gates) =
+        payload_selection(ctx, security_ctx, mutation_def, selections, selection_variables)?;
 
     // 3b. Resolve session variables once and pass them to the adapter call so
     //     they are applied on the same connection / transaction as the function
@@ -2186,7 +2199,7 @@ async fn prepare_write<'a>(
                 .collect()
         });
 
-    Ok(PreparedWrite {
+    Ok(Prepared::Sql(PreparedWrite {
         ctx,
         mutation_def,
         mutation_name,
@@ -2202,7 +2215,140 @@ async fn prepare_write<'a>(
         changelog_object_type: write_changelog.then_some(changelog_object_type),
         trace_context_json,
         derived_views,
-    })
+    }))
+}
+
+/// The payload selection after `@skip`/`@include`, and the read gates it meets.
+///
+/// Evaluated against the request's variables before projecting, so conditional fields are
+/// honoured exactly as on the query path, through the shared routine, so a selection of one
+/// response key written twice merges here as on the query path (§ 6.3.2). The payload
+/// selection then meets the read gates a query of the same entities meets —
+/// `requires_scope` at every level, a nested level's read role, actor type and #422
+/// authorizer, and its row security over the returned document (`payload_gates`).
+/// Everything that can refuse is decided here, before the write, so a refused selection
+/// never runs the function; masking and the row filter follow it.
+fn payload_selection(
+    ctx: &Arc<ExecutorContext>,
+    security_ctx: Option<&SecurityContext>,
+    mutation_def: &crate::schema::MutationDefinition,
+    selections: &[FieldSelection],
+    selection_variables: Option<&serde_json::Value>,
+) -> Result<(Vec<FieldSelection>, PayloadGates)> {
+    let variables_map = crate::graphql::selection_set::variables_map(selection_variables);
+    let filtered = crate::graphql::selection_set::filter(selections, &variables_map)?;
+    let payload_gates = PayloadGates::classify(
+        ctx,
+        security_ctx,
+        selection_variables,
+        &mutation_def.return_type,
+        mutation_def.cascade,
+        &filtered,
+    )?;
+    Ok((filtered, payload_gates))
+}
+
+/// The arguments a function is handed, as one object with its keys sorted, so a guest sees
+/// the same payload for the same request in every process.
+fn sorted_arguments(variables: Option<&serde_json::Value>) -> serde_json::Value {
+    let sorted: serde_json::Map<String, serde_json::Value> =
+        variables.and_then(serde_json::Value::as_object).map_or_default(|object| {
+            object
+                .iter()
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into_iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        });
+    serde_json::Value::Object(sorted)
+}
+
+/// A mutation call with every gate before its write asked: written by its SQL function, or
+/// answered by a `request:mutation` function.
+enum Prepared<'a> {
+    /// Its SQL function writes it.
+    Sql(PreparedWrite<'a>),
+    /// A function answers it.
+    Function(FunctionWrite<'a>),
+}
+
+/// A mutation a `request:mutation` function answers, decided: every gate before the call has
+/// been asked, and the payload selection and its read gates are fixed.
+struct FunctionWrite<'a> {
+    ctx:             &'a Arc<ExecutorContext>,
+    mutation_def:    &'a crate::schema::MutationDefinition,
+    mutation_name:   &'a str,
+    security_ctx:    Option<&'a SecurityContext>,
+    function:        &'a str,
+    /// The arguments the function is handed, as the write would have bound them.
+    arguments:       serde_json::Value,
+    response_key:    String,
+    /// The payload selection, after `@skip`/`@include`.
+    selections:      Vec<FieldSelection>,
+    authz_variables: std::collections::HashMap<String, serde_json::Value>,
+    payload_gates:   PayloadGates,
+}
+
+impl FunctionWrite<'_> {
+    /// Ask the function for the field's data, and serve it as the mutation's entity.
+    ///
+    /// The function writes through a caller-scoped bridge, so each of its writes is a
+    /// mutation of its own: it meets that mutation's gates, is recorded in the change log
+    /// and fires its `after:mutation` functions. This call writes nothing itself.
+    async fn answer(self) -> Result<MutationExecution> {
+        let (ctx, mutation_name, function) = (self.ctx, self.mutation_name, self.function);
+        let resolver = ctx.config.query_function_resolver.as_ref().ok_or_else(|| {
+            FraiseQLError::Validation {
+                message: format!(
+                    "`{mutation_name}` is answered by the function `{function}`, and this server \
+                     has no function resolver wired, so the mutation cannot run. Build the \
+                     server with the `functions-runtime` feature, or remove the binding and \
+                     recompile the schema."
+                ),
+                path:    Some(mutation_name.to_string()),
+            }
+        })?;
+        let writer = Arc::new(
+            crate::runtime::executor::support::hook_reader::CallerScopedReader::writer(
+                Arc::clone(ctx),
+                self.security_ctx,
+            )
+            .with_meter(crate::security::request_read_meter::scoped_request_read_meter()),
+        );
+        let entity = resolver
+            .resolve(crate::runtime::QueryFunctionRequest {
+                kind: crate::runtime::RequestFunctionKind::Mutation,
+                function,
+                field: mutation_name,
+                arguments: &self.arguments,
+                principal: self.security_ctx,
+                reader: writer,
+            })
+            .await?;
+        let outcome = MutationOutcome::Success {
+            entity,
+            entity_type: Some(self.mutation_def.return_type.clone()),
+            entity_id: None,
+            cascade: None,
+            updated_fields: Vec::new(),
+            result: None,
+        };
+        let (result_json, answered) = build_mutation_result(
+            ctx,
+            self.security_ctx,
+            &self.payload_gates,
+            outcome.clone(),
+            &self.mutation_def.return_type,
+            false,
+            &self.selections,
+            &self.authz_variables,
+        )?;
+        Ok(MutationExecution {
+            data: ResultProjector::wrap_in_data_envelope(result_json, &self.response_key),
+            outcome,
+            answered,
+        })
+    }
 }
 
 /// A mutation call, decided: every gate that can be asked before the write has been asked,
@@ -2733,10 +2879,24 @@ pub(in super::super) async fn execute_mutation_batch_impl(
     selections: WriteSelections<'_>,
 ) -> Result<Vec<MutationExecution>> {
     let writer = ctx.writer(mutation_name)?;
+    // A batch commits its items in one transaction; a function's writes are mutations of
+    // their own, each in its own, so a batch of them could not commit all or none.
+    // Refused before any item's gates run, so no `before:mutation` hook runs for a batch
+    // that cannot.
+    if ctx.schema.find_mutation(mutation_name).is_some_and(|m| m.function.is_some()) {
+        return Err(FraiseQLError::Validation {
+            message: format!(
+                "Mutation '{mutation_name}' is answered by a function, and a batch commits all of \
+                 its items or none, which a function's own writes cannot: send each item as its \
+                 own mutation"
+            ),
+            path:    None,
+        });
+    }
     let count = items.len();
     let mut prepared = Vec::with_capacity(count);
     for (index, item) in items.iter().enumerate() {
-        let write = prepare_write(
+        let Prepared::Sql(write) = prepare_write(
             ctx,
             mutation_name,
             mutation_name,
@@ -2746,7 +2906,16 @@ pub(in super::super) async fn execute_mutation_batch_impl(
             WriteArguments::Payload,
         )
         .await
-        .map_err(|e| e.in_batch_item(index, count))?;
+        .map_err(|e| e.in_batch_item(index, count))?
+        else {
+            return Err(FraiseQLError::Internal {
+                message: format!(
+                    "Mutation '{mutation_name}': a function-answered mutation reached the batch \
+                     path past its refusal"
+                ),
+                source:  None,
+            });
+        };
         prepared.push(write);
     }
     let parts: Vec<WriteParts<'_>> = prepared.iter().map(PreparedWrite::parts).collect();
@@ -2836,3 +3005,6 @@ fn cascade_delivery(schema: &CompiledSchema, typename: &str) -> CascadeDelivery 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod function_tests;

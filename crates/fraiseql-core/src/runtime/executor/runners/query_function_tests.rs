@@ -399,7 +399,7 @@ async fn a_resolver_failure_surfaces() {
 ///
 /// The bridge is what a guest reads through, so without this a function-backed field
 /// reading itself recurses — one isolate per level — until the query times out.
-/// Asserted through `execute_read_only`, the bridge's own entry point, because that
+/// Asserted through `execute_for_guest`, the bridge's own entry point, because that
 /// is the only door the refusal guards.
 #[tokio::test]
 async fn the_read_bridge_refuses_a_function_backed_field() {
@@ -409,7 +409,7 @@ async fn the_read_bridge_refuses_a_function_backed_field() {
     );
 
     let error = executor
-        .execute_read_only(DOCUMENT, None, None, None)
+        .execute_for_guest(DOCUMENT, None, None, None, false)
         .await
         .expect_err("a guest may not invoke a function from inside one")
         .to_string();
@@ -433,7 +433,13 @@ async fn an_alias_does_not_get_a_function_backed_field_past_the_bridge() {
     );
 
     executor
-        .execute_read_only(r#"{ preview: quotePreview(sku: "ABC-1") { id } }"#, None, None, None)
+        .execute_for_guest(
+            r#"{ preview: quotePreview(sku: "ABC-1") { id } }"#,
+            None,
+            None,
+            None,
+            false,
+        )
         .await
         .expect_err("an alias must not reach a function the bare name cannot");
 }
@@ -464,7 +470,10 @@ async fn the_read_bridge_still_serves_a_sql_backed_field() {
         RuntimeConfig::default(),
     );
 
-    let response = executor.execute_read_only("{ rows { id } }", None, None, None).await.unwrap();
+    let response = executor
+        .execute_for_guest("{ rows { id } }", None, None, None, false)
+        .await
+        .unwrap();
     assert_eq!(response["data"]["rows"][0]["id"], "r-1");
 }
 

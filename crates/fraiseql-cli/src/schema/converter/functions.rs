@@ -26,7 +26,9 @@ use anyhow::{Result, bail};
 use fraiseql_core::schema::CompiledSchema;
 use fraiseql_functions::{
     FunctionsConfig, RuntimeType,
-    triggers::registry::{ParsedTrigger, QueryFunctionBinding, TriggerRegistry},
+    triggers::registry::{
+        MutationFunctionBinding, ParsedTrigger, QueryFunctionBinding, TriggerRegistry,
+    },
 };
 
 /// Validate the compiled `functions` section against the schema it ships with.
@@ -62,6 +64,21 @@ pub fn validate_against_schema(
     // rule the server's loader applies at boot, from its one implementation.
     let bindings: Vec<QueryFunctionBinding<'_>> = query_function_bindings(schema);
     if let Err(error) = TriggerRegistry::validate_query_bindings(&bindings, definitions) {
+        bail!("{}", error.message);
+    }
+    // And the mutation ↔ `request:mutation` pairing, by the same rule.
+    let mutation_bindings: Vec<MutationFunctionBinding<'_>> = schema
+        .mutations
+        .iter()
+        .filter_map(|mutation| {
+            mutation.function.as_deref().map(|function| MutationFunctionBinding {
+                mutation: mutation.name.as_str(),
+                function,
+            })
+        })
+        .collect();
+    if let Err(error) = TriggerRegistry::validate_mutation_bindings(&mutation_bindings, definitions)
+    {
         bail!("{}", error.message);
     }
 
@@ -116,9 +133,10 @@ pub fn validate_against_schema(
             // FraiseQL, `cron` names no schema object, and `after:ingest` names an
             // inbound source — none of them cross-reference the schema. `http:` and
             // `after:storage` never reach here: `validate_definitions` refuses them.
-            // `request:query` does cross-reference the schema, and is checked above
-            // by `validate_query_bindings` — in the other direction as well, which
-            // this loop's shape (one pass over the definitions) cannot express.
+            // `request:query` and `request:mutation` do cross-reference the schema, and
+            // are checked above by `validate_query_bindings` and
+            // `validate_mutation_bindings` — in the other direction as well, which this
+            // loop's shape (one pass over the definitions) cannot express.
             _ => {},
         }
     }

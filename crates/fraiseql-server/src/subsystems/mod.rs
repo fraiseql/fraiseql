@@ -98,8 +98,8 @@ pub struct BeforeMutationHooks {
     #[cfg(feature = "functions-runtime")]
     pub egress: std::sync::Arc<[String]>,
 
-    /// Per-function declared `timeout_ms` for `request:query` functions (#1329),
-    /// keyed by function name.
+    /// Per-function declared `timeout_ms` for request-serving functions —
+    /// `request:query` (#1329) and `request:mutation` — keyed by function name.
     ///
     /// Present for every request-serving function and `None` inside when the
     /// author declared no ceiling, so "this function is request-serving" and "this
@@ -350,7 +350,7 @@ impl FunctionsSubsystem {
             .iter()
             .filter(|def| {
                 fraiseql_functions::triggers::registry::ParsedTrigger::parse(&def.trigger)
-                    .is_ok_and(|trigger| trigger.is_request_query())
+                    .is_ok_and(|trigger| trigger.request_kind().is_some())
             })
             .map(|def| (def.name.clone(), def.timeout_ms))
             .collect();
