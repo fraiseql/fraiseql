@@ -14,6 +14,7 @@
 | Deploy on FreeBSD (Jails + ZFS + Caddy) | [`docs/guides/freebsd-deployment.md`](guides/freebsd-deployment.md) |
 | Understand the cache system | [`docs/modules/cache.md`](modules/cache.md) |
 | Serve text in several languages (localized fields, request locale) | [`docs/guides/localization.md`](guides/localization.md) |
+| Hold an input field's values to rules (email, pattern, length, range, …) | [`docs/features/input-rules.md`](features/input-rules.md) |
 | Understand what a missing non-null value returns | [`docs/features/non-null-completion.md`](features/non-null-completion.md) |
 | Write a `DateTime`, `LocalDateTime`, `Date` or `Time` value | [`docs/features/temporal-values.md`](features/temporal-values.md) |
 | Give SQL per-request values (claims, headers, literals) | [`docs/features/session-variables.md`](features/session-variables.md) |

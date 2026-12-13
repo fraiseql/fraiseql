@@ -358,6 +358,7 @@ class Employee:
 | `deprecated` | `str \| None` | `None` | Deprecation reason |
 | `description` | `str \| None` | `None` | Field description for schema docs |
 | `scoped_like_parent` | `bool` | `False` | Declares that the scoped type this field embeds is scoped like the type that holds it (see [Embedding a scoped type](#embedding-a-scoped-type)) |
+| `rules` | `list[Rule] \| None` | `None` | On an `@fraiseql.input` field only: the rules every written value is held to, built by `fraiseql.rule` (see [Input field rules](features/input-rules.md)) |
 
 ---
 
@@ -417,6 +418,19 @@ class CreatePostInput:
     body: str | None = None
     tags: list[str] | None = None
 ```
+
+A field can declare rules every value written at it is held to; a value that breaks one is
+refused before the mutation's SQL function runs:
+
+```python
+from fraiseql import rule
+
+@fraiseql.input
+class CreateUserInput:
+    email: Annotated[str, fraiseql.field(rules=[rule.email(), rule.length(max=255)])]
+```
+
+See [Input field rules](features/input-rules.md) for every rule and what is refused.
 
 ---
 

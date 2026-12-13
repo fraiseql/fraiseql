@@ -288,7 +288,7 @@ Custom GraphQL scalar type.
 |-------|------|----------|-------------|
 | `name` | `string` | yes | Scalar name, e.g. `"DateTime"` |
 | `description` | `string?` | no | Description |
-| `validation_rules` | `ValidationRule[]?` | no | **Refused** when non-empty: no compiled schema carries a scalar's rules, so none would run |
+| `validation_rules` | `ValidationRule[]?` | no | **Refused** when non-empty: no compiled schema carries a scalar's rules, so none would run. Declare them on the input fields instead (rules on custom scalars: #3337) |
 | `coerce_from` | `string[]?` | no | Accepted source types for coercion |
 | `serialize_as` | `string?` | no | Wire representation type |
 
@@ -378,7 +378,15 @@ Never present in `schema.json` — populated at compile time.
 ### `IntermediateInputObject` / `IntermediateInputField`
 
 Input objects are used as mutation arguments. `IntermediateInputField` carries `name`,
-`type`, `nullable`, `description`, `default`, `deprecated` and `localized`.
+`type`, `nullable`, `description`, `default`, `deprecated`, `localized` and
+`validation_rules`.
+
+`validation_rules` is the rules every value written at the field is held to, in the
+compiled spelling: `[{"type": "email"}, {"type": "length", "value": {"min": 1, "max": 255}}]`.
+The kinds are `email`, `phone`, `pattern`, `length`, `range`, `enum`, `checksum` (`luhn`
+or `mod97`), `all` and `any`; each is checked against the field's type at compile and at
+load. `required` and the object-level kinds are refused by name. See
+[Input field rules](../features/input-rules.md).
 
 A type in `types` marked `is_input: true` compiles to the same input object. Its fields are
 `IntermediateField`s, and every output-only member is **refused** by name rather than
@@ -386,10 +394,10 @@ dropped: `requires_scope`, `on_deny`, `authorize: true`, `function`, `hierarchy`
 `unique: true`, `vector_config`, `vector_distance`, and any directive other than
 `@deprecated`. Deprecation is carried.
 
-There is **no** `validation_rules` on an input field (either form) or an
-`IntermediateArgument`. The server does not enforce input validation rules yet (#1635), so
-a declared one is refused with a message naming the value and each rule; check the value
-in the mutation's SQL function instead.
+There is **no** `validation_rules` on a field of an `is_input` type or on an
+`IntermediateArgument`: a declared one is refused with a message naming the value and each
+rule. Declare the type under `input_types` to give its fields rules; an operation's own
+argument takes no rules (rules on arguments: #3336).
 
 ---
 

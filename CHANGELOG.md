@@ -18,6 +18,27 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Declared input rules are enforced, and the rule set is the one the input walk holds
+  (#1635).** A compiled schema whose input field declares `validation_rules` used to be
+  refused at load; it now loads and the server holds every written value to them. A rule
+  that cannot hold of its field's type (`length` on an `Int`, crossed bounds, an unknown
+  checksum algorithm) is refused at compile and at load. `required` is refused by name
+  (declare the field non-null, with `length` `min: 1` against an empty string), as are the
+  rules that read several fields of the object, `cross_field`, `one_of`, `any_of`,
+  `conditional_required` and `required_if_absent` (#3335). `conditional`, which nothing
+  evaluated, is gone: `ValidationRule::Conditional` is deleted and a schema declaring it is
+  refused as naming an unknown rule. Rules stay refused on an operation's argument (#3336),
+  a custom scalar (#3337) and a field of a `types` entry marked `is_input`. A `pattern` now
+  matches the whole value, as if written `^(?:…)$`: a pattern that relied on matching a
+  substring must say so (`.*abc.*`). For embedders, `fraiseql_core::validation` loses the
+  modules no request reached: `compile_time`, `composite`, `cross_field`, `custom_scalar`,
+  `date_validators`, `inheritance`, `input_object`, `mutual_exclusivity`,
+  `scalar_validator` and `validators`, with their re-exports, as do
+  `fraiseql_core::runtime::input_validator` and `PhoneNumberValidator`, `VinValidator` and
+  `CountryCodeValidator`; the CLI's `IntermediateInputField` gains `validation_rules`; and
+  `IntrospectionValidationRule` gains `rules`, serializing every member. A struct literal
+  adds the fields.
+
 - **A function reads only the environment variables it declares (#1653).** A function
   reads a variable through `env_var` when it lists it in its own `env` **and** the operator
   grants it in `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, which stays the ceiling. That one rule
@@ -2172,6 +2193,20 @@ disagreed, and the promise was the part that was wrong.
   and `operations: HashMap::new()` on the hooks declares none for any function.
 
 ### Added
+
+- **An input field's rules hold every value written at it (#1635).** A field of an input
+  type declares rules, with `fraiseql.field(rules=[...])` and `fraiseql.rule` in Python or
+  the field's `rules` option and `rule` in TypeScript, compiled to its `validation_rules`.
+  The rules are `email`, `phone` (E.164), `pattern` (a whole-value match), `length`
+  (characters), `range`, `enum`, `checksum` (`luhn`, `mod97`), and `all` and `any` over
+  them. A value that breaks one is refused before the mutation's SQL function runs, on
+  every write path (GraphQL, REST, gRPC, MCP, async operations and the functions bridge)
+  and in an input type used as a query argument: the first rule broken, named with the
+  field's path, never the value. Each item of a list field is held to the rules. The
+  compiler, and the server at load, check each rule against its field's type.
+  `__InputValue.validationRules` publishes the rules as the server applies them: a pattern
+  anchored, every member present (`null` where it does not apply), and the inner rules of
+  `all` and `any` under the new `rules` member. See `docs/features/input-rules.md`.
 
 - **A type can declare a period, and its rows carry `isCurrent`, `isPast` and `isFuture`
   (#1552).** A period names the fields a row's start date, end date and time zone are read
