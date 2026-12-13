@@ -266,219 +266,95 @@ pub fn type_ref_with_kind(name: &str, kind: TypeKind) -> IntrospectionType {
 }
 
 /// Convert a `ValidationRule` to its introspection representation.
+///
+/// A pattern is published as the regex the server matches with, anchored at both ends, so
+/// a client checking with it accepts and refuses what the server does.
 pub(super) fn build_validation_rule(
     rule: &crate::validation::rules::ValidationRule,
 ) -> IntrospectionValidationRule {
-    use crate::validation::rules::ValidationRule;
+    use crate::validation::{field_rules::kind, rules::ValidationRule};
+
+    let bare = IntrospectionValidationRule {
+        rule_type:       kind(rule).to_string(),
+        pattern:         None,
+        pattern_message: None,
+        min:             None,
+        max:             None,
+        allowed_values:  None,
+        algorithm:       None,
+        field_reference: None,
+        operator:        None,
+        field_list:      None,
+        rules:           None,
+        description:     None,
+    };
+    let length = |bound: Option<usize>| bound.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+    let described = |text: &str| Some(text.to_string());
 
     match rule {
         ValidationRule::Required => IntrospectionValidationRule {
-            rule_type:       "required".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     Some("Field is required".to_string()),
+            description: described("Field is required"),
+            ..bare
         },
         ValidationRule::Pattern { pattern, message } => IntrospectionValidationRule {
-            rule_type:       "pattern".to_string(),
-            pattern:         Some(pattern.as_str().to_string()),
+            pattern: Some(pattern.regex().as_str().to_string()),
             pattern_message: message.clone(),
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     message.clone(),
+            description: message.clone(),
+            ..bare
         },
         ValidationRule::Length { min, max } => IntrospectionValidationRule {
-            rule_type:       "length".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             min.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-            max:             max.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     None,
+            min: length(*min),
+            max: length(*max),
+            ..bare
         },
         ValidationRule::Range { min, max } => IntrospectionValidationRule {
-            rule_type:       "range".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             *min,
-            max:             *max,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     None,
+            min: *min,
+            max: *max,
+            ..bare
         },
         ValidationRule::Enum { values } => IntrospectionValidationRule {
-            rule_type:       "enum".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  Some(values.clone()),
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     None,
+            allowed_values: Some(values.clone()),
+            ..bare
         },
         ValidationRule::Checksum { algorithm } => IntrospectionValidationRule {
-            rule_type:       "checksum".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       Some(algorithm.clone()),
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     None,
+            algorithm: Some(algorithm.clone()),
+            ..bare
         },
         ValidationRule::CrossField { field, operator } => IntrospectionValidationRule {
-            rule_type:       "cross_field".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
             field_reference: Some(field.clone()),
-            operator:        Some(operator.clone()),
-            field_list:      None,
-            description:     None,
+            operator: Some(operator.clone()),
+            ..bare
         },
         ValidationRule::Conditional { .. } => IntrospectionValidationRule {
-            rule_type:       "conditional".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     Some("Conditional validation".to_string()),
+            description: described("Conditional validation"),
+            ..bare
         },
-        ValidationRule::All(_) => IntrospectionValidationRule {
-            rule_type:       "all".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     Some("All rules must pass".to_string()),
+        ValidationRule::All(rules) => IntrospectionValidationRule {
+            rules: Some(rules.iter().map(build_validation_rule).collect()),
+            description: described("All rules must pass"),
+            ..bare
         },
-        ValidationRule::Any(_) => IntrospectionValidationRule {
-            rule_type:       "any".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     Some("At least one rule must pass".to_string()),
+        ValidationRule::Any(rules) => IntrospectionValidationRule {
+            rules: Some(rules.iter().map(build_validation_rule).collect()),
+            description: described("At least one rule must pass"),
+            ..bare
         },
-        ValidationRule::OneOf { fields } => IntrospectionValidationRule {
-            rule_type:       "one_of".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      Some(fields.clone()),
-            description:     None,
+        ValidationRule::OneOf { fields } | ValidationRule::AnyOf { fields } => {
+            IntrospectionValidationRule {
+                field_list: Some(fields.clone()),
+                ..bare
+            }
         },
-        ValidationRule::AnyOf { fields } => IntrospectionValidationRule {
-            rule_type:       "any_of".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      Some(fields.clone()),
-            description:     None,
-        },
-        ValidationRule::ConditionalRequired { .. } => IntrospectionValidationRule {
-            rule_type:       "conditional_required".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     None,
-        },
-        ValidationRule::RequiredIfAbsent { .. } => IntrospectionValidationRule {
-            rule_type:       "required_if_absent".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     None,
+        ValidationRule::ConditionalRequired { .. } | ValidationRule::RequiredIfAbsent { .. } => {
+            bare
         },
         ValidationRule::Email => IntrospectionValidationRule {
-            rule_type:       "email".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     Some("Must be a valid email address".to_string()),
+            description: described("Must be a valid email address"),
+            ..bare
         },
         ValidationRule::Phone => IntrospectionValidationRule {
-            rule_type:       "phone".to_string(),
-            pattern:         None,
-            pattern_message: None,
-            min:             None,
-            max:             None,
-            allowed_values:  None,
-            algorithm:       None,
-            field_reference: None,
-            operator:        None,
-            field_list:      None,
-            description:     Some("Must be a valid E.164 phone number".to_string()),
+            description: described("Must be an E.164 phone number"),
+            ..bare
         },
     }
 }

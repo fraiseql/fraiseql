@@ -151,54 +151,50 @@ pub struct IntrospectionField {
     pub deprecation_reason: Option<String>,
 }
 
-/// Validation rule for input field in introspection format.
+/// A rule an input field holds every written value to, as `__InputValue.validationRules`
+/// publishes it.
 ///
-/// Converts internal `ValidationRule` enums to introspection-friendly format
-/// that clients can query and use for UI generation, form validation, etc.
+/// Every member is present, `null` where the rule kind has none, so a client that selects
+/// a member always finds it. A pattern is published as the server matches it, anchored at
+/// both ends; `all` and `any` publish the rules they combine under `rules`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntrospectionValidationRule {
-    /// Rule type name (required, pattern, range, enum, etc.)
+    /// The rule's kind, as the compiled schema spells it (`pattern`, `length`, `range`,
+    /// `enum`, `checksum`, `email`, `phone`, `all`, `any`).
     pub rule_type: String,
 
-    /// Pattern regex (for pattern rules)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The regular expression a `pattern` rule matches the whole value against.
     pub pattern: Option<String>,
 
-    /// Pattern error message
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The message a `pattern` rule refuses a value with.
     pub pattern_message: Option<String>,
 
-    /// Minimum value or length
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The least length (`length`) or value (`range`), inclusive.
     pub min: Option<i64>,
 
-    /// Maximum value or length
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The greatest length (`length`) or value (`range`), inclusive.
     pub max: Option<i64>,
 
-    /// Allowed enum values
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The values an `enum` rule allows.
     pub allowed_values: Option<Vec<String>>,
 
-    /// Checksum algorithm name
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The algorithm a `checksum` rule checks: `luhn` or `mod97`.
     pub algorithm: Option<String>,
 
-    /// Referenced field name (for cross-field rules)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The field a `cross_field` rule compares against.
     pub field_reference: Option<String>,
 
-    /// Comparison operator (for cross-field rules)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The comparison a `cross_field` rule makes.
     pub operator: Option<String>,
 
-    /// List of field names (for `one_of`, `any_of`, etc.)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The fields a `one_of` or `any_of` rule reads.
     pub field_list: Option<Vec<String>>,
 
-    /// Human-readable description
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The rules an `all` requires every one of, or an `any` at least one of.
+    pub rules: Option<Vec<IntrospectionValidationRule>>,
+
+    /// What the rule requires, in words.
     pub description: Option<String>,
 }
 
