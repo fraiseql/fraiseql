@@ -925,6 +925,22 @@ impl QueryRunner {
             });
         }
 
+        // A period flag is computed when a row is read, from the row's other keys; a
+        // row-shaped view stores no column of it, so the read is refused by name rather than
+        // answered from a column that is not there.
+        if let Some((field, period)) = columns.iter().find_map(|c| {
+            type_def.find_field(&c.name).and_then(|f| f.period.as_ref().map(|p| (f, p)))
+        }) {
+            return Err(FraiseQLError::Unsupported {
+                message: format!(
+                    "Field '{}.{}' is a flag of period `{}`, computed when a row is read; the \
+                     row-shaped read does not compute it, so it is not available on this \
+                     transport",
+                    type_def.name, field.name, period.name
+                ),
+            });
+        }
+
         if resolved.projection.is_some() {
             return Err(FraiseQLError::Unsupported {
                 message: format!(

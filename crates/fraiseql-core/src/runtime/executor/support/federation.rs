@@ -188,6 +188,21 @@ impl Executor {
                 false,
             )?;
         }
+        // A period flag is computed from keys of the row the resolver's lookup does not read:
+        // a selection of one is refused by name, before the read.
+        for typename in representations.iter().map(|r| r.typename.as_str()) {
+            if let Some((owner, field, period)) =
+                crate::runtime::period::selected_flag(&self.ctx.schema, typename, &entity_fields)
+            {
+                return Err(FraiseQLError::Unsupported {
+                    message: format!(
+                        "_entities: `{owner}.{field}` is a flag of period `{period}`, computed \
+                         when a row is read; an entity lookup does not compute it, so it is \
+                         not available through `_entities`"
+                    ),
+                });
+            }
+        }
         let nested_access = self.classify_entities_levels(
             &representations,
             &entity_fields,

@@ -2212,6 +2212,115 @@ mod row_read {
         );
     }
 
+    /// `User` with a period `membership`, its current flag `isMember`.
+    fn period_schema() -> CompiledSchema {
+        let mut schema = test_schema();
+        let mut flag = FieldDefinition::new("isMember", FieldType::Boolean);
+        flag.period = Some(crate::schema::PeriodFlag {
+            name:         "membership".to_string(),
+            flag:         crate::schema::PeriodFlagKind::Current,
+            start:        "joinedOn".to_string(),
+            end:          None,
+            zone:         None,
+            default_zone: "UTC".to_string(),
+            exclude_when: None,
+        });
+        schema.types.push(TypeDefinition {
+            fields: vec![
+                FieldDefinition::new("id", FieldType::Id),
+                FieldDefinition::new("name", FieldType::String),
+                FieldDefinition::new("joinedOn", FieldType::Date),
+                flag,
+                FieldDefinition::new("mentor", FieldType::Object("User".to_string())),
+            ],
+            ..TypeDefinition::new("User", "tb_users")
+        });
+        schema.build_indexes();
+        schema
+    }
+
+    /// A period flag has no column in the row-shaped view: a read naming it is refused by
+    /// the flag's and the period's name, before the database is asked.
+    #[tokio::test]
+    async fn a_period_flag_in_the_columns_is_refused_by_name() {
+        let schema = period_schema();
+        let qm = match_on(&schema, "{ users { id isMember } }");
+        let adapter = Arc::new(CapturingMockAdapter::new(vec![]).with_row_results(rows()));
+        let executor = Executor::new(schema, adapter.clone());
+
+        let err = executor
+            .execute_row_read(
+                &qm,
+                None,
+                None,
+                &cols(&["id", "isMember"]),
+                &executor.request_budget(),
+            )
+            .await
+            .unwrap_err();
+
+        match err {
+            crate::FraiseQLError::Unsupported { message } => assert!(
+                message.contains("User.isMember") && message.contains("`membership`"),
+                "message was: {message}"
+            ),
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        assert!(adapter.captured_row_read().is_none(), "refused before dispatch");
+    }
+
+    /// A `where` on a period flag, at the root, under a combinator or through a relation, is
+    /// refused by the flag's and the period's name before the database is asked.
+    #[tokio::test]
+    async fn a_where_on_a_period_flag_is_refused_by_name() {
+        for filter in [
+            "{isMember: {eq: true}}",
+            "{_or: [{name: {eq: \"a\"}}, {isMember: {eq: false}}]}",
+            "{mentor: {isMember: {eq: true}}}",
+        ] {
+            let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
+            let executor = Executor::new(period_schema(), adapter.clone());
+            let err = executor
+                .execute(&format!("{{ users(where: {filter}) {{ id }} }}"), None)
+                .await
+                .unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.contains("`User.isMember`") && message.contains("`membership`"),
+                "{filter}: {message}"
+            );
+            assert!(adapter.captured_where().is_none(), "{filter}: refused before the read");
+        }
+    }
+
+    /// Control: the same filter on a stored field is read.
+    #[tokio::test]
+    async fn the_same_where_on_a_stored_field_is_read() {
+        let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
+        let executor = Executor::new(period_schema(), adapter.clone());
+        executor
+            .execute("{ users(where: {name: {eq: \"a\"}}) { id } }", None)
+            .await
+            .unwrap();
+        assert!(adapter.captured_where().is_some());
+    }
+
+    /// The same type's read without the flag is served.
+    #[tokio::test]
+    async fn the_same_read_without_the_period_flag_is_served() {
+        let schema = period_schema();
+        let qm = match_on(&schema, "{ users { id name } }");
+        let adapter = Arc::new(CapturingMockAdapter::new(vec![]).with_row_results(rows()));
+        let executor = Executor::new(schema, adapter.clone());
+
+        executor
+            .execute_row_read(&qm, None, None, &cols(&["id", "name"]), &executor.request_budget())
+            .await
+            .unwrap();
+
+        assert!(adapter.captured_row_read().is_some());
+    }
+
     // ---- the compiled page-size ceiling (#421) ---------------------------
 
     /// Over the ceiling: refused, and nothing is read.

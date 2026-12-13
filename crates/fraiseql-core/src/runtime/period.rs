@@ -120,6 +120,59 @@ fn reaches<'s>(schema: &'s CompiledSchema, type_name: &'s str, seen: &mut Vec<&'
     })
 }
 
+/// The first period flag `fields`, a selection on `type_name`, selects at any depth, as
+/// `(type, field, period)`: what a read that cannot compute the flags refuses by name.
+#[must_use]
+pub fn selected_flag(
+    schema: &CompiledSchema,
+    type_name: &str,
+    fields: &[crate::graphql::FieldSelection],
+) -> Option<(String, String, String)> {
+    fields.iter().find_map(|sel| {
+        if let Some(member) = sel.name.strip_prefix("...on ") {
+            return selected_flag(schema, member.trim(), &sel.nested_fields);
+        }
+        let members: Vec<&str> = schema
+            .possible_types(type_name)
+            .map_or_else(|| vec![type_name], |members| members.into_iter().collect());
+        members.into_iter().find_map(|member| {
+            let td = schema.find_type(member)?;
+            let field = td.find_field(&sel.name)?;
+            if let Some(period) = &field.period {
+                return Some((td.name.to_string(), field.name.to_string(), period.name.clone()));
+            }
+            selected_flag(schema, object_type(&field.field_type)?, &sel.nested_fields)
+        })
+    })
+}
+
+/// The first period flag `filter`, a client's `where` on `type_name`, compares, as
+/// `(type, field, period)`, through `_and`, `_or`, `_not` and nested relations.
+#[must_use]
+pub fn filtered_flag(
+    schema: &CompiledSchema,
+    type_name: &str,
+    filter: &JsonValue,
+) -> Option<(String, String, String)> {
+    let JsonValue::Object(object) = filter else {
+        return None;
+    };
+    object.iter().find_map(|(key, value)| match key.as_str() {
+        "_and" | "_or" => {
+            value.as_array()?.iter().find_map(|item| filtered_flag(schema, type_name, item))
+        },
+        "_not" => filtered_flag(schema, type_name, value),
+        _ => {
+            let td = schema.find_type(type_name)?;
+            let field = td.find_field(key)?;
+            if let Some(period) = &field.period {
+                return Some((td.name.to_string(), field.name.to_string(), period.name.clone()));
+            }
+            filtered_flag(schema, object_type(&field.field_type)?, value)
+        },
+    })
+}
+
 /// The object, union or interface type a field of `field_type` holds, itself or as a
 /// list's elements.
 fn object_type(field_type: &FieldType) -> Option<&str> {

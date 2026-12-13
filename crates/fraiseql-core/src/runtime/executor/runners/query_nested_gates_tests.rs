@@ -1356,6 +1356,55 @@ mod federation {
         resolve("User", 1, user_rows()).await.unwrap();
     }
 
+    /// `federated(schema())`, `Order` carrying period `window` and its current flag
+    /// `isOpen`.
+    fn with_a_period() -> CompiledSchema {
+        let mut schema = schema();
+        let order = schema.types.iter_mut().find(|t| t.name == "Order").unwrap();
+        order.fields.push(FieldDefinition::new("opensOn", FieldType::Date));
+        let mut flag = FieldDefinition::new("isOpen", FieldType::Boolean);
+        flag.period = Some(crate::schema::PeriodFlag {
+            name:         "window".to_string(),
+            flag:         crate::schema::PeriodFlagKind::Current,
+            start:        "opensOn".to_string(),
+            end:          None,
+            zone:         None,
+            default_zone: "UTC".to_string(),
+            exclude_when: None,
+        });
+        order.fields.push(flag);
+        federated(schema)
+    }
+
+    /// The entity lookup reads the selected keys alone, never the period's: a period flag
+    /// selected on the entity, or on a level beneath it, is refused by name, unread.
+    #[tokio::test]
+    async fn a_period_flag_is_refused_by_name_at_any_depth() {
+        for (typename, id, selection) in [
+            ("Order", 10, "id isOpen"),
+            ("User", 1, "id orders { id isOpen }"),
+        ] {
+            let (result, adapter) =
+                entities(with_a_period(), order_rows(), typename, id, selection).await;
+            match result {
+                Err(FraiseQLError::Unsupported { message }) => assert!(
+                    message.contains("`Order.isOpen`") && message.contains("`window`"),
+                    "{message}"
+                ),
+                other => panic!("{typename} {{ {selection} }}: {other:?}"),
+            }
+            assert!(adapter.captured_aggregate_sql().is_none(), "refused before the read");
+        }
+    }
+
+    /// Control: the same entity, its flag unselected, is resolved.
+    #[tokio::test]
+    async fn the_same_entity_without_the_flag_is_resolved() {
+        let (result, adapter) = entities(with_a_period(), order_rows(), "Order", 10, "id").await;
+        result.unwrap();
+        assert!(adapter.captured_aggregate_sql().is_some());
+    }
+
     /// Control: `Order.margin`, on an `Order` entity, is masked.
     #[tokio::test]
     async fn control_an_order_entitys_masked_field_is_null() {

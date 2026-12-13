@@ -202,7 +202,9 @@ pub fn derive(schema: &CompiledSchema) -> DerivedInputs {
         walked.push(entity.clone());
 
         let mut fields = Vec::new();
-        for field in &type_def.fields {
+        // A period flag is computed when the row is read, from other keys: it has no stored
+        // key a filter could compare, and the engine refuses a `where` on it by name.
+        for field in type_def.fields.iter().filter(|f| f.period.is_none()) {
             match classify(schema, &field.field_type) {
                 Slot::Relation(target) => {
                     queue.push(target.clone());
@@ -296,7 +298,8 @@ pub fn sortable_keys<S: std::hash::BuildHasher>(
     let mut keys: Vec<String> = type_def
         .fields
         .iter()
-        .filter(|f| orders_meaningfully(schema, &f.field_type))
+        // A period flag has no stored key to sort on: see `derive`.
+        .filter(|f| f.period.is_none() && orders_meaningfully(schema, &f.field_type))
         .map(|f| f.name.to_string())
         .collect();
     let mut native: Vec<&String> = native_columns
@@ -699,6 +702,8 @@ pub(crate) fn where_keys_of(
     type_def
         .fields
         .iter()
+        // A period flag is no `where` key: see `derive`.
+        .filter(|f| f.period.is_none())
         .map(|f| {
             let relation_type = nested_filter_entity(schema, &f.field_type);
             (
