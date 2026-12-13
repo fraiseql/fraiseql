@@ -1255,6 +1255,7 @@ impl Server {
             flight_service,
             #[cfg(feature = "arrow")]
             flight_without_secret,
+            http_bound_addr: Arc::default(),
             #[cfg(feature = "arrow")]
             flight_bound_addr: Arc::default(),
             #[cfg(feature = "mcp")]

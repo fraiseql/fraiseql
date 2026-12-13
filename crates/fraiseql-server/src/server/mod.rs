@@ -32,7 +32,9 @@ use crate::{
     tls::TlsSetup,
 };
 
+mod bound;
 mod builder;
+pub use bound::BoundAddresses;
 pub(crate) mod cache_feed;
 pub(crate) mod capabilities;
 #[cfg(not(feature = "auth"))]
@@ -341,6 +343,10 @@ pub struct Server {
     /// capability this server runs, reported not started.
     #[cfg(feature = "arrow")]
     pub(super) flight_without_secret: bool,
+
+    /// The address the HTTP listener bound, set once when it binds. Shared, as
+    /// `flight_bound_addr` is.
+    pub(super) http_bound_addr: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
 
     /// The address the Arrow Flight service bound, set once when it starts; empty while it
     /// has not, and on an entry point that serves no Flight. Shared, so a caller holding it

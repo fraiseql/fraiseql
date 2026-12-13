@@ -260,6 +260,18 @@ impl Server {
         Ok(())
     }
 
+    /// The addresses this server binds, filled in as each listener binds: take the handle
+    /// before the server is moved into its serve call. Lets a configuration name port `0`
+    /// and its caller learn the port the system chose.
+    #[must_use]
+    pub fn bound_addresses(&self) -> super::BoundAddresses {
+        super::BoundAddresses {
+            http: std::sync::Arc::clone(&self.http_bound_addr),
+            #[cfg(feature = "arrow")]
+            flight: std::sync::Arc::clone(&self.flight_bound_addr),
+        }
+    }
+
     /// Start server with a custom shutdown future.
     ///
     /// Enables programmatic shutdown (e.g., for `--watch` hot-reload) by accepting any
@@ -316,8 +328,10 @@ impl Server {
         // accepted connection to minimise latency for small GraphQL responses.
         let listener = TcpListener::bind(self.config.bind_addr)
             .await
-            .map_err(|e| ServerError::BindError(e.to_string()))?
-            .tap_io(set_nodelay as NodelayTap);
+            .map_err(|e| ServerError::BindError(e.to_string()))?;
+        let bound = listener.local_addr().map_err(|e| ServerError::BindError(e.to_string()))?;
+        let _ = self.http_bound_addr.set(bound);
+        let listener = listener.tap_io(set_nodelay as NodelayTap);
 
         // Warn if the process file descriptor limit is below the recommended minimum.
         // A low limit causes "too many open files" errors under load.
@@ -351,7 +365,7 @@ impl Server {
         // over a pool constructed with `NoTls`, which is the whole of #801. The pool now
         // reports its own mode from the site that builds it.
 
-        info!("Server listening on http://{}", self.config.bind_addr);
+        info!("Server listening on http://{bound}");
 
         Box::pin(self.serve_until(listener, app, shutdown)).await
     }
@@ -398,6 +412,9 @@ impl Server {
         // The same start as `serve_with_shutdown`, so a suite serving through here runs
         // the observers, pollers and schedulers its configuration enables.
         Box::pin(self.start_capabilities(&app_state, super::start::EntryPoint::Listener)).await?;
+        if let Ok(bound) = listener.local_addr() {
+            let _ = self.http_bound_addr.set(bound);
+        }
         let listener = listener.tap_io(set_nodelay as NodelayTap);
         Box::pin(self.serve_until(listener, app, shutdown)).await
     }

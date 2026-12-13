@@ -148,18 +148,14 @@ async fn served() -> Option<Served> {
     // Read when the Flight service is built.
     std::env::set_var("FLIGHT_SESSION_SECRET", SESSION_SECRET);
     let idp = TestIssuer::start().await;
-    // Both ports are chosen here, ones the system just handed out and released: the
-    // binary's entry point binds them itself, and the Flight port it bound is not public.
-    let free_port = || {
-        let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        std::net::TcpListener::bind(any_port).unwrap().local_addr().unwrap()
-    };
-    let (http_addr, flight_addr) = (free_port(), free_port());
+    // Both ports are the system's choice, read back from the server once it binds them: a
+    // port taken by binding and releasing a socket could be bound by another test first.
+    let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let config = ServerConfig {
         cors_enabled: false,
         database_url: db.url(),
-        bind_addr: http_addr,
-        flight_bind_addr: flight_addr,
+        bind_addr: any_port,
+        flight_bind_addr: any_port,
         auth: Some(common::test_issuer::oidc_config(&idp, false)),
         metrics_enabled: true,
         metrics_token: Some(METRICS_TOKEN.to_string()),
@@ -180,6 +176,7 @@ async fn served() -> Option<Served> {
         ..ServerConfig::default()
     };
     let server = Box::pin(build_server(config, schema().into())).await.unwrap();
+    let bound = server.bound_addresses();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -189,19 +186,14 @@ async fn served() -> Option<Served> {
             .await
             .expect("the server serves");
     });
-    let endpoint =
-        tonic::transport::Endpoint::from_shared(format!("http://{flight_addr}")).unwrap();
-    let mut waits = 0;
-    let channel = loop {
-        match endpoint.connect().await {
-            Ok(channel) => break channel,
-            Err(_) if waits < 500 => {
-                waits += 1;
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            },
-            Err(e) => panic!("Flight did not listen on {flight_addr} within 10s: {e}"),
-        }
-    };
+    let within = Duration::from_secs(10);
+    let flight_addr = bound.flight_within(within).await.expect("Flight binds a port within 10s");
+    let http_addr = bound.http_within(within).await.expect("HTTP binds a port within 10s");
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{flight_addr}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     Some(Served {
         http:   format!("http://{http_addr}"),
         flight: FlightServiceClient::new(channel),

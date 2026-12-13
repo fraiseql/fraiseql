@@ -2587,11 +2587,11 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
     // Read when the Flight service is built.
     std::env::set_var("FLIGHT_SESSION_SECRET", "p3176-function-only-flight-session-secret");
     let issuer = TestIssuer::start().await;
-    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let (http_addr, flight_addr) = (free(), free());
+    // Both ports are the system's choice, read back from the server once it binds them.
+    let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut config = ServerConfig {
         cors_enabled: false,
-        bind_addr: http_addr,
+        bind_addr: any_port,
         database_url: url.clone(),
         auth: Some(oidc_config(&issuer, true)),
         admin_api_enabled: true,
@@ -2602,12 +2602,13 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
     config.tenancy.runtime.enabled = tenants;
     #[cfg(feature = "arrow")]
     {
-        config.flight_bind_addr = flight_addr;
+        config.flight_bind_addr = any_port;
     }
     let schema = function_only_schema(with_function_only).await;
     let server = Box::pin(crate::build_server(config, schema.into()))
         .await
         .expect("the server builds");
+    let bound = server.bound_addresses();
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         server
@@ -2616,8 +2617,10 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
             })
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    let _ = flight_addr;
+    let within = std::time::Duration::from_secs(10);
+    let http_addr = bound.http_within(within).await.expect("HTTP binds a port within 10s");
+    #[cfg(feature = "arrow")]
+    let flight_addr = bound.flight_within(within).await.expect("Flight binds a port within 10s");
     let surface = Surface {
         base: format!("http://{http_addr}"),
         #[cfg(feature = "arrow")]

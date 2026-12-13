@@ -337,7 +337,7 @@ pub use cli::{Cli, ServerArgs};
 pub use metrics_server::{MetricsCollector, PrometheusMetrics};
 pub use schema::{Artifact, CompiledSchemaLoader};
 pub use server::{
-    Server,
+    BoundAddresses, Server,
     pools::{ApplicationPool, ObserverPool, ServerPools},
 };
 pub use server_config::{ServerConfig, ServerConfigLoadError};

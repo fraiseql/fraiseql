@@ -125,8 +125,9 @@ async fn serve(url: &str, proxy: Proxy) -> Rig {
         86_400,
     ));
 
-    let free_port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let (http_addr, flight_addr) = (free_port(), free_port());
+    // Both ports are the system's choice, read back from the server once it binds them: a
+    // port taken by binding and releasing a socket could be bound by another test first.
+    let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
     let rate_limiting = match proxy {
         Proxy::Trusted { per_ip } => Some(ServerRateLimitingConfig {
             policy:                RateLimitingSecurityConfig {
@@ -144,9 +145,9 @@ async fn serve(url: &str, proxy: Proxy) -> Rig {
     };
     let config = ServerConfig {
         cors_enabled: false,
-        bind_addr: http_addr,
+        bind_addr: any_port,
         database_url: url.to_string(),
-        flight_bind_addr: flight_addr,
+        flight_bind_addr: any_port,
         auth: Some(oidc_config(&issuer, true)),
         rate_limiting,
         ..ServerConfig::default()
@@ -155,6 +156,7 @@ async fn serve(url: &str, proxy: Proxy) -> Rig {
         .await
         .unwrap()
         .with_revocation_manager(Arc::clone(&revocation));
+    let bound = server.bound_addresses();
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -164,7 +166,8 @@ async fn serve(url: &str, proxy: Proxy) -> Rig {
             })
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let within = std::time::Duration::from_secs(10);
+    let flight_addr = bound.flight_within(within).await.expect("Flight binds a port within 10s");
 
     Rig {
         flight: format!("http://{flight_addr}"),
