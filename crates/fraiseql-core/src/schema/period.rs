@@ -100,11 +100,17 @@ impl PeriodFlag {
 /// letters, digits and `/`, `_`, `+`, `-` only, so it can stand in a SQL string literal.
 #[must_use]
 pub fn is_known_zone(zone: &str) -> bool {
+    is_zone_spelling(zone) && fraiseql_time::jiff::tz::db().get(zone).is_ok()
+}
+
+/// Whether `zone` is spelled as a zone name: non-empty, and letters, digits and `/`, `_`,
+/// `+`, `-` only. This, not the time-zone database's contents, is what keeps a zone safe
+/// to write inside a SQL string literal.
+fn is_zone_spelling(zone: &str) -> bool {
     !zone.is_empty()
         && zone
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'+' | b'-'))
-        && fraiseql_time::jiff::tz::db().get(zone).is_ok()
 }
 
 /// What makes the period flags of `types` impossible to compute, one message per problem,
@@ -182,3 +188,7 @@ pub fn period_violations(types: &[TypeDefinition]) -> Vec<String> {
     }
     violations
 }
+
+#[cfg(test)]
+#[path = "period_tests.rs"]
+mod tests;
