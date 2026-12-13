@@ -1,15 +1,20 @@
-//! A function reads the environment variables it declares, and no other.
+//! A function that answers a request reads the variables it declares, and a mutation a
+//! function answers writes as its caller, through the mutation pipeline.
 //!
 //! Each project here is written by the real compiler and served by `build_server`, as an
 //! embedding program serves it; each cell runs on a database of its own.
 //!
-//! A function declares the environment variables it reads (`env`). The operator's
-//! `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS` is the ceiling: a function reads a name only when it
-//! declares it **and** the operator grants it. That holds for a `request:query` function and
-//! for a background (`after:mutation`) one alike.
+//! - **Variables.** A function declares the environment variables it reads (`env`). The operator's
+//!   `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS` is the ceiling: a function reads a name only when it
+//!   declares it **and** the operator grants it. That holds for a `request:query` function and for
+//!   a background (`after:mutation`) one alike.
+//! - **`request:mutation`.** A mutation field names the function that answers it. The function's
+//!   writes run as the caller, so they meet the mutation's own gates (a `before:mutation` function
+//!   among them), are recorded in the change log as the caller's, and fire `after:mutation`
+//!   functions, once: a function's own write fires nothing further.
 //!
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
-//! **Parallelism:** each cell creates its own database, but the cells set process
+//! **Parallelism:** each cell creates its own database, but the variable cells set process
 //! environment (under the `temp_env` lock) that the server reads per invocation → run
 //! `--test-threads=1`.
 #![cfg(all(feature = "functions-runtime-deno", feature = "auth"))]
@@ -45,6 +50,9 @@ const VARIABLES: [(&str, &str); 3] = [
     ("P1653_UNDECLARED", "undeclared-value"),
     ("P1653_UNGRANTED", "ungranted-value"),
 ];
+
+/// What a `before:mutation` function answers in place of the write.
+const REFUSAL: &str = "orders are closed for the day";
 
 /// A guest helper reading a variable: its value, or `refused: <why>`.
 const READ: &str = "const read = (name) => {\n  try { return Deno.core.ops.fraiseql_env_var(name); }\n  \
@@ -88,9 +96,46 @@ fn audit() -> Function {
     }
 }
 
-/// The project's types, queries and mutations: orders, notes and the probe.
+/// The `request:mutation` function answering `placeOrder`: it creates the order.
+fn place() -> Function {
+    Function {
+        definition: json!({ "name": "place", "trigger": "request:mutation", "runtime": "Deno" }),
+        source:     "export default async (event) => {\n  const raw = await \
+                     Deno.core.ops.fraiseql_query(\n    'mutation ($l: String!) { createOrder(label: \
+                     $l) { id label } }', JSON.stringify({ l: event.data.label }));\n  const \
+                     answer = JSON.parse(raw);\n  if (answer.errors) throw new \
+                     Error(answer.errors[0].message);\n  return answer.data.createOrder;\n};\n"
+            .to_string(),
+    }
+}
+
+/// A `before:mutation` function refusing `createOrder`.
+fn closed() -> Function {
+    Function {
+        definition: json!({
+            "name": "closed", "trigger": "before:mutation:createOrder", "runtime": "Deno"
+        }),
+        source:     format!("export default async () => ({{ abort: {REFUSAL:?} }});\n"),
+    }
+}
+
+/// An `after:mutation` function on an order that creates another order: left unguarded,
+/// each order it writes would fire it again.
+fn echo() -> Function {
+    Function {
+        definition: json!({
+            "name": "echo", "trigger": "after:mutation:Order:insert", "runtime": "Deno"
+        }),
+        source:     "export default async () => {\n  await Deno.core.ops.fraiseql_query(\n    \
+                     'mutation { createOrder(label: \"echo\") { id } }', '{}');\n  return {};\n};\n"
+            .to_string(),
+    }
+}
+
+/// The project's types, queries and mutations: orders, notes, the probe, and, when `place`
+/// is among `functions`, the `placeOrder` mutation it answers.
 fn project(functions: &[Function]) -> Value {
-    json!({
+    let mut project = json!({
         "types": [
             { "name": "Order", "sql_source": "v_order", "is_input": false,
               "fields": [{ "name": "id", "type": "ID", "nullable": false },
@@ -119,7 +164,14 @@ fn project(functions: &[Function]) -> Value {
               "arguments": [{ "name": "note", "type": "String", "nullable": false }] }
         ],
         "functions": functions.iter().map(|f| f.definition.clone()).collect::<Vec<_>>()
-    })
+    });
+    if functions.iter().any(|f| f.definition["name"] == "place") {
+        project["mutations"].as_array_mut().unwrap().push(json!({
+            "name": "placeOrder", "return_type": "Order", "function": "place",
+            "arguments": [{ "name": "label", "type": "String", "nullable": false }]
+        }));
+    }
+    project
 }
 
 /// Compile a project declaring `functions` and write the artifact to
@@ -160,11 +212,28 @@ fn compiled(dir: &Path, functions: Vec<Function>) -> std::path::PathBuf {
 /// The artifacts this suite serves load, checked with no database.
 #[test]
 fn the_document_loads_without_a_database() {
-    for functions in [vec![probe()], vec![audit()]] {
+    for functions in [
+        vec![audit()],
+        vec![place(), closed()],
+        vec![place(), echo()],
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let artifact = Artifact::from_file(compiled(dir.path(), functions));
         assert!(artifact.is_ok(), "the artifact loads: {:?}", artifact.err());
     }
+}
+
+/// A `request:mutation` function may not run as another identity: it writes as its caller.
+#[test]
+fn a_request_mutation_function_with_run_as_does_not_compile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut elevated = place();
+    elevated.definition["run_as"] = json!({ "roles": ["order_writer"] });
+    let refusal = compile(dir.path(), vec![elevated]).expect_err("run_as is refused");
+    assert!(
+        refusal.contains("run_as") && refusal.contains("request:mutation"),
+        "the refusal names the setting and the kind: {refusal}"
+    );
 }
 
 // ── The rig ────────────────────────────────────────────────────────────────────────
@@ -221,6 +290,11 @@ impl Rig {
 
     async fn rows(&self, sql: &'static str) -> Vec<String> {
         sqlx::query_scalar(sql).fetch_all(&self.pool).await.unwrap()
+    }
+
+    /// The labels of the orders written, in order.
+    async fn orders(&self) -> Vec<String> {
+        self.rows("SELECT label FROM tb_order ORDER BY seq").await
     }
 
     /// Poll `read` until it returns at least `n` rows, for up to 20 s; what it last read.
@@ -352,4 +426,57 @@ async fn an_after_mutation_function_reads_only_the_variables_it_declares() {
         }),
     )
     .await;
+}
+
+// ── request:mutation ───────────────────────────────────────────────────────────────
+
+/// A mutation a function answers: the function's write lands, is answered to the caller,
+/// and is recorded in the change log as the caller's (a human's token), not a system job's.
+#[tokio::test]
+async fn a_request_mutation_writes_as_its_caller_and_the_change_log_records_it() {
+    let Some(rig) = Box::pin(Rig::start("p1653_place", vec![place()])).await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let answer = rig.graphql(r#"mutation { placeOrder(label: "A-1") { label } }"#).await;
+    assert_eq!(answer["data"]["placeOrder"]["label"], "A-1", "the function's answer: {answer}");
+    assert_eq!(rig.orders().await, ["A-1"], "the function's write lands");
+    let actors = rig
+        .rows(
+            "SELECT coalesce(actor_type, 'none') FROM core.tb_entity_change_log \
+             WHERE object_type = 'Order'",
+        )
+        .await;
+    assert_eq!(actors, ["human_user"], "one change-log row, the caller's");
+}
+
+/// The function's write meets the written mutation's own gates: a `before:mutation`
+/// function refusing `createOrder` refuses it, and nothing is written.
+#[tokio::test]
+async fn a_request_mutation_write_meets_the_before_mutation_gate() {
+    let Some(rig) = Box::pin(Rig::start("p1653_gate", vec![place(), closed()])).await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let answer = rig.graphql(r#"mutation { placeOrder(label: "A-1") { label } }"#).await;
+    let message = answer["errors"][0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(REFUSAL), "the gate's refusal reaches the caller: {answer}");
+    assert!(rig.orders().await.is_empty(), "the refused order is not written");
+}
+
+/// The function's write fires the `after:mutation` function on orders once. That function's
+/// own write (another order) fires nothing: the loop stops at the depth guard.
+#[tokio::test]
+async fn a_request_mutation_write_fires_its_after_mutation_function_once() {
+    let Some(rig) = Box::pin(Rig::start("p1653_echo", vec![place(), echo()])).await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let answer = rig.graphql(r#"mutation { placeOrder(label: "A-1") { label } }"#).await;
+    assert_eq!(answer["data"]["placeOrder"]["label"], "A-1", "the function's answer: {answer}");
+    let orders = rig.settle(2, "SELECT label FROM tb_order ORDER BY seq").await;
+    assert_eq!(orders, ["A-1", "echo"], "the caller's order fires the function once");
+    // Long enough for a second-generation dispatch to land, were the guard to let it.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(rig.orders().await, ["A-1", "echo"], "the function's own write fires nothing");
 }
