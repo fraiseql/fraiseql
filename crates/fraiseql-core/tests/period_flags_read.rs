@@ -653,6 +653,60 @@ async fn a_function_backed_query_computes_the_same_flags() {
     panic!("a zone's date moved during each of three runs");
 }
 
+/// The ids, in order, of the bookings `filter` selects.
+async fn selected(executor: &Executor, filter: &str) -> Vec<usize> {
+    let data = data(executor, &format!("{{ bookings(where: {filter}) {{ id }} }}")).await;
+    rows_of(&data, "bookings")
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+
+/// The ids of the rows whose flag `pick` reads `value`, by the semantics.
+fn ids_where(pick: fn((bool, bool, bool)) -> bool, nested: bool) -> Vec<usize> {
+    (0..ROWS.len())
+        .filter(|&i| {
+            pick(flags(if nested {
+                ROWS[(i + 1) % ROWS.len()]
+            } else {
+                ROWS[i]
+            }))
+        })
+        .map(|i| i + 1)
+        .collect()
+}
+
+/// A `where` on a flag selects the rows the flag reads true (or false) on, at the root and
+/// through an embedded object.
+#[tokio::test]
+async fn a_where_on_a_flag_selects_by_each_rows_zone() {
+    let Some(got) = stable("period_where", &ROWS, async |executor| {
+        let mut got = Vec::new();
+        for filter in [
+            "{isCurrent: {eq: true}}",
+            "{isCurrent: {eq: false}}",
+            "{isPast: {eq: true}}",
+            "{isFuture: {eq: true}}",
+            "{contract: {isCurrent: {eq: true}}}",
+        ] {
+            got.push(selected(executor, filter).await);
+        }
+        got
+    })
+    .await
+    else {
+        return;
+    };
+    let want = [
+        ids_where(|f| f.0, false),
+        ids_where(|f| !f.0, false),
+        ids_where(|f| f.1, false),
+        ids_where(|f| f.2, false),
+        ids_where(|f| f.0, true),
+    ];
+    assert_eq!(got, want, "isCurrent, not isCurrent, isPast, isFuture, contract isCurrent");
+}
+
 /// The suite's schema loads with no database.
 #[test]
 fn the_document_loads_without_a_database() {
