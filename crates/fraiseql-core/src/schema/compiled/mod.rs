@@ -51,6 +51,8 @@ mod federation_keys_tests;
 #[cfg(test)]
 mod name_violations_tests;
 #[cfg(test)]
+mod period_tests;
+#[cfg(test)]
 mod public_view_tests;
 #[cfg(test)]
 mod role_names_read_tests;
