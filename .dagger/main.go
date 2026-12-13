@@ -2474,6 +2474,11 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// `#![cfg(feature = "functions-runtime-deno")]`; one booted server with a V8
 		// isolate → serial.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test embedded_server_functions_e2e_pg -- --test-threads=1",
+		// A function reads the environment variables it declares and the operator grants
+		// (`request:query` and `after:mutation`, each on a compiled project served by
+		// `build_server`). Each cell owns a database, but the cells set process environment
+		// under the `temp_env` lock and boot a V8 isolate → serial.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test request_functions_e2e_pg -- --test-threads=1",
 		// Servers built as the binary builds them, by `build_server`, each case on a
 		// database of its own (`fresh_database`), so the binaries run in parallel: the
 		// test issuer's tokens, each endpoint's default auth, the project config's
