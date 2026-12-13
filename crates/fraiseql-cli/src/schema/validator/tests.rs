@@ -1309,3 +1309,26 @@ fn run_as_with_an_empty_static_enriched_value_is_accepted() {
         report.errors
     );
 }
+
+/// A rule an input field cannot hold is reported by the validator, with the other errors
+/// of the schema and at its own path, not only by the loader's check after conversion.
+#[test]
+fn a_rule_an_input_field_cannot_hold_is_reported_at_its_path() {
+    let schema: IntermediateSchema = serde_json::from_value(serde_json::json!({
+        "input_types": [{"name": "CreateUserInput", "fields": [
+            {"name": "email", "type": "String", "validation_rules": [{"type": "email"}]},
+            {"name": "age", "type": "Int",
+                "validation_rules": [{"type": "email"}, {"type": "range", "value": {"min": 0, "max": 9}}]}
+        ]}]
+    }))
+    .unwrap();
+
+    let report = SchemaValidator::validate(&schema).unwrap();
+
+    let rule_errors: Vec<_> =
+        report.errors.iter().filter(|e| e.path.contains("validation_rules")).collect();
+    assert_eq!(rule_errors.len(), 1, "only `email` on the Int field: {rule_errors:?}");
+    assert_eq!(rule_errors[0].path, "input_types[0].fields[1].validation_rules[0]");
+    assert!(rule_errors[0].message.contains("CreateUserInput.age"), "{rule_errors:?}");
+    assert!(rule_errors[0].message.contains("`email`"), "{rule_errors:?}");
+}
