@@ -14,6 +14,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// remains [`Clone`] / [`PartialEq`] / [`Serialize`] without needing to
 /// recompile on every match. Compilation errors surface at the construction
 /// site (e.g. schema load) rather than per-request on the validation hot path.
+///
+/// A pattern matches the **whole** value: the source is compiled as `^(?:source)$`, so
+/// `[a-z]+` refuses `1a`. [`regex`](Self::regex) is that anchored form, which is what
+/// a client given the pattern has to run to agree with the server.
 #[derive(Debug, Clone)]
 pub struct CompiledPattern {
     /// Original pattern source — preserved for serde round-trip and diagnostics.
@@ -31,11 +35,11 @@ impl CompiledPattern {
     /// regular expression.
     pub fn new(pattern: impl Into<String>) -> Result<Self, regex::Error> {
         let source = pattern.into();
-        let regex = Regex::new(&source)?;
+        let regex = Regex::new(&format!("^(?:{source})$"))?;
         Ok(Self { source, regex })
     }
 
-    /// Borrow the compiled regex for matching.
+    /// Borrow the compiled regex for matching: the source, anchored at both ends.
     #[must_use]
     pub const fn regex(&self) -> &Regex {
         &self.regex
@@ -47,7 +51,7 @@ impl CompiledPattern {
         &self.source
     }
 
-    /// Test whether the input string matches this pattern.
+    /// Test whether the whole input string matches this pattern.
     #[must_use]
     pub fn is_match(&self, value: &str) -> bool {
         self.regex.is_match(value)

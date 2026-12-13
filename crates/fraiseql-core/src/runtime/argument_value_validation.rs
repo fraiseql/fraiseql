@@ -93,7 +93,8 @@ use crate::{
         types::{Arguments, VariableDefinition},
         value_json,
     },
-    schema::{ArgumentDefinition, CompiledSchema, EnumDefinition, FieldType},
+    schema::{ArgumentDefinition, CompiledSchema, EnumDefinition, FieldType, InputFieldDefinition},
+    validation::{ValidationRule, field_rules},
 };
 
 /// A built-in scalar whose value space this module is willing to adjudicate.
@@ -558,49 +559,56 @@ pub fn validate_mutation_argument_values(
 #[derive(Debug, Clone, Copy)]
 struct Rules {
     /// Enum membership.
-    enums:   bool,
+    enums:    bool,
     /// Built-in scalars under input objects and lists: a `where` operand, a write's field.
-    scalars: bool,
+    scalars:  bool,
     /// Undeclared input keys.
-    write:   bool,
+    write:    bool,
+    /// The rules an input field declares: what introspection publishes on the field.
+    declared: bool,
     /// The value is a document literal, where a `{"$var": …}` object is a variable
     /// reference: its value is adjudicated against the variable's own declaration
     /// ([`validate_enum_variable_values`]), so the walk leaves it (#1610). Anywhere else
     /// (a variable's value, a resolved map, a REST payload) such an object is data.
-    literal: bool,
+    literal:  bool,
 }
 
 impl Rules {
     /// The read paths' document literals: enum membership (module header).
     const LITERAL: Self = Self {
-        enums:   true,
-        scalars: false,
-        write:   false,
-        literal: true,
+        enums:    true,
+        scalars:  false,
+        write:    false,
+        declared: false,
+        literal:  true,
     };
     /// The read paths' variable values: enum membership.
     const READ: Self = Self {
-        enums:   true,
-        scalars: false,
-        write:   false,
-        literal: false,
+        enums:    true,
+        scalars:  false,
+        write:    false,
+        declared: false,
+        literal:  false,
     };
-    /// A read's **resolved** arguments: item nullability, and every built-in scalar under an
-    /// input object or a list, however it was written and whichever transport carried it.
+    /// A read's **resolved** arguments: item nullability, every built-in scalar under an
+    /// input object or a list and every rule an input field declares, however it was
+    /// written and whichever transport carried it.
     /// Enum membership is the document and variable walks' question, which can name the
     /// variable a value came from; a resolved value cannot.
     const RESOLVED: Self = Self {
-        enums:   false,
-        scalars: true,
-        write:   false,
-        literal: false,
+        enums:    false,
+        scalars:  true,
+        write:    false,
+        declared: true,
+        literal:  false,
     };
     /// A mutation's arguments: everything (#1528).
     const WRITE: Self = Self {
-        enums:   true,
-        scalars: true,
-        write:   true,
-        literal: false,
+        enums:    true,
+        scalars:  true,
+        write:    true,
+        declared: true,
+        literal:  false,
     };
 
     /// Whether `value` is a variable reference this walk leaves to the variable's own check.
@@ -932,8 +940,46 @@ fn walk_input_object(
         };
         let child = child_path(&surface);
         walk_type_ref(schema, rules, subject, &child, &field.field_type, value, depth + 1)?;
+        if rules.declared {
+            check_declared(subject, &child, field, value)?;
+        }
     }
     Ok(())
+}
+
+/// Hold `value`, written at `field`, to every rule the field declares: the first rule it
+/// breaks refuses it, naming the path and the rule's kind, never the value. A list's
+/// items are each held to the rules, as a bare value standing for a one-element list is.
+fn check_declared(
+    subject: &str,
+    path: &str,
+    field: &InputFieldDefinition,
+    value: &Value,
+) -> Result<()> {
+    if field.validation_rules.is_empty() || value.is_null() {
+        return Ok(());
+    }
+    if let Some(items) = value.as_array() {
+        for (index, item) in items.iter().enumerate() {
+            check_declared(subject, &format!("{path}[{index}]"), field, item)?;
+        }
+        return Ok(());
+    }
+    let Some((rule, kind)) = field_rules::first_broken(&field.validation_rules, value) else {
+        return Ok(());
+    };
+    // A pattern's message is the author's text, published with the rule.
+    let because = match rule {
+        ValidationRule::Pattern {
+            message: Some(message),
+            ..
+        } => format!(": {message}"),
+        _ => String::new(),
+    };
+    Err(FraiseQLError::Validation {
+        message: format!("{subject} at `{path}` breaks the field's `{kind}` rule{because}"),
+        path:    Some(path.to_string()),
+    })
 }
 
 /// Hold one value a transport parsed for `name`, of `field_type`, to its scalar's rule.

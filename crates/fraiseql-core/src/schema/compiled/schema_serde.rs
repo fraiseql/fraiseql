@@ -599,21 +599,22 @@ impl CompiledSchema {
                 path:    Some("validation_config.max_semi_additive_cells".to_string()),
             });
         }
-        // No execution path applies an input field's validation rules, and introspection
-        // publishes what the artifact carries: a rule here would be advertised and never run.
-        // The compiler never writes one, so only a hand-written artifact reaches this.
-        if let Some((input, field)) = self.input_types.iter().find_map(|input| {
-            input.fields.iter().find(|f| !f.validation_rules.is_empty()).map(|f| (input, f))
-        }) {
-            return Err(FraiseQLError::Validation {
-                message: format!(
-                    "input field `{}.{}` declares validation_rules, which the server does not \
-                     enforce on input yet (#1635); remove them and check the value in the \
-                     mutation's SQL function",
-                    input.name, field.name
-                ),
-                path:    Some(format!("input_types.{}.{}", input.name, field.name)),
-            });
+        // Introspection publishes the rules an input field declares, so each must be one the
+        // input walk enforces, on a field it can hold of; the compiler asks the same of the
+        // authored schema, and a hand-written artifact is held to it here.
+        for input in &self.input_types {
+            for field in &input.fields {
+                for rule in &field.validation_rules {
+                    crate::validation::field_rules::check_declaration(rule, &field.field_type)
+                        .map_err(|reason| FraiseQLError::Validation {
+                            message: format!(
+                                "input field `{}.{}` declares {reason}",
+                                input.name, field.name
+                            ),
+                            path:    Some(format!("input_types.{}.{}", input.name, field.name)),
+                        })?;
+                }
+            }
         }
         // #1512: a tag reaches SQL text, so the compiled `[locale]` is checked again here,
         // where a hand-written artifact passes too, and its chains are derived (never read).

@@ -709,8 +709,8 @@ mod composite_tests {
     #[test]
     fn test_strong_password_pattern_all() {
         // Strong password: at least 8 chars and contains at least one uppercase letter.
-        // Note: the `regex` crate intentionally disallows look-around, so we express
-        // the "contains an uppercase letter" requirement as a non-anchored match
+        // Note: the `regex` crate intentionally disallows look-around, and a pattern
+        // matches the whole value, so "contains an uppercase letter" is `.*[A-Z].*`
         // rather than a `(?=.*[A-Z])` lookahead.
         let rules = vec![
             ValidationRule::Required,
@@ -719,7 +719,7 @@ mod composite_tests {
                 max: None,
             },
             ValidationRule::Pattern {
-                pattern: CompiledPattern::new("[A-Z]").expect("valid regex"),
+                pattern: CompiledPattern::new(".*[A-Z].*").expect("valid regex"),
                 message: Some("Must contain at least one uppercase letter".to_string()),
             },
         ];

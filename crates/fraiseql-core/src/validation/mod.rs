@@ -10,6 +10,7 @@ pub mod cross_field;
 pub mod custom_scalar;
 pub mod custom_type_registry;
 pub mod date_validators;
+pub mod field_rules;
 pub mod inheritance;
 pub mod input_object;
 pub mod mutual_exclusivity;
