@@ -15,7 +15,7 @@ pub struct CustomTypeRegistryConfig {
 /// Definition of a custom scalar type at runtime.
 ///
 /// Combines metadata with validation configuration for a single custom scalar.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomTypeDef {
     /// Scalar type name.
     pub name: String,

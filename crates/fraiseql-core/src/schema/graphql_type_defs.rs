@@ -652,7 +652,7 @@ impl EnumValueDefinition {
 ///     metadata: None,
 /// };
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputObjectDefinition {
     /// Input object type name (e.g., "`UserFilter`").
     pub name: String,
@@ -736,7 +736,7 @@ const fn default_input_field_nullable() -> bool {
 ///     .with_description("User's email address")
 ///     .with_nullable(false); // required
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputFieldDefinition {
     /// Field name.
     pub name: String,

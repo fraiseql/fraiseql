@@ -106,7 +106,7 @@ impl TryFrom<&str> for CompiledPattern {
 ///
 /// Rules define constraints on field values and are evaluated during input validation.
 /// Multiple rules can be combined on a single field.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 #[non_exhaustive]
 pub enum ValidationRule {

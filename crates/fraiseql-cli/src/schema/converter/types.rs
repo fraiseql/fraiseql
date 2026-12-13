@@ -334,9 +334,9 @@ impl SchemaConverter {
             anyhow::bail!(
                 "Custom scalar '{}' declares `validation_rules`, which no compiled schema \
                  carries: `CompiledSchema.custom_scalars` is not serialized and the runtime \
-                 reads no scalar rules, so the constraint would never be enforced. Remove the \
-                 rules and validate in the database (a CHECK constraint or a domain type), or \
-                 on the mutation's SQL function.",
+                 reads no scalar rules, so the constraint would never be enforced (rules on a \
+                 custom scalar: #3337). Declare the rules on each input field of the scalar's \
+                 base type, or validate in the database (a CHECK constraint or a domain type).",
                 intermediate.name
             );
         }
@@ -489,6 +489,7 @@ impl SchemaConverter {
             default: None,
             deprecated: declared_deprecation(deprecated, &directives),
             localized,
+            validation_rules: Vec::new(),
         })
     }
 
@@ -531,7 +532,7 @@ impl SchemaConverter {
             description: intermediate.description,
             default_value,
             deprecation,
-            validation_rules: Vec::new(),
+            validation_rules: intermediate.validation_rules,
             localized: intermediate.localized,
         }
     }

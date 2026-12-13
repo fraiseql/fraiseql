@@ -155,26 +155,28 @@ fn reject_removed_grpc_keys(raw: &Value) -> Result<(), String> {
     }
 }
 
-/// Refuse `validation_rules` on an input value: an input type's field, an `is_input`
+/// Refuse `validation_rules` where the compiled schema does not carry them: an `is_input`
 /// type's field, or an operation argument.
 ///
-/// No input-value format carries the key, so serde would refuse it too, but with an
-/// `unknown field` that says neither which rule nor what to do. The server does not
-/// enforce input rules yet, so the honest answer is a refusal that names the value and
-/// each rule and says where the check belongs.
+/// An `input_types` field carries its rules, and the schema validator holds each one to
+/// what the server enforces. The two other input values have no slot for them, so serde
+/// would refuse the key too, but with an `unknown field` that says neither which rule nor
+/// where rules are declared instead.
 fn reject_input_validation_rules(raw: &Value) -> Result<(), String> {
-    let mut input_types: Vec<&Value> =
-        raw.get("input_types").and_then(Value::as_array).into_iter().flatten().collect();
-    input_types.extend(
-        raw.get("types")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|t| t.get("is_input").and_then(Value::as_bool) == Some(true)),
-    );
-    for input in input_types {
+    for input in raw
+        .get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("is_input").and_then(Value::as_bool) == Some(true))
+    {
         for field in input.get("fields").and_then(Value::as_array).into_iter().flatten() {
-            refuse_rules(field, &format!("input field '{}.{}'", named(input), named(field)))?;
+            refuse_rules(
+                field,
+                &format!("input field '{}.{}'", named(input), named(field)),
+                "Rules are declared on a field of an `input_types` entry; declare the type \
+                 there instead of in `types` with `is_input`.",
+            )?;
         }
     }
 
@@ -186,6 +188,9 @@ fn reject_input_validation_rules(raw: &Value) -> Result<(), String> {
                 refuse_rules(
                     argument,
                     &format!("argument '{}({})'", named(operation), named(argument)),
+                    "An operation's own argument carries no rules (rules on arguments: #3336); \
+                     take the value in an input type, whose fields carry them, or check it in \
+                     the SQL function.",
                 )?;
             }
         }
@@ -197,7 +202,7 @@ fn named(value: &Value) -> &str {
     value.get("name").and_then(Value::as_str).unwrap_or("<unnamed>")
 }
 
-fn refuse_rules(value: &Value, site: &str) -> Result<(), String> {
+fn refuse_rules(value: &Value, site: &str, instead: &str) -> Result<(), String> {
     let Some(rules) = value.get("validation_rules") else {
         return Ok(());
     };
@@ -216,9 +221,7 @@ fn refuse_rules(value: &Value, site: &str) -> Result<(), String> {
         format!("`validation_rules` ({})", names.join(", "))
     };
     Err(format!(
-        "{site} declares {declared}, which the server does not enforce on input yet (#1635). \
-         The compiler refuses them rather than publish a check that never runs. Remove \
-         `validation_rules` and check the value in the mutation's SQL function instead."
+        "{site} declares {declared}, which the compiled schema does not carry here. {instead}"
     ))
 }
 

@@ -152,6 +152,13 @@ pub struct IntermediateInputField {
     /// a locale map, received by the SQL function as the map.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub localized: bool,
+
+    /// The rules every value written at this field is held to, in the compiled spelling
+    /// (`[{"type": "email"}, {"type": "length", "value": {"min": 1, "max": 255}}]`).
+    /// The compiler accepts only rules the server enforces on a field of this type
+    /// (`fraiseql_core::validation::field_rules::check_declaration`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation_rules: Vec<fraiseql_core::validation::ValidationRule>,
 }
 
 /// Serde default for [`IntermediateInputField::nullable`] — GraphQL input fields

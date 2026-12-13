@@ -178,6 +178,26 @@ impl SchemaValidator {
         // compiled as a reference to an object no input can carry.
         for (input_idx, input_def) in schema.input_types.iter().enumerate() {
             for (field_idx, field) in input_def.fields.iter().enumerate() {
+                // Each declared rule must be one the server enforces, on a field it can hold
+                // of: the same check the server makes when it loads the artifact.
+                for (rule_idx, rule) in field.validation_rules.iter().enumerate() {
+                    if let Err(reason) = fraiseql_core::validation::field_rules::check_declaration(
+                        rule,
+                        &field.field_type,
+                    ) {
+                        report.errors.push(ValidationError {
+                            message:    format!(
+                                "Input field '{}.{}' declares {reason}",
+                                input_def.name, field.name
+                            ),
+                            path:       format!(
+                                "input_types[{input_idx}].fields[{field_idx}].validation_rules[{rule_idx}]"
+                            ),
+                            severity:   ErrorSeverity::Error,
+                            suggestion: None,
+                        });
+                    }
+                }
                 let base = extract_base_type(&field.field_type);
                 if base.is_empty() || type_names.contains(base) {
                     continue;

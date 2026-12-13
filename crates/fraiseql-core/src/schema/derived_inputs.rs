@@ -153,7 +153,7 @@ pub const VECTOR_OPERATORS: &[&str] = &[
 pub const COMBINATORS: [&str; 3] = ["_and", "_or", "_not"];
 
 /// The input objects and enums a schema's auto-wired filter/sort surface needs.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DerivedInputs {
     /// Entity filters, scalar filters and `orderBy` items, in a deterministic order.
     pub input_types: Vec<InputObjectDefinition>,
