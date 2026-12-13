@@ -46,3 +46,6 @@ mod tests;
 
 #[cfg(test)]
 mod function_only_tests;
+
+#[cfg(test)]
+mod input_rules_compile_tests;
