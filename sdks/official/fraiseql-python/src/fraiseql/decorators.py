@@ -1358,6 +1358,12 @@ def mutation[F: FunctionType](func: F | None = None, **config_kwargs: Any) -> F 
         - Function must have type annotations for all parameters and return type
         - Pass configuration as decorator arguments: @mutation(sql_source="...", operation="CREATE")
         - operation: CREATE, UPDATE, DELETE, or CUSTOM
+        - function: answer this mutation with a declared ``@fraiseql.function`` whose
+          trigger is ``"request:mutation"``, instead of a ``sql_source``. The mutation's
+          own gates run first; the function then writes through ``fraiseql_query`` as
+          the caller, and its answer is the mutation's data. The compiler refuses the
+          settings of a SQL write (``sql_source``, ``operation``, ``cascade``,
+          ``invalidates_*``…) beside it.
         - changelog: bool (default true). Set ``changelog=False`` to opt this single
           mutation out of the Change-Spine in-transaction change-log outbox while the
           rest of the schema keeps logging. Omitting it leaves the key out of the JSON,
@@ -2164,6 +2170,7 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
     retry: dict[str, Any] | None = None,
     timezone: str | None = None,
     operations: list[str] | None = None,
+    env: list[str] | None = None,
 ) -> Callable[[F], F]:
     """Decorator to register a serverless function (#1325).
 
@@ -2182,9 +2189,12 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
         trigger: e.g. ``"after:mutation:Order:update"``,
             ``"before:mutation:placeOrder"``, ``"cron:0 * * * *"``. ``after:mutation``
             matches the mutation's **return type**, not its name. ``"request:query"``
-            (#1329) is the one trigger that is not an event: the function answers a root
-            query field, and the binding is declared on the query
-            (``@fraiseql.query(function=...)``), not repeated here.
+            (#1329) and ``"request:mutation"`` are the triggers that are not events: the
+            function answers a root query or mutation field, and the binding is declared
+            on that field (``@fraiseql.query(function=...)``,
+            ``@fraiseql.mutation(function=...)``), not repeated here. A
+            ``request:mutation`` function writes through ``fraiseql_query`` as its
+            caller, so it takes no ``run_as``.
         runtime: ``"Deno"`` (JavaScript/TypeScript) or ``"Wasm"``.
         timeout_ms: Optional timeout override; defaults to 500ms for
             ``before:mutation`` and 5s otherwise.
@@ -2203,6 +2213,11 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
             ``fraiseql_query``, by name. Absent: any operation. ``[]``: none. A document
             whose root field is not listed gets the answer an unknown field gets, and
             ``fraiseql compile`` refuses a name that is no query or mutation.
+        env: The environment variables the function reads through ``env_var``. It
+            reads one only when it declares it here **and** the operator grants it in
+            ``FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS``. Absent: none. A
+            ``before:mutation`` hook reads none, and ``fraiseql compile`` refuses the key
+            on one.
 
     Returns:
         The original function (unmodified).
@@ -2228,6 +2243,7 @@ def function[F: FunctionType](  # noqa: PLR0913 — public API; all parameters a
             retry=retry,
             timezone=timezone,
             operations=operations,
+            env=env,
         )
         return f
 

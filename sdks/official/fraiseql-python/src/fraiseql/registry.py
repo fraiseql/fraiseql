@@ -648,6 +648,7 @@ class SchemaRegistry:
         retry: dict[str, Any] | None = None,
         timezone: str | None = None,
         operations: list[str] | None = None,
+        env: list[str] | None = None,
     ) -> None:
         """Register a serverless function definition (#1325).
 
@@ -676,20 +677,24 @@ class SchemaRegistry:
             timezone: The IANA timezone a ``cron:`` trigger is read in. Absent: UTC.
             operations: The root queries and mutations the function calls, by name.
                 Absent: any. ``[]``: none.
+            env: The environment variables the function reads through ``env_var``.
+                It reads one only when it declares it here **and** the operator grants
+                it in ``FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS``. Absent: none.
 
         Raises:
-            TypeError: If ``operations`` is not a list of strings.
+            TypeError: If ``operations`` or ``env`` is not a list of strings.
             ValueError: If the name is already registered.
         """
-        if operations is not None and (
-            isinstance(operations, str)
-            or not isinstance(operations, list | tuple)
-            or not all(isinstance(op, str) for op in operations)
+        for key, names, what in (
+            ("operations", operations, "operation names"),
+            ("env", env, "environment variable names"),
         ):
-            raise TypeError(
-                f"Function {name!r}: operations must be a list of operation names, "
-                f"got {operations!r}"
-            )
+            if names is not None and (
+                isinstance(names, str)
+                or not isinstance(names, list | tuple)
+                or not all(isinstance(n, str) for n in names)
+            ):
+                raise TypeError(f"Function {name!r}: {key} must be a list of {what}, got {names!r}")
         if name in cls._functions:
             raise ValueError(
                 f"Function {name!r} is already registered. "
@@ -714,6 +719,8 @@ class SchemaRegistry:
             definition["timezone"] = timezone
         if operations is not None:
             definition["operations"] = list(operations)
+        if env:
+            definition["env"] = list(env)
         cls._functions[name] = definition
 
     @classmethod

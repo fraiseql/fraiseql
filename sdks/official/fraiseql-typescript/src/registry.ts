@@ -569,6 +569,7 @@ export interface FunctionDefinition {
   retry?: Record<string, unknown>;
   timezone?: string;
   operations?: string[];
+  env?: string[];
 }
 
 /**
@@ -769,7 +770,7 @@ function normaliseConfig(
     }
     if (source !== "function" && config.cascade !== true) {
       throw new Error(
-        "cascadeSource \"pg_tviews\" merges into the mutation's cascade; declare it cascade: true"
+        'cascadeSource "pg_tviews" merges into the mutation\'s cascade; declare it cascade: true'
       );
     }
   }

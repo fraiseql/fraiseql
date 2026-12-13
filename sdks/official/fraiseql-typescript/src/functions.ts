@@ -40,6 +40,9 @@ interface FunctionConfig {
    * `"before:mutation:placeOrder"`, `"cron:0 * * * *"`.
    *
    * `after:mutation` matches the mutation's **return type**, not its name.
+   * `"request:query"` and `"request:mutation"` are not events: the function answers the
+   * root field whose `function` names it. A `request:mutation` function writes through
+   * `fraiseql_query` as its caller, so it takes no `runAs`.
    */
   trigger: string;
   /** Which sandbox runs the module. Default `"Deno"`. */
@@ -66,6 +69,13 @@ interface FunctionConfig {
    * no query or mutation.
    */
   operations?: string[];
+  /**
+   * The environment variables the function reads through `env_var`. It reads one only
+   * when it declares it here **and** the operator grants it in
+   * `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`. Absent: none. A `before:mutation` hook reads
+   * none, and `fraiseql compile` refuses the key on one.
+   */
+  env?: string[];
 }
 
 /**
@@ -86,15 +96,19 @@ export function FraiseFunction(config: FunctionConfig) {
     _descriptor?: PropertyDescriptor
   ): void {
     const name = decoratedMemberName(propertyKeyOrContext, "FraiseFunction");
-    const operations: unknown = config.operations;
-    if (
-      operations !== undefined &&
-      (!Array.isArray(operations) || !operations.every((op) => typeof op === "string"))
-    ) {
-      throw new TypeError(
-        `Function '${name}': operations must be a list of operation names, ` +
-          `got ${JSON.stringify(operations)}`
-      );
+    const lists: [string, unknown, string][] = [
+      ["operations", config.operations, "operation names"],
+      ["env", config.env, "environment variable names"],
+    ];
+    for (const [key, names, what] of lists) {
+      if (
+        names !== undefined &&
+        (!Array.isArray(names) || !names.every((n) => typeof n === "string"))
+      ) {
+        throw new TypeError(
+          `Function '${name}': ${key} must be a list of ${what}, got ${JSON.stringify(names)}`
+        );
+      }
     }
     SchemaRegistry.registerFunction({
       name,
@@ -107,6 +121,7 @@ export function FraiseFunction(config: FunctionConfig) {
       ...(config.retry !== undefined ? { retry: config.retry } : {}),
       ...(config.timezone !== undefined ? { timezone: config.timezone } : {}),
       ...(config.operations !== undefined ? { operations: [...config.operations] } : {}),
+      ...(config.env !== undefined && config.env.length > 0 ? { env: [...config.env] } : {}),
     });
   };
 }

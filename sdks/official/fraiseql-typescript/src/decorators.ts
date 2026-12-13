@@ -161,6 +161,14 @@ export interface OperationConfig {
    * route, `relay`, `cacheTtlSeconds` or MCP include.
    */
   expose?: "public" | "functions";
+  /**
+   * Answer the field with a declared `@FraiseFunction` instead of a `sqlSource`: one whose
+   * trigger is `"request:query"` on a query, `"request:mutation"` on a mutation. The name
+   * is the function's, verbatim. A mutation's own gates run first; its function then
+   * writes through `fraiseql_query` as the caller. The compiler refuses the settings of
+   * the SQL path beside it.
+   */
+  function?: string;
   [key: string]: unknown;
 }
 
