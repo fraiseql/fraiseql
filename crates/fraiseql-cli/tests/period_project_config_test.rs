@@ -38,6 +38,11 @@ fn compile(section: &str) -> (bool, String, Value) {
 
 /// [`compile`], of `document`.
 fn compile_document(document: &Value, section: &str) -> (bool, String, Value) {
+    compile_with(document, section, &[])
+}
+
+/// [`compile_document`], with `extra` arguments to `compile`.
+fn compile_with(document: &Value, section: &str, extra: &[&str]) -> (bool, String, Value) {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("schema.json"), document.to_string()).unwrap();
     fs::write(
@@ -48,6 +53,7 @@ fn compile_document(document: &Value, section: &str) -> (bool, String, Value) {
     let out = dir.path().join("schema.compiled.json");
     let result = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"))
         .args(["compile", "schema.json", "--output", out.to_str().unwrap()])
+        .args(extra)
         .current_dir(dir.path())
         .output()
         .unwrap();
@@ -107,4 +113,27 @@ fn a_cache_ttl_on_a_read_with_period_flags_is_refused() {
     );
     let (ok, log, _) = compile_document(&document(), section);
     assert!(ok, "{log}");
+}
+
+/// No index serves a `where` on a period flag: today is each row's own date, and the
+/// stored dates' cast is not immutable. `compile`, and `compile --check`, say so for each
+/// period, name the stored dates an indexed filter reads, and print no index for it.
+#[test]
+fn compile_says_no_index_serves_a_filter_on_a_period_flag() {
+    for extra in [&[][..], &["--check"][..]] {
+        let (ok, log, _) = compile_with(&document(), "[periods]\ndefault_zone = \"UTC\"\n", extra);
+        assert!(ok, "{extra:?}: {log}");
+        let Some((_, tail)) = log.split_once("\nPeriod flags (") else {
+            panic!("{extra:?}: no period report: {log}");
+        };
+        let report = format!("Period flags ({tail}");
+        assert_eq!(
+            report.trim_end(),
+            "Period flags (computed when a row is read; a filter on one reads every row):\n  \
+         Booking.stay on v_booking: a `where` on isCurrent, isPast or isFuture reads every \
+         row; no index serves it. Filter on start_date or end_date for an indexed read.",
+            "{extra:?}: {log}"
+        );
+        assert!(!report.contains("CREATE INDEX"), "{extra:?}: {log}");
+    }
 }
