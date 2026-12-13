@@ -94,6 +94,8 @@ fn rules_schema() -> CompiledSchema {
                     })
                     .with_validation_rule(ValidationRule::Email),
             )
+            .with_field(field("tags", "[String!]", ValidationRule::Email))
+            .with_field(field("legacy", "String", ValidationRule::Required))
             .with_field(InputFieldDefinition::new("nested", "CreateContactInput"))
             .with_field(InputFieldDefinition::new("items", "[CreateContactInput!]")),
     );
@@ -217,4 +219,21 @@ fn a_resolved_read_argument_is_held_to_the_same_rules() {
         },
         other => panic!("a resolved read must refuse the value, got {other:?}"),
     }
+}
+
+/// A field whose type is a list holds each item to its rules, and names the item.
+#[test]
+fn a_list_typed_field_holds_each_item_to_its_rules() {
+    let (message, path) = refusal(&json!({"tags": ["ada@example.org", "x"]}));
+    assert_eq!(path.as_deref(), Some("input.tags[1]"), "{message}");
+    assert!(write(&json!({"tags": ["ada@example.org", "+x@example.org"]})).is_ok());
+}
+
+/// A rule the loader refuses never loads; met in a schema built in code, it refuses every
+/// value rather than pass one it does not check.
+#[test]
+fn a_rule_the_loader_refuses_refuses_every_value_it_meets() {
+    let (message, path) = refusal(&json!({"legacy": "anything"}));
+    assert_eq!(path.as_deref(), Some("input.legacy"), "{message}");
+    assert!(message.contains("`required`"), "{message}");
 }
