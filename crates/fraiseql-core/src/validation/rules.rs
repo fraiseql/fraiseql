@@ -169,15 +169,6 @@ pub enum ValidationRule {
         operator: String,
     },
 
-    /// Conditional validation - only validate if condition is met.
-    #[serde(rename = "conditional")]
-    Conditional {
-        /// The condition expression.
-        condition:  String,
-        /// Rules to apply if condition is true.
-        then_rules: Vec<Box<ValidationRule>>,
-    },
-
     /// Composite rule - all rules must pass.
     #[serde(rename = "all")]
     All(Vec<ValidationRule>),
@@ -301,7 +292,6 @@ impl ValidationRule {
             Self::Enum { values } => format!("Must be one of: {}", values.join(", ")),
             Self::Checksum { algorithm } => format!("Invalid {}", algorithm),
             Self::CrossField { field, operator } => format!("Must be {} {}", operator, field),
-            Self::Conditional { .. } => "Conditional validation".to_string(),
             Self::All(_) => "All rules must pass".to_string(),
             Self::Any(_) => "At least one rule must pass".to_string(),
             Self::OneOf { fields } => {

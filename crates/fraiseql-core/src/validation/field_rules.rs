@@ -36,7 +36,6 @@ pub const fn kind(rule: &ValidationRule) -> &'static str {
         ValidationRule::Enum { .. } => "enum",
         ValidationRule::Checksum { .. } => "checksum",
         ValidationRule::CrossField { .. } => "cross_field",
-        ValidationRule::Conditional { .. } => "conditional",
         ValidationRule::All(_) => "all",
         ValidationRule::Any(_) => "any",
         ValidationRule::OneOf { .. } => "one_of",
@@ -91,9 +90,6 @@ pub fn check_declaration(rule: &ValidationRule, field_type: &str) -> Result<(), 
         ValidationRule::Required => Err("a `required` rule; declare the field non-null \
                                          instead, and add a `length` rule with `min: 1` to \
                                          refuse an empty string"
-            .to_string()),
-        ValidationRule::Conditional { .. } => Err("a `conditional` rule, which nothing \
-                                                   evaluates; remove it"
             .to_string()),
         ValidationRule::CrossField { .. }
         | ValidationRule::OneOf { .. }
@@ -189,7 +185,6 @@ fn broken(rule: &ValidationRule, value: &Value) -> Option<&'static str> {
         ValidationRule::Email => text.is_some_and(EmailValidator::validate),
         ValidationRule::Phone => text.is_some_and(|s| PHONE_E164.is_match(s)),
         ValidationRule::Required
-        | ValidationRule::Conditional { .. }
         | ValidationRule::CrossField { .. }
         | ValidationRule::OneOf { .. }
         | ValidationRule::AnyOf { .. }

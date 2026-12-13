@@ -82,6 +82,8 @@ fn required_inside_a_composite_is_refused_by_name() {
     assert!(message.contains("`required`"), "{message}");
 }
 
+/// `conditional` carried a free-form condition nothing evaluated: the variant is gone, so
+/// the artifact is refused as naming an unknown rule.
 #[test]
 fn conditional_is_refused_by_name() {
     let message = refusal(&artifact(
@@ -89,7 +91,7 @@ fn conditional_is_refused_by_name() {
         "String",
         r#"[{"type": "conditional", "value": {"condition": "x", "then_rules": []}}]"#,
     ));
-    assert!(message.contains("conditional"), "names the rule: {message}");
+    assert!(message.contains("unknown variant `conditional`"), "names the rule: {message}");
 }
 
 /// The rules that read several fields of the object are not a field's to declare.

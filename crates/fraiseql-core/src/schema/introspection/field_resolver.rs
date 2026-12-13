@@ -325,10 +325,6 @@ pub(super) fn build_validation_rule(
             operator: Some(operator.clone()),
             ..bare
         },
-        ValidationRule::Conditional { .. } => IntrospectionValidationRule {
-            description: described("Conditional validation"),
-            ..bare
-        },
         ValidationRule::All(rules) => IntrospectionValidationRule {
             rules: Some(rules.iter().map(build_validation_rule).collect()),
             description: described("All rules must pass"),
