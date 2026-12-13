@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast, overload
 
 from fraiseql.period import Period
 from fraiseql.registry import SchemaRegistry, _pascal_to_snake, _snake_to_camel
+from fraiseql.rule import Rule
 from fraiseql.scope import validate_scope
 from fraiseql.types import (
     extract_field_info,
@@ -695,6 +696,7 @@ class FieldConfig[T]:
             it carries
         scoped_like_parent: declares that the scoped type this field embeds is scoped
             like the type that holds it
+        rules: on an input field, the rules every value written at it is held to
     """
 
     requires_scope: str | None = None
@@ -705,6 +707,7 @@ class FieldConfig[T]:
     vector_config: VectorConfig | None = None
     vector_distance: str | None = None
     scoped_like_parent: bool = False
+    rules: tuple[Rule, ...] = ()
     # Federation field-level directives
     external: bool = False
     shareable: bool = False
@@ -748,6 +751,7 @@ def field(  # noqa: PLR0913 — public API; all parameters are meaningful
     vector_config: VectorConfig | None = None,
     vector_distance: str | None = None,
     scoped_like_parent: bool = False,
+    rules: list[Rule] | None = None,
 ) -> FieldConfig[Any]:
     """Create a field configuration for use with Annotated type hints.
 
@@ -784,6 +788,10 @@ def field(  # noqa: PLR0913 — public API; all parameters are meaningful
             for it, so it would not reach the subgraph's SDL.
         provides: federation ``@provides``. Refused, for the same reason.
         override_from: federation ``@override(from: ...)``. Refused, for the same reason.
+        rules: on an ``@fraiseql.input`` field, the rules every value written at it is
+            held to, built by :mod:`fraiseql.rule` (``[rule.email(), rule.length(max=255)]``).
+            A value that breaks one is refused before the mutation's SQL function runs.
+            Refused on an output field.
 
     Returns:
         FieldConfig instance for use with Annotated[T, field(...)]
@@ -849,6 +857,14 @@ def field(  # noqa: PLR0913 — public API; all parameters are meaningful
 
     _validate_vector(vector_config, vector_distance)
 
+    for declared in rules or ():
+        if not isinstance(declared, Rule):
+            msg = (
+                f"field(rules=...): {declared!r} is not a rule; build each one with "
+                "fraiseql.rule (rule.email(), rule.length(max=255), ...)"
+            )
+            raise TypeError(msg)
+
     return FieldConfig(
         requires_scope=requires_scope,
         on_deny=on_deny,
@@ -861,6 +877,7 @@ def field(  # noqa: PLR0913 — public API; all parameters are meaningful
         vector_config=vector_config,
         vector_distance=vector_distance,
         scoped_like_parent=scoped_like_parent,
+        rules=tuple(rules or ()),
     )
 
 
@@ -1778,7 +1795,7 @@ def input[T](cls: builtins.type[T]) -> builtins.type[T]:
         raise TypeError(msg)
 
     # Extract field information from class annotations
-    field_info = extract_field_info(cls)
+    field_info = extract_field_info(cls, input_fields=True)
 
     # Convert to list format with default values
     fields = []
@@ -1801,7 +1818,7 @@ def input[T](cls: builtins.type[T]) -> builtins.type[T]:
             )
             raise TypeError(msg)
         # `localized` (#1513) is an input option too: the value is coerced to a locale map.
-        for key in ("deprecated", "description", "localized"):
+        for key in ("deprecated", "description", "localized", "validation_rules"):
             if key in info:
                 field[key] = info[key]
 

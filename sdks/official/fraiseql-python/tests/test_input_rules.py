@@ -79,7 +79,7 @@ def test_rules_keep_their_declared_order():
     assert kinds == ["length", "email"]
 
 
-@pytest.mark.parametrize("decorator", ["type", "interface", "error_type"])
+@pytest.mark.parametrize("decorator", ["type", "interface", "error"])
 def test_an_output_field_cannot_declare_rules(decorator):
     def declare():
         class Contact:

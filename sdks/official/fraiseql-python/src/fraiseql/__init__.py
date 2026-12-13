@@ -38,6 +38,7 @@ Example:
     ```
 """
 
+from fraiseql import rule
 from fraiseql.async_client import AsyncFraiseQLClient
 from fraiseql.changelog_consumer import ChangelogConsumer, ChangelogEvent
 from fraiseql.client import (
@@ -183,6 +184,7 @@ __all__ = [
     "mutation",
     "observer",
     "query",
+    "rule",
     "scalar",
     "slack",
     "source",

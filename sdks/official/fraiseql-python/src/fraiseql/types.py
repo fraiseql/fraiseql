@@ -391,11 +391,16 @@ def _field_config_info(config: FieldConfig[Any]) -> dict[str, Any]:
     return info
 
 
-def extract_field_info(cls: type) -> dict[str, dict[str, Any]]:
+def extract_field_info(cls: type, *, input_fields: bool = False) -> dict[str, dict[str, Any]]:
     """Extract field information from a class with type annotations.
 
     Args:
         cls: Python class with type annotations
+        input_fields: whether the fields are an input object's. Only an input field
+            declares ``rules``; on any other field they are refused.
+
+    Raises:
+        TypeError: if a field of a class that is not an input object declares rules.
 
     Returns:
         Dictionary of field_name -> {"type": graphql_type, "nullable": bool, ...}
@@ -443,6 +448,14 @@ def extract_field_info(cls: type) -> dict[str, dict[str, Any]]:
         config = extract_field_config(field_type)
         if config is not None:
             field_info.update(_field_config_info(config))
+            if config.rules and not input_fields:
+                msg = (
+                    f"{cls.__name__}.{field_name}: rules hold the values written at an "
+                    "input field; declare them on a field of an @fraiseql.input class"
+                )
+                raise TypeError(msg)
+            if config.rules:
+                field_info["validation_rules"] = [declared.to_dict() for declared in config.rules]
 
         fields[field_name] = field_info
 
