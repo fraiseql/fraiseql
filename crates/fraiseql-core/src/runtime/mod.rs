@@ -65,7 +65,6 @@ pub(crate) use executor::test_support;
 mod explain;
 pub mod field_filter;
 mod input_defaults;
-pub mod input_validator;
 pub mod jsonb_strategy;
 mod locale_argument;
 mod localized_input;

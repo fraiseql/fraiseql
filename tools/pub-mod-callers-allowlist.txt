@@ -38,17 +38,6 @@ fraiseql_federation::tls pending the mTLS settings remote saga steps used, delet
 fraiseql_observers::transport::postgres_notify pending a LISTEN/NOTIFY event transport, settled with the durable-work kernel by #1645
 fraiseql_arrow::clickhouse_sink pending its row mapping ports into the ClickHouse CDC sink kind by #2563
 fraiseql_core::security::kms pending moves into fraiseql-secrets as a KeyProvider by #2564
-fraiseql_core::validation::compile_time pending compile-time rule checks, wired into the compiler by #1635
-fraiseql_core::validation::composite pending composite rules, enforced through the input walker by #1635
-fraiseql_core::validation::cross_field pending cross-field rules, enforced through the input walker by #1635
-fraiseql_core::validation::custom_scalar pending custom scalars become rule bundles by #1635
-fraiseql_core::validation::date_validators pending a leaf check, enforced through the input walker by #1635
-fraiseql_core::validation::inheritance pending rule inheritance, enforced through the input walker by #1635
-fraiseql_core::validation::input_object pending the input-object walk, enforced by #1635
-fraiseql_core::validation::mutual_exclusivity pending a composite rule, enforced through the input walker by #1635
-fraiseql_core::validation::scalar_validator pending leaf checks, enforced through the input walker by #1635
-fraiseql_core::validation::validators pending leaf checks, enforced through the input walker by #1635
-fraiseql_core::runtime::input_validator pending validate_input has no caller; replaced by the walker by #1635
 fraiseql_core::security::field_masking pending absorbed as FieldDenyPolicy::Redact by #626
 fraiseql_auth::audit::chain pending rebuilt in Postgres under an advisory lock by #1630
 fraiseql_auth::audit::logger::bounds pending part of the audit rebuild by #1630

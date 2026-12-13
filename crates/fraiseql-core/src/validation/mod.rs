@@ -1,55 +1,21 @@
 //! Input validation module.
 //!
-//! Provides ID policy validation, GraphQL input processing, and comprehensive
-//! field-level validation rules including checksum, rich scalar, and async validation.
+//! The rules an input field declares ([`rules`]), which of them a field can hold and
+//! which one a written value breaks ([`field_rules`]), and the leaf checks they use
+//! ([`checksum`], [`rich_scalars`]); custom scalar definitions
+//! ([`custom_type_registry`]).
 
 pub mod checksum;
-pub mod compile_time;
-pub mod composite;
-pub mod cross_field;
-pub mod custom_scalar;
 pub mod custom_type_registry;
-pub mod date_validators;
 pub mod field_rules;
-pub mod inheritance;
-pub mod input_object;
-pub mod mutual_exclusivity;
 pub(crate) mod patterns;
 pub mod rich_scalars;
 pub mod rules;
-pub mod scalar_validator;
-pub mod validators;
 
 pub use checksum::{LuhnValidator, Mod97Validator};
-pub use compile_time::{
-    CompileTimeError, CompileTimeValidationResult, CompileTimeValidator, FieldType, SchemaContext,
-    TypeDef,
-};
-pub use composite::{
-    CompositeError, CompositeOperator, validate_all, validate_any, validate_not, validate_optional,
-};
-pub use cross_field::{ComparisonOperator, validate_cross_field_comparison};
-pub use custom_scalar::CustomScalar;
 pub use custom_type_registry::{CustomTypeDef, CustomTypeRegistry, CustomTypeRegistryConfig};
-pub use date_validators::{
-    validate_date_range, validate_max_age, validate_max_date, validate_max_days_in_future,
-    validate_max_days_in_past, validate_min_age, validate_min_date,
-};
-pub use inheritance::{
-    InheritanceMode, RuleMetadata, ValidationRuleRegistry, inherit_validation_rules,
-    validate_inheritance,
-};
-pub use input_object::{InputObjectRule, InputObjectValidationResult, validate_input_object};
-pub use mutual_exclusivity::{
-    AnyOfValidator, ConditionalRequiredValidator, OneOfValidator, RequiredIfAbsentValidator,
-};
 pub use rich_scalars::{CountryCodeValidator, EmailValidator, PhoneNumberValidator, VinValidator};
 pub use rules::{CompiledPattern, LengthCheck, ValidationRule, check_length};
-pub use scalar_validator::{
-    ScalarValidationError, ValidationContext, validate_custom_scalar,
-    validate_custom_scalar_parse_value,
-};
-pub use validators::{EnumValidator, LengthValidator, PatternValidator, RangeValidator, Validator};
 
 #[cfg(test)]
 mod tests;

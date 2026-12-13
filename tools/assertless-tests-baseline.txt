@@ -24,7 +24,6 @@ crates/fraiseql-core/src/design/tests.rs::test_compilation_analyze_empty_schema
 crates/fraiseql-core/src/design/tests.rs::test_cost_analyze_empty_schema
 crates/fraiseql-core/src/design/tests.rs::test_federation_analyze_empty_schema
 crates/fraiseql-core/src/design/tests.rs::test_schema_analyze_empty_schema
-crates/fraiseql-core/src/validation/tests.rs::test_custom_scalar_result_type_alias_is_result_value
 crates/fraiseql-core/src/validation/tests.rs::test_mod97_exactly_34_chars_accepted_structure
 crates/fraiseql-core/tests/aggregate_linked_grain_pg/period_start_bounds.rs::a_range_after_a_periods_first_day_reads_that_period_from_the_edges
 crates/fraiseql-core/tests/e2e_typescript_authoring.rs::test_typescript_invalid_decorator_combination

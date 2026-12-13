@@ -122,7 +122,7 @@
   │      tests.rs         Executor unit tests
   │    planner.rs         Query plan builder (JsonbStrategy selection)
   │    jsonb_strategy.rs  Project | Stream strategy
-  │    input_validator.rs Input validation
+  │    argument_value_validation.rs  Argument and input-field value checks, declared rules included
   │    aggregate_*        Aggregation runtime
   │    window_*           Window function runtime
   │    projection.rs      Field projection
