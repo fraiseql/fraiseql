@@ -324,11 +324,11 @@ fn a_query_that_filters_but_does_not_sort_derives_no_order_by_input() {
     assert!(d.enums.is_empty(), "no sort surface, so no SortDirection");
 }
 
-/// A period flag is computed when a row is read, from other keys: no `where` filters on it
-/// and no `orderBy` sorts by it, so neither published input names it. The stored keys
-/// beside it stay.
+/// A period flag is computed when a row is read, from other keys. A `where` compares it as
+/// computed, so the filter input names it and its key carries the flag's read; no `orderBy`
+/// sorts by it, so the sort keys do not.
 #[test]
-fn a_period_flag_is_neither_filtered_nor_sorted_on() {
+fn a_period_flag_is_filtered_on_and_not_sorted_on() {
     let mut schema = schema();
     let order = schema.types.iter_mut().find(|t| t.name == "Order").expect("Order");
     let mut flag = FieldDefinition::new("isOpen", FieldType::Boolean);
@@ -344,16 +344,29 @@ fn a_period_flag_is_neither_filtered_nor_sorted_on() {
     order.fields.push(flag);
     let d = derived(&schema);
     let filter = input(&d, "OrderWhereInput");
-    assert!(!filter.fields.iter().any(|f| f.name == "isOpen"), "a filter on the flag");
+    field(filter, "isOpen");
     field(filter, "placedAt");
     let keys = d.enums.iter().find(|e| e.name == "OrderOrderByField").expect("the key enum");
     let keys: Vec<&str> = keys.values.iter().map(|v| v.name.as_str()).collect();
     assert_eq!(keys, ["id", "reference", "total", "status", "placedAt"]);
     let order = schema.find_type("Order").expect("Order");
-    assert!(
-        !where_keys_of(&schema, order).contains_key("is_open"),
-        "a where key for the flag"
+    let keys = where_keys_of(&schema, order);
+    let key = keys.get("is_open").expect("a where key for the flag");
+    assert_eq!(
+        key.period,
+        Some(
+            fraiseql_db::PeriodRead::new(
+                fraiseql_db::PeriodKind::Current,
+                "placed_at",
+                None,
+                None,
+                None,
+                "UTC"
+            )
+            .expect("a period read")
+        )
     );
+    assert_eq!(keys["placed_at"].period, None);
 }
 
 // ---- Cycle 1c: an author's declaration always wins ----

@@ -17,7 +17,17 @@ pub use self::{
     operator_table::{OperatorCategory, WHERE_OPERATORS, WhereOperatorSpec, operator_spec},
     unaccent::{DEFAULT_UNACCENT_FUNCTION, UnaccentFunction},
 };
-use crate::{types::sql_hints::ScalarFieldType, utils::to_snake_case};
+use crate::{
+    projection_generator::PeriodRead, types::sql_hints::ScalarFieldType, utils::to_snake_case,
+};
+
+/// What a `where` parse learns about the paths it walks: each comparison's declared cast
+/// below the entry type, and each period flag at any depth.
+#[derive(Default)]
+struct Discovered {
+    casts:   Vec<(String, ScalarFieldType)>,
+    periods: Vec<(String, PeriodRead)>,
+}
 
 /// WHERE clause abstract syntax tree.
 ///
@@ -324,15 +334,21 @@ impl WhereClause {
         // Collected during the descent rather than enumerated up front because a
         // relation cycle (`Order → Customer → Order`) makes the set of dotted
         // paths unbounded. The query's own depth bounds this one.
-        let mut discovered = Vec::new();
+        let mut discovered = Discovered::default();
         let parsed =
             Self::parse_where_object(value, &[], schema, schema.root_level(), &mut discovered)?;
 
         let types = schema.casts();
-        if types.is_empty() && discovered.is_empty() {
+        if types.is_empty() && discovered.casts.is_empty() && discovered.periods.is_empty() {
             return Ok(parsed);
         }
-        Ok(parsed.typed(Arc::new(types.as_ref().clone().with_paths(discovered))))
+        Ok(parsed.typed(Arc::new(
+            types
+                .as_ref()
+                .clone()
+                .with_paths(discovered.casts)
+                .with_periods(discovered.periods),
+        )))
     }
 
     /// Recursive WHERE parser that builds multi-segment paths for nested objects.
@@ -352,7 +368,8 @@ impl WhereClause {
     ///
     /// `discovered` accumulates `(dotted path, cast)` for every comparison the
     /// descent reaches, which is how a nested path gets a declared type without
-    /// enumerating the (possibly cyclic) closure of paths up front (#1157).
+    /// enumerating the (possibly cyclic) closure of paths up front (#1157), and
+    /// `(dotted path, flag)` for every comparison on a period flag, at any depth.
     /// `leaf`, an accent-insensitive comparison on `field_name`, wrapped in the schema's
     /// declared unaccent function; refused where the schema declares none.
     fn unaccented_leaf(
@@ -380,7 +397,7 @@ impl WhereClause {
         path_prefix: &[String],
         schema: &WhereFieldSchema,
         level: Option<&HashMap<String, WhereFieldInfo>>,
-        discovered: &mut Vec<(String, ScalarFieldType)>,
+        discovered: &mut Discovered,
     ) -> Result<Self> {
         let Some(obj) = value.as_object() else {
             return Err(Self::not_an_object());
@@ -508,8 +525,15 @@ impl WhereClause {
                     // so this can never contradict the entry type's own map.
                     if !path_prefix.is_empty() {
                         if let Some(cast) = level.and_then(|l| l.get(&snake)).and_then(|i| i.cast) {
-                            discovered.push((field_path.join("."), cast));
+                            discovered.casts.push((field_path.join("."), cast));
                         }
+                    }
+                    // A period flag is computed from the keys of the object it sits in; the
+                    // generator reads it there, at whatever depth the path reached.
+                    if let Some(read) =
+                        level.and_then(|l| l.get(&snake)).and_then(|i| i.period.clone())
+                    {
+                        discovered.periods.push((field_path.join("."), read));
                     }
 
                     for (op_str, op_val) in ops {

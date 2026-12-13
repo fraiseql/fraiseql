@@ -536,19 +536,6 @@ pub fn client_where_argument(
         return Ok(None);
     }
 
-    // A period flag is computed when a row is read, from the row's other keys; a filter on
-    // one is refused by name.
-    if let Some((owner, field, period)) =
-        crate::runtime::period::filtered_flag(schema, &query_def.return_type, raw)
-    {
-        return Err(FraiseQLError::Validation {
-            message: format!(
-                "`{owner}.{field}` is a flag of period `{period}`, computed when a row is read; \
-                 a `where` cannot filter on it. Filter on the period's dates instead."
-            ),
-            path:    Some(format!("where.{field}")),
-        });
-    }
     let types = super::query_projection::where_field_types_reading(
         schema,
         &query_def.return_type,

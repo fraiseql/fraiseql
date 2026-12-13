@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::sql_hints::ScalarFieldType;
+use crate::{projection_generator::PeriodRead, types::sql_hints::ScalarFieldType};
 
 /// The declared scalar type of every field a WHERE clause may reference,
 /// keyed by the dotted snake_case storage path (`"created_at"`,
@@ -27,11 +27,20 @@ use crate::types::sql_hints::ScalarFieldType;
 /// every row's document. Only the caller that knows the relation can say a
 /// column exists and agrees with the field, so the map carries no column unless
 /// it was given one ([`with_columns`](Self::with_columns)).
+///
+/// # Period flags
+///
+/// A field can also be a period flag (`isCurrent`), which no document stores: it is
+/// computed from the keys of the object it sits in when the row is read. A comparison on
+/// such a path reads the flag's SQL ([`PeriodRead`]) over that object instead of a key
+/// ([`with_periods`](Self::with_periods)).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldTypeMap {
     types:   HashMap<String, ScalarFieldType>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     columns: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    periods: HashMap<String, PeriodRead>,
 }
 
 impl FieldTypeMap {
@@ -73,6 +82,28 @@ impl FieldTypeMap {
             [key] => self.columns.get(key).map(String::as_str),
             _ => None,
         }
+    }
+
+    /// This map, with the period flags among its paths: `(dotted snake_case path, flag)`
+    /// pairs. An existing entry wins, as in [`with_paths`](Self::with_paths).
+    #[must_use]
+    pub fn with_periods<I>(mut self, periods: I) -> Self
+    where
+        I: IntoIterator<Item = (String, PeriodRead)>,
+    {
+        for (path, read) in periods {
+            self.periods.entry(path).or_insert(read);
+        }
+        self
+    }
+
+    /// The period flag `path` reads, when it is one.
+    #[must_use]
+    pub fn period(&self, path: &[String]) -> Option<&PeriodRead> {
+        if self.periods.is_empty() {
+            return None;
+        }
+        self.periods.get(&path.join("."))
     }
 
     /// `true` when some field is read from a native column.
@@ -117,6 +148,7 @@ impl FromIterator<(String, ScalarFieldType)> for FieldTypeMap {
         Self {
             types:   iter.into_iter().collect(),
             columns: HashMap::new(),
+            periods: HashMap::new(),
         }
     }
 }
@@ -173,6 +205,9 @@ pub struct WhereFieldInfo {
     /// chooses from its stored locale map, which the parser takes from the schema's
     /// [`LocaleReading`].
     pub localized:     bool,
+    /// The field is a period flag: a comparison reads the flag computed over the object
+    /// it sits in, not a stored key.
+    pub period:        Option<PeriodRead>,
 }
 
 /// How the request a `where` is parsed for reads localized fields (#1513): its locale's

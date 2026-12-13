@@ -417,7 +417,8 @@ fn validate_field_name(field: &str) -> Result<()> {
 use crate::utils::to_snake_case;
 
 /// Which flag of a period a field reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PeriodKind {
     /// The period holds today: started, not ended, and not excluded.
     Current,
@@ -434,7 +435,11 @@ pub enum PeriodKind {
 /// not know fails the statement. Bounds are inclusive: current when `start <= today` and
 /// the period has no end or `end >= today`, and its `exclude_when` key is not JSON `true`;
 /// past when `end < today`; future when `start > today`. A missing bound reads `false`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Deserializing one checks its keys and default zone as [`PeriodRead::new`] does, since
+/// both are written into SQL.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "PeriodReadParts")]
 pub struct PeriodRead {
     kind:         PeriodKind,
     start:        String,
@@ -490,7 +495,7 @@ impl PeriodRead {
     }
 
     /// The flag, as a SQL boolean, of the object at the JSONB path `path`.
-    fn sql(&self, path: &str) -> String {
+    pub(crate) fn sql(&self, path: &str) -> String {
         let zone = self.zone.as_ref().map_or_else(
             || format!("'{}'", self.default_zone),
             |key| format!("COALESCE({path}->>'{key}', '{}')", self.default_zone),
@@ -516,6 +521,32 @@ impl PeriodRead {
             PeriodKind::Future => format!("{start} > {today}"),
         };
         format!("COALESCE({condition}, false)")
+    }
+}
+
+/// A [`PeriodRead`] as serialized, checked by [`PeriodRead::new`] before it is one.
+#[derive(serde::Deserialize)]
+struct PeriodReadParts {
+    kind:         PeriodKind,
+    start:        String,
+    end:          Option<String>,
+    zone:         Option<String>,
+    exclude_when: Option<String>,
+    default_zone: String,
+}
+
+impl TryFrom<PeriodReadParts> for PeriodRead {
+    type Error = FraiseQLError;
+
+    fn try_from(parts: PeriodReadParts) -> Result<Self> {
+        Self::new(
+            parts.kind,
+            &parts.start,
+            parts.end.as_deref(),
+            parts.zone.as_deref(),
+            parts.exclude_when.as_deref(),
+            &parts.default_zone,
+        )
     }
 }
 

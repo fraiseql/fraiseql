@@ -425,3 +425,35 @@ fn an_accent_insensitive_comparison_is_refused_on_the_wire_backend() {
         );
     }
 }
+
+/// The wire backend's `where` does not compute a period flag: a comparison on one is
+/// refused naming the path, not read from a stored key the document does not have.
+#[test]
+fn a_period_flag_is_refused_by_the_wire_where() {
+    let read = crate::PeriodRead::new(
+        crate::PeriodKind::Past,
+        "starts_on",
+        Some("ends_on"),
+        None,
+        None,
+        "UTC",
+    )
+    .unwrap();
+    let types = FieldTypeMap::default().with_periods([("is_past".to_string(), read)]);
+    let flag = WhereClause::Field {
+        path:     vec!["is_past".to_string()],
+        operator: WhereOperator::Eq,
+        value:    json!(true),
+    };
+    let err =
+        WhereSqlGenerator::to_sql(&flag.typed(std::sync::Arc::new(types.clone()))).unwrap_err();
+    assert!(err.to_string().contains("`is_past` is a period flag"), "{err}");
+
+    // Control: the same map, a stored key.
+    let stored = WhereClause::Field {
+        path:     vec!["status".to_string()],
+        operator: WhereOperator::Eq,
+        value:    json!("active"),
+    };
+    WhereSqlGenerator::to_sql(&stored.typed(std::sync::Arc::new(types))).unwrap();
+}

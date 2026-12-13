@@ -169,6 +169,16 @@ impl WhereSqlGenerator {
         types: Option<&FieldTypeMap>,
         guards: &[(&[String], &WhereClause)],
     ) -> Result<String> {
+        if types.is_some_and(|t| t.period(path).is_some()) {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "`{}` is a period flag, computed when a row is read; the wire backend's \
+                     `where` does not compute it",
+                    path.join(".")
+                ),
+                path:    None,
+            });
+        }
         let json_path = Self::build_json_path(path)?;
         // Ruling AH: read through every guard whose relation the path runs through.
         let mut conditions = Vec::new();

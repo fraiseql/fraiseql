@@ -27,6 +27,7 @@ fn scalar(name: &str, cast: ScalarFieldType) -> (String, WhereFieldInfo) {
             cast:          Some(cast),
             hierarchy:     None,
             localized:     false,
+            period:        None,
         },
     )
 }
@@ -43,6 +44,7 @@ fn relation(name: &str, target: &str) -> (String, WhereFieldInfo) {
             cast:          None,
             hierarchy:     None,
             localized:     false,
+            period:        None,
         },
     )
 }

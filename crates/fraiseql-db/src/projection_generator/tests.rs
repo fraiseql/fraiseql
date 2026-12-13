@@ -524,3 +524,20 @@ fn a_list_of_objects_is_built_from_its_elements_sub_fields() {
         "the stored list is never read whole: {sql}"
     );
 }
+
+/// A serialized period read comes back only through `PeriodRead::new`'s checks: its keys
+/// and zone are written into SQL.
+#[test]
+fn a_period_read_deserializes_only_through_its_checks() {
+    let read =
+        PeriodRead::new(PeriodKind::Future, "starts_on", None, Some("tz"), None, "Asia/Kolkata")
+            .unwrap();
+    let json = serde_json::to_value(&read).unwrap();
+    assert_eq!(serde_json::from_value::<PeriodRead>(json.clone()).unwrap(), read);
+
+    for (key, hostile) in [("start", "x'; DROP TABLE t; --"), ("default_zone", "UTC'")] {
+        let mut bad = json.clone();
+        bad[key] = serde_json::Value::String(hostile.to_string());
+        assert!(serde_json::from_value::<PeriodRead>(bad).is_err(), "{key}: {hostile}");
+    }
+}

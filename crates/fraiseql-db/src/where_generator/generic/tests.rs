@@ -1059,3 +1059,70 @@ fn a_bare_accent_insensitive_operator_is_refused() {
         );
     }
 }
+
+// ── Period flags ─────────────────────────────────────────────────
+
+/// A filter on `path` typed by a map whose only entry is a `Current` period over the
+/// owning object's `starts_on` and `ends_on`, in `UTC`.
+fn period_filter(path: &[&str], value: serde_json::Value) -> WhereClause {
+    let read = crate::PeriodRead::new(
+        crate::PeriodKind::Current,
+        "starts_on",
+        Some("ends_on"),
+        None,
+        None,
+        "UTC",
+    )
+    .unwrap();
+    let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+    let types = crate::where_clause::FieldTypeMap::default().with_periods([(path.join("."), read)]);
+    WhereClause::Field {
+        path,
+        operator: WhereOperator::Eq,
+        value,
+    }
+    .typed(std::sync::Arc::new(types))
+}
+
+/// The flag's SQL over the object at `object`, as `PeriodRead` writes it.
+fn current_over(object: &str) -> String {
+    let today = "((now() AT TIME ZONE 'UTC')::date)";
+    format!(
+        "(COALESCE((({object}->>'starts_on')::date) <= {today} AND \
+         ((({object}->>'ends_on')::date) IS NULL OR (({object}->>'ends_on')::date) >= {today}) \
+         AND true, false))::boolean = $1"
+    )
+}
+
+/// A comparison on a period flag reads the flag computed over the row's document, not a
+/// stored key.
+#[test]
+fn a_period_flag_is_compared_as_computed_over_the_document() {
+    let gen = GenericWhereGenerator::new(PostgresDialect);
+    let (sql, params) = gen.generate(&period_filter(&["is_current"], json!(true))).unwrap();
+    assert_eq!(sql, current_over("data"));
+    assert_eq!(params, vec![json!(true)]);
+}
+
+/// Through an embedded object, the flag is computed over that object's keys.
+#[test]
+fn a_nested_period_flag_is_computed_over_its_own_object() {
+    let gen = GenericWhereGenerator::new(PostgresDialect);
+    let (sql, _) = gen.generate(&period_filter(&["contract", "is_current"], json!(false))).unwrap();
+    assert_eq!(sql, current_over("data->'contract'"));
+}
+
+/// Control: a path the map names no period for reads its stored key.
+#[test]
+fn a_path_without_a_period_reads_its_stored_key() {
+    let gen = GenericWhereGenerator::new(PostgresDialect);
+    let clause = match period_filter(&["is_current"], json!(true)) {
+        WhereClause::Typed { types, .. } => WhereClause::Typed {
+            types,
+            inner: Box::new(field("is_open", WhereOperator::Eq, json!(true))),
+        },
+        other => other,
+    };
+    let (sql, _) = gen.generate(&clause).unwrap();
+    assert_eq!(sql, "(data->>'is_open')::boolean = $1");
+}

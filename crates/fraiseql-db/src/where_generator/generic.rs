@@ -359,6 +359,21 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
                 operator,
                 value,
             } => {
+                // A period flag is no stored key: the leaf compares the flag computed over
+                // the object it sits in.
+                if let Some(read) = types.and_then(|t| t.period(path)) {
+                    let field_expr = read.sql(&Self::owning_object(path));
+                    return self.visit_field(
+                        path,
+                        field_expr,
+                        operator,
+                        value,
+                        params,
+                        hierarchy_ctx,
+                        types,
+                        guards,
+                    );
+                }
                 if let Some(column) = native_comparison_column(types, path, operator, value) {
                     return self
                         .visit_column_comparison(column, path, operator, value, params, types);
@@ -656,6 +671,18 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
 
     fn resolve_field_expr(&self, path: &[String]) -> String {
         self.dialect.json_extract_scalar("data", path)
+    }
+
+    /// The JSONB object the last segment of `path` is a key of: `data` at the root,
+    /// `data->'contract'` one level down.
+    fn owning_object(path: &[String]) -> String {
+        let mut object = "data".to_string();
+        for segment in path.iter().take(path.len().saturating_sub(1)) {
+            object.push_str("->'");
+            object.push_str(&crate::path_escape::escape_postgres_jsonb_segment(segment));
+            object.push('\'');
+        }
+        object
     }
 
     // ── Push a parameter and return its placeholder ───────────────────────────

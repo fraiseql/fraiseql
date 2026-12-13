@@ -2185,11 +2185,13 @@ disagreed, and the promise was the part that was wrong.
   `now()`, read once for that read. A zone the
   time-zone database does not know is a read error naming the period and its zone key. A
   read with period flags is never cached: the row cache skips it, its responses are sent
-  `no-store`, and `fraiseql compile` refuses `cache_ttl_seconds` on its query. A `where` on
-  a flag is refused by name; filtering on period flags lands next. The gRPC transport and
-  federation `_entities` do not compute the flags, and refuse a read selecting one by name.
-  For embedders, `FieldDefinition` and `ProjectionField` gain `period`; a struct literal
-  adds the field.
+  `no-store`, and `fraiseql compile` refuses `cache_ttl_seconds` on its query. A `where`
+  compares a flag as computed, by the same rules, at the root, under `_and`/`_or`/`_not`
+  and through an embedded object; a flag is no `orderBy` key. The gRPC transport,
+  federation `_entities` and the wire backend's `where` do not compute the flags, and
+  refuse a read selecting or filtering on one by name. For embedders,
+  `FieldDefinition`, `ProjectionField` and `WhereFieldInfo` gain `period`; a struct
+  literal adds the field.
 
 - **A mutation can be answered by a function (#1653).** A mutation declares
   `function = "<name>"` in place of `sql_source`, naming a function whose trigger is the new

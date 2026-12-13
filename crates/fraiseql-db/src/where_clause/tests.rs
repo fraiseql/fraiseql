@@ -590,6 +590,7 @@ fn adjudicating() -> WhereFieldSchema {
                 cast: None,
                 hierarchy: None,
                 localized: false,
+                period: None,
             },
         );
     }
@@ -635,6 +636,7 @@ fn declared_camel_case() -> WhereFieldSchema {
             cast:          None,
             hierarchy:     None,
             localized:     false,
+            period:        None,
         },
     );
     WhereFieldSchema::with_known_keys(SharedFieldTypes::default(), known)
@@ -690,6 +692,7 @@ fn a_field_the_schema_declares_in_snake_case_still_passes() {
             cast:          None,
             hierarchy:     None,
             localized:     false,
+            period:        None,
         },
     );
     let schema = WhereFieldSchema::with_known_keys(SharedFieldTypes::default(), known);
@@ -774,6 +777,7 @@ fn adjudicating_nested() -> WhereFieldSchema {
                 cast: None,
                 hierarchy: None,
                 localized: false,
+                period: None,
             },
         )
     };
@@ -1135,6 +1139,7 @@ fn with_hierarchy() -> WhereFieldSchema {
                 cast: None,
                 hierarchy,
                 localized: false,
+                period: None,
             },
         );
     }

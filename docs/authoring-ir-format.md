@@ -565,10 +565,11 @@ A read with period flags is never cached. The row cache skips it, its responses 
 `Cache-Control: no-store`, and `fraiseql compile` refuses `cache_ttl_seconds` on a query
 whose documents carry a flag, at any depth.
 
-A flag is computed, not stored, so a `where` or an `orderBy` on one is refused, naming the
-flag and its period; filter on the period's dates instead. The gRPC transport and
-federation `_entities` read stored keys only: each refuses a read selecting a flag, by
-name.
+A `where` compares a flag as computed, by the same rules and against the same `now()`,
+at the root, under `_and`, `_or` and `_not`, and through an embedded object, whose own
+keys the flag is computed from. A flag is computed, not stored, so it is no `orderBy`
+key. The gRPC transport, federation `_entities` and the wire backend's `where` read
+stored keys only: each refuses a read selecting or filtering on a flag, by name.
 
 ## Server-Injected Parameters
 

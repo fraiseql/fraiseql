@@ -202,9 +202,7 @@ pub fn derive(schema: &CompiledSchema) -> DerivedInputs {
         walked.push(entity.clone());
 
         let mut fields = Vec::new();
-        // A period flag is computed when the row is read, from other keys: it has no stored
-        // key a filter could compare, and the engine refuses a `where` on it by name.
-        for field in type_def.fields.iter().filter(|f| f.period.is_none()) {
+        for field in &type_def.fields {
             match classify(schema, &field.field_type) {
                 Slot::Relation(target) => {
                     queue.push(target.clone());
@@ -298,7 +296,7 @@ pub fn sortable_keys<S: std::hash::BuildHasher>(
     let mut keys: Vec<String> = type_def
         .fields
         .iter()
-        // A period flag has no stored key to sort on: see `derive`.
+        // A period flag has no stored key to sort on: it is computed when the row is read.
         .filter(|f| f.period.is_none() && orders_meaningfully(schema, &f.field_type))
         .map(|f| f.name.to_string())
         .collect();
@@ -702,11 +700,16 @@ pub(crate) fn where_keys_of(
     type_def
         .fields
         .iter()
-        // A period flag is no `where` key: see `derive`.
-        .filter(|f| f.period.is_none())
-        .map(|f| {
+        .filter_map(|f| {
+            // A period flag is compared as computed over the object it sits in. One whose
+            // read cannot be built is no key at all, so a filter on it is refused rather
+            // than read from a stored key it does not have.
+            let period = match &f.period {
+                Some(flag) => Some(crate::runtime::period::period_read(flag).ok()?),
+                None => None,
+            };
             let relation_type = nested_filter_entity(schema, &f.field_type);
-            (
+            Some((
                 crate::utils::to_snake_case(f.name.as_str()),
                 WhereFieldInfo {
                     declared_name: f.name.to_string(),
@@ -729,8 +732,9 @@ pub(crate) fn where_keys_of(
                     }),
                     // #1513: a comparison on a localized field reads its label.
                     localized: f.localized,
+                    period,
                 },
-            )
+            ))
         })
         .collect()
 }

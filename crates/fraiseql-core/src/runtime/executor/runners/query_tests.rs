@@ -2269,40 +2269,39 @@ mod row_read {
         assert!(adapter.captured_row_read().is_none(), "refused before dispatch");
     }
 
-    /// A `where` on a period flag, at the root, under a combinator or through a relation, is
-    /// refused by the flag's and the period's name before the database is asked.
+    /// A `where` on a period flag, at the root, under a combinator or through a relation,
+    /// reaches the read with the flag's read at the path it compares, and a stored field
+    /// beside it carries none.
     #[tokio::test]
-    async fn a_where_on_a_period_flag_is_refused_by_name() {
-        for filter in [
-            "{isMember: {eq: true}}",
-            "{_or: [{name: {eq: \"a\"}}, {isMember: {eq: false}}]}",
-            "{mentor: {isMember: {eq: true}}}",
+    async fn a_where_on_a_period_flag_compares_the_flag_as_computed() {
+        let membership = fraiseql_db::PeriodRead::new(
+            fraiseql_db::PeriodKind::Current,
+            "joined_on",
+            None,
+            None,
+            None,
+            "UTC",
+        )
+        .expect("a period read");
+        for (filter, path) in [
+            ("{isMember: {eq: true}}", &["is_member"][..]),
+            ("{_or: [{name: {eq: \"a\"}}, {isMember: {eq: false}}]}", &["is_member"][..]),
+            ("{mentor: {isMember: {eq: true}}}", &["mentor", "is_member"][..]),
         ] {
             let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
             let executor = Executor::new(period_schema(), adapter.clone());
-            let err = executor
+            executor
                 .execute(&format!("{{ users(where: {filter}) {{ id }} }}"), None)
                 .await
-                .unwrap_err();
-            let message = err.to_string();
-            assert!(
-                message.contains("`User.isMember`") && message.contains("`membership`"),
-                "{filter}: {message}"
-            );
-            assert!(adapter.captured_where().is_none(), "{filter}: refused before the read");
+                .unwrap_or_else(|e| panic!("{filter}: {e}"));
+            let clause = adapter.captured_where().expect("the filter reaches the read");
+            let fraiseql_db::WhereClause::Typed { types, .. } = clause else {
+                panic!("{filter}: an untyped filter: {clause:?}");
+            };
+            let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+            assert_eq!(types.period(&path), Some(&membership), "{filter}");
+            assert_eq!(types.period(&["name".to_string()]), None, "{filter}");
         }
-    }
-
-    /// Control: the same filter on a stored field is read.
-    #[tokio::test]
-    async fn the_same_where_on_a_stored_field_is_read() {
-        let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
-        let executor = Executor::new(period_schema(), adapter.clone());
-        executor
-            .execute("{ users(where: {name: {eq: \"a\"}}) { id } }", None)
-            .await
-            .unwrap();
-        assert!(adapter.captured_where().is_some());
     }
 
     /// The same type's read without the flag is served.

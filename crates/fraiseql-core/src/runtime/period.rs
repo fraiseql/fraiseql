@@ -161,33 +161,6 @@ pub fn selected_flag(
     })
 }
 
-/// The first period flag `filter`, a client's `where` on `type_name`, compares, as
-/// `(type, field, period)`, through `_and`, `_or`, `_not` and nested relations.
-#[must_use]
-pub fn filtered_flag(
-    schema: &CompiledSchema,
-    type_name: &str,
-    filter: &JsonValue,
-) -> Option<(String, String, String)> {
-    let JsonValue::Object(object) = filter else {
-        return None;
-    };
-    object.iter().find_map(|(key, value)| match key.as_str() {
-        "_and" | "_or" => {
-            value.as_array()?.iter().find_map(|item| filtered_flag(schema, type_name, item))
-        },
-        "_not" => filtered_flag(schema, type_name, value),
-        _ => {
-            let td = schema.find_type(type_name)?;
-            let field = td.find_field(key)?;
-            if let Some(period) = &field.period {
-                return Some((td.name.to_string(), field.name.to_string(), period.name.clone()));
-            }
-            filtered_flag(schema, object_type(&field.field_type)?, value)
-        },
-    })
-}
-
 /// The object, union or interface type a field of `field_type` holds, itself or as a
 /// list's elements.
 fn object_type(field_type: &FieldType) -> Option<&str> {
