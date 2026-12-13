@@ -318,6 +318,24 @@ fn compact(src: &str) -> String {
         .collect()
 }
 
+/// Whether `at`, in the compacted `code` of the file `rel`, lies inside `impl
+/// BeforeMutationHooks`: the hooks the `[egress]` list is resolved into, where that list is
+/// `self.egress`. The `egress` of any other type is not that list.
+fn in_the_hooks_own_impl(rel: &str, code: &str, at: usize) -> bool {
+    const HOOKS_FILE: &str = "crates/fraiseql-server/src/subsystems/mod.rs";
+    const HOOKS_IMPL: &str = "implBeforeMutationHooks{";
+    if rel != HOOKS_FILE {
+        return false;
+    }
+    let Some(start) = code.find(HOOKS_IMPL) else {
+        return false;
+    };
+    // The block ends where the next item at the file's top level begins: the next `impl`.
+    let body = start + HOOKS_IMPL.len();
+    let end = code[body..].find("impl").map_or(code.len(), |next| body + next);
+    (body..end).contains(&at)
+}
+
 #[test]
 fn every_guest_host_is_built_from_the_egress_list() {
     let mut built = std::collections::BTreeMap::new();
@@ -369,7 +387,11 @@ fn every_guest_host_is_built_from_the_egress_list() {
                     continue;
                 }
                 let args = &code[at + constructor.len()..];
-                if !accepted.iter().any(|ok| args.starts_with(ok)) {
+                // Inside the hooks' own impl, the `[egress]` list is `self.egress`.
+                let the_hooks_own_list = constructor == "host_context_config("
+                    && args.starts_with("&self.egress)")
+                    && in_the_hooks_own_impl(&rel, &code, at);
+                if !the_hooks_own_list && !accepted.iter().any(|ok| args.starts_with(ok)) {
                     misfed.push(format!("{rel}: {constructor}{}", &args[..args.len().min(40)]));
                 }
             }
