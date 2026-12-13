@@ -483,6 +483,10 @@ name = "mutation_variable_types_pg"
 required-features = ["postgres"]
 
 [[test]]
+name = "period_flags_read"
+required-features = ["postgres"]
+
+[[test]]
 name = "session_variables_integration"
 required-features = ["postgres"]
 
