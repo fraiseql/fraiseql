@@ -1072,6 +1072,7 @@ pub async fn run(
         println!("  Mutations: {}", schema.mutations.len());
         optimization_report.print();
         print!("{}", localized_index_report_text(schema));
+        print!("{}", period_filter_report_text(schema));
         return Ok(());
     }
 
@@ -1089,6 +1090,7 @@ pub async fn run(
     println!("  Mutations: {}", schema.mutations.len());
     optimization_report.print();
     print!("{}", localized_index_report_text(schema));
+    print!("{}", period_filter_report_text(schema));
 
     // Emit DDL to directory if requested
     if let Some(ddl_dir) = emit_ddl {
@@ -1186,6 +1188,67 @@ pub fn localized_index_report_text(schema: &fraiseql_core::schema::CompiledSchem
                  query reads"
             ),
         };
+    }
+    text
+}
+
+/// What a `where` on each period's flags reads, as printed: every row, since no index
+/// serves it. Empty when the schema declares no period.
+///
+/// A flag compares each row's dates with today in the row's own zone, and the stored dates'
+/// cast to `date` is not immutable, so neither an expression index nor a plain one on the
+/// stored keys serves the comparison; the report says so rather than print an index. It
+/// names the stored dates, whose own filters an index can serve.
+#[must_use]
+pub fn period_filter_report_text(schema: &fraiseql_core::schema::CompiledSchema) -> String {
+    use std::fmt::Write as _;
+    let mut lines = Vec::new();
+    for type_def in &schema.types {
+        let declared = |key: &str| {
+            let snake = fraiseql_core::utils::to_snake_case(key);
+            type_def
+                .fields
+                .iter()
+                .find(|f| fraiseql_core::utils::to_snake_case(f.name.as_str()) == snake)
+                .map_or_else(|| key.to_string(), |f| f.name.to_string())
+        };
+        let mut periods: Vec<(&str, Vec<&str>, String)> = Vec::new();
+        for field in &type_def.fields {
+            let Some(period) = &field.period else {
+                continue;
+            };
+            if let Some(entry) = periods.iter_mut().find(|(name, ..)| *name == period.name) {
+                entry.1.push(field.name.as_str());
+                continue;
+            }
+            let dates = match &period.end {
+                Some(end) => format!("{} or {}", declared(&period.start), declared(end)),
+                None => declared(&period.start),
+            };
+            periods.push((period.name.as_str(), vec![field.name.as_str()], dates));
+        }
+        for (name, flags, dates) in periods {
+            let flags = match flags.as_slice() {
+                [one] => (*one).to_string(),
+                [init @ .., last] => format!("{} or {last}", init.join(", ")),
+                [] => continue,
+            };
+            lines.push(format!(
+                "  {}.{name} on {}: a `where` on {flags} reads every row; no index serves it. \
+                 Filter on {dates} for an indexed read.",
+                type_def.name, type_def.sql_source
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "\nPeriod flags (computed when a row is read; a filter on one reads every row):\n",
+    );
+    for line in lines {
+        // fmt::Write for String is infallible.
+        let _ = writeln!(text, "{line}");
     }
     text
 }

@@ -567,8 +567,11 @@ whose documents carry a flag, at any depth.
 
 A `where` compares a flag as computed, by the same rules and against the same `now()`,
 at the root, under `_and`, `_or` and `_not`, and through an embedded object, whose own
-keys the flag is computed from. A flag is computed, not stored, so it is no `orderBy`
-key. The gRPC transport, federation `_entities` and the wire backend's `where` read
+keys the flag is computed from. No index serves that comparison: today is each row's own
+date, and a stored date's cast to `date` is not immutable, so PostgreSQL indexes neither
+the flag nor the cast. A filter on a flag reads every row of its source, and
+`fraiseql compile` says so for each period, naming the stored dates, whose own filters an
+index can serve. A flag is computed, not stored, so it is no `orderBy` key. The gRPC transport, federation `_entities` and the wire backend's `where` read
 stored keys only: each refuses a read selecting or filtering on a flag, by name.
 
 ## Server-Injected Parameters
