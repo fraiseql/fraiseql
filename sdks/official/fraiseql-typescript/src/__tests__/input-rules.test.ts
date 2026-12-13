@@ -81,7 +81,7 @@ describe("input field rules", () => {
       reach: [{ type: "any", value: [{ type: "email" }, { type: "phone" }] }],
     };
     for (const [name, rules] of Object.entries(expected)) {
-      expect([name, fields[name].validation_rules]).toEqual([name, rules]);
+      expect([name, fields[name]?.validation_rules]).toEqual([name, rules]);
       expect(fields[name]).not.toHaveProperty("rules");
     }
     expect(fields.plain).not.toHaveProperty("validation_rules");
@@ -97,7 +97,7 @@ describe("input field rules", () => {
       },
     ]);
     const kinds = (
-      inputFields("SignupInput").email.validation_rules as Array<{ type: string }>
+      inputFields("SignupInput").email?.validation_rules as Array<{ type: string }>
     ).map((r) => r.type);
     expect(kinds).toEqual(["length", "email"]);
   });

@@ -6,6 +6,7 @@
  */
 
 import type { CustomScalar } from "./scalars";
+import { Rule, type CompiledRule } from "./rules";
 
 /** Index a pgvector column is searched through. `"none"` means exact search. */
 export type VectorIndexType = "hnsw" | "ivf_flat" | "none";
@@ -71,6 +72,12 @@ export interface FieldMetadata {
    * of the holding type.
    */
   scopedLikeParent?: boolean;
+  /**
+   * On an input field, the rules every value written at it is held to, built by `rule`
+   * (`[rule.email(), rule.length({ max: 255 })]`). A value that breaks one is refused
+   * before the mutation's SQL function runs. Refused on an output field.
+   */
+  rules?: Rule[];
 }
 
 /**
@@ -569,7 +576,7 @@ export interface InterfaceDefinition {
  */
 export interface InputTypeDefinition {
   name: string;
-  fields: Array<Field & { default?: unknown }>;
+  fields: Array<Field & { default?: unknown; validation_rules?: CompiledRule[] }>;
   description?: string;
 }
 
@@ -1212,6 +1219,7 @@ export class SchemaRegistry {
     //
     // A fieldless prior registration is therefore completed, not rejected. Two
     // registrations that both carry fields are still a genuine name collision.
+    this.refuseOutputRules(name, fields);
     const existing = this.types.get(name);
     if (existing && (existing.fields.length > 0 || fields.length === 0)) {
       throw new Error(
@@ -1603,6 +1611,7 @@ export class SchemaRegistry {
    * @param description - Optional interface description
    */
   static registerInterface(name: string, fields: Field[], description?: string): void {
+    this.refuseOutputRules(name, fields);
     if (this.interfaces.has(name)) {
       throw new Error(
         `Interface '${name}' is already registered. Each name must be unique within a schema.`
@@ -1638,11 +1647,52 @@ export class SchemaRegistry {
     }
     this.inputTypes.set(name, {
       name,
-      fields: this.canonicalizeFieldDeprecation(
-        this.canonicalizeFieldScopes(this.canonicalizeIdFields(fields))
+      fields: this.compileFieldRules(
+        name,
+        this.canonicalizeFieldDeprecation(
+          this.canonicalizeFieldScopes(this.canonicalizeIdFields(fields))
+        )
       ),
       description,
     });
+  }
+
+  /**
+   * Export each input field's `rules` under the key the compiler reads, `validation_rules`,
+   * in the compiled spelling. Each must be a `Rule` a `rule` builder made.
+   */
+  private static compileFieldRules<T extends Field>(
+    owner: string,
+    fields: T[]
+  ): Array<T & { validation_rules?: CompiledRule[] }> {
+    return fields.map((f) => {
+      const { rules, ...rest } = f;
+      if (rules === undefined) {
+        return f;
+      }
+      for (const declared of rules) {
+        if (!(declared instanceof Rule)) {
+          throw new Error(
+            `${owner}.${f.name}: ${JSON.stringify(declared)} is not a rule; build each one ` +
+              "with rule (rule.email(), rule.length({ max: 255 }), ...)"
+          );
+        }
+      }
+      return rules.length === 0
+        ? (rest as T)
+        : { ...(rest as T), validation_rules: rules.map((declared) => declared.toCompiled()) };
+    });
+  }
+
+  /** Refuse rules on an output field: it holds no written value. */
+  private static refuseOutputRules(owner: string, fields: Field[]): void {
+    const declaring = fields.find((f) => f.rules !== undefined && f.rules.length > 0);
+    if (declaring) {
+      throw new Error(
+        `${owner}.${declaring.name}: rules hold the values written at an input field; ` +
+          "declare them on a field passed to input(...)"
+      );
+    }
   }
 
   /**

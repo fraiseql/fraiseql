@@ -51,6 +51,8 @@ export type {
 
 // Export registry
 export { SchemaRegistry } from "./registry";
+export { rule, Rule } from "./rules";
+export type { Bounds, CompiledRule } from "./rules";
 export type {
   Field,
   FieldMetadata,
