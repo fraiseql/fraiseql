@@ -1122,3 +1122,114 @@ fn an_override_that_budgets_nothing_is_refused() {
         .is_ok()
     );
 }
+
+// ── Held tenants: stored, not restored at boot ───────────────────────────
+
+mod held {
+    use super::{
+        super::registry::{HoldReason, TenantQuota},
+        *,
+    };
+
+    fn registry() -> TenantExecutorRegistry {
+        TenantExecutorRegistry::new(default_executor())
+    }
+
+    fn unreachable() -> HoldReason {
+        HoldReason::Unreachable("connection refused by db-7.internal:5432".to_string())
+    }
+
+    /// The answer a data request for `key` gets.
+    fn served(registry: &TenantExecutorRegistry, key: &str) -> Result<(), FraiseQLError> {
+        registry.executor_for(Some(key)).map(|_| ())
+    }
+
+    #[test]
+    fn a_held_tenant_answers_503_with_retry_after_and_no_detail() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable()));
+        match served(&registry, "acme") {
+            Err(FraiseQLError::ServiceUnavailable {
+                message,
+                retry_after: Some(_),
+            }) => {
+                assert!(message.contains("acme"), "{message}");
+                assert!(!message.contains("db-7"), "the reason stays with the operator: {message}");
+            },
+            other => panic!("a held tenant must answer 503 with Retry-After, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_held_tenant_reports_held() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable()));
+        assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Held));
+        assert_eq!(TenantStatus::Held.as_str(), "held");
+    }
+
+    #[test]
+    fn an_unknown_key_is_still_unauthorized() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable()));
+        assert!(matches!(served(&registry, "globex"), Err(FraiseQLError::Authorization { .. })));
+    }
+
+    #[test]
+    fn held_tenants_are_listed_by_key_with_their_reasons() {
+        let registry = registry();
+        assert!(registry.hold("globex", HoldReason::Refused("schema refused".to_string())));
+        for key in ["initech", "acme", "umbrella"] {
+            assert!(registry.hold(key, unreachable()));
+        }
+        let held = registry.held_tenants();
+        let keys: Vec<&str> = held.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["acme", "globex", "initech", "umbrella"]);
+        assert_eq!(held[0].1.reason, unreachable());
+        assert_eq!(held[1].1.reason.detail(), "schema refused");
+        assert_eq!(registry.held("acme").map(|h| h.reason), Some(unreachable()));
+    }
+
+    #[test]
+    fn only_an_unreachable_pool_is_retried() {
+        assert!(unreachable().retried());
+        assert!(!HoldReason::Refused("schema refused".to_string()).retried());
+    }
+
+    #[test]
+    fn a_hold_never_displaces_a_served_tenant() {
+        let registry = registry();
+        registry.upsert("acme", tenant_executor("acme"));
+        assert!(!registry.hold("acme", unreachable()));
+        assert!(served(&registry, "acme").is_ok());
+        assert!(registry.held("acme").is_none());
+    }
+
+    #[test]
+    fn registering_a_held_tenant_again_serves_it() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable()));
+        registry.upsert("acme", tenant_executor("acme"));
+        assert!(served(&registry, "acme").is_ok());
+        assert!(registry.held("acme").is_none());
+        assert_eq!(registry.held_tenants().len(), 0);
+    }
+
+    #[test]
+    fn registering_a_held_tenant_again_with_a_quota_serves_it() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable()));
+        registry.upsert_with_quota("acme", tenant_executor("acme"), TenantQuota::default());
+        assert!(served(&registry, "acme").is_ok());
+        assert!(registry.held("acme").is_none());
+    }
+
+    #[test]
+    fn removing_a_held_tenant_forgets_it() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.remove("acme").is_ok());
+        assert!(registry.held("acme").is_none());
+        assert!(matches!(served(&registry, "acme"), Err(FraiseQLError::Authorization { .. })));
+    }
+}

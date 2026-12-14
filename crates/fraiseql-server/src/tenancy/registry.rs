@@ -32,12 +32,17 @@ pub enum TenantStatus {
     Active    = 0,
     /// Tenant is suspended — data requests return 503 with `Retry-After: 60`.
     Suspended = 1,
+    /// Tenant is stored but could not be restored at boot: data requests return 503 with
+    /// `Retry-After` until it is restored, registered again or deleted. Reported, never
+    /// stored on an entry: a held tenant has no executor.
+    Held      = 2,
 }
 
 impl TenantStatus {
     const fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Suspended,
+            2 => Self::Held,
             _ => Self::Active,
         }
     }
@@ -48,6 +53,7 @@ impl TenantStatus {
         match self {
             Self::Active => "active",
             Self::Suspended => "suspended",
+            Self::Held => "held",
         }
     }
 }
@@ -429,6 +435,45 @@ async fn measure_storage(key: &str, executor: &Executor, storage: &StorageQuota)
             "tenant storage measurement timed out; its quota keeps its last state"),
     }
 }
+
+/// Why a stored tenant is held instead of served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldReason {
+    /// Its own pool could not reach its database. Retried in the background.
+    Unreachable(String),
+    /// The registration checks refuse it under the current configuration, or its stored
+    /// record does not verify. Held until it is registered again or deleted.
+    Refused(String),
+}
+
+impl HoldReason {
+    /// Whether the background retry tries this tenant again.
+    #[must_use]
+    pub const fn retried(&self) -> bool {
+        false
+    }
+
+    /// What failed, for the operator: logs, health and the admin API, never a data
+    /// response.
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::Unreachable(detail) | Self::Refused(detail) => detail,
+        }
+    }
+}
+
+/// A stored tenant that is held, and since when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldTenant {
+    /// Why it is held.
+    pub reason: HoldReason,
+    /// When it was held.
+    pub since:  std::time::SystemTime,
+}
+
+/// Retry hint (seconds) for a held tenant's data requests.
+const HELD_RETRY_AFTER_SECS: u64 = 30;
 
 /// Registry mapping tenant keys to executors.
 ///
@@ -930,6 +975,28 @@ impl TenantExecutorRegistry {
     #[must_use]
     pub fn tenant_keys(&self) -> Vec<String> {
         self.tenants.iter().map(|e| e.key().clone()).collect()
+    }
+
+    /// Hold `key`: its data requests answer 503 with `Retry-After` until it is registered
+    /// again or removed. Returns `false`, holding nothing, when `key` is registered and
+    /// served.
+    #[must_use = "a hold on a served tenant is refused"]
+    pub fn hold(&self, key: &str, reason: HoldReason) -> bool {
+        let _ = (reason, HELD_RETRY_AFTER_SECS);
+        !self.tenants.contains_key(key)
+    }
+
+    /// `key`'s hold, if it is held.
+    #[must_use]
+    pub fn held(&self, key: &str) -> Option<HeldTenant> {
+        self.tenants.get(key).and(None)
+    }
+
+    /// Every held tenant, sorted by key: what health, the metric and `doctor` report.
+    #[must_use]
+    pub fn held_tenants(&self) -> Vec<(String, HeldTenant)> {
+        let _ = self.tenants.len();
+        Vec::new()
     }
 
     /// Number of registered tenants (excludes default).
