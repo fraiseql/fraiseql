@@ -421,8 +421,9 @@ pub(crate) fn registration_gates(state: &AppState) -> crate::server::schema_gate
 /// # Errors
 ///
 /// Returns `ApiError` with 404 if multi-tenant mode is disabled or the tenant
-/// key is not found; 400 if `?purge=true` is given for a tenant that owns no
-/// schema; 500 if the schema drop fails.
+/// key is not found; 409 naming them while domains map to the tenant; 400 if
+/// `?purge=true` is given for a tenant that owns no schema; 500 if the schema
+/// drop fails.
 pub async fn delete_tenant_handler(
     State(state): State<AppState>,
     Path(key): Path<String>,
@@ -439,6 +440,17 @@ pub async fn delete_tenant_handler(
         .executor_for_admin(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
     let owns_a_schema = executor.public_schema().tenancy_mode() == TenancyMode::Schema;
+
+    // Refused before anything changes, `?purge=true` included: a domain left mapped to a
+    // deleted key would route its requests to a tenant that is gone.
+    let mapped = state.domain_registry().domains_of(&key);
+    if !mapped.is_empty() {
+        return Err(ApiError::conflict(format!(
+            "tenant '{key}' still has domains mapped to it: {}. Remove each with \
+             DELETE /api/v1/admin/domains/{{domain}} first.",
+            mapped.join(", ")
+        )));
+    }
 
     if params.purge && !owns_a_schema {
         return Err(ApiError::validation_error(format!(

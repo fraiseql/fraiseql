@@ -80,6 +80,7 @@ impl IntoResponse for ApiError {
             "UNAUTHORIZED" => StatusCode::UNAUTHORIZED,
             "FORBIDDEN" => StatusCode::FORBIDDEN,
             "NOT_FOUND" => StatusCode::NOT_FOUND,
+            "CONFLICT" => StatusCode::CONFLICT,
             "VALIDATION_ERROR" | "PARSE_ERROR" => StatusCode::BAD_REQUEST,
             "UNSUPPORTED_OPERATION" => StatusCode::NOT_IMPLEMENTED,
             "SERVICE_UNAVAILABLE" => StatusCode::SERVICE_UNAVAILABLE,

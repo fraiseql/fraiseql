@@ -15,7 +15,7 @@ is set, and `admin_token` otherwise:
 | Route | Effect |
 |---|---|
 | `PUT /api/v1/admin/tenants/{key}` | Register a tenant, or replace its registration: schema, connection, quota and budgets |
-| `DELETE /api/v1/admin/tenants/{key}` | Remove the tenant |
+| `DELETE /api/v1/admin/tenants/{key}` | Remove the tenant. While domains map to it, the answer is 409 naming them: remove each mapping first |
 | `POST /api/v1/admin/tenants/{key}/suspend`, `…/resume` | Refuse the tenant's requests (503 with `Retry-After`), or serve them again |
 | `PUT /api/v1/admin/domains/{domain}` | Map a `Host` to a tenant key: `{"tenant_key": "acme"}` |
 | `DELETE /api/v1/admin/domains/{domain}` | Remove the mapping |

@@ -183,6 +183,19 @@ impl DomainRegistry {
         self.domains.iter().map(|e| (e.key().clone(), e.value().clone())).collect()
     }
 
+    /// The domains mapped to `tenant_key`, sorted.
+    #[must_use]
+    pub fn domains_of(&self, tenant_key: &str) -> Vec<String> {
+        let mut domains: Vec<String> = self
+            .domains
+            .iter()
+            .filter(|e| e.value() == tenant_key)
+            .map(|e| e.key().clone())
+            .collect();
+        domains.sort();
+        domains
+    }
+
     /// Number of registered domains.
     #[must_use]
     pub fn len(&self) -> usize {
