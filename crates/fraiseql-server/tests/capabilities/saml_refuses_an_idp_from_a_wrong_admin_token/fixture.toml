@@ -1,6 +1,8 @@
 # An identity provider registered with a token other than the admin token is refused,
 # and its metadata is never served.
 capability = "saml"
+# The admin token keeps its tenant credentials through a control role of its own.
+control_role = true
 role = "hostile"
 deadline_secs = 5
 

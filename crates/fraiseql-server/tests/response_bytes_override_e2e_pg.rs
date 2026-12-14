@@ -29,9 +29,10 @@ use fraiseql_core::{
     schema::{CompiledSchema, ValidationConfig},
 };
 use fraiseql_server::server_config::ServerConfig;
-use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+mod common;
 
 const SCHEMA: &str = "p1534_bytes";
 const TENANT: &str = "p1534t";
@@ -132,6 +133,8 @@ struct Rig {
     url:      String,
     stop:     Option<tokio::sync::oneshot::Sender<()>>,
     _dir:     TempDir,
+    /// The engine's database, its control role beside it: dropped after the server.
+    _db:      common::control::SeparatedDatabase,
 }
 
 impl Rig {
@@ -201,7 +204,10 @@ impl Drop for Rig {
 }
 
 async fn rig() -> Option<Rig> {
-    let url = try_database_url()?;
+    // The admin token keeps its state through a control role, so the engine runs as a
+    // role of its own, which owns the database and seeds it.
+    let db = common::control::separated_database("response_bytes").await?;
+    let url = db.engine_url();
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
     seed(&adapter).await;
 
@@ -211,9 +217,8 @@ async fn rig() -> Option<Rig> {
     let artifact = dir.path().join("schema.compiled.json");
     std::fs::write(&artifact, &reloaded).unwrap();
 
-    let mut config = ServerConfig {
+    let config = ServerConfig {
         cors_enabled: false,
-        database_url: url.clone(),
         admin_api_enabled: true,
         admin_token: Some(ADMIN_TOKEN.to_string()),
         validation: Some(ValidationConfig {
@@ -222,6 +227,7 @@ async fn rig() -> Option<Rig> {
         }),
         ..ServerConfig::default()
     };
+    let mut config = common::control::on(&db, config);
     // The multi-tenant runtime: `build_server` mounts it for `[tenancy.runtime] enabled = true`.
     config.tenancy.runtime.enabled = true;
     let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
@@ -248,6 +254,7 @@ async fn rig() -> Option<Rig> {
         url,
         stop: Some(stop),
         _dir: dir,
+        _db: db,
     })
 }
 

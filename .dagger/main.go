@@ -2443,6 +2443,12 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// schema `auth` FraiseQL did not create.
 		"echo '### cargo test -p fraiseql-server --test auth_database_e2e_pg (#1965 auth role and pool)'",
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test auth_database_e2e_pg -- --test-threads=1",
+		// Schema `fraiseql_control`: the control role on a pool of its own
+		// ([control.database]), the engine's role refused on every control table, and the
+		// boot refusals of an engine that could reach the schema. Default features: the
+		// admin token store and the RBAC API mount on every build.
+		"echo '### cargo test -p fraiseql-server --test control_database_e2e_pg (control role and pool)'",
+		"cargo test -p fraiseql-server --test control_database_e2e_pg -- --test-threads=1",
 		// #2098 — the application pool on a DEFAULT-features build, the shape the default
 		// image ships: SCIM, the RBAC API and tenant admin tokens mounted through the
 		// binary's own boot path. Its own line, with no `--features`, on purpose:

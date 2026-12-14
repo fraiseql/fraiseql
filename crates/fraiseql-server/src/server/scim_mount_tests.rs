@@ -82,7 +82,7 @@ async fn scim_enabled_with_a_database_pool_mounts_its_routes() {
         scim_config(),
         schema_with_auth_database(),
         Arc::new(FailingAdapter::new()),
-        Some(pool),
+        crate::ServerPools::one_for_tests(pool),
     ))
     .await
     .unwrap();

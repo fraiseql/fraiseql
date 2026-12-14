@@ -100,7 +100,7 @@ map     = { sending_address = "sending_address" }
 `roles` names a column of the resolved row. Its values join the principal's roles before
 dispatch, so a role kept in an application table drives the compiled schema's own gates:
 `requires_role`, and `requires_scope` through `role_definitions`. Neither the IdP nor
-`fraiseql_user_roles` has to hold a copy.
+`fraiseql_control.fraiseql_user_roles` has to hold a copy.
 
 - **Values.** A text value is one role; a text array is one role per element; an empty
   array grants none. NULL or an absent column denies the identity (403), as a NULL

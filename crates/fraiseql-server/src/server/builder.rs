@@ -498,8 +498,19 @@ impl Server {
         super::hmac_secret::resolve(config.hmac_secret_env.as_deref(), |name| {
             std::env::var(name).ok()
         })?;
-        // Every capability below except the observer runtime reads this pool.
+        // Every capability below except the observer runtime and the control tables reads
+        // this pool.
         let db_pool = pools.application().map(|pool| pool.pool().clone());
+        // The control tables, on a role the engine cannot act as. A server with a database
+        // and a configured control store refuses to start without it: on the engine's pool
+        // the engine's role would own the tables.
+        let control_pool = pools.control().map(|pool| pool.pool().clone());
+        let control_stores = crate::server_config::control::control_stores(&config);
+        if db_pool.is_some() && control_pool.is_none() && !control_stores.is_empty() {
+            return Err(ServerError::ConfigError(
+                crate::server_config::control::missing_control_database(&control_stores),
+            ));
+        }
         crate::server::initialization::refuse_scim_it_cannot_mount(
             &config,
             cfg!(feature = "auth"),
@@ -1129,11 +1140,11 @@ impl Server {
         Self::spawn_rate_limit_cleanup(rate_limiter.as_ref(), &mut tasks);
 
         // Tenant admin credentials (#1089): read by the admin gate on every feature set, built
-        // on the application pool the binary opens on every build.
+        // on the control pool.
         let admin_tokens = config
             .admin_token
             .as_ref()
-            .and(db_pool.as_ref())
+            .and(control_pool.as_ref())
             .map(|pool| std::sync::Arc::new(crate::api::PgAdminTokenStore::new(pool.clone())));
 
         // Role assignments (#1632) are written by the RBAC API and by SCIM group sync, both
@@ -1142,7 +1153,7 @@ impl Server {
         let admin_failure_limiter =
             crate::middleware::auth::FailureLimiter::new(config.admin_auth_max_failures);
 
-        let rbac = config.admin_token.as_ref().and(db_pool.as_ref()).map(|pool| {
+        let rbac = config.admin_token.as_ref().and(control_pool.as_ref()).map(|pool| {
             std::sync::Arc::new(crate::api::rbac_management::db_backend::RbacDbBackend::new(
                 pool.clone(),
             ))

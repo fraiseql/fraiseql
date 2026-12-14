@@ -20,7 +20,12 @@
 //! - `$RUN_ID` is unique to the run, in an `smtp` stimulus and a `row` effect: a mail server keeps
 //!   what earlier runs delivered, and only this run's message may satisfy the effect.
 //! - `fixture.toml`: the capability it exercises, the environment the server runs with, the stimuli
-//!   it receives, and the effect that must follow.
+//!   it receives, and the effect that must follow. With `control_role = true` the server runs as a
+//!   deployment that keeps state in schema `fraiseql_control` does: the database belongs to an
+//!   engine role, which prepares it and is the server's `DATABASE_URL`, and a control role beside
+//!   it may connect and create there. Its URL is in [`CONTROL_URL_ENV`], which the fixture's
+//!   `[control.database] url_env` names. A fixture whose `server.toml` sets `admin_token` without
+//!   it is one about the boot refusing that layout.
 //!
 //! Each fixture gets a database of its own (`cap_<name>`), prepared as a deployment prepares
 //! one (`fraiseql setup`, then the application's SQL), so no fixture leans on tables another
@@ -146,6 +151,10 @@ struct Fixture {
     /// `true`). Off for a fixture about what the server does without it.
     #[serde(default = "default_true")]
     fraiseql_setup: bool,
+    /// Whether the server runs as an engine role of its own, beside a control role whose URL
+    /// is in [`CONTROL_URL_ENV`] (default `false`: as the harness's own role).
+    #[serde(default)]
+    control_role:   bool,
     /// Environment for the server process. `$FIXTURE` expands to the fixture's directory.
     #[serde(default)]
     env:            BTreeMap<String, String>,
@@ -574,18 +583,58 @@ fn with_database(url: &str, db: &str) -> String {
     format!("{base}/{db}")
 }
 
+/// The variable a `control_role` fixture's server reads its control role's URL from.
+const CONTROL_URL_ENV: &str = "FRAISEQL_CAPABILITY_CONTROL_URL";
+
+/// The password a `control_role` fixture's two roles log in with.
+const ROLE_PASSWORD: &str = "capability-fixture-role";
+
+/// The engine role and the control role of a `control_role` fixture on `db`.
+fn fixture_roles(db: &str) -> [String; 2] {
+    [format!("{db}_engine"), format!("{db}_control")]
+}
+
+/// `url` logging in as `role`, with [`ROLE_PASSWORD`].
+fn with_user(url: &str, role: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("database URL has a scheme");
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    format!("{scheme}://{role}:{ROLE_PASSWORD}@{host}")
+}
+
+/// The control role's URL beside the engine's `database_url`, for a `control_role` fixture.
+fn control_url(database_url: &str) -> String {
+    let db = database_url.rsplit('/').next().unwrap_or_default();
+    let db = db.split('?').next().unwrap_or_default();
+    with_user(database_url, &fixture_roles(db)[1])
+}
+
 /// A fresh `db`, prepared as a deployment prepares one: `fraiseql setup`, then `setup.sql`.
+/// With `control_role`, `db` belongs to a new engine role, which prepares it and whose URL is
+/// returned, and a new control role may connect and create in it.
 async fn prepare_database(
     admin_url: &str,
     db: &str,
     setup_sql: &str,
     fraiseql_setup: bool,
+    control_role: bool,
 ) -> Result<String, String> {
     let admin = PgPool::connect(admin_url).await.map_err(|e| format!("connect: {e}"))?;
-    for statement in [
+    let [engine, control] = fixture_roles(db);
+    let mut statements = vec![
         format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)"),
+        format!("DROP ROLE IF EXISTS {engine}"),
+        format!("DROP ROLE IF EXISTS {control}"),
         format!("CREATE DATABASE {db}"),
-    ] {
+    ];
+    if control_role {
+        statements.extend([
+            format!("CREATE ROLE {engine} LOGIN PASSWORD '{ROLE_PASSWORD}' NOSUPERUSER"),
+            format!("CREATE ROLE {control} LOGIN PASSWORD '{ROLE_PASSWORD}' NOSUPERUSER"),
+            format!("ALTER DATABASE {db} OWNER TO {engine}"),
+            format!("GRANT CONNECT, CREATE ON DATABASE {db} TO {control}"),
+        ]);
+    }
+    for statement in statements {
         // Reason: test SQL: names and values this test defines, or DDL the code under test
         // generated.
         sqlx::raw_sql(sqlx::AssertSqlSafe(statement.as_str()))
@@ -594,7 +643,11 @@ async fn prepare_database(
             .map_err(|e| format!("{statement}: {e}"))?;
     }
     admin.close().await;
-    let url = with_database(admin_url, db);
+    let url = if control_role {
+        with_user(&with_database(admin_url, db), &engine)
+    } else {
+        with_database(admin_url, db)
+    };
     if fraiseql_setup {
         fraiseql_cli::commands::setup::run(
             Some(&url),
@@ -616,10 +669,12 @@ async fn prepare_database(
 
 async fn drop_database(admin_url: &str, db: &str) {
     if let Ok(admin) = PgPool::connect(admin_url).await {
+        let [engine, control] = fixture_roles(db);
         // Reason: test SQL: names and values this test defines, or DDL the code under test
         // generated.
         let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {db} WITH (FORCE)"
+            "DROP DATABASE IF EXISTS {db} WITH (FORCE); DROP ROLE IF EXISTS {engine}; \
+             DROP ROLE IF EXISTS {control}"
         )))
         .execute(&admin)
         .await;
@@ -1130,6 +1185,9 @@ async fn serve(
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
     } else {
         command.stdin(Stdio::null()).stdout(std::fs::File::create(&log).unwrap());
+    }
+    if fixture.control_role {
+        command.env(CONTROL_URL_ENV, control_url(database_url));
     }
     for (key, value) in &fixture.env {
         command.env(key, value.replace("$FIXTURE", &dir.to_string_lossy()));
@@ -1694,7 +1752,9 @@ async fn run_fixture_on(
     let scratch = tempfile::tempdir().unwrap();
     let db = format!("cap_{name}");
     let setup_sql = std::fs::read_to_string(dir.join("setup.sql")).unwrap();
-    let database_url = prepare_database(admin_url, &db, &setup_sql, fixture.fraiseql_setup).await?;
+    let database_url =
+        prepare_database(admin_url, &db, &setup_sql, fixture.fraiseql_setup, fixture.control_role)
+            .await?;
     // `fraiseql run` is pointed at the authoring inputs `compile` wrote beside the schema.
     for input in ["fraiseql.toml", "schema.json"] {
         let source = schema.with_file_name(input);
@@ -1915,6 +1975,46 @@ fn every_none_effect_has_a_positive_twin() {
         })
         .collect();
     let failures = missing_twins(&fixtures);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// An admin token keeps its tenant credentials in schema `fraiseql_control`, which a server
+/// reaches only through a control role of its own. So a fixture whose `server.toml` sets
+/// `admin_token` runs with `control_role = true`, its `[control.database] url_env` naming
+/// [`CONTROL_URL_ENV`], or it is a fixture about the boot refusing that layout: a `refused`
+/// effect naming `[control.database]`. Dropping the key from a fixture fails here, by name.
+/// Needs no database.
+#[test]
+fn an_admin_token_runs_beside_a_control_role() {
+    let mut failures = Vec::new();
+    for (name, dir) in fixtures(&fixtures_dir()) {
+        let fixture = read_fixture(&dir).unwrap_or_else(|e| panic!("fixture {name}: {e}"));
+        let server: toml::Value =
+            toml::from_str(&std::fs::read_to_string(dir.join("server.toml")).unwrap())
+                .unwrap_or_else(|e| panic!("fixture {name}: server.toml: {e}"));
+        let admin_token = server.get("admin_token").is_some();
+        let url_env = server
+            .get("control")
+            .and_then(|control| control.get("database"))
+            .and_then(|database| database.get("url_env"))
+            .and_then(toml::Value::as_str);
+        if fixture.control_role && url_env != Some(CONTROL_URL_ENV) {
+            failures.push(format!(
+                "{name} sets control_role, and its server.toml's [control.database] url_env is \
+                 not {CONTROL_URL_ENV}"
+            ));
+        }
+        let refused = matches!(
+            &fixture.effect,
+            Effect::Refused { message } if message.contains("[control.database]")
+        );
+        if admin_token && !fixture.control_role && !refused {
+            failures.push(format!(
+                "{name} sets admin_token without control_role = true: its server would refuse \
+                 to boot. Set control_role = true, or make it a fixture about that refusal"
+            ));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -2242,9 +2342,10 @@ async fn reload_on_sigusr1(entry: Entry) {
         "{}\nINSERT INTO app.tb_note VALUES (gen_random_uuid(), 'as booted');",
         std::fs::read_to_string(dir.join("setup.sql")).unwrap()
     );
-    let database_url = prepare_database(&admin_url, &db, &setup_sql, fixture.fraiseql_setup)
-        .await
-        .unwrap();
+    let database_url =
+        prepare_database(&admin_url, &db, &setup_sql, fixture.fraiseql_setup, fixture.control_role)
+            .await
+            .unwrap();
     let scratch = tempfile::tempdir().unwrap();
 
     let outcome = async {
@@ -2399,9 +2500,10 @@ async fn reload_edits_a_declared_observer(entry: Entry) {
     compile(&dir, &schema).await.unwrap();
     let db = format!("cap_observer_reload_{}", entry.name());
     let setup_sql = std::fs::read_to_string(dir.join("setup.sql")).unwrap();
-    let database_url = prepare_database(&admin_url, &db, &setup_sql, fixture.fraiseql_setup)
-        .await
-        .unwrap();
+    let database_url =
+        prepare_database(&admin_url, &db, &setup_sql, fixture.fraiseql_setup, fixture.control_role)
+            .await
+            .unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let receiver = Receiver::start().await;
     let at = |path: &str| format!("{}{path}", receiver.url);
@@ -2535,9 +2637,10 @@ async fn a_refused_reload_leaves_the_declared_observers_as_they_were() {
     compile(&dir, &schema).await.unwrap();
     let db = "cap_observer_reload_refused";
     let setup_sql = std::fs::read_to_string(dir.join("setup.sql")).unwrap();
-    let database_url = prepare_database(&admin_url, db, &setup_sql, fixture.fraiseql_setup)
-        .await
-        .unwrap();
+    let database_url =
+        prepare_database(&admin_url, db, &setup_sql, fixture.fraiseql_setup, fixture.control_role)
+            .await
+            .unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let receiver = Receiver::start().await;
     let at = |path: &str| format!("{}{path}", receiver.url);

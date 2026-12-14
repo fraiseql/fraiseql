@@ -21,7 +21,7 @@ use fraiseql_core::{
     db::postgres::PostgresAdapter, prelude::DatabaseAdapter as _, schema::CompiledSchema,
 };
 use fraiseql_server::server_config::{ServerConfig, StorageSectionConfig};
-use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
+use fraiseql_test_support::issuer::TestIssuer;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -133,6 +133,8 @@ struct Rig {
     issuer: TestIssuer,
     _dir:   tempfile::TempDir,
     _stop:  tokio::sync::oneshot::Sender<()>,
+    /// The engine's database, its control role beside it: dropped after the server.
+    _db:    common::control::SeparatedDatabase,
 }
 
 impl Rig {
@@ -161,16 +163,18 @@ impl Rig {
 /// A server with runtime tenancy and the storage API, `ACTIVE`, `SUSPENDED` and `CAPPED`
 /// registered, `SUSPENDED` suspended, and `CAPPED` allowed one request in flight.
 async fn rig() -> Option<Rig> {
-    let url = try_database_url()?;
+    // The admin token keeps its state through a control role, so the engine runs as a
+    // role of its own, which owns the database and seeds it.
+    let db = common::control::separated_database("storage_tenant_dispatch").await?;
+    let url = db.engine_url();
     let admin = PostgresAdapter::new(&url).await.unwrap();
     seed(&admin).await;
     let (schema, schema_json) = compiled().await;
     let dir = tempfile::tempdir().unwrap();
     let storage = storage(dir.path());
     let issuer = TestIssuer::start().await;
-    let mut config = ServerConfig {
+    let config = ServerConfig {
         cors_enabled: false,
-        database_url: url.clone(),
         auth: Some(common::test_issuer::oidc_config(&issuer, false)),
         admin_api_enabled: true,
         admin_token: Some(ADMIN.to_string()),
@@ -179,6 +183,7 @@ async fn rig() -> Option<Rig> {
         cache_enabled: false,
         ..ServerConfig::default()
     };
+    let mut config = common::control::on(&db, config);
     config.tenancy.runtime.enabled = true;
     let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
@@ -200,6 +205,7 @@ async fn rig() -> Option<Rig> {
         issuer,
         _dir: dir,
         _stop: stop,
+        _db: db,
     };
     for key in [ACTIVE, SUSPENDED, CAPPED] {
         let max_concurrent = (key == CAPPED).then_some(1);

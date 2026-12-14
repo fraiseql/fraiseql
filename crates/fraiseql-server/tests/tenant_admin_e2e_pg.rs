@@ -23,11 +23,9 @@ use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::server_config::{
     ServerConfig, saml::SamlServerConfig, scim::ScimServerConfig,
 };
-use fraiseql_test_support::try_database_url;
 use reqwest::{Method, StatusCode};
 use samael::idp::{CertificateParams, IdentityProvider, KeyType, Rsa};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 /// The variable `[auth.database]` names in this suite (#1965). Auth runs on the scratch
 /// database's own URL here; `auth_database_e2e_pg` covers auth on a role of its own.
@@ -39,42 +37,6 @@ const TENANT_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const IDP_ENTITY: &str = "https://idp.example.com";
 /// How this server signs the sessions it mints.
 const FIRST_PARTY: FirstPartyAuth = FirstPartyAuth::new("https://sp.example.com", "fraiseql");
-
-fn with_database(url: &str, db: &str) -> String {
-    let (base, _old) = url.rsplit_once('/').expect("database URL has a path component");
-    format!("{base}/{db}")
-}
-
-async fn scratch_pool(admin_url: &str, db: &str) -> PgPool {
-    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    std::env::set_var(AUTH_URL_ENV, with_database(admin_url, db));
-    PgPool::connect(&with_database(admin_url, db))
-        .await
-        .expect("connect to scratch database")
-}
-
-async fn drop_scratch(admin_url: &str, db: &str) {
-    let Ok(admin) = PgPool::connect(admin_url).await else {
-        return;
-    };
-    // Reason: test SQL built from names and values this test defines.
-    let _ =
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-            .execute(&admin)
-            .await;
-    admin.close().await;
-}
 
 fn empty_schema() -> CompiledSchema {
     serde_json::from_value(json!({
@@ -133,8 +95,8 @@ fn idp_metadata_xml_with_key(key_use: Option<&str>) -> String {
 struct Rig {
     base:   String,
     client: reqwest::Client,
-    url:    String,
-    db:     String,
+    /// The engine's database, its control role beside it.
+    db:     common::control::SeparatedDatabase,
     a:      String,
     b:      String,
     stop:   tokio::sync::oneshot::Sender<()>,
@@ -142,27 +104,23 @@ struct Rig {
 }
 
 impl Rig {
-    async fn boot(test: &str, db: &str) -> Option<Self> {
-        Self::boot_with(test, db, |config| config).await
+    async fn boot(test: &str) -> Option<Self> {
+        Self::boot_with(test, |config| config).await
     }
 
     /// [`Rig::boot`], with `configure` applied to the server's configuration last.
     async fn boot_with(
         test: &str,
-        db: &str,
         configure: impl FnOnce(ServerConfig) -> ServerConfig,
     ) -> Option<Self> {
-        let Some(url) = try_database_url() else {
-            eprintln!("SKIP {test}: DATABASE_URL not set");
-            return None;
-        };
+        let db = common::control::database_or_skip(test).await?;
         FIRST_PARTY.set_env();
-        scratch_pool(&url, db).await;
-        let scratch_url = with_database(&url, db);
+        // First-party auth runs as the harness's own role here; `auth_database_e2e_pg`
+        // covers auth on a role of its own.
+        std::env::set_var(AUTH_URL_ENV, db.admin_url());
         let config = FIRST_PARTY.apply(ServerConfig {
             cors_enabled: false,
             admin_token: Some(ADMIN_TOKEN.to_string()),
-            database_url: scratch_url.clone(),
             saml: Some(SamlServerConfig {
                 post_login_redirect_uri: None,
                 idps: std::collections::HashMap::new(),
@@ -177,7 +135,7 @@ impl Rig {
             }),
             ..ServerConfig::default()
         });
-        let config = configure(config);
+        let config = configure(common::control::on(&db, config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("local addr").port();
         let server = Box::pin(fraiseql_server::build_server(config, empty_schema().into()))
@@ -196,8 +154,7 @@ impl Rig {
         let mut rig = Self {
             base: format!("http://127.0.0.1:{port}"),
             client: reqwest::Client::new(),
-            url,
-            db: db.to_string(),
+            db,
             a: String::new(),
             b: String::new(),
             stop,
@@ -243,7 +200,7 @@ impl Rig {
     async fn shutdown(self) {
         let _ = self.stop.send(());
         let _ = self.handle.await;
-        drop_scratch(&self.url, &self.db).await;
+        drop(self.db);
     }
 }
 
@@ -251,7 +208,7 @@ impl Rig {
 /// list or revoke them, and a revoked one stops authenticating.
 #[tokio::test]
 async fn only_the_platform_manages_tenant_admin_tokens() {
-    let Some(rig) = Rig::boot("admin_tokens", "fraiseql_tenant_admin_tokens").await else {
+    let Some(rig) = Rig::boot("admin_tokens").await else {
         return;
     };
     for (method, body) in [
@@ -319,7 +276,7 @@ async fn only_the_platform_manages_tenant_admin_tokens() {
 /// wrong token it is for them.
 #[tokio::test]
 async fn platform_only_routers_refuse_a_tenant_admin_token() {
-    let Some(rig) = Rig::boot("platform_only", "fraiseql_tenant_admin_platform_only").await else {
+    let Some(rig) = Rig::boot("platform_only").await else {
         return;
     };
     let (status, _) =
@@ -381,10 +338,7 @@ async fn status_with_header(rig: &Rig, path: &str, authorization: Option<&str>) 
 /// refuse the read-only and metrics tokens as wrong ones.
 #[tokio::test]
 async fn the_tenant_aware_gate_takes_the_platform_and_tenant_tokens_only() {
-    let Some(rig) =
-        Rig::boot_with("tenant_aware_gate", "fraiseql_tenant_admin_gate", every_credential(2))
-            .await
-    else {
+    let Some(rig) = Rig::boot_with("tenant_aware_gate", every_credential(2)).await else {
         return;
     };
     for path in ["/api/roles", "/api/scim/tokens", "/api/saml/idps"] {
@@ -416,10 +370,7 @@ async fn the_tenant_aware_gate_takes_the_platform_and_tenant_tokens_only() {
 /// a tenant administrator's success does not give them back.
 #[tokio::test]
 async fn the_tenant_aware_gate_spends_the_shared_budget() {
-    let Some(rig) =
-        Rig::boot_with("tenant_aware_budget", "fraiseql_tenant_admin_budget", every_credential(3))
-            .await
-    else {
+    let Some(rig) = Rig::boot_with("tenant_aware_budget", every_credential(3)).await else {
         return;
     };
     let (status, _) = rig.call("wrong", Method::GET, "/api/roles", None).await;
@@ -449,13 +400,7 @@ async fn the_tenant_aware_gate_spends_the_shared_budget() {
 /// store is read, is still served.
 #[tokio::test]
 async fn an_unreadable_tenant_token_store_is_unavailable_and_the_platform_is_still_served() {
-    let Some(rig) = Rig::boot_with(
-        "tenant_store_unreadable",
-        "fraiseql_tenant_admin_store_down",
-        every_credential(10),
-    )
-    .await
-    else {
+    let Some(rig) = Rig::boot_with("tenant_store_unreadable", every_credential(10)).await else {
         return;
     };
     make_the_tenant_token_store_unreadable(&rig).await;
@@ -468,8 +413,8 @@ async fn an_unreadable_tenant_token_store_is_unavailable_and_the_platform_is_sti
 
 /// Rename the tenant admin token table away, so every lookup in the store fails.
 async fn make_the_tenant_token_store_unreadable(rig: &Rig) {
-    let pool = PgPool::connect(&with_database(&rig.url, &rig.db)).await.unwrap();
-    sqlx::raw_sql("ALTER TABLE core.tb_admin_token RENAME TO tb_admin_token_away")
+    let pool = rig.db.control_pool().await;
+    sqlx::raw_sql("ALTER TABLE fraiseql_control.tb_admin_token RENAME TO tb_admin_token_away")
         .execute(&pool)
         .await
         .unwrap();
@@ -481,12 +426,7 @@ async fn make_the_tenant_token_store_unreadable(rig: &Rig) {
 /// many. The platform token is served until the limit.
 #[tokio::test]
 async fn wrong_tokens_spend_the_budget_while_the_tenant_token_store_is_unreadable() {
-    let Some(rig) = Rig::boot_with(
-        "tenant_store_unreadable_budget",
-        "fraiseql_tenant_admin_store_down_budget",
-        every_credential(3),
-    )
-    .await
+    let Some(rig) = Rig::boot_with("tenant_store_unreadable_budget", every_credential(3)).await
     else {
         return;
     };
@@ -523,7 +463,7 @@ async fn wrong_tokens_spend_the_budget_while_the_tenant_token_store_is_unreadabl
 
 #[tokio::test]
 async fn a_tenant_administrator_manages_only_its_own_saml_idps() {
-    let Some(rig) = Rig::boot("saml_idps", "fraiseql_tenant_admin_saml").await else {
+    let Some(rig) = Rig::boot("saml_idps").await else {
         return;
     };
     let idp = |name: &str, tenant: Option<&str>| {
@@ -604,12 +544,8 @@ async fn a_tenant_administrator_manages_only_its_own_saml_idps() {
 
 /// A tenant administrator's create of metadata publishing its certificate for `key_use`
 /// (or none) must be refused, and for the missing signing certificate.
-async fn assert_create_refused_without_a_signing_certificate(
-    test: &str,
-    db: &str,
-    key_use: Option<&str>,
-) {
-    let Some(rig) = Rig::boot(test, db).await else {
+async fn assert_create_refused_without_a_signing_certificate(test: &str, key_use: Option<&str>) {
+    let Some(rig) = Rig::boot(test).await else {
         return;
     };
     let body = json!({
@@ -629,29 +565,18 @@ async fn assert_create_refused_without_a_signing_certificate(
 
 #[tokio::test]
 async fn a_tenant_administrator_cannot_create_an_idp_without_any_certificate() {
-    assert_create_refused_without_a_signing_certificate(
-        "saml_no_cert_create",
-        "fraiseql_tenant_admin_saml_no_cert",
-        None,
-    )
-    .await;
+    assert_create_refused_without_a_signing_certificate("saml_no_cert_create", None).await;
 }
 
 #[tokio::test]
 async fn a_tenant_administrator_cannot_create_an_idp_with_only_an_encryption_certificate() {
-    assert_create_refused_without_a_signing_certificate(
-        "saml_enc_cert_create",
-        "fraiseql_tenant_admin_saml_enc_cert",
-        Some("encryption"),
-    )
-    .await;
+    assert_create_refused_without_a_signing_certificate("saml_enc_cert_create", Some("encryption"))
+        .await;
 }
 
 #[tokio::test]
 async fn a_tenant_administrator_cannot_update_an_idp_to_drop_its_signing_certificate() {
-    let Some(rig) =
-        Rig::boot("saml_no_cert_update", "fraiseql_tenant_admin_saml_no_cert_upd").await
-    else {
+    let Some(rig) = Rig::boot("saml_no_cert_update").await else {
         return;
     };
     let body = json!({
@@ -680,7 +605,7 @@ async fn a_tenant_administrator_cannot_update_an_idp_to_drop_its_signing_certifi
 
 #[tokio::test]
 async fn a_tenant_administrator_manages_only_its_own_scim_tokens() {
-    let Some(rig) = Rig::boot("scim_tokens", "fraiseql_tenant_admin_scim").await else {
+    let Some(rig) = Rig::boot("scim_tokens").await else {
         return;
     };
     let (status, mine) = rig
@@ -735,7 +660,7 @@ async fn a_tenant_administrator_manages_only_its_own_scim_tokens() {
 
 #[tokio::test]
 async fn a_tenant_administrator_manages_only_its_own_roles_and_assignments() {
-    let Some(rig) = Rig::boot("rbac", "fraiseql_tenant_admin_rbac").await else {
+    let Some(rig) = Rig::boot("rbac").await else {
         return;
     };
     let role = |name: &str| json!({ "name": name, "permissions": [] });
@@ -845,7 +770,7 @@ async fn a_tenant_administrator_manages_only_its_own_roles_and_assignments() {
 /// commits. Nothing depends on timing.
 #[tokio::test]
 async fn a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant() {
-    let Some(rig) = Rig::boot("rbac_move", "fraiseql_tenant_admin_rbac_move").await else {
+    let Some(rig) = Rig::boot("rbac_move").await else {
         return;
     };
     let role = json!({ "name": "global", "permissions": [] });
@@ -855,12 +780,14 @@ async fn a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant(
     let (status, body) = rig.call(ADMIN_TOKEN, Method::POST, "/api/user-roles", Some(assign)).await;
     assert_eq!(status, StatusCode::CREATED, "the platform assigns a global role in A: {body}");
 
-    let pool = PgPool::connect(&with_database(&rig.url, &rig.db)).await.unwrap();
+    let pool = rig.db.control_pool().await;
     let mut held = pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM fraiseql_user_roles WHERE user_id = 'u-1' FOR UPDATE")
-        .execute(&mut *held)
-        .await
-        .unwrap();
+    sqlx::query(
+        "SELECT 1 FROM fraiseql_control.fraiseql_user_roles WHERE user_id = 'u-1' FOR UPDATE",
+    )
+    .execute(&mut *held)
+    .await
+    .unwrap();
     let removal = rig
         .client
         .delete(format!("{}/api/user-roles/u-1/{role_id}", rig.base))
@@ -885,7 +812,7 @@ async fn a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant(
     }
     // Reason: the tenant id is a constant.
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE fraiseql_user_roles SET tenant_id = '{TENANT_B}' WHERE user_id = 'u-1'"
+        "UPDATE fraiseql_control.fraiseql_user_roles SET tenant_id = '{TENANT_B}' WHERE user_id = 'u-1'"
     )))
     .execute(&mut *held)
     .await
@@ -894,7 +821,7 @@ async fn a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant(
     let status = removal.await.unwrap();
     // Reason: the tenant id is a constant.
     let in_b: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM fraiseql_user_roles WHERE user_id = 'u-1' AND tenant_id = \
+        "SELECT count(*) FROM fraiseql_control.fraiseql_user_roles WHERE user_id = 'u-1' AND tenant_id = \
          '{TENANT_B}'"
     )))
     .fetch_one(&pool)
@@ -910,7 +837,7 @@ async fn a_tenant_removal_does_not_remove_an_assignment_moved_to_another_tenant(
 /// The platform keeps naming the tenant, but a tenant's role can be held only in that tenant.
 #[tokio::test]
 async fn a_tenants_role_cannot_be_assigned_in_another_tenant() {
-    let Some(rig) = Rig::boot("rbac_mismatch", "fraiseql_tenant_admin_rbac_mismatch").await else {
+    let Some(rig) = Rig::boot("rbac_mismatch").await else {
         return;
     };
     let (_, role) = rig

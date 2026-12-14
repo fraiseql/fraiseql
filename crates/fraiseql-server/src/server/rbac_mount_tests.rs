@@ -28,7 +28,7 @@ async fn the_rbac_api_is_mounted_with_an_admin_token_and_a_pool() {
         config,
         CompiledSchema::new(),
         Arc::new(FailingAdapter::new()),
-        Some(pool),
+        crate::ServerPools::one_for_tests(pool),
     ))
     .await
     .unwrap();

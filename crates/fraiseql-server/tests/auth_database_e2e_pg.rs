@@ -148,6 +148,26 @@ async fn scratch(admin_url: &str, db: &str) -> (PgPool, String, String) {
     )
 }
 
+/// The variable `[control.database]` names in this suite.
+const CONTROL_URL_ENV: &str = "FRAISEQL_TEST_U10_CONTROL_URL";
+const CONTROL_ROLE: &str = "fraiseql_u10_control";
+const CONTROL_PASSWORD: &str = "fraiseql_u10_control_password";
+
+/// A URL to `db` as a control role, one that may connect and create a schema there.
+async fn control_role(admin_url: &str, db: &str) -> String {
+    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
+    ensure_role(&admin, CONTROL_ROLE, CONTROL_PASSWORD).await;
+    // Reason: test SQL built from names and values this test defines.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT CONNECT, CREATE ON DATABASE {db} TO {CONTROL_ROLE}"
+    )))
+    .execute(&admin)
+    .await
+    .expect("grant on scratch database");
+    admin.close().await;
+    with_user(&with_database(admin_url, db), CONTROL_ROLE, CONTROL_PASSWORD)
+}
+
 async fn drop_scratch(admin_url: &str, db: &str) {
     let Ok(admin) = PgPool::connect(admin_url).await else {
         return;
@@ -801,6 +821,12 @@ async fn scim_mints_a_credential_and_creates_a_user() {
 
     let mut config = config(&engine_url);
     config.admin_token = Some(ADMIN_TOKEN.to_string());
+    // The admin token keeps its tenant credentials in schema `fraiseql_control`, through a
+    // role of its own.
+    let control_url = control_role(&url, db).await;
+    std::env::set_var(CONTROL_URL_ENV, control_url);
+    config.control.database =
+        Some(fraiseql_server::server_config::ControlDatabaseConfig::new(CONTROL_URL_ENV));
     config.scim = Some(fraiseql_server::server_config::ScimServerConfig {
         enabled:  true,
         base_url: "/scim/v2".to_string(),

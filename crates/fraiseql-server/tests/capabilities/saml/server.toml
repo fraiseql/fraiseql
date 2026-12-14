@@ -7,3 +7,6 @@ audience = "fraiseql"
 
 [saml]
 store_enabled = true
+
+[control.database]
+url_env = "FRAISEQL_CAPABILITY_CONTROL_URL"

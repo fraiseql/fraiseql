@@ -33,7 +33,7 @@ async fn a_database_that_refuses_the_boot_ddl_is_a_database_error() {
         config,
         CompiledSchema::new(),
         Arc::new(FailingAdapter::new()),
-        Some(unreachable_pool()),
+        crate::ServerPools::one_for_tests(unreachable_pool()),
     ))
     .await
     .unwrap();
@@ -44,6 +44,37 @@ async fn a_database_that_refuses_the_boot_ddl_is_a_database_error() {
         matches!(error, ServerError::Database(_)),
         "an unreachable database is not a configuration mistake; got {error:?}"
     );
+}
+
+/// An embedder that builds a server over a database pool with an admin token and no
+/// control pool is refused at construction, naming the section: on the engine's pool, the
+/// engine's role would own the tenant admin tokens and role assignments.
+#[tokio::test]
+async fn an_admin_token_without_a_control_pool_is_refused_at_construction() {
+    let config = ServerConfig {
+        admin_token: Some("a".repeat(32)),
+        cors_enabled: false,
+        ..ServerConfig::default()
+    };
+    let pools = crate::ServerPools::from(Some(unreachable_pool()));
+    assert!(pools.control().is_none(), "the pools carry no control pool");
+    let error = Box::pin(Server::new(
+        config,
+        CompiledSchema::new(),
+        Arc::new(FailingAdapter::new()),
+        pools,
+    ))
+    .await
+    .err()
+    .expect("construction must refuse");
+
+    assert!(
+        matches!(error, ServerError::ConfigError(_)),
+        "a missing section is a configuration mistake; got {error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("admin_token"), "{message}");
+    assert!(message.contains("[control.database]"), "{message}");
 }
 
 #[tokio::test]
@@ -272,7 +303,7 @@ async fn server_over(artifact: impl Into<crate::Artifact>) -> Server {
         },
         artifact,
         Arc::new(FailingAdapter::new()),
-        Some(unreachable_pool()),
+        crate::ServerPools::one_for_tests(unreachable_pool()),
     ))
     .await
     .unwrap()
@@ -489,7 +520,7 @@ fn pool_on(database: &str) -> sqlx::PgPool {
 }
 
 /// The pool each step runs on, by step name.
-#[cfg(feature = "observers")]
+#[cfg(all(feature = "observers", feature = "auth"))]
 fn step_databases(server: &Server) -> std::collections::HashMap<&'static str, String> {
     server
         .provision_steps()
@@ -501,10 +532,10 @@ fn step_databases(server: &Server) -> std::collections::HashMap<&'static str, St
         .collect()
 }
 
-/// The observer runtime's tables go to the observer pool, and everything else to
-/// the application pool. Swapping the two at any read site moves a step to the other
-/// database.
-#[cfg(feature = "observers")]
+/// The observer runtime's tables go to the observer pool, the control tables to the control
+/// pool, and everything else to the application pool. Swapping two at any read site moves a
+/// step to another database.
+#[cfg(all(feature = "observers", feature = "auth"))]
 #[tokio::test]
 async fn each_pool_backs_the_steps_of_its_own_role() {
     let mut schema = CompiledSchema::new();
@@ -515,6 +546,11 @@ async fn each_pool_backs_the_steps_of_its_own_role() {
     let config = ServerConfig {
         admin_token: Some("a".repeat(32)),
         cors_enabled: false,
+        // A step on the application pool.
+        session_state: Some(crate::server_config::SessionStateServerConfig {
+            backend: "postgres".to_string(),
+            ..crate::server_config::SessionStateServerConfig::default()
+        }),
         ..ServerConfig::default()
     };
     let server = Box::pin(Server::new(
@@ -524,7 +560,8 @@ async fn each_pool_backs_the_steps_of_its_own_role() {
         crate::ServerPools::new(
             Some(crate::ApplicationPool::new(pool_on("application_db"))),
             Some(crate::ObserverPool::new(pool_on("observer_db"))),
-        ),
+        )
+        .with_control(Some(crate::ControlPool::new(pool_on("control_db")))),
     ))
     .await
     .unwrap();
@@ -535,8 +572,17 @@ async fn each_pool_backs_the_steps_of_its_own_role() {
         Some("observer_db"),
         "{databases:?}"
     );
-    let application_steps: Vec<_> =
-        databases.iter().filter(|(name, _)| **name != "observers").collect();
+    for control in ["admin-token", "RBAC"] {
+        assert_eq!(
+            databases.get(control).map(String::as_str),
+            Some("control_db"),
+            "step {control} runs on the control pool: {databases:?}"
+        );
+    }
+    let application_steps: Vec<_> = databases
+        .iter()
+        .filter(|(name, _)| !["observers", "admin-token", "RBAC"].contains(*name))
+        .collect();
     assert!(!application_steps.is_empty(), "{databases:?}");
     for (name, database) in application_steps {
         assert_eq!(database, "application_db", "step {name} runs on the application pool");

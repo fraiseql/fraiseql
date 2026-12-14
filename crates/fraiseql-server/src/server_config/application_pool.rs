@@ -1,8 +1,7 @@
 //! `[application_pool]`: the application database pool the binary opens.
 //!
-//! The RBAC backend, SCIM, tenant admin tokens, API keys, async operations, the `postgres`
-//! session-state backend, sources, inbound webhooks and mail, and function dispatch tracking
-//! all run against this pool (see [`crate::ApplicationPool`]). The binary used to open a pool
+//! SCIM, API keys, async operations, the `postgres` session-state backend, sources, inbound
+//! webhooks and mail, and function dispatch tracking all run against this pool (see [`crate::ApplicationPool`]). The binary used to open a pool
 //! only in builds with the `observers` feature, and every one of those capabilities was
 //! absent from the default build.
 //!

@@ -450,10 +450,16 @@ pub static REGISTRY: &[Registration] = &[
         threat: ThreatModel {
             assets:  &["the sessions an assertion signs in to", "the identity-provider registry"],
             crosses: &["an identity provider's assertion into a session"],
-            refuses: &[Refusal {
-                input:   "an identity provider registered without the admin token",
-                fixture: "saml_refuses_an_idp_from_a_wrong_admin_token",
-            }],
+            refuses: &[
+                Refusal {
+                    input:   "an identity provider registered without the admin token",
+                    fixture: "saml_refuses_an_idp_from_a_wrong_admin_token",
+                },
+                Refusal {
+                    input:   "an admin token configured without a control role of its own",
+                    fixture: "saml_refuses_an_admin_token_without_a_control_role",
+                },
+            ],
         },
     },
     register! {

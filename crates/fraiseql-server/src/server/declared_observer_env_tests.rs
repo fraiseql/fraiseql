@@ -55,10 +55,15 @@ async fn build(
             cors_enabled: false,
             ..ServerConfig::default()
         };
-        Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), Some(pool)))
-            .await
-            .map(drop)
-            .map_err(|e| e.to_string())
+        Box::pin(Server::new(
+            config,
+            schema,
+            Arc::new(FailingAdapter::new()),
+            crate::ServerPools::one_for_tests(pool),
+        ))
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
     }))
     .await
 }
@@ -196,7 +201,6 @@ async fn boot_on(
     window.extend(super::extensions::UNRUN_TRANSPORT_VARS.map(|var| (var, None)));
     Box::pin(temp_env::async_with_vars(window, async {
         let config = ServerConfig {
-            admin_token: Some("a".repeat(32)),
             cors_enabled: false,
             ..ServerConfig::default()
         };

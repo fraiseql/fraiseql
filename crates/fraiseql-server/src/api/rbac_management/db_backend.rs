@@ -110,7 +110,9 @@ pub struct RbacDbBackend {
 
 /// Idempotent DDL for the RBAC tables, applied under the server's migration lock.
 pub const RBAC_SCHEMA_SQL: &str = "\
-CREATE TABLE IF NOT EXISTS fraiseql_roles (
+CREATE SCHEMA IF NOT EXISTS fraiseql_control;
+
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_roles (
     id UUID PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT,
@@ -119,7 +121,7 @@ CREATE TABLE IF NOT EXISTS fraiseql_roles (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS fraiseql_permissions (
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_permissions (
     id UUID PRIMARY KEY,
     resource TEXT NOT NULL,
     action TEXT NOT NULL,
@@ -128,21 +130,21 @@ CREATE TABLE IF NOT EXISTS fraiseql_permissions (
     UNIQUE(resource, action)
 );
 
-CREATE TABLE IF NOT EXISTS fraiseql_role_permissions (
-    role_id UUID REFERENCES fraiseql_roles(id) ON DELETE CASCADE,
-    permission_id UUID REFERENCES fraiseql_permissions(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_role_permissions (
+    role_id UUID REFERENCES fraiseql_control.fraiseql_roles(id) ON DELETE CASCADE,
+    permission_id UUID REFERENCES fraiseql_control.fraiseql_permissions(id) ON DELETE CASCADE,
     PRIMARY KEY (role_id, permission_id)
 );
 
-CREATE TABLE IF NOT EXISTS fraiseql_user_roles (
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_user_roles (
     user_id TEXT NOT NULL,
-    role_id UUID REFERENCES fraiseql_roles(id) ON DELETE CASCADE,
+    role_id UUID REFERENCES fraiseql_control.fraiseql_roles(id) ON DELETE CASCADE,
     tenant_id UUID,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (user_id, role_id)
 );
 
-CREATE TABLE IF NOT EXISTS fraiseql_permission_audit (
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_permission_audit (
     id UUID PRIMARY KEY,
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     event_type TEXT NOT NULL,
@@ -160,50 +162,50 @@ DO $rbac_shape$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_roles') AND i.relname = 'uq_fraiseql_roles_name_per_space'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_roles') AND i.relname = 'uq_fraiseql_roles_name_per_space'
     ) THEN
-        CREATE UNIQUE INDEX uq_fraiseql_roles_name_per_space ON fraiseql_roles (name, tenant_id) NULLS NOT DISTINCT;
+        CREATE UNIQUE INDEX uq_fraiseql_roles_name_per_space ON fraiseql_control.fraiseql_roles (name, tenant_id) NULLS NOT DISTINCT;
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_roles') AND i.relname = 'idx_fraiseql_roles_tenant'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_roles') AND i.relname = 'idx_fraiseql_roles_tenant'
     ) THEN
-        CREATE INDEX idx_fraiseql_roles_tenant ON fraiseql_roles (tenant_id);
+        CREATE INDEX idx_fraiseql_roles_tenant ON fraiseql_control.fraiseql_roles (tenant_id);
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_user_roles') AND i.relname = 'idx_fraiseql_user_roles_user'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_user_roles') AND i.relname = 'idx_fraiseql_user_roles_user'
     ) THEN
-        CREATE INDEX idx_fraiseql_user_roles_user ON fraiseql_user_roles (user_id);
+        CREATE INDEX idx_fraiseql_user_roles_user ON fraiseql_control.fraiseql_user_roles (user_id);
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_user_roles') AND i.relname = 'idx_fraiseql_user_roles_role'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_user_roles') AND i.relname = 'idx_fraiseql_user_roles_role'
     ) THEN
-        CREATE INDEX idx_fraiseql_user_roles_role ON fraiseql_user_roles (role_id);
+        CREATE INDEX idx_fraiseql_user_roles_role ON fraiseql_control.fraiseql_user_roles (role_id);
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_permission_audit') AND i.relname = 'idx_fraiseql_permission_audit_time'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_permission_audit') AND i.relname = 'idx_fraiseql_permission_audit_time'
     ) THEN
-        CREATE INDEX idx_fraiseql_permission_audit_time ON fraiseql_permission_audit (occurred_at DESC);
+        CREATE INDEX idx_fraiseql_permission_audit_time ON fraiseql_control.fraiseql_permission_audit (occurred_at DESC);
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_permission_audit') AND i.relname = 'idx_fraiseql_permission_audit_user'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_permission_audit') AND i.relname = 'idx_fraiseql_permission_audit_user'
     ) THEN
-        CREATE INDEX idx_fraiseql_permission_audit_user ON fraiseql_permission_audit (user_id);
+        CREATE INDEX idx_fraiseql_permission_audit_user ON fraiseql_control.fraiseql_permission_audit (user_id);
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_class i JOIN pg_class t ON t.relnamespace = i.relnamespace
-        WHERE t.oid = to_regclass('fraiseql_permission_audit') AND i.relname = 'idx_fraiseql_permission_audit_role'
+        WHERE t.oid = to_regclass('fraiseql_control.fraiseql_permission_audit') AND i.relname = 'idx_fraiseql_permission_audit_role'
     ) THEN
-        CREATE INDEX idx_fraiseql_permission_audit_role ON fraiseql_permission_audit (role_id);
+        CREATE INDEX idx_fraiseql_permission_audit_role ON fraiseql_control.fraiseql_permission_audit (role_id);
     END IF;
 END
 $rbac_shape$;
 -- The role-name key 2.15 expressed as an index: dropped once the key above exists.
-DROP INDEX IF EXISTS idx_fraiseql_roles_name_tenant;
+DROP INDEX IF EXISTS fraiseql_control.idx_fraiseql_roles_name_tenant;
 ";
 
 impl RbacDbBackend {
@@ -286,7 +288,7 @@ impl RbacDbBackend {
 
         // Insert role
         sqlx::query(
-            "INSERT INTO fraiseql_roles (id, name, description, tenant_id, created_at, updated_at)
+            "INSERT INTO fraiseql_control.fraiseql_roles (id, name, description, tenant_id, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $5)",
         )
         .bind(role_id)
@@ -309,7 +311,7 @@ impl RbacDbBackend {
             let (resource, action) = parse_permission(perm_str)?;
             let perm_id = self.ensure_permission(&mut tx, resource, action).await?;
             sqlx::query(
-                "INSERT INTO fraiseql_role_permissions (role_id, permission_id)
+                "INSERT INTO fraiseql_control.fraiseql_role_permissions (role_id, permission_id)
                  VALUES ($1, $2) ON CONFLICT DO NOTHING",
             )
             .bind(role_id)
@@ -357,7 +359,7 @@ impl RbacDbBackend {
 
         let row = sqlx::query(
             "SELECT id, name, description, tenant_id, created_at, updated_at
-             FROM fraiseql_roles WHERE id = $1",
+             FROM fraiseql_control.fraiseql_roles WHERE id = $1",
         )
         .bind(role_uuid)
         .fetch_optional(&self.pool)
@@ -392,7 +394,7 @@ impl RbacDbBackend {
         // scoped and the global view, so the two cannot drift apart.
         let rows = sqlx::query(
             "SELECT id, name, description, tenant_id, created_at, updated_at
-             FROM fraiseql_roles
+             FROM fraiseql_control.fraiseql_roles
              WHERE $1::uuid IS NULL OR tenant_id = $1
              ORDER BY name LIMIT $2 OFFSET $3",
         )
@@ -404,7 +406,7 @@ impl RbacDbBackend {
         .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
 
         let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM fraiseql_roles WHERE $1::uuid IS NULL OR tenant_id = $1",
+            "SELECT COUNT(*) FROM fraiseql_control.fraiseql_roles WHERE $1::uuid IS NULL OR tenant_id = $1",
         )
         .bind(tenant_uuid)
         .fetch_one(&self.pool)
@@ -448,7 +450,7 @@ impl RbacDbBackend {
 
         // Update role metadata. The role's tenant is the tenant its audit record is in.
         let tenant_uuid: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE fraiseql_roles SET name = $1, description = $2, updated_at = $3
+            "UPDATE fraiseql_control.fraiseql_roles SET name = $1, description = $2, updated_at = $3
              WHERE id = $4
              RETURNING tenant_id",
         )
@@ -468,7 +470,7 @@ impl RbacDbBackend {
         .ok_or(RbacDbError::RoleNotFound)?;
 
         // Replace permissions: delete existing, add new
-        sqlx::query("DELETE FROM fraiseql_role_permissions WHERE role_id = $1")
+        sqlx::query("DELETE FROM fraiseql_control.fraiseql_role_permissions WHERE role_id = $1")
             .bind(role_uuid)
             .execute(&mut *tx)
             .await
@@ -478,7 +480,7 @@ impl RbacDbBackend {
             let (resource, action) = parse_permission(perm_str)?;
             let perm_id = self.ensure_permission(&mut tx, resource, action).await?;
             sqlx::query(
-                "INSERT INTO fraiseql_role_permissions (role_id, permission_id)
+                "INSERT INTO fraiseql_control.fraiseql_role_permissions (role_id, permission_id)
                  VALUES ($1, $2) ON CONFLICT DO NOTHING",
             )
             .bind(role_uuid)
@@ -528,17 +530,18 @@ impl RbacDbBackend {
 
         // Read the name and tenant before the delete so the audit entry names what was
         // removed, in its tenant; after the cascade there is nothing left to describe.
-        let role: Option<(String, Option<Uuid>)> =
-            sqlx::query_as("SELECT name, tenant_id FROM fraiseql_roles WHERE id = $1")
-                .bind(role_uuid)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
+        let role: Option<(String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT name, tenant_id FROM fraiseql_control.fraiseql_roles WHERE id = $1",
+        )
+        .bind(role_uuid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
         let Some((name, tenant_uuid)) = role else {
             return Err(RbacDbError::RoleNotFound);
         };
 
-        let result = sqlx::query("DELETE FROM fraiseql_roles WHERE id = $1")
+        let result = sqlx::query("DELETE FROM fraiseql_control.fraiseql_roles WHERE id = $1")
             .bind(role_uuid)
             .execute(&mut *tx)
             .await
@@ -594,7 +597,7 @@ impl RbacDbBackend {
             .map_err(|e| RbacDbError::ConnectionError(e.to_string()))?;
 
         sqlx::query(
-            "INSERT INTO fraiseql_permissions (id, resource, action, description, created_at)
+            "INSERT INTO fraiseql_control.fraiseql_permissions (id, resource, action, description, created_at)
              VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(perm_id)
@@ -649,7 +652,7 @@ impl RbacDbBackend {
     ) -> Result<Page<PermissionDto>, RbacDbError> {
         let rows = sqlx::query(
             "SELECT id, resource, action, description, created_at
-             FROM fraiseql_permissions ORDER BY resource, action LIMIT $1 OFFSET $2",
+             FROM fraiseql_control.fraiseql_permissions ORDER BY resource, action LIMIT $1 OFFSET $2",
         )
         .bind(i64::from(limit))
         .bind(i64::from(offset))
@@ -657,10 +660,11 @@ impl RbacDbBackend {
         .await
         .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
 
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fraiseql_permissions")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
+        let total: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM fraiseql_control.fraiseql_permissions")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
 
         Ok(Page::new(
             rows.iter().map(permission_dto_from_row).collect(),
@@ -681,7 +685,7 @@ impl RbacDbBackend {
 
         let row = sqlx::query(
             "SELECT id, resource, action, description, created_at
-             FROM fraiseql_permissions WHERE id = $1",
+             FROM fraiseql_control.fraiseql_permissions WHERE id = $1",
         )
         .bind(perm_uuid)
         .fetch_optional(&self.pool)
@@ -711,7 +715,7 @@ impl RbacDbBackend {
 
         // Check if permission is referenced by any role
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM fraiseql_role_permissions WHERE permission_id = $1",
+            "SELECT COUNT(*) FROM fraiseql_control.fraiseql_role_permissions WHERE permission_id = $1",
         )
         .bind(perm_uuid)
         .fetch_one(&mut *tx)
@@ -722,7 +726,7 @@ impl RbacDbBackend {
             return Err(RbacDbError::PermissionInUse);
         }
 
-        let result = sqlx::query("DELETE FROM fraiseql_permissions WHERE id = $1")
+        let result = sqlx::query("DELETE FROM fraiseql_control.fraiseql_permissions WHERE id = $1")
             .bind(perm_uuid)
             .execute(&mut *tx)
             .await
@@ -780,12 +784,13 @@ impl RbacDbBackend {
 
         // Verify the role exists, and that it may be held in this assignment's tenant: a
         // global role anywhere, a tenant's role only in that tenant (#1089).
-        let role: Option<(String, Option<Uuid>)> =
-            sqlx::query_as("SELECT name, tenant_id FROM fraiseql_roles WHERE id = $1")
-                .bind(role_uuid)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
+        let role: Option<(String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT name, tenant_id FROM fraiseql_control.fraiseql_roles WHERE id = $1",
+        )
+        .bind(role_uuid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
 
         let Some((role_name, role_tenant)) = role else {
             return Err(RbacDbError::RoleNotFound);
@@ -795,7 +800,7 @@ impl RbacDbBackend {
         }
 
         sqlx::query(
-            "INSERT INTO fraiseql_user_roles (user_id, role_id, tenant_id, assigned_at)
+            "INSERT INTO fraiseql_control.fraiseql_user_roles (user_id, role_id, tenant_id, assigned_at)
              VALUES ($1, $2, $3, $4)",
         )
         .bind(user_id)
@@ -854,7 +859,7 @@ impl RbacDbBackend {
 
         let rows = sqlx::query(
             "SELECT user_id, role_id, tenant_id, assigned_at
-             FROM fraiseql_user_roles
+             FROM fraiseql_control.fraiseql_user_roles
              WHERE user_id = $1 AND ($2::uuid IS NULL OR tenant_id = $2)
              ORDER BY assigned_at LIMIT $3 OFFSET $4",
         )
@@ -867,7 +872,7 @@ impl RbacDbBackend {
         .map_err(|e| RbacDbError::QueryError(e.to_string()))?;
 
         let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM fraiseql_user_roles
+            "SELECT COUNT(*) FROM fraiseql_control.fraiseql_user_roles
              WHERE user_id = $1 AND ($2::uuid IS NULL OR tenant_id = $2)",
         )
         .bind(user_id)
@@ -907,7 +912,7 @@ impl RbacDbBackend {
     ) -> Result<Option<Option<Uuid>>, RbacDbError> {
         let role_uuid = parse_uuid("role ID", role_id)?;
         sqlx::query_scalar(
-            "SELECT tenant_id FROM fraiseql_user_roles WHERE user_id = $1 AND role_id = $2",
+            "SELECT tenant_id FROM fraiseql_control.fraiseql_user_roles WHERE user_id = $1 AND role_id = $2",
         )
         .bind(user_id)
         .bind(role_uuid)
@@ -941,7 +946,7 @@ impl RbacDbBackend {
             .map_err(|e| RbacDbError::ConnectionError(e.to_string()))?;
 
         let result = sqlx::query(
-            "DELETE FROM fraiseql_user_roles
+            "DELETE FROM fraiseql_control.fraiseql_user_roles
              WHERE user_id = $1 AND role_id = $2 AND tenant_id IS NOT DISTINCT FROM $3",
         )
         .bind(user_id)
@@ -994,7 +999,7 @@ impl RbacDbBackend {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT id, occurred_at, event_type, role_id, role_name, user_id,
                     permission_id, tenant_id, details
-             FROM fraiseql_permission_audit
+             FROM fraiseql_control.fraiseql_permission_audit
              WHERE {AUDIT_PREDICATE}
              ORDER BY occurred_at, id LIMIT $7 OFFSET $8"
         )))
@@ -1012,7 +1017,7 @@ impl RbacDbBackend {
 
         // Reason: `AUDIT_PREDICATE` is a compile-time constant; every filter is bound.
         let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM fraiseql_permission_audit WHERE {AUDIT_PREDICATE}"
+            "SELECT COUNT(*) FROM fraiseql_control.fraiseql_permission_audit WHERE {AUDIT_PREDICATE}"
         )))
         .bind(filter.user_id)
         .bind(role_uuid)
@@ -1040,8 +1045,8 @@ impl RbacDbBackend {
     async fn get_role_permissions(&self, role_id: Uuid) -> Result<Vec<String>, RbacDbError> {
         let rows = sqlx::query(
             "SELECT p.resource, p.action
-             FROM fraiseql_permissions p
-             JOIN fraiseql_role_permissions rp ON rp.permission_id = p.id
+             FROM fraiseql_control.fraiseql_permissions p
+             JOIN fraiseql_control.fraiseql_role_permissions rp ON rp.permission_id = p.id
              WHERE rp.role_id = $1
              ORDER BY p.resource, p.action",
         )
@@ -1073,7 +1078,7 @@ impl RbacDbBackend {
     ) -> Result<Uuid, RbacDbError> {
         // Try to find existing
         let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM fraiseql_permissions WHERE resource = $1 AND action = $2",
+            "SELECT id FROM fraiseql_control.fraiseql_permissions WHERE resource = $1 AND action = $2",
         )
         .bind(resource)
         .bind(action)
@@ -1088,7 +1093,7 @@ impl RbacDbBackend {
         // Create new
         let id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO fraiseql_permissions (id, resource, action, created_at)
+            "INSERT INTO fraiseql_control.fraiseql_permissions (id, resource, action, created_at)
              VALUES ($1, $2, $3, NOW())",
         )
         .bind(id)
@@ -1235,7 +1240,7 @@ async fn record_audit(
     record: &AuditRecord<'_>,
 ) -> Result<(), RbacDbError> {
     sqlx::query(
-        "INSERT INTO fraiseql_permission_audit
+        "INSERT INTO fraiseql_control.fraiseql_permission_audit
              (id, occurred_at, event_type, role_id, role_name, user_id,
               permission_id, tenant_id, details)
          VALUES ($1, NOW(), $2, $3, $4, $5, $6, $7, $8)",

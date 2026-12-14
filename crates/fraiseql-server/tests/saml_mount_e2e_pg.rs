@@ -263,17 +263,16 @@ fn store_config() -> ServerConfig {
 /// `/auth/saml/login` follow — no restart, and scoped by tenant in both directions.
 #[tokio::test]
 async fn stored_idps_are_managed_over_http_and_served_scoped_by_tenant() {
-    let Some(url) = database_url_or_skip("stored_idps_are_managed_over_http") else {
-        return;
-    };
     FIRST_PARTY.set_env();
 
-    let db = "fraiseql_p16_saml_idp_store";
-    scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
+    // The admin token keeps its state through a control role, so the engine runs as a
+    // role of its own; first-party auth runs as the harness's own role here.
+    let Some(db) = common::control::database_or_skip("p16_saml_idp_store").await else {
+        return;
+    };
+    std::env::set_var(AUTH_URL_ENV, db.admin_url());
 
-    let mut config = store_config();
-    config.database_url.clone_from(&scratch_url);
+    let config = common::control::on(&db, store_config());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
@@ -395,7 +394,7 @@ async fn stored_idps_are_managed_over_http_and_served_scoped_by_tenant() {
 
     let _ = tx.send(());
     let _ = handle.await;
-    drop_scratch(&url, db).await;
+    drop(db);
 }
 
 #[tokio::test]
@@ -693,16 +692,16 @@ fn the_document_loads_without_a_database() {
 /// so.
 #[tokio::test]
 async fn an_unreadable_idp_store_refuses_to_serve() {
-    let Some(url) = database_url_or_skip("an_unreadable_idp_store_refuses_to_serve") else {
-        return;
-    };
     FIRST_PARTY.set_env();
 
-    let db = "fraiseql_saml_idp_store_unreadable";
-    let pool = scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
-    let mut config = store_config();
-    config.database_url.clone_from(&scratch_url);
+    // The admin token keeps its state through a control role, so the engine runs as a
+    // role of its own; first-party auth runs as the harness's own role here.
+    let Some(db) = common::control::database_or_skip("saml_idp_store_unreadable").await else {
+        return;
+    };
+    std::env::set_var(AUTH_URL_ENV, db.admin_url());
+    let pool = db.admin_pool().await;
+    let config = common::control::on(&db, store_config());
 
     // A first server provisions the store; then a column every read selects is renamed.
     let (_, stop, serving) = serve_saml(config.clone()).await;
@@ -722,7 +721,7 @@ async fn an_unreadable_idp_store_refuses_to_serve() {
         server.serve_on_listener(listener, std::future::pending()),
     )
     .await;
-    drop_scratch(&url, db).await;
+    drop(db);
 
     let error = match served {
         Ok(Err(error)) => error.to_string(),
@@ -760,16 +759,15 @@ async fn serve_saml(
 /// request (#947).
 #[tokio::test]
 async fn an_idp_stored_before_boot_serves_from_the_first_request() {
-    let Some(url) = database_url_or_skip("an_idp_stored_before_boot_serves") else {
-        return;
-    };
     FIRST_PARTY.set_env();
 
-    let db = "fraiseql_saml_idp_stored_before_boot";
-    scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
-    let mut config = store_config();
-    config.database_url.clone_from(&scratch_url);
+    // The admin token keeps its state through a control role, so the engine runs as a
+    // role of its own; first-party auth runs as the harness's own role here.
+    let Some(db) = common::control::database_or_skip("saml_idp_stored_before_boot").await else {
+        return;
+    };
+    std::env::set_var(AUTH_URL_ENV, db.admin_url());
+    let config = common::control::on(&db, store_config());
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -804,7 +802,7 @@ async fn an_idp_stored_before_boot_serves_from_the_first_request() {
         .status();
     let _ = stop.send(());
     serving.await.expect("second server");
-    drop_scratch(&url, db).await;
+    drop(db);
 
     assert_eq!(
         status.as_u16(),

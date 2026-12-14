@@ -204,7 +204,7 @@ async fn the_service_sdl_is_refused_to_an_anonymous_caller_by_default() {
 #[tokio::test]
 async fn a_gateway_presenting_its_service_account_is_served_the_sdl() {
     const SECRET: &str = "in-process-gateway";
-    temp_env::async_with_vars([(GATEWAY_SECRET_ENV, Some(SECRET))], async {
+    Box::pin(temp_env::async_with_vars([(GATEWAY_SECRET_ENV, Some(SECRET))], async {
         let schema = user_schema_with_federation();
         let offline = schema.federation_service_sdl().expect("a federated schema renders its SDL");
         let Some(server) = Box::pin(TestServer::on_database(
@@ -230,7 +230,7 @@ async fn a_gateway_presenting_its_service_account_is_served_the_sdl() {
 
         let gateway = gateway_sdl(&http, &server.url, SECRET).await;
         assert_eq!(gateway["data"]["_service"]["sdl"], json!(offline), "{gateway}");
-    })
+    }))
     .await;
 }
 

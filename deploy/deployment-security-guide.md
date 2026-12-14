@@ -666,10 +666,12 @@ In the database:
   and `acting_for` (see [Audit logging: the actor model](../docs/features/audit-logging.md)).
   On by default; `FRAISEQL_CHANGELOG_ENABLED=false`, `[changelog] write_enabled = false`
   or a mutation's own opt-out turns it off. Read it through `core.v_entity_change_log`.
-- **RBAC changes**: one row in `fraiseql_permission_audit` per role, permission or
-  assignment change made through the RBAC management API, in the same transaction as the
-  change. The server creates the table at boot when an admin token and a database are
-  configured; `GET /api/audit/permissions` reads it.
+- **RBAC changes**: one row in `fraiseql_control.fraiseql_permission_audit` per role,
+  permission or assignment change made through the RBAC management API, in the same
+  transaction as the change. The server creates the table at boot, as the control role,
+  when an admin token is configured (see
+  [the control database role](../docs/operations/control-database.md));
+  `GET /api/audit/permissions` reads it.
 
 In the log output only, as `tracing` records (`FRAISEQL_LOG_FORMAT=json` for JSON):
 

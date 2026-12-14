@@ -38,43 +38,6 @@ const TENANT_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 /// How this server signs the sessions it mints.
 const FIRST_PARTY: FirstPartyAuth = FirstPartyAuth::new("https://api.example.com", "fraiseql");
 
-fn with_database(url: &str, db: &str) -> String {
-    let (base, _old) = url.rsplit_once('/').expect("database URL has a path component");
-    format!("{base}/{db}")
-}
-
-/// Create `db` afresh and return a connection to it, for the test's own reads and writes.
-async fn scratch_pool(admin_url: &str, db: &str) -> PgPool {
-    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    std::env::set_var(AUTH_URL_ENV, with_database(admin_url, db));
-    PgPool::connect(&with_database(admin_url, db))
-        .await
-        .expect("connect to scratch database")
-}
-
-async fn drop_scratch(admin_url: &str, db: &str) {
-    let Ok(admin) = PgPool::connect(admin_url).await else {
-        return;
-    };
-    // Reason: test SQL built from names and values this test defines.
-    let _ =
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-            .execute(&admin)
-            .await;
-    admin.close().await;
-}
-
 fn database_url_or_skip(test: &str) -> Option<String> {
     let url = try_database_url();
     if url.is_none() {
@@ -111,18 +74,25 @@ fn the_document_loads_without_a_database() {
 struct Rig {
     base:   String,
     client: reqwest::Client,
+    /// The control role's pool: the admin token and role tables are its.
     pool:   PgPool,
+    /// The engine's database, its control role beside it.
+    db:     common::control::SeparatedDatabase,
     stop:   tokio::sync::oneshot::Sender<()>,
     handle: tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
 }
 
 impl Rig {
-    async fn boot(url: &str, db: &str, local: Option<LocalAuthConfig>) -> Self {
+    async fn boot(tag: &str, local: Option<LocalAuthConfig>) -> Self {
         FIRST_PARTY.set_env();
-        let pool = scratch_pool(url, db).await;
+        let db = common::control::separated_database(tag)
+            .await
+            .expect("the caller checked that PostgreSQL is reachable");
+        // First-party auth runs as the harness's own role here.
+        std::env::set_var(AUTH_URL_ENV, db.admin_url());
+        let pool = db.control_pool().await;
         let config = FIRST_PARTY.apply(ServerConfig {
             cors_enabled: false,
-            database_url: with_database(url, db),
             admin_token: Some(ADMIN_TOKEN.to_string()),
             scim: Some(ScimServerConfig {
                 enabled: true,
@@ -131,6 +101,7 @@ impl Rig {
             ..ServerConfig::default()
         });
 
+        let config = common::control::on(&db, config);
         let server = Box::pin(fraiseql_server::build_server(config, schema(local).into()))
             .await
             .expect("the binary's boot path must build this server");
@@ -156,6 +127,7 @@ impl Rig {
             base,
             client,
             pool,
+            db,
             stop,
             handle,
         }
@@ -184,6 +156,7 @@ impl Rig {
         let _ = self.stop.send(());
         let _ = self.handle.await;
         self.pool.close().await;
+        drop(self.db);
     }
 }
 
@@ -195,12 +168,11 @@ impl Rig {
 /// passed before #2098 too. It pins that the application pool's arrival leaves it working.
 #[tokio::test]
 async fn a_local_sign_up_mints_a_session_the_default_build_accepts() {
-    let Some(url) = database_url_or_skip("a_local_sign_up_mints_a_session") else {
+    if database_url_or_skip("a_local_sign_up_mints_a_session").is_none() {
         return;
-    };
-    let db = "fraiseql_default_pools_local";
+    }
+    let db = "dp_local";
     let rig = Rig::boot(
-        &url,
         db,
         Some(LocalAuthConfig {
             anonymous: true,
@@ -214,16 +186,15 @@ async fn a_local_sign_up_mints_a_session_the_default_build_accepts() {
     assert!(body["access_token"].is_string(), "sign-up mints a session: {body}");
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 #[tokio::test]
 async fn scim_and_the_rbac_api_are_mounted_on_the_default_build() {
-    let Some(url) = database_url_or_skip("scim_and_the_rbac_api_are_mounted") else {
+    if database_url_or_skip("scim_and_the_rbac_api_are_mounted").is_none() {
         return;
-    };
-    let db = "fraiseql_default_pools_scim_rbac";
-    let rig = Rig::boot(&url, db, None).await;
+    }
+    let db = "dp_scim_rbac";
+    let rig = Rig::boot(db, None).await;
 
     let (status, body) = rig
         .call(
@@ -242,16 +213,15 @@ async fn scim_and_the_rbac_api_are_mounted_on_the_default_build() {
     assert_eq!(status, StatusCode::OK, "the RBAC API answers the admin: {body}");
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 #[tokio::test]
 async fn a_tenant_admin_token_is_honoured_for_its_own_tenant_only_on_the_default_build() {
-    let Some(url) = database_url_or_skip("a_tenant_admin_token_is_honoured") else {
+    if database_url_or_skip("a_tenant_admin_token_is_honoured").is_none() {
         return;
-    };
-    let db = "fraiseql_default_pools_tenant_admin";
-    let rig = Rig::boot(&url, db, None).await;
+    }
+    let db = "dp_tenant_admin";
+    let rig = Rig::boot(db, None).await;
 
     let (status, body) = rig
         .call(
@@ -283,7 +253,7 @@ async fn a_tenant_admin_token_is_honoured_for_its_own_tenant_only_on_the_default
 
     // With the store unreadable, the gate answers that the store is down; it neither
     // accepts the token nor calls it wrong.
-    sqlx::raw_sql("ALTER TABLE core.tb_admin_token RENAME TO tb_admin_token_away")
+    sqlx::raw_sql("ALTER TABLE fraiseql_control.tb_admin_token RENAME TO tb_admin_token_away")
         .execute(&rig.pool)
         .await
         .expect("take the token store away");
@@ -295,7 +265,6 @@ async fn a_tenant_admin_token_is_honoured_for_its_own_tenant_only_on_the_default
     );
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// With `observers`, the binary opens two pools, never one in both roles: the observer
@@ -305,14 +274,12 @@ async fn a_tenant_admin_token_is_honoured_for_its_own_tenant_only_on_the_default
 #[cfg(feature = "observers")]
 #[tokio::test]
 async fn the_binary_opens_two_distinct_pools_with_observers() {
-    let Some(url) = database_url_or_skip("the_binary_opens_two_distinct_pools") else {
+    let Some(db) = common::control::database_or_skip("default_pools_two").await else {
         return;
     };
-    let db = "fraiseql_default_pools_two";
-    let pool = scratch_pool(&url, db).await;
     let config = ServerConfig {
         cors_enabled: false,
-        database_url: with_database(&url, db),
+        database_url: db.engine_url(),
         ..ServerConfig::default()
     };
     let mut no_auth = schema(None);
@@ -332,6 +299,4 @@ async fn the_binary_opens_two_distinct_pools_with_observers() {
     assert!(application.pool().size() == 0, "the application pool opened a connection idle");
 
     drop(server);
-    pool.close().await;
-    drop_scratch(&url, db).await;
 }

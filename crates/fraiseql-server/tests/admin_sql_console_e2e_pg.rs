@@ -24,9 +24,10 @@
 //! | a session lock a rollback leaves held on the pool | `a_session_lock_taken_in_a_rolled_back_call_is_not_held_by_the_next_request` |
 //!
 //! **Why the impersonation test asserts a `current_setting()` view and not an RLS
-//! policy.** The harness `DATABASE_URL` role is a superuser with `rolbypassrls`,
-//! for which PostgreSQL skips every policy — an RLS assertion here would pass
-//! whatever the console did with the claims, which is the "green at RED" shape.
+//! policy.** The engine may run as a role row-level security does not apply to (the
+//! harness's own is a superuser), for which PostgreSQL skips every policy — an RLS
+//! assertion here would pass whatever the console did with the claims, which is the
+//! "green at RED" shape.
 //! A view whose `WHERE` reads `current_setting('app.tenant_id', true)` is subject
 //! to no such bypass: it returns one tenant's rows, the other tenant's rows, or
 //! none, entirely according to what the console set. That the same session
@@ -261,10 +262,12 @@ struct Rig {
 
 async fn boot(admin_sql: Option<AdminSqlConfig>) -> Option<Rig> {
     let _ = ledger();
-    let url = try_database_url()?;
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
+    // The admin token keeps its tenant credentials in schema `fraiseql_control`, so the
+    // engine runs as a role of its own, which owns the database the fixture is seeded in.
+    let db = common::control::separated_database("p20_console").await?;
+    let adapter = Arc::new(PostgresAdapter::new(&db.engine_url()).await.expect("adapter"));
     seed(&adapter).await;
-    let server = Box::pin(TestServer::start_with_config(&url, config(admin_sql), schema())).await;
+    let server = Box::pin(TestServer::on_separated(Some(db), config(admin_sql), schema())).await?;
     Some(Rig { server, adapter })
 }
 
@@ -349,15 +352,15 @@ async fn commit_opt_in_persists_the_write() {
 /// back.
 async fn boot_console_on_one_connection() -> Option<Rig> {
     let _ = ledger();
-    let url = try_database_url()?;
-    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("adapter"));
+    let db = common::control::separated_database("p20_console_one").await?;
+    let adapter = Arc::new(PostgresAdapter::new(&db.engine_url()).await.expect("adapter"));
     seed(&adapter).await;
     let one_connection = ServerConfig {
         pool_min_size: 1,
         pool_max_size: 1,
         ..config(Some(console_config()))
     };
-    let server = Box::pin(TestServer::start_with_config(&url, one_connection, schema())).await;
+    let server = Box::pin(TestServer::on_separated(Some(db), one_connection, schema())).await?;
     Some(Rig { server, adapter })
 }
 
@@ -535,10 +538,13 @@ async fn a_pgvector_cell_is_shown_as_its_text() {
         return;
     }
     let rig = Box::pin(boot_console()).await.unwrap();
-    rig.adapter
-        .execute_raw_query("CREATE EXTENSION IF NOT EXISTS vector")
+    // pgvector is not a trusted extension: the harness's superuser creates it.
+    let admin = rig.server.separated.as_ref().unwrap().admin_pool().await;
+    sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS vector")
+        .execute(&admin)
         .await
         .expect("CREATE EXTENSION vector (the rig image ships pgvector)");
+    admin.close().await;
 
     let data = ok_sql(
         &rig.server,

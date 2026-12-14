@@ -25,12 +25,10 @@ mod common;
 use common::first_party::FirstPartyAuth;
 use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::server_config::{ServerConfig, scim::ScimServerConfig};
-use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
-/// The variable `[auth.database]` names in this suite (#1965). Auth runs on the scratch
-/// database's own URL here; `auth_database_e2e_pg` covers auth on a role of its own.
+/// The variable `[auth.database]` names in this suite (#1965). Auth runs as the separated
+/// database's harness role here; `auth_database_e2e_pg` covers auth on a role of its own.
 const AUTH_URL_ENV: &str = "FRAISEQL_TEST_SCIM_CONFORMANCE_AUTH_URL";
 
 const ADMIN_TOKEN: &str = "p16-scim-conformance-admin-token";
@@ -40,49 +38,35 @@ const ADMIN_TOKEN: &str = "p16-scim-conformance-admin-token";
 /// pins the client stack exactly, and an unpinned resolution reddens this test on upstream
 /// releases that say nothing about FraiseQL.
 const TESTER_PYTHON_ENV: &str = "FRAISEQL_SCIM_TESTER_PYTHON";
-const DB: &str = "fraiseql_p16_scim_conformance";
 /// How this server signs the sessions it mints.
 const FIRST_PARTY: FirstPartyAuth = FirstPartyAuth::new("https://api.example.com", "fraiseql");
 
 #[tokio::test]
 async fn third_party_scim_client_finds_the_surface_conformant() {
-    let Some(url) = try_database_url() else {
-        eprintln!("SKIP scim conformance: DATABASE_URL not set");
-        return;
-    };
     let Ok(python) = std::env::var(TESTER_PYTHON_ENV) else {
         eprintln!("SKIP scim conformance: {TESTER_PYTHON_ENV} not set (scim2-tester absent)");
         return;
     };
-
+    let Some(db) = common::control::database_or_skip("scim_conformance").await else {
+        return;
+    };
     FIRST_PARTY.set_env();
-    let (base, _url) = url.rsplit_once('/').expect("database URL has a path component");
-    let scratch_url = format!("{base}/{DB}");
+    // First-party auth runs as the harness's own role here.
+    std::env::set_var(AUTH_URL_ENV, db.admin_url());
 
-    let admin = PgPool::connect(&url).await.expect("connect to admin database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {DB} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {DB}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    std::env::set_var(AUTH_URL_ENV, &scratch_url);
-
-    let config = FIRST_PARTY.apply(ServerConfig {
-        cors_enabled: false,
-        admin_token: Some(ADMIN_TOKEN.to_string()),
-        database_url: scratch_url.clone(),
-        scim: Some(ScimServerConfig {
-            enabled:  true,
-            base_url: "/scim/v2".to_string(),
+    // The admin token keeps its tenant credentials through a control role of its own.
+    let config = common::control::on(
+        &db,
+        FIRST_PARTY.apply(ServerConfig {
+            cors_enabled: false,
+            admin_token: Some(ADMIN_TOKEN.to_string()),
+            scim: Some(ScimServerConfig {
+                enabled:  true,
+                base_url: "/scim/v2".to_string(),
+            }),
+            ..ServerConfig::default()
         }),
-        ..ServerConfig::default()
-    });
+    );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
@@ -143,14 +127,6 @@ async fn third_party_scim_client_finds_the_surface_conformant() {
 
     let _ = stop.send(());
     let _ = handle.await;
-    let Ok(admin) = PgPool::connect(&url).await else {
-        return;
-    };
-    // Reason: test SQL built from names and values this test defines.
-    let _ =
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {DB} WITH (FORCE)")))
-            .execute(&admin)
-            .await;
 
     assert!(
         output.status.success(),

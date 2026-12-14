@@ -319,7 +319,7 @@
       "default": 30
     },
     "application_pool": {
-      "description": "`[application_pool]`: the second pool the binary opens on `database_url`,\nwhich the RBAC backend, SCIM, tenant admin tokens, API keys, async operations, the\n`postgres` session-state backend, sources and inbound run against. It keeps no\nconnection idle and opens up to `max_connections` (default 5) on demand.",
+      "description": "`[application_pool]`: the second pool the binary opens on `database_url`,\nwhich SCIM, API keys, async operations, the `postgres` session-state backend,\nsources and inbound run against. It keeps no connection idle and opens up to\n`max_connections` (default 5) on demand.",
       "$ref": "#/$defs/ApplicationPoolConfig",
       "default": {
         "max_connections": 5,

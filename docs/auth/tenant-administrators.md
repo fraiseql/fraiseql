@@ -28,8 +28,9 @@ curl -X DELETE https://api.example.com/api/admin-tokens/<id> -H "Authorization: 
 - `tenant_id` is required. A tenant admin token with no tenant would be a second
   deployment-wide credential.
 - Tokens start with `fraiseql_ta_`, so a leaked one is easy to recognise.
-- The table is `core.tb_admin_token`. It is created at boot when `admin_token` is set and the
-  server has a database pool.
+- The table is `fraiseql_control.tb_admin_token`, which only the control role reaches. It is
+  created at boot when `admin_token` is set, which needs `[control.database]` (see
+  [the control database role](../operations/control-database.md)).
 
 ## What a tenant administrator can do
 

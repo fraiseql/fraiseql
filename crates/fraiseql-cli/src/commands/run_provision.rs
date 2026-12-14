@@ -1,8 +1,10 @@
 //! `fraiseql run --admin-database-url`: create and grant the server's roles in development.
 //!
-//! The engine connects as the user its database URL names, and first-party auth as the user
-//! the variable `[auth.database] url_env` names. On a fresh development database neither role
-//! exists. With an admin URL, `fraiseql run` creates each one before the server starts:
+//! The engine connects as the user its database URL names, first-party auth as the user the
+//! variable `[auth.database] url_env` names, and the control role, which owns schema
+//! `fraiseql_control`, as the user the variable `[control.database] url_env` names. On a fresh
+//! development database none of these roles exists. With an admin URL, `fraiseql run` creates
+//! each one before the server starts:
 //!
 //! - a role that does not exist is created `LOGIN NOSUPERUSER`, with its URL's password;
 //! - a role that exists keeps every attribute it has: only its password is set, from its URL;
@@ -106,32 +108,37 @@ fn login(url: &str, source: &str) -> Result<Login> {
 
 /// One role to provision, and what it is for.
 struct Target {
-    login:  Login,
-    source: String,
-    engine: bool,
+    login:   Login,
+    source:  String,
+    engine:  bool,
+    control: bool,
 }
 
-/// Create and grant the engine's role, from `engine_url`, and auth's role, from the variable
-/// `schema`'s `[auth.database] url_env` names, connected as `admin_url`.
+/// Create and grant the engine's role, from `engine_url`; auth's role, from the variable
+/// `schema`'s `[auth.database] url_env` names; and the control role, from the variable
+/// `control_env` names (the server configuration's `[control.database] url_env`); connected
+/// as `admin_url`.
 ///
 /// `engine_source` names where the engine URL came from, for refusals.
 ///
 /// # Errors
 ///
 /// Refuses an admin URL that names another database than a target, two URLs naming one user
-/// with different passwords, and a URL it cannot read; returns any error the database
-/// raises while provisioning.
+/// with different passwords, a control URL naming the engine's user, and a URL it cannot
+/// read; returns any error the database raises while provisioning.
 pub async fn provision(
     admin_url: &str,
     engine_url: &str,
     engine_source: &str,
     schema: &CompiledSchema,
+    control_env: Option<&str>,
 ) -> Result<()> {
     let admin = login(admin_url, FLAG)?;
     let mut targets = vec![Target {
-        login:  login(engine_url, engine_source)?,
-        source: engine_source.to_string(),
-        engine: true,
+        login:   login(engine_url, engine_source)?,
+        source:  engine_source.to_string(),
+        engine:  true,
+        control: false,
     }];
     let auth_env = schema
         .auth
@@ -142,9 +149,21 @@ pub async fn provision(
         // Unset or empty, the server's boot refuses it, naming the variable.
         if let Some(url) = std::env::var(name).ok().filter(|url| !url.is_empty()) {
             targets.push(Target {
-                login:  login(&url, name)?,
-                source: name.clone(),
-                engine: false,
+                login:   login(&url, name)?,
+                source:  name.clone(),
+                engine:  false,
+                control: false,
+            });
+        }
+    }
+    if let Some(name) = control_env {
+        // Unset or empty, the server's boot refuses it, naming the variable.
+        if let Some(url) = std::env::var(name).ok().filter(|url| !url.is_empty()) {
+            targets.push(Target {
+                login:   login(&url, name)?,
+                source:  name.to_string(),
+                engine:  false,
+                control: true,
             });
         }
     }
@@ -168,10 +187,10 @@ pub async fn provision(
     let client = pool.get().await.context("no connection for provisioning roles")?;
     for target in targets.iter().filter(|target| target.login.user != admin.user) {
         provision_role(&client, target, &admin.place.database).await?;
-        let what = if target.engine {
-            "the engine"
-        } else {
-            "first-party auth"
+        let what = match (target.engine, target.control) {
+            (true, _) => "the engine",
+            (false, true) => "the control schema",
+            (false, false) => "first-party auth",
         };
         println!("   Role {} ready for {what}", target.login.user);
     }
@@ -179,7 +198,8 @@ pub async fn provision(
 }
 
 /// One target per user. The engine's and auth's URL may name one role (the single-role
-/// layout); it is provisioned once, with the engine's grants.
+/// layout); it is provisioned once, with the engine's grants. The control role is never the
+/// engine's: the server refuses that layout, so it is refused here before any role changes.
 fn merge_same_user(targets: Vec<Target>) -> Result<Vec<Target>> {
     let mut merged: Vec<Target> = Vec::new();
     for target in targets {
@@ -191,7 +211,16 @@ fn merge_same_user(targets: Vec<Target>) -> Result<Vec<Target>> {
                     target.source
                 );
             }
+            if (seen.engine && target.control) || (seen.control && target.engine) {
+                anyhow::bail!(
+                    "{} and {} name the same user: the control role must be a role of its own, \
+                     so the engine's role holds nothing on schema `fraiseql_control`",
+                    seen.source,
+                    target.source
+                );
+            }
             seen.engine |= target.engine;
+            seen.control |= target.control;
         } else {
             merged.push(target);
         }

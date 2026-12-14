@@ -12,6 +12,9 @@
 //! - a schema without `[auth.database]` provisions the engine's role only;
 //! - a URL whose user is the admin URL's user leaves that role untouched;
 //! - two URLs naming one user with different passwords are refused;
+//! - the control role `[control.database] url_env` names is created too, and owns schema
+//!   `fraiseql_control`, on which the engine role holds nothing; a control URL naming the engine's
+//!   user is refused before any role is created;
 //! - `run --watch` provisions too;
 //! - nothing the command prints carries either role's password or the admin URL.
 //!
@@ -42,6 +45,7 @@ const SIGNING_KEK: &str = "07070707070707070707070707070707070707070707070707070
 /// carrying a quote, which a statement that does not quote it cannot survive.
 const ENGINE_PASSWORD: &str = "engine-pw-Zq7x'K2mN";
 const AUTH_PASSWORD: &str = "auth-pw-Vb4w'R9tL";
+const CONTROL_PASSWORD: &str = "control-pw-Hd3s'P8yJ";
 
 const fn cli_bin() -> &'static str {
     env!("CARGO_BIN_EXE_fraiseql-cli")
@@ -106,6 +110,7 @@ struct Scratch {
     db:         String,
     engine:     String,
     auth:       String,
+    control:    String,
     /// The admin URL on the scratch database: what `--admin-database-url` receives.
     admin_here: String,
 }
@@ -117,6 +122,7 @@ impl Scratch {
             admin_url: admin_url.to_string(),
             engine: format!("fq-Engine-admin-prov-{tag}"),
             auth: format!("fq-Auth-admin-prov-{tag}"),
+            control: format!("fq-Control-admin-prov-{tag}"),
             admin_here: with_database(admin_url, &db),
             db,
         };
@@ -150,6 +156,10 @@ impl Scratch {
         with_user(&self.admin_here, &self.auth, AUTH_PASSWORD)
     }
 
+    fn control_url(&self) -> String {
+        with_user(&self.admin_here, &self.control, CONTROL_PASSWORD)
+    }
+
     async fn drop_all(&self) {
         let admin = connect(&self.admin_url).await;
         let _ = admin
@@ -158,7 +168,7 @@ impl Scratch {
         // `DROP OWNED` first: it also revokes a role's grants on shared objects, such as the
         // admin's own database, which a run that provisioned the wrong database would leave
         // behind, and which `DROP ROLE` refuses to drop past.
-        for role in [&self.engine, &self.auth] {
+        for role in [&self.engine, &self.auth, &self.control] {
             let _ = admin
                 .batch_execute(&format!(
                     "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN \
@@ -339,9 +349,22 @@ fn run_with(dir: &Path, admin_url: Option<&str>, env: &[(&str, &str)], extra: &[
 
 /// The output carries neither role's password nor the admin URL.
 fn assert_no_secret(output: &str, admin_url: &str) {
-    for secret in [ENGINE_PASSWORD, AUTH_PASSWORD, admin_url] {
+    for secret in [ENGINE_PASSWORD, AUTH_PASSWORD, CONTROL_PASSWORD, admin_url] {
         assert!(!output.contains(secret), "the output carries a secret:\n{output}");
     }
+}
+
+/// [`project`] with no first-party auth, and a server file whose admin token keeps its state in
+/// schema `fraiseql_control`, reached through the role `CONTROL_DATABASE_URL` names.
+fn project_with_control() -> TempDir {
+    let dir = project(None);
+    std::fs::write(
+        dir.path().join("server.toml"),
+        "cors_enabled = false\nadmin_token = \"admin-provisioning-token-at-least-32-chars\"\n\n\
+         [control.database]\nurl_env = \"CONTROL_DATABASE_URL\"\n",
+    )
+    .unwrap();
+    dir
 }
 
 async fn anonymous_signup(base: &str) -> reqwest::StatusCode {
@@ -687,4 +710,77 @@ fn the_flags_help_says_what_a_rerun_changes() {
     ] {
         assert!(help.contains(phrase), "`run --help` says {phrase:?}:\n{help}");
     }
+}
+
+#[tokio::test]
+async fn in_development_the_control_role_is_created_and_owns_the_control_schema() {
+    let Some(admin_url) = database_url_or_skip(
+        "in_development_the_control_role_is_created_and_owns_the_control_schema",
+    ) else {
+        return;
+    };
+    let s = Scratch::new(&admin_url, "control").await;
+    let dir = project_with_control();
+    let (engine_url, control_url) = (s.engine_url(), s.control_url());
+    let env = [
+        ("FRAISEQL_ENV", "development"),
+        ("DATABASE_URL", engine_url.as_str()),
+        ("CONTROL_DATABASE_URL", control_url.as_str()),
+    ];
+
+    let mut served = run(dir.path(), Some(&s.admin_here), &env);
+    served.ready().await.unwrap();
+    let output = served.output();
+    drop(served);
+    assert_no_secret(&output, &s.admin_here);
+    assert_eq!(role(&admin_url, &s.engine).await, Some((true, false, false)));
+    assert_eq!(role(&admin_url, &s.control).await, Some((true, false, false)));
+
+    let here = connect(&s.admin_here).await;
+    let owner: Option<String> = here
+        .query_one(
+            "SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'fraiseql_control'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        owner.map(|owner| owner.trim_matches('"').to_string()),
+        Some(s.control.clone()),
+        "the control role owns schema fraiseql_control"
+    );
+    let engine_uses: bool = here
+        .query_one("SELECT has_schema_privilege($1, 'fraiseql_control', 'USAGE')", &[&s.engine])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!engine_uses, "the engine role holds nothing on schema fraiseql_control");
+
+    s.drop_all().await;
+}
+
+#[tokio::test]
+async fn a_control_url_naming_the_engines_user_is_refused() {
+    let Some(admin_url) = database_url_or_skip("a_control_url_naming_the_engines_user_is_refused")
+    else {
+        return;
+    };
+    let s = Scratch::new(&admin_url, "controlengine").await;
+    let dir = project_with_control();
+    let engine_url = s.engine_url();
+    let env = [
+        ("FRAISEQL_ENV", "development"),
+        ("DATABASE_URL", engine_url.as_str()),
+        ("CONTROL_DATABASE_URL", engine_url.as_str()),
+    ];
+
+    let (code, output) = run(dir.path(), Some(&s.admin_here), &env).finished();
+    assert_ne!(code, Some(0), "refused:\n{output}");
+    assert!(output.contains("CONTROL_DATABASE_URL"), "names the variable:\n{output}");
+    assert!(output.contains("a role of its own"), "says why:\n{output}");
+    assert_no_secret(&output, &s.admin_here);
+    assert_eq!(role(&admin_url, &s.engine).await, None, "no role");
+
+    s.drop_all().await;
 }

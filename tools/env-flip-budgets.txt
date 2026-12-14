@@ -24,6 +24,7 @@ fraiseql-secrets::test::encryption_rotation_test 30 floor
 fraiseql-server::lib 12870 16373s run
 fraiseql-server::test::auth_database_e2e_pg 182 rerun3b run; sets changed, measured by rerun3b only
 fraiseql-server::test::cdc_outbound_mount_pg 30 floor
+fraiseql-server::test::control_database_e2e_pg 30 floor
 fraiseql-server::test::default_build_pools_e2e_pg 30 floor
 fraiseql-server::test::endpoint_auth_defaults_e2e_pg 30 floor
 fraiseql-server::test::federation_integration_test 30 floor

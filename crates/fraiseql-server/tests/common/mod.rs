@@ -1,5 +1,7 @@
 //! Common test utilities and helpers for integration testing
 
+#[allow(dead_code)] // Reason: each integration test binary uses only a subset of helpers
+pub mod control;
 pub mod database_fixture;
 #[allow(dead_code)] // Reason: each integration test binary uses only a subset of helpers
 pub mod documents;

@@ -174,6 +174,19 @@ impl ExecutorContext {
         self.adapter.health_check().await
     }
 
+    /// The role the adapter's connections log in as.
+    pub(super) async fn connected_role(&self) -> Result<String> {
+        let rows = self.adapter.execute_raw_query("SELECT current_user::text AS role").await?;
+        rows.first()
+            .and_then(|row| row.get("role"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| crate::error::FraiseQLError::Internal {
+                message: "`SELECT current_user` returned no role".to_string(),
+                source:  None,
+            })
+    }
+
     /// The slowest `limit` statements the backend is willing to report.
     pub(super) async fn query_stats(&self, limit: u32) -> Result<Vec<QueryStatEntry>> {
         self.adapter.query_stats(limit).await

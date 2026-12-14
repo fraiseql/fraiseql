@@ -39,6 +39,8 @@ use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+mod common;
+
 /// The routing source, embedded at compile time.
 ///
 /// `include_str!` rather than a runtime read: a path that stops resolving is a build
@@ -133,41 +135,6 @@ const REMOVED: &[(&str, &str)] = &[
 // Harness
 // ---------------------------------------------------------------------------
 
-fn with_database(url: &str, db: &str) -> String {
-    let (base, _old) = url.rsplit_once('/').expect("database URL has a path component");
-    format!("{base}/{db}")
-}
-
-async fn scratch_pool(admin_url: &str, db: &str) -> PgPool {
-    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    PgPool::connect(&with_database(admin_url, db))
-        .await
-        .expect("connect to scratch database")
-}
-
-async fn drop_scratch(admin_url: &str, db: &str) {
-    let Ok(admin) = PgPool::connect(admin_url).await else {
-        return;
-    };
-    // Reason: test SQL built from names and values this test defines.
-    let _ =
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-            .execute(&admin)
-            .await;
-    admin.close().await;
-}
-
 /// A compiled schema carrying one type, so a probe of the removed
 /// `/admin/v1/data/Widget/*` routes would reach a handler, were one mounted, rather
 /// than an entity-not-found guard.
@@ -190,29 +157,35 @@ fn schema_json(token_revocation: Option<Value>) -> Value {
 }
 
 struct StudioServer {
-    base:      String,
-    admin_url: String,
-    db:        &'static str,
-    pool:      PgPool,
-    shutdown:  Option<tokio::sync::oneshot::Sender<()>>,
-    handle:    tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
-    client:    reqwest::Client,
+    base:     String,
+    /// The engine's database, its control role beside it.
+    db:       common::control::SeparatedDatabase,
+    /// The harness's own pool on it, which reads what the server stored.
+    pool:     PgPool,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    handle:   tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
+    client:   reqwest::Client,
 }
 
 impl StudioServer {
-    async fn start(admin_url: &str, db: &'static str, schema: Value) -> Self {
-        let pool = scratch_pool(admin_url, db).await;
-        let scratch_url = with_database(admin_url, db);
+    async fn start(tag: &'static str, schema: Value) -> Self {
+        // The admin token keeps its state through a control role of its own.
+        let db = common::control::separated_database(tag)
+            .await
+            .expect("the caller checked that PostgreSQL is reachable");
+        let pool = db.admin_pool().await;
         let compiled: CompiledSchema = serde_json::from_value(schema).expect("compiled schema");
 
-        let config = ServerConfig {
-            // #874: production validate() refuses cors_enabled=true + empty origins
-            cors_enabled: false,
-            database_url: scratch_url.clone(),
-            admin_api_enabled: true,
-            admin_token: Some(ADMIN_TOKEN.to_string()),
-            ..ServerConfig::default()
-        };
+        let config = common::control::on(
+            &db,
+            ServerConfig {
+                // #874: production validate() refuses cors_enabled=true + empty origins
+                cors_enabled: false,
+                admin_api_enabled: true,
+                admin_token: Some(ADMIN_TOKEN.to_string()),
+                ..ServerConfig::default()
+            },
+        );
 
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
@@ -236,7 +209,6 @@ impl StudioServer {
 
         Self {
             base: format!("http://127.0.0.1:{port}"),
-            admin_url: admin_url.to_string(),
             db,
             pool,
             shutdown: Some(tx),
@@ -265,7 +237,7 @@ impl StudioServer {
         drop(self.shutdown.take());
         let _ = (&mut self.handle).await;
         self.pool.close().await;
-        drop_scratch(&self.admin_url, self.db).await;
+        drop(self.db);
     }
 }
 
@@ -335,10 +307,10 @@ fn the_corpus_covers_every_mounted_admin_route() {
 /// no-op, and none answers an empty collection in place of data it cannot read.
 #[tokio::test]
 async fn no_admin_endpoint_fabricates_success() {
-    let Some(url) = database_url_or_skip("no_admin_endpoint_fabricates_success") else {
+    if database_url_or_skip("no_admin_endpoint_fabricates_success").is_none() {
         return;
-    };
-    let server = StudioServer::start(&url, "fraiseql_p05_studio", schema_json(None)).await;
+    }
+    let server = StudioServer::start("p05_studio", schema_json(None)).await;
 
     for (method, path, route, expect) in CORPUS {
         // Everything under /admin/v1 is behind the admin bearer token.
@@ -407,10 +379,10 @@ async fn no_admin_endpoint_fabricates_success() {
 /// subscription fleet also look like.
 #[tokio::test]
 async fn reported_health_and_metrics_are_measured_or_null() {
-    let Some(url) = database_url_or_skip("reported_health_and_metrics_are_measured_or_null") else {
+    if database_url_or_skip("reported_health_and_metrics_are_measured_or_null").is_none() {
         return;
-    };
-    let server = StudioServer::start(&url, "fraiseql_p05_studio_health", schema_json(None)).await;
+    }
+    let server = StudioServer::start("p05_studio_health", schema_json(None)).await;
 
     let (status, health) =
         server.request("GET", "/admin/v1/health/detailed", Some(ADMIN_TOKEN)).await;
@@ -459,12 +431,11 @@ async fn reported_health_and_metrics_are_measured_or_null() {
 /// validating.
 #[tokio::test]
 async fn revoke_actually_revokes_when_a_store_is_configured() {
-    let Some(url) = database_url_or_skip("revoke_actually_revokes_when_a_store_is_configured")
-    else {
+    if database_url_or_skip("revoke_actually_revokes_when_a_store_is_configured").is_none() {
         return;
-    };
+    }
     let schema = schema_json(Some(token_revocation()));
-    let server = StudioServer::start(&url, "fraiseql_p05_studio_revoke", schema).await;
+    let server = StudioServer::start("p05_studio_revoke", schema).await;
 
     let sub = "compromised-user";
     let before: Option<i64> = sqlx::query_scalar(

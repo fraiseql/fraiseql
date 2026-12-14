@@ -62,10 +62,15 @@ pub async fn build_server(config: ServerConfig, artifact: Artifact) -> anyhow::R
     // observer runtime's own, whose listener must not take a request's connection.
     let application_pool = crate::server_config::application_pool::open_application_pool(&config)
         .map_err(|e| anyhow::anyhow!(e))?;
+    // A third, on the control role, when a configured subsystem keeps its state in
+    // schema `fraiseql_control`.
+    let control_pool = crate::server_config::control::open_for_control_stores(&config)
+        .map_err(|e| anyhow::anyhow!(e))?;
     let pools = crate::ServerPools::new(
         Some(crate::ApplicationPool::new(application_pool)),
         build_observer_pool(&config).await?,
-    );
+    )
+    .with_control(control_pool);
 
     // Wire `[storage.<name>]` into a mounted /storage/v1/* route group. Built
     // before the server is constructed (which moves `config`); a None result

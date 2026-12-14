@@ -30,10 +30,7 @@ use fraiseql_server::{
     },
     server_config::ServerConfig,
 };
-use fraiseql_test_support::{
-    boot_locks::{FreshDatabase, fresh_database},
-    issuer::TestIssuer,
-};
+use fraiseql_test_support::issuer::TestIssuer;
 use tokio::sync::Mutex;
 use tonic::{Code, transport::Channel};
 
@@ -136,7 +133,7 @@ struct Served {
     client: reqwest::Client,
     _stop:  tokio::sync::oneshot::Sender<()>,
     _idp:   TestIssuer,
-    _db:    FreshDatabase,
+    _db:    common::control::SeparatedDatabase,
 }
 
 /// The server serving HTTP and Flight as the binary does: one token a second per client
@@ -144,7 +141,8 @@ struct Served {
 /// the admin plane refusing a peer after [`ADMIN_FAILURES`] failed credentials. `None`
 /// when there is no PostgreSQL.
 async fn served() -> Option<Served> {
-    let db = fresh_database("rate_limit_rejected").await?;
+    // The admin token keeps its state through a control role of its own.
+    let db = common::control::separated_database("rate_limit_rejected").await?;
     // Read when the Flight service is built.
     std::env::set_var("FLIGHT_SESSION_SECRET", SESSION_SECRET);
     let idp = TestIssuer::start().await;
@@ -153,7 +151,6 @@ async fn served() -> Option<Served> {
     let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let config = ServerConfig {
         cors_enabled: false,
-        database_url: db.url(),
         bind_addr: any_port,
         flight_bind_addr: any_port,
         auth: Some(common::test_issuer::oidc_config(&idp, false)),
@@ -175,6 +172,7 @@ async fn served() -> Option<Served> {
         }),
         ..ServerConfig::default()
     };
+    let config = common::control::on(&db, config);
     let server = Box::pin(build_server(config, schema().into())).await.unwrap();
     let bound = server.bound_addresses();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

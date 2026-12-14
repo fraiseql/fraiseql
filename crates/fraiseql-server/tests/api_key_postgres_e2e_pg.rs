@@ -25,6 +25,8 @@ use fraiseql_server::api_key::{
 use fraiseql_test_support::try_database_url;
 use sqlx::PgPool;
 
+mod common;
+
 // ---------------------------------------------------------------------------
 // Scratch-database plumbing (same shape as rbac_admin_e2e_pg)
 // ---------------------------------------------------------------------------
@@ -286,23 +288,22 @@ const ADMIN_TOKEN: &str = "p26-admin-token-at-least-32-chars-long";
 async fn server_mounts_management_api_and_the_managed_keys_authenticate() {
     use fraiseql_server::server_config::ServerConfig;
 
-    let Some(url) = database_url_or_skip("server_mounts_management_api") else {
+    let Some(db) = common::control::database_or_skip("p26_server").await else {
         return;
     };
-    let db = "fraiseql_p26_server";
-    scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
 
     let schema = api_keys_schema();
 
-    let config = ServerConfig {
-        // #874: production validate() refuses cors_enabled=true + empty origins
-        cors_enabled: false,
-        database_url: scratch_url.clone(),
-        admin_api_enabled: true,
-        admin_token: Some(ADMIN_TOKEN.to_string()),
-        ..ServerConfig::default()
-    };
+    let config = common::control::on(
+        &db,
+        ServerConfig {
+            // #874: production validate() refuses cors_enabled=true + empty origins
+            cors_enabled: false,
+            admin_api_enabled: true,
+            admin_token: Some(ADMIN_TOKEN.to_string()),
+            ..ServerConfig::default()
+        },
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
 
@@ -386,7 +387,7 @@ async fn server_mounts_management_api_and_the_managed_keys_authenticate() {
 
     let _ = tx.send(());
     let _ = handle.await;
-    drop_scratch(&url, db).await;
+    drop(db);
 }
 
 /// The compiled document the server test mounts: postgres-backed API keys, nothing else.

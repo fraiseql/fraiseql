@@ -694,6 +694,16 @@ impl Executor {
         self.ctx.health_check().await
     }
 
+    /// The database role every query, mutation and SQL function this executor runs runs as.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's own error when the query fails, or
+    /// `FraiseQLError::Internal` when it returns no role.
+    pub async fn connected_role(&self) -> Result<String> {
+        self.ctx.connected_role().await
+    }
+
     /// The slowest `limit` statements the backend is willing to report.
     ///
     /// # Errors

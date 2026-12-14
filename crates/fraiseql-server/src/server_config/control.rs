@@ -170,6 +170,54 @@ pub fn open_control_pool(
     ))
 }
 
+/// The configured subsystems that keep their state in schema `fraiseql_control`, as a
+/// refusal names them.
+#[must_use]
+pub fn control_stores(config: &ServerConfig) -> Vec<&'static str> {
+    let mut stores = Vec::new();
+    if config.admin_token.is_some() {
+        stores.push("admin_token (tenant admin tokens and role assignments)");
+    }
+    stores
+}
+
+/// The refusal for `stores` configured with no control pool to keep their state through.
+#[must_use]
+pub fn missing_control_database(stores: &[&str]) -> String {
+    format!(
+        "{} keep their state in schema `{}`, which the server reaches through a role of its \
+         own: add [control.database] with url_env naming the environment variable that holds \
+         that role's connection URL",
+        stores.join(", "),
+        crate::control_schema::CONTROL_SCHEMA
+    )
+}
+
+/// The control pool the binary opens: [`open_control_pool`] over the process environment,
+/// when a configured subsystem keeps its state in schema `fraiseql_control`.
+///
+/// # Errors
+///
+/// [`missing_control_database`] when a subsystem needs the pool and `[control.database]` is
+/// absent; a refusal when the section is set and nothing needs it; and every refusal of
+/// [`open_control_pool`].
+pub fn open_for_control_stores(
+    config: &ServerConfig,
+) -> Result<Option<crate::ControlPool>, String> {
+    let stores = control_stores(config);
+    match (config.control.database.is_some(), stores.is_empty()) {
+        (false, true) => return Ok(None),
+        (false, false) => return Err(missing_control_database(&stores)),
+        (true, true) => {
+            return Err("[control.database] is set, but nothing configured keeps its state in \
+                        schema `fraiseql_control`: nothing would use it"
+                .to_string());
+        },
+        (true, false) => {},
+    }
+    Ok(open_control_pool(config, |name| std::env::var(name).ok())?.map(crate::ControlPool::new))
+}
+
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;

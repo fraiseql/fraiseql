@@ -100,10 +100,10 @@ fn database_url_or_skip(test: &str) -> Option<String> {
 
 /// Names of the relations `ensure_schema` is documented to create.
 const RBAC_TABLES: [&str; 4] = [
-    "fraiseql_roles",
-    "fraiseql_permissions",
-    "fraiseql_role_permissions",
-    "fraiseql_user_roles",
+    "fraiseql_control.fraiseql_roles",
+    "fraiseql_control.fraiseql_permissions",
+    "fraiseql_control.fraiseql_role_permissions",
+    "fraiseql_control.fraiseql_user_roles",
 ];
 
 async fn table_exists(pool: &PgPool, name: &str) -> bool {
@@ -322,8 +322,9 @@ async fn role_names_are_unique_per_tenant_and_among_global_roles() {
     backend.ensure_schema().await.expect("ensure_schema");
     // A database 2.15 initialised: the expression index, then this release's boot.
     sqlx::raw_sql(
-        "DROP INDEX IF EXISTS uq_fraiseql_roles_name_per_space; \
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_fraiseql_roles_name_tenant ON fraiseql_roles \
+        "DROP INDEX IF EXISTS fraiseql_control.uq_fraiseql_roles_name_per_space; \
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_fraiseql_roles_name_tenant \
+             ON fraiseql_control.fraiseql_roles \
              (name, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'::uuid));",
     )
     .execute(&pool)
@@ -346,7 +347,9 @@ async fn role_names_are_unique_per_tenant_and_among_global_roles() {
     );
 
     let insert = |tenant: Option<uuid::Uuid>| {
-        sqlx::query("INSERT INTO fraiseql_roles (id, name, tenant_id) VALUES ($1, 'x', $2)")
+        sqlx::query(
+            "INSERT INTO fraiseql_control.fraiseql_roles (id, name, tenant_id) VALUES ($1, 'x', $2)",
+        )
             .bind(uuid::Uuid::new_v4())
             .bind(tenant)
     };
@@ -374,48 +377,51 @@ async fn role_names_are_unique_per_tenant_and_among_global_roles() {
 /// that no handler ever supplied. Asserting against the store would have passed
 /// throughout. So every case below goes over a real socket.
 struct RbacServer {
-    base:      String,
-    admin_url: String,
-    db:        &'static str,
-    pool:      sqlx::PgPool,
-    shutdown:  Option<tokio::sync::oneshot::Sender<()>>,
-    handle:    tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
-    client:    reqwest::Client,
+    base:     String,
+    /// The engine's database, its control role beside it.
+    db:       common::control::SeparatedDatabase,
+    /// The engine's own pool: the seeded documents are its.
+    pool:     sqlx::PgPool,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    handle:   tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
+    client:   reqwest::Client,
     /// The end users' issuer. Must outlive the server: the validator fetches its key set
     /// on first use.
-    issuer:    fraiseql_test_support::issuer::TestIssuer,
+    issuer:   fraiseql_test_support::issuer::TestIssuer,
 }
 
 /// 38 characters — comfortably over the configured admin-token minimum.
 const ADMIN_TOKEN: &str = "p05-admin-token-at-least-32-chars-long";
 
 impl RbacServer {
-    async fn start(admin_url: &str, db: &'static str) -> Self {
-        Self::boot(admin_url, db, false).await
+    async fn start(tag: &'static str) -> Option<Self> {
+        Self::boot(tag, false).await
     }
 
     /// The same server, also authenticating end users (a test issuer) and serving one query
     /// gated on [`GATED_ROLE`] over a seeded view (#1632).
-    async fn start_with_principals(admin_url: &str, db: &'static str) -> Self {
-        Self::boot(admin_url, db, true).await
+    async fn start_with_principals(tag: &'static str) -> Option<Self> {
+        Self::boot(tag, true).await
     }
 
-    async fn boot(admin_url: &str, db: &'static str, principals: bool) -> Self {
+    async fn boot(tag: &'static str, principals: bool) -> Option<Self> {
         use fraiseql_server::server_config::ServerConfig;
         use fraiseql_test_support::issuer::TestIssuer;
 
-        let pool = scratch_pool(admin_url, db).await;
-        let scratch_url = with_database(admin_url, db);
+        let db = common::control::database_or_skip(tag).await?;
+        let pool = db.engine_pool().await;
         let issuer = TestIssuer::start().await;
 
-        let mut config = ServerConfig {
-            // #874: production validate() refuses cors_enabled=true + empty origins
-            cors_enabled: false,
-            database_url: scratch_url.clone(),
-            admin_api_enabled: true,
-            admin_token: Some(ADMIN_TOKEN.to_string()),
-            ..ServerConfig::default()
-        };
+        let mut config = common::control::on(
+            &db,
+            ServerConfig {
+                // #874: production validate() refuses cors_enabled=true + empty origins
+                cors_enabled: false,
+                admin_api_enabled: true,
+                admin_token: Some(ADMIN_TOKEN.to_string()),
+                ..ServerConfig::default()
+            },
+        );
         let schema = if principals {
             seed_documents(&pool).await;
             config.auth = Some(common::test_issuer::oidc_config(&issuer, true));
@@ -443,16 +449,15 @@ impl RbacServer {
         });
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-        Self {
+        Some(Self {
             base: format!("http://127.0.0.1:{port}"),
-            admin_url: admin_url.to_string(),
             db,
             pool,
             shutdown: Some(tx),
             handle,
             client: reqwest::Client::new(),
             issuer,
-        }
+        })
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
@@ -480,7 +485,7 @@ impl RbacServer {
         drop(self.shutdown.take());
         let _ = (&mut self.handle).await;
         self.pool.close().await;
-        drop_scratch(&self.admin_url, self.db).await;
+        drop(self.db);
     }
 }
 
@@ -499,10 +504,9 @@ async fn create_role(server: &RbacServer, body: serde_json::Value) -> String {
 /// its RBAC endpoints must be backed by tables that really exist.
 #[tokio::test]
 async fn server_boots_with_admin_token_and_serves_the_rbac_api() {
-    let Some(url) = database_url_or_skip("server_boots_with_admin_token") else {
+    let Some(server) = RbacServer::start("p05_boot").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_boot").await;
 
     let (status, page) = RbacServer::send(server.get("/api/roles")).await;
     assert_eq!(status, 200, "the RBAC list endpoint must answer; body: {page}");
@@ -533,10 +537,9 @@ async fn server_boots_with_admin_token_and_serves_the_rbac_api() {
 /// `null` and every tenant's admin tooling saw every tenant's roles.
 #[tokio::test]
 async fn roles_are_scoped_to_the_tenant_they_were_created_for() {
-    let Some(url) = database_url_or_skip("roles_are_scoped_to_the_tenant") else {
+    let Some(server) = RbacServer::start("p05_tenant").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_tenant").await;
 
     let tenant_a = "11111111-1111-1111-1111-111111111111";
     let tenant_b = "22222222-2222-2222-2222-222222222222";
@@ -576,10 +579,9 @@ async fn roles_are_scoped_to_the_tenant_they_were_created_for() {
 /// and not a `409 role_duplicate`.
 #[tokio::test]
 async fn a_malformed_tenant_id_is_refused() {
-    let Some(url) = database_url_or_skip("a_malformed_tenant_id_is_refused") else {
+    let Some(server) = RbacServer::start("p05_badtenant").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_badtenant").await;
 
     let (status, body) = RbacServer::send(
         server
@@ -601,10 +603,9 @@ async fn a_malformed_tenant_id_is_refused() {
 /// the 101st role existed, was grantable by id, and was invisible to every listing.
 #[tokio::test]
 async fn role_listing_pages_and_never_silently_truncates() {
-    let Some(url) = database_url_or_skip("role_listing_pages") else {
+    let Some(server) = RbacServer::start("p05_page").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_page").await;
 
     // 101 roles: one more than the old hard-coded limit.
     for i in 1..=101 {
@@ -641,10 +642,9 @@ async fn role_listing_pages_and_never_silently_truncates() {
 /// Every failure mode of `POST /api/roles` used to answer `409 role_duplicate`.
 #[tokio::test]
 async fn role_creation_failures_are_diagnosed_rather_than_all_called_duplicates() {
-    let Some(url) = database_url_or_skip("role_creation_failures_are_diagnosed") else {
+    let Some(server) = RbacServer::start("p05_errors").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_errors").await;
 
     // A genuine duplicate is still a 409.
     create_role(&server, serde_json::json!({"name": "dup", "permissions": []})).await;
@@ -689,10 +689,9 @@ async fn role_creation_failures_are_diagnosed_rather_than_all_called_duplicates(
 /// "this user holds no roles" rather than "you did not name a user".
 #[tokio::test]
 async fn listing_user_roles_without_a_user_is_a_client_error() {
-    let Some(url) = database_url_or_skip("listing_user_roles_without_a_user") else {
+    let Some(server) = RbacServer::start("p05_userroles").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_userroles").await;
 
     let (status, body) = RbacServer::send(server.get("/api/user-roles")).await;
     assert_eq!(status, 400, "an unfiltered assignment list must not answer 200 []; got {body}");
@@ -723,10 +722,9 @@ async fn listing_user_roles_without_a_user_is_a_client_error() {
 /// the changes made in that tenant.
 #[tokio::test]
 async fn the_permission_audit_is_filtered_by_tenant() {
-    let Some(url) = database_url_or_skip("the_permission_audit_is_filtered_by_tenant") else {
+    let Some(server) = RbacServer::start("p05_audit_tenant").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_audit_tenant").await;
 
     let tenant_a = "11111111-1111-1111-1111-111111111111";
     let tenant_b = "22222222-2222-2222-2222-222222222222";
@@ -758,10 +756,9 @@ async fn the_permission_audit_is_filtered_by_tenant() {
 /// regardless of activity — the shape that misleads a compliance reviewer.
 #[tokio::test]
 async fn permission_changes_are_recorded_and_readable() {
-    let Some(url) = database_url_or_skip("permission_changes_are_recorded") else {
+    let Some(server) = RbacServer::start("p05_audit").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_audit").await;
 
     // A fresh installation genuinely has nothing.
     let (status, page) = RbacServer::send(server.get("/api/audit/permissions")).await;
@@ -844,10 +841,9 @@ async fn permission_changes_are_recorded_and_readable() {
 /// successful one that does not.
 #[tokio::test]
 async fn a_refused_change_records_no_audit_event() {
-    let Some(url) = database_url_or_skip("a_refused_change_records_no_audit_event") else {
+    let Some(server) = RbacServer::start("p05_atomic").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_atomic").await;
 
     create_role(&server, serde_json::json!({"name": "only", "permissions": []})).await;
     let (status, _) = RbacServer::send(
@@ -879,10 +875,9 @@ async fn a_refused_change_records_no_audit_event() {
 async fn every_declared_audit_event_type_has_a_producer() {
     use fraiseql_server::api::rbac_management::db_backend::AuditEventType;
 
-    let Some(url) = database_url_or_skip("every_declared_audit_event_type_has_a_producer") else {
+    let Some(server) = RbacServer::start("p05_corpus").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_corpus").await;
 
     // role_created + role_updated + role_assigned + role_revoked + role_deleted
     let role = create_role(&server, serde_json::json!({"name": "corpus", "permissions": []})).await;
@@ -947,11 +942,9 @@ async fn every_declared_audit_event_type_has_a_producer() {
 async fn every_change_made_in_a_tenant_is_in_its_audit_trail() {
     use fraiseql_server::api::rbac_management::db_backend::AuditEventType;
 
-    let Some(url) = database_url_or_skip("every_change_made_in_a_tenant_is_in_its_audit_trail")
-    else {
+    let Some(server) = RbacServer::start("p05_audit_tenant_all").await else {
         return;
     };
-    let server = RbacServer::start(&url, "fraiseql_p05_audit_tenant_all").await;
     let tenant = "33333333-3333-3333-3333-333333333333";
 
     let role = create_role(
@@ -1124,10 +1117,9 @@ impl RbacServer {
 /// new token. Before the fix the assignment was written and read by nothing.
 #[tokio::test]
 async fn an_assigned_role_grants_without_a_new_token() {
-    let Some(url) = database_url_or_skip("an_assigned_role_grants_without_a_new_token") else {
+    let Some(server) = RbacServer::start_with_principals("p05_grant").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_grant").await;
     let token = server.mint_principal(&[], None, false);
 
     let refused = server.gated_query_as(&token).await;
@@ -1147,10 +1139,9 @@ async fn an_assigned_role_grants_without_a_new_token() {
 /// inside the cache lifetime.
 #[tokio::test]
 async fn a_revoked_role_stops_granting() {
-    let Some(url) = database_url_or_skip("a_revoked_role_stops_granting") else {
+    let Some(server) = RbacServer::start_with_principals("p05_revoke").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_revoke").await;
     let token = server.mint_principal(&[], None, false);
     let role = create_role(&server, serde_json::json!({ "name": GATED_ROLE })).await;
     server.assign(&role, None).await;
@@ -1172,10 +1163,9 @@ async fn a_revoked_role_stops_granting() {
 /// Deleting a role removes its assignments (`ON DELETE CASCADE`), and the grant with them.
 #[tokio::test]
 async fn a_deleted_role_stops_granting() {
-    let Some(url) = database_url_or_skip("a_deleted_role_stops_granting") else {
+    let Some(server) = RbacServer::start_with_principals("p05_delete").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_delete").await;
     let token = server.mint_principal(&[], None, false);
     let role = create_role(&server, serde_json::json!({ "name": GATED_ROLE })).await;
     server.assign(&role, None).await;
@@ -1197,10 +1187,9 @@ async fn a_deleted_role_stops_granting() {
 /// granted.
 #[tokio::test]
 async fn a_renamed_role_stops_granting_under_its_old_name() {
-    let Some(url) = database_url_or_skip("a_renamed_role_stops_granting") else {
+    let Some(server) = RbacServer::start_with_principals("p05_rename").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_rename").await;
     let token = server.mint_principal(&[], None, false);
     let role = create_role(&server, serde_json::json!({ "name": GATED_ROLE })).await;
     server.assign(&role, None).await;
@@ -1228,10 +1217,9 @@ async fn a_renamed_role_stops_granting_under_its_old_name() {
 /// An assignment scoped to one tenant grants nothing to the same subject in another.
 #[tokio::test]
 async fn a_role_assigned_in_another_tenant_does_not_grant() {
-    let Some(url) = database_url_or_skip("a_role_assigned_in_another_tenant") else {
+    let Some(server) = RbacServer::start_with_principals("p05_tenant").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_tenant").await;
     let role = create_role(&server, serde_json::json!({ "name": GATED_ROLE })).await;
     server.assign(&role, Some(TENANT_TWO)).await;
 
@@ -1256,10 +1244,9 @@ async fn a_role_assigned_in_another_tenant_does_not_grant() {
 /// keeps only the roles the token carries, never the ones stored for the user.
 #[tokio::test]
 async fn a_delegated_agent_does_not_gain_the_users_assigned_roles() {
-    let Some(url) = database_url_or_skip("a_delegated_agent_does_not_gain") else {
+    let Some(server) = RbacServer::start_with_principals("p05_agent").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_agent").await;
     let role = create_role(&server, serde_json::json!({ "name": GATED_ROLE })).await;
     server.assign(&role, None).await;
 
@@ -1277,10 +1264,9 @@ async fn a_delegated_agent_does_not_gain_the_users_assigned_roles() {
 /// The control: a role carried in the token still grants with nothing assigned.
 #[tokio::test]
 async fn claim_roles_still_grant() {
-    let Some(url) = database_url_or_skip("claim_roles_still_grant") else {
+    let Some(server) = RbacServer::start_with_principals("p05_claims").await else {
         return;
     };
-    let server = RbacServer::start_with_principals(&url, "fraiseql_p05_claims").await;
     if let Err(body) =
         server.gated_query_as(&server.mint_principal(&[GATED_ROLE], None, false)).await
     {

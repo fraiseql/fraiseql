@@ -41,13 +41,13 @@ struct Store {
 const RBAC: Store = Store {
     tag:      "rbac",
     declared: "api/rbac_management/db_backend.rs::RBAC_SCHEMA_SQL",
-    schema:   "public",
+    schema:   "fraiseql_control",
     ddl:      RBAC_SCHEMA_SQL,
 };
 const ADMIN_TOKEN: Store = Store {
     tag:      "admin_token",
     declared: "api/admin_principal.rs::SCHEMA_SQL",
-    schema:   "core",
+    schema:   "fraiseql_control",
     ddl:      admin_principal::SCHEMA_SQL,
 };
 const API_KEY: Store = Store {

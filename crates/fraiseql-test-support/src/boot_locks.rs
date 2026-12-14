@@ -172,7 +172,7 @@ fn database_name(tag: &str, pid: u32, n: u32, nanos: u32) -> String {
 /// # Panics
 ///
 /// As [`fresh_database`].
-async fn database_on(service: Service, tag: &str) -> FreshDatabase {
+pub(crate) async fn database_on(service: Service, tag: &str) -> FreshDatabase {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos();
     let name = database_name(tag, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed), nanos);

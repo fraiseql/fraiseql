@@ -1,0 +1,127 @@
+# The control database role
+
+Some of what the server keeps in PostgreSQL decides who it lets in: the tenant administrator
+tokens and the roles, permissions and role assignments the RBAC management API writes. That
+state lives in a schema of its own, `fraiseql_control`, owned by a PostgreSQL role of its own,
+the control role, which the server reaches through a pool of its own.
+
+The engine's role, which runs your queries and mutations, holds nothing on `fraiseql_control`.
+A statement that runs as the engine's role, whatever it is, cannot read or change a tenant
+administrator token or a role assignment.
+
+`[control.database]` names the control role's connection:
+
+```toml
+# server.toml
+[control.database]
+url_env = "FRAISEQL_CONTROL_DATABASE_URL"  # the environment variable that holds the URL
+pool_max = 2                               # optional: the most connections (default 2)
+pool_min = 0                               # optional: connections kept open (default 0)
+acquire_timeout_secs = 30                  # optional: how long a caller waits (default 30)
+```
+
+```sh
+export FRAISEQL_CONTROL_DATABASE_URL="postgresql://fraiseql_control:<password>@db:5432/app"
+```
+
+The configuration carries the variable's name, never the URL. The server reads the URL at
+boot, and its logs name the variable, never its value. The pool connects with the same
+`[database_tls]` settings as the engine's pool, and every connection pins its `search_path`
+to `pg_catalog, fraiseql_control`.
+
+## Which tables it holds
+
+| Table | Written by |
+| --- | --- |
+| `fraiseql_control.tb_admin_token` | `POST /api/admin-tokens` (tenant administrator tokens) |
+| `fraiseql_control.fraiseql_roles` | `/api/roles` |
+| `fraiseql_control.fraiseql_permissions` | `/api/permissions` |
+| `fraiseql_control.fraiseql_role_permissions` | `/api/roles/{id}/permissions` |
+| `fraiseql_control.fraiseql_user_roles` | `/api/user-roles` |
+| `fraiseql_control.fraiseql_permission_audit` | every change made through the RBAC API |
+
+The server creates them at boot, as the control role, under its migration lock.
+
+## When it is required
+
+`admin_token` turns these tables on, so a server with `admin_token` needs
+`[control.database]`. Without it the server refuses to boot, in every mode, naming
+`admin_token` and the section to add. A server with `[control.database]` and no
+`admin_token` refuses too, because nothing would use the pool.
+
+A server without `admin_token` needs no control role and creates no `fraiseql_control`
+schema: it boots exactly as before.
+
+The boot also refuses:
+
+- a `url_env` that is empty or is not an environment variable name (for example a URL pasted
+  where the name goes);
+- a variable that is unset or empty, or a value that is not a PostgreSQL connection URL;
+- a control URL that logs in as the user `database_url` logs in as;
+- `pool_max = 0`, and `pool_min` above `pool_max`.
+
+## The boot check
+
+After it creates the tables, and before it listens, the server checks that the engine's role
+(the user its own connections run as) and the control role are kept apart. It refuses to
+serve, listing every finding, when:
+
+- the engine's role is a superuser, may ignore row-level security, or is a member of
+  `pg_write_all_data`;
+- the engine's role and the control role are one role, or either is a member of the other;
+- the engine's role holds any privilege on schema `fraiseql_control`, or on a table, column,
+  sequence or function in it;
+- a function in the schema runs with its owner's rights (`SECURITY DEFINER`);
+- anything in the schema (the schema itself, a table, a function, a trigger function or a
+  type) belongs to a role other than the control role.
+
+The check reads the catalog as it is at that boot: a grant made later is found at the next one.
+
+## Setting up the role
+
+The control role needs to log in and to create schema `fraiseql_control` in its database.
+It does not need to be a superuser, and the engine's role must not be one:
+
+```sql
+CREATE ROLE fraiseql_control LOGIN PASSWORD '<password>' NOSUPERUSER;
+GRANT CONNECT, CREATE ON DATABASE app TO fraiseql_control;
+```
+
+Grant the engine's role nothing on `fraiseql_control`, and do not make it a member of the
+control role.
+
+### In development
+
+`fraiseql run --admin-database-url` creates the control role too, from the URL in the
+variable `[control.database] url_env` names, as it does the engine's role and first-party
+auth's (see [the auth database role](../auth/database.md)). It refuses a control URL that
+names the engine's user before it creates any role.
+
+## Upgrading from a release that kept these tables beside the engine
+
+Earlier releases created `core.tb_admin_token` and the five RBAC tables (in the engine's
+default schema, usually `public`) as the engine's role. This release does not read them and
+does not move them.
+
+1. Create the control role and grant it `CONNECT` and `CREATE` on the database (above).
+2. Make sure the engine's role is not a superuser and holds none of the attributes the boot
+   check refuses.
+3. Set the control role's URL in an environment variable and add `[control.database]`
+   naming it.
+4. Boot the new release once. It creates the new, empty tables as the control role.
+5. Copy the RBAC rows across, as a superuser, before serving traffic:
+
+   ```sql
+   INSERT INTO fraiseql_control.fraiseql_roles SELECT * FROM public.fraiseql_roles;
+   INSERT INTO fraiseql_control.fraiseql_permissions SELECT * FROM public.fraiseql_permissions;
+   INSERT INTO fraiseql_control.fraiseql_role_permissions
+       SELECT * FROM public.fraiseql_role_permissions;
+   INSERT INTO fraiseql_control.fraiseql_user_roles SELECT * FROM public.fraiseql_user_roles;
+   INSERT INTO fraiseql_control.fraiseql_permission_audit
+       SELECT * FROM public.fraiseql_permission_audit;
+   ```
+
+6. Mint each tenant administrator token again (`POST /api/admin-tokens`) and hand the new
+   tokens out. Tokens minted by an earlier release are not carried over and no longer
+   authenticate.
+7. Once the new release serves, drop the old tables.

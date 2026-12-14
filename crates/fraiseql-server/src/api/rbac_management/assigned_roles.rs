@@ -72,8 +72,8 @@ impl AssignedRoles {
         // `tenant_id` is a UUID column; comparing its text form keeps a tenant claim that
         // is not a UUID from failing the request: such a principal holds global roles only.
         let roles: Vec<String> = sqlx::query_scalar(
-            "SELECT r.name FROM fraiseql_user_roles ur
-             JOIN fraiseql_roles r ON r.id = ur.role_id
+            "SELECT r.name FROM fraiseql_control.fraiseql_user_roles ur
+             JOIN fraiseql_control.fraiseql_roles r ON r.id = ur.role_id
              WHERE ur.user_id = $1 AND (ur.tenant_id IS NULL OR ur.tenant_id::text = lower($2))",
         )
         .bind(sub)

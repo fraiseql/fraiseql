@@ -151,3 +151,31 @@ fn a_malformed_section_is_refused_at_validation_naming_the_key() {
         assert!(absent.is_empty() || !message.contains(absent), "{tail:?}: {message}");
     }
 }
+
+/// The binary's boot: with `admin_token` and no section, the open refuses naming both,
+/// before any pool or listener exists. The constructor holds its own refusal; this one
+/// stands without it.
+#[test]
+fn an_admin_token_without_the_section_is_refused_at_the_open() {
+    let config = config(&format!("admin_token = \"{}\"\n", "a".repeat(32)));
+    let message = match open_for_control_stores(&config) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("admin_token"), "{message}");
+    assert!(message.contains("[control.database]"), "{message}");
+}
+
+#[test]
+fn a_section_with_nothing_to_hold_is_refused_at_the_open() {
+    let message = match open_for_control_stores(&section()) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("nothing would use it"), "{message}");
+}
+
+#[test]
+fn no_store_and_no_section_open_nothing() {
+    assert!(matches!(open_for_control_stores(&config("")), Ok(None)));
+}

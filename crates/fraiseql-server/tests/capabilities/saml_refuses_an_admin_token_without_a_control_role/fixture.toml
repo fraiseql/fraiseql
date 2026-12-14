@@ -1,0 +1,11 @@
+# An admin token keeps its tenant credentials in schema `fraiseql_control`, which only a
+# control role of its own may reach: without `[control.database]`, the boot is refused and
+# says what to add.
+capability = "saml"
+role = "hostile"
+
+[env]
+FRAISEQL_AUTH_SIGNING_KEK = "0707070707070707070707070707070707070707070707070707070707070707"
+
+[effect]
+refused = { message = "add [control.database]" }

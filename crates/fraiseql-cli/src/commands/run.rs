@@ -156,8 +156,8 @@ async fn run_once(serving: &Serving<'_>) -> Result<()> {
     } = *serving;
     let scheme = parse_database_url(db_url)?;
     let artifact = compile_schema(input_path).await?;
-    provision_if_asked(admin_url, db_url, &artifact).await?;
     let config = serving.config()?;
+    provision_if_asked(admin_url, db_url, &artifact, &config).await?;
 
     println!("Server ready at http://{bind_addr}/graphql");
     println!("   Press Ctrl+C to stop");
@@ -180,8 +180,8 @@ async fn run_watch_loop(serving: &Serving<'_>) -> Result<()> {
     loop {
         let artifact = compile_schema(input_path).await?;
         // Each time: a recompiled schema may have gained `[auth.database]`.
-        provision_if_asked(admin_url, db_url, &artifact).await?;
         let config = serving.config()?;
+        provision_if_asked(admin_url, db_url, &artifact, &config).await?;
 
         println!("Server ready at http://{bind_addr}/graphql");
         println!("   Watching {} for changes...  (Ctrl+C to stop)", input_path.display());
@@ -236,6 +236,7 @@ async fn provision_if_asked(
     admin_url: Option<&str>,
     db_url: &str,
     artifact: &Artifact,
+    config: &ServerConfig,
 ) -> Result<()> {
     let Some(admin_url) = admin_url else {
         return Ok(());
@@ -245,6 +246,7 @@ async fn provision_if_asked(
         db_url,
         "the database URL (--database, DATABASE_URL or [database].url)",
         &artifact.schema,
+        config.control.database.as_ref().map(|database| database.url_env.as_str()),
     )
     .await
 }

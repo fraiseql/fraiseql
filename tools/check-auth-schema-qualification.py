@@ -29,8 +29,8 @@ POSITIONAL, NOT TEXTUAL
 -----------------------
 Only the contents of string literals in code are matched. Comments, doc comments,
 Markdown and the CHANGELOG are prose and may name the old location while explaining the
-move. `_system.session_state` and the engine-owned `core.tb_api_key` /
-`core.tb_admin_token` are not auth tables and stay where they are; a prefix
+move. `_system.session_state`, the engine-owned `core.tb_api_key` and the control
+role's `fraiseql_control.tb_admin_token` are not auth tables; a prefix
 (`core.tb_user_secret`) is a different table.
 
 WHAT THIS GATE DELIBERATELY DOES NOT REACH

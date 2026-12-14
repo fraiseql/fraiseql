@@ -31,6 +31,44 @@ impl Server {
         self.serve_with_shutdown(Self::shutdown_signal())
     }
 
+    /// Refuse to serve when the role the executor runs as can reach schema
+    /// `fraiseql_control` other than through the control role.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerError::ConfigError`] listing every path found, or
+    /// [`ServerError::Database`] when a role or the catalog cannot be read.
+    async fn refuse_unseparated_control(&self, control: &sqlx::PgPool) -> Result<()> {
+        use crate::control_schema::{CONTROL_SCHEMA, separation_refusals};
+
+        let engine = self.executor.connected_role().await.map_err(|e| {
+            ServerError::Database(format!("could not read the engine's database role: {e}"))
+        })?;
+        let control_role: String = sqlx::query_scalar("SELECT current_user::text")
+            .fetch_one(control)
+            .await
+            .map_err(|e| {
+                ServerError::Database(format!("could not read the control database role: {e}"))
+            })?;
+        let refusals = separation_refusals(control, CONTROL_SCHEMA, &engine, &control_role)
+            .await
+            .map_err(|e| {
+            ServerError::Database(format!(
+                "could not read the catalog of schema `{CONTROL_SCHEMA}`: {e}"
+            ))
+        })?;
+        if refusals.is_empty() {
+            return Ok(());
+        }
+        let found: Vec<String> = refusals.iter().map(|r| format!("  - {}", r.detail)).collect();
+        Err(ServerError::ConfigError(format!(
+            "schema `{CONTROL_SCHEMA}` holds what decides who this server lets in, and the \
+             engine's role `{engine}` must not reach it other than through the control role \
+             `{control_role}`. Found:\n{}",
+            found.join("\n")
+        )))
+    }
+
     /// Provision the persistent schemas the router is about to depend on.
     ///
     /// Everything here is async, must happen before the first request is served, and
@@ -92,6 +130,12 @@ impl Server {
         // Every table a mounted route depends on, one ordered step per configured
         // subsystem, each under the migration lock.
         super::provision::run(self.provision_steps()).await?;
+
+        // The control tables exist now: refuse to serve when the engine's role could reach
+        // them. Every path found is named, not only the first.
+        if let Some(control) = self.pools.control() {
+            self.refuse_unseparated_control(control.pool()).await?;
+        }
 
         // [auth_issuer]: the ring's first read, now that its table exists. A ring
         // that cannot be read refuses the boot: every sign-in would fail.

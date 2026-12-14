@@ -73,7 +73,11 @@ use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
 use fraiseql_core::{
     db::postgres::PostgresAdapter, prelude::DatabaseAdapter as _, schema::CompiledSchema,
 };
-use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
+use fraiseql_test_support::{
+    issuer::TestIssuer,
+    separated::{SeparatedDatabase, separated_database},
+    try_database_url,
+};
 use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 
@@ -1076,6 +1080,24 @@ struct Rig {
     ledger:   MountLedger,
     _dir:     tempfile::TempDir,
     _stop:    tokio::sync::oneshot::Sender<()>,
+    /// The engine's database and its control role, for a rig with an application pool:
+    /// dropped after the server.
+    _db:      Option<SeparatedDatabase>,
+}
+
+/// `config` on `db`: the engine logs in as its engine role, and `[control.database]` names
+/// a variable of `db`'s own holding the control role's URL. The admin token keeps its
+/// tenant credentials in schema `fraiseql_control`, which only that role may reach.
+fn on_separated(db: &SeparatedDatabase, config: ServerConfig) -> ServerConfig {
+    let url_env = format!("FRAISEQL_TEST_CONTROL_URL_{}", db.engine_role().to_uppercase());
+    std::env::set_var(&url_env, db.control_url());
+    ServerConfig {
+        database_url: db.engine_url(),
+        control: crate::server_config::ControlServerConfig {
+            database: Some(crate::server_config::ControlDatabaseConfig::new(url_env)),
+        },
+        ..config
+    }
 }
 
 /// Which deployment a rig serves.
@@ -1091,11 +1113,21 @@ enum Shape {
 }
 
 async fn rig(shape: Shape) -> Option<Rig> {
-    let url = try_database_url()?;
+    let rls = shape == Shape::SharedCache;
+    // The RLS rig has no application pool, so no control pool either; every other rig
+    // runs its engine as a role of its own, which owns the database and seeds it.
+    let separated = if rls {
+        None
+    } else {
+        Some(separated_database("transport_matrix").await?)
+    };
+    let url = match &separated {
+        Some(db) => db.engine_url(),
+        None => try_database_url()?,
+    };
     LazyLock::force(&LEDGER);
     let admin = PostgresAdapter::new(&url).await.unwrap();
     seed(&admin).await;
-    let rls = shape == Shape::SharedCache;
     let served_url = if rls {
         seed_rls(&admin, &url).await
     } else {
@@ -1116,6 +1148,9 @@ async fn rig(shape: Shape) -> Option<Rig> {
         cache_enabled: rls,
         ..ServerConfig::default()
     };
+    if let Some(db) = &separated {
+        config = on_separated(db, config);
+    }
     if !rls {
         config.tenancy.runtime.enabled = true;
         config.storage = storage(dir.path());
@@ -1172,6 +1207,7 @@ async fn rig(shape: Shape) -> Option<Rig> {
         ledger,
         _dir: dir,
         _stop: stop,
+        _db: separated,
     };
     if !rls {
         for key in [ACTIVE, OTHER, SUSPENDED] {
@@ -2572,6 +2608,8 @@ struct Surface {
     flight: String,
     issuer: TestIssuer,
     _stop:  tokio::sync::oneshot::Sender<()>,
+    /// The engine's database and its control role: dropped after the server.
+    _db:    SeparatedDatabase,
 }
 
 /// The tenants a [`surface`] registers: one under S, one under S′.
@@ -2581,7 +2619,8 @@ const TENANT_S_PRIME: &str = "p3176p";
 /// A server on S, or on S′; with `tenants`, runtime tenancy on, `TENANT_S` registered
 /// under S and `TENANT_S_PRIME` under S′.
 async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
-    let url = try_database_url()?;
+    let db = separated_database("transport_surface").await?;
+    let url = db.engine_url();
     let admin = PostgresAdapter::new(&url).await.unwrap();
     seed_function_only(&admin).await;
     // Read when the Flight service is built.
@@ -2589,16 +2628,16 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
     let issuer = TestIssuer::start().await;
     // Both ports are the system's choice, read back from the server once it binds them.
     let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let mut config = ServerConfig {
+    let config = ServerConfig {
         cors_enabled: false,
         bind_addr: any_port,
-        database_url: url.clone(),
         auth: Some(oidc_config(&issuer, true)),
         admin_api_enabled: true,
         admin_token: Some(ADMIN.to_string()),
         introspection_enabled: true,
         ..ServerConfig::default()
     };
+    let mut config = on_separated(&db, config);
     config.tenancy.runtime.enabled = tenants;
     #[cfg(feature = "arrow")]
     {
@@ -2627,6 +2666,7 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
         flight: format!("http://{flight_addr}"),
         issuer,
         _stop: stop,
+        _db: db,
     };
     if tenants {
         let http = reqwest::Client::new();

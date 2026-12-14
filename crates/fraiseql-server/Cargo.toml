@@ -580,6 +580,10 @@ required-features = ["auth"]
 name = "default_build_pools_e2e_pg"
 required-features = ["auth"]
 
+# Schema `fraiseql_control`: the control role, its pool and the boot separation check.
+[[test]]
+name = "control_database_e2e_pg"
+
 # The observer runtime and admin API, and the operator principal the admin gate admits.
 [[test]]
 name = "observer_headers_env_e2e_pg"

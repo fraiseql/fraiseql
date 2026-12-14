@@ -25,14 +25,17 @@ use tokio::{net::TcpListener, sync::oneshot};
 /// An in-process HTTP server bound to an ephemeral port for integration testing.
 pub struct TestServer {
     /// Base URL of the running server (e.g., `"http://127.0.0.1:12345"`).
-    pub url:      String,
+    pub url:       String,
     /// Bound port.
-    pub port:     u16,
+    pub port:      u16,
     /// The database the server was built on, when the harness created it: dropped (and
     /// the database with it) after the server.
-    pub database: Option<FreshDatabase>,
+    pub database:  Option<FreshDatabase>,
+    /// The engine's database and its control role, when the harness built the server on
+    /// one: dropped after the server, as `database` is.
+    pub separated: Option<fraiseql_test_support::separated::SeparatedDatabase>,
     // Dropping this sender triggers graceful shutdown via the oneshot channel.
-    _shutdown:    oneshot::Sender<()>,
+    _shutdown:     oneshot::Sender<()>,
 }
 
 /// The default configuration, with `cors_enabled` off: the default `cors_enabled = true`
@@ -92,6 +95,27 @@ impl TestServer {
         Some(server)
     }
 
+    /// Start a server from `config` on `database`, a database with an engine role and a
+    /// control role of the test's own ([`super::control::on`]); `None` when there is none
+    /// (no PostgreSQL), so the test skips. For a configuration that keeps state in schema
+    /// `fraiseql_control`, such as an admin token.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the listener cannot be bound or the server fails to start.
+    pub async fn on_separated(
+        database: Option<fraiseql_test_support::separated::SeparatedDatabase>,
+        config: ServerConfig,
+        schema: CompiledSchema,
+    ) -> Option<Self> {
+        let database = database?;
+        let config = super::control::on(&database, config);
+        let url = config.database_url.clone();
+        let mut server = Box::pin(Self::start_with_config(&url, config, schema)).await;
+        server.separated = Some(database);
+        Some(server)
+    }
+
     /// Start a server from `config` over `database_url` **and** a caller-held token revocation
     /// manager, so a test can revoke through the very manager the mount enforces.
     ///
@@ -142,6 +166,7 @@ impl TestServer {
             url: format!("http://127.0.0.1:{port}"),
             port,
             database: None,
+            separated: None,
             _shutdown: tx,
         }
     }

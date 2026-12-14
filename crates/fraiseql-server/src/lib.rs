@@ -341,7 +341,7 @@ pub use metrics_server::{MetricsCollector, PrometheusMetrics};
 pub use schema::{Artifact, CompiledSchemaLoader};
 pub use server::{
     BoundAddresses, Server,
-    pools::{ApplicationPool, ObserverPool, ServerPools},
+    pools::{ApplicationPool, ControlPool, ObserverPool, ServerPools},
 };
 pub use server_config::{ServerConfig, ServerConfigLoadError};
 pub use tls::TlsSetup;

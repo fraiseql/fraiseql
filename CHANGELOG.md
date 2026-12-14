@@ -2923,6 +2923,25 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **Tenant administrator tokens and the RBAC tables are kept in schema `fraiseql_control`,
+  owned by a control role of their own.** `tb_admin_token`, `fraiseql_roles`,
+  `fraiseql_permissions`, `fraiseql_role_permissions`, `fraiseql_user_roles` and
+  `fraiseql_permission_audit` were created as the engine's role, beside the application,
+  where a statement running as that role could change who the server lets in. The server
+  now creates them in `fraiseql_control` as a control role it reaches through a pool of its
+  own, named by the new `[control.database] url_env`. A server with `admin_token` and no
+  `[control.database]` refuses to boot, in every mode, naming the section to add. Before it
+  listens, the server checks that the engine's role and the control role are kept apart
+  (not one role or members of each other, the engine's role not a superuser and holding
+  nothing in the schema, nothing in it owned by another role) and refuses, listing what it
+  found. A server without `admin_token` needs no control role and boots as before.
+  `fraiseql run --admin-database-url` creates the control role in development. To upgrade:
+  create the control role with `CONNECT` and `CREATE` on the database, make sure the
+  engine's role is not a superuser, add `[control.database]`, boot once, copy the RBAC rows
+  from the old tables as a superuser, mint the tenant administrator tokens again (the old
+  ones no longer authenticate), then drop the old tables. The SQL is in
+  [the control database role](docs/operations/control-database.md).
+
 - **Stripe and Slack webhook signatures are checked over the body's bytes as sent.**
   Both verifiers built the signed content as text, reading the body with ill-formed
   UTF-8 replaced, so a delivery whose body was not valid UTF-8 was refused although its

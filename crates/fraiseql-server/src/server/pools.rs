@@ -12,7 +12,11 @@
 //! Each type is constructed by name and read by name, so handing the observer runtime the
 //! application pool, or the reverse, is a visible edit rather than a swapped argument.
 //!
-//! `[auth.database]` is a third pool, on its own role, owned by first-party auth
+//! - [`ControlPool`]: `[control.database]`, on a role of its own: the control tables in schema
+//!   `fraiseql_control`, which decide who the server lets in and what it serves. The engine's role
+//!   holds nothing there (`crate::control_schema`).
+//!
+//! `[auth.database]` is a fourth pool, on its own role, owned by first-party auth
 //! (`crate::auth_database`).
 
 use sqlx::PgPool;
@@ -53,6 +57,24 @@ impl ObserverPool {
     }
 }
 
+/// The control role's pool: every control table, and the separation check.
+#[derive(Clone, Debug)]
+pub struct ControlPool(PgPool);
+
+impl ControlPool {
+    /// Wrap `pool` as the control pool. It must log in as a role other than the engine's.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self(pool)
+    }
+
+    /// The underlying pool.
+    #[must_use]
+    pub const fn pool(&self) -> &PgPool {
+        &self.0
+    }
+}
+
 /// The pools a [`Server`](super::Server) is constructed with.
 ///
 /// The binary opens the two separately. A library embedder that hands a constructor one
@@ -61,6 +83,7 @@ impl ObserverPool {
 pub struct ServerPools {
     pub(super) application: Option<ApplicationPool>,
     pub(super) observer:    Option<ObserverPool>,
+    pub(super) control:     Option<ControlPool>,
 }
 
 impl ServerPools {
@@ -73,7 +96,15 @@ impl ServerPools {
         Self {
             application,
             observer,
+            control: None,
         }
+    }
+
+    /// These pools, with `control` as the control pool.
+    #[must_use]
+    pub fn with_control(mut self, control: Option<ControlPool>) -> Self {
+        self.control = control;
+        self
     }
 
     /// The application pool, if any.
@@ -87,6 +118,21 @@ impl ServerPools {
     pub const fn observer(&self) -> Option<&ObserverPool> {
         self.observer.as_ref()
     }
+
+    /// The control pool, if any.
+    #[must_use]
+    pub const fn control(&self) -> Option<&ControlPool> {
+        self.control.as_ref()
+    }
+}
+
+#[cfg(test)]
+impl ServerPools {
+    /// `pool` in every role, the control role's included: for an in-process test that
+    /// never runs the boot's separation check, which refuses one role in both.
+    pub(crate) fn one_for_tests(pool: PgPool) -> Self {
+        Self::from(Some(pool.clone())).with_control(Some(ControlPool::new(pool)))
+    }
 }
 
 /// One pool in both roles: what every constructor took before the split.
@@ -95,6 +141,7 @@ impl From<Option<PgPool>> for ServerPools {
         Self {
             application: pool.clone().map(ApplicationPool::new),
             observer:    pool.map(ObserverPool::new),
+            control:     None,
         }
     }
 }

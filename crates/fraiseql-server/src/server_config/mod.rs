@@ -593,9 +593,9 @@ pub struct ServerConfig {
     pub pool_timeout_secs: u64,
 
     /// `[application_pool]`: the second pool the binary opens on `database_url`,
-    /// which the RBAC backend, SCIM, tenant admin tokens, API keys, async operations, the
-    /// `postgres` session-state backend, sources and inbound run against. It keeps no
-    /// connection idle and opens up to `max_connections` (default 5) on demand.
+    /// which SCIM, API keys, async operations, the `postgres` session-state backend,
+    /// sources and inbound run against. It keeps no connection idle and opens up to
+    /// `max_connections` (default 5) on demand.
     #[serde(default)]
     pub application_pool: ApplicationPoolConfig,
 

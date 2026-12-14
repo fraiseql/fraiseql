@@ -2,6 +2,8 @@
 # service provider's metadata to consume: the store the boot provisions, and the routes
 # that manage it.
 capability = "saml"
+# The admin token keeps its tenant credentials through a control role of its own.
+control_role = true
 
 [env]
 FRAISEQL_AUTH_SIGNING_KEK = "0707070707070707070707070707070707070707070707070707070707070707"

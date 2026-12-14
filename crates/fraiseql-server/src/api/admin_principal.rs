@@ -117,12 +117,12 @@ pub const TOKEN_PREFIX: &str = "fraiseql_ta_";
 
 /// Idempotent DDL for the tenant admin credential table.
 pub const SCHEMA_SQL: &str = r"
-CREATE SCHEMA IF NOT EXISTS core;
+CREATE SCHEMA IF NOT EXISTS fraiseql_control;
 
 -- Tenant admin credentials (#1089). Only sha256(token) is stored, so reading the table
 -- cannot yield a usable credential. Every row is confined to one tenant: a deployment-wide
 -- administrator is the admin_token, never a row here.
-CREATE TABLE IF NOT EXISTS core.tb_admin_token (
+CREATE TABLE IF NOT EXISTS fraiseql_control.tb_admin_token (
     pk_admin_token BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     id             UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
     token_hash     TEXT NOT NULL UNIQUE,
@@ -136,14 +136,14 @@ CREATE TABLE IF NOT EXISTS core.tb_admin_token (
 -- table lock, where `IF NOT EXISTS` alone still would.
 DO $admin_token_shape$
 BEGIN
-    IF to_regclass('core.idx_admin_token_tenant') IS NULL THEN
-        CREATE INDEX idx_admin_token_tenant ON core.tb_admin_token (tenant_id);
+    IF to_regclass('fraiseql_control.idx_admin_token_tenant') IS NULL THEN
+        CREATE INDEX idx_admin_token_tenant ON fraiseql_control.tb_admin_token (tenant_id);
     END IF;
 END
 $admin_token_shape$;
 
--- Never world-readable; only the server's own role touches it.
-REVOKE ALL ON core.tb_admin_token FROM PUBLIC;
+-- Never world-readable; only the control role touches it.
+REVOKE ALL ON fraiseql_control.tb_admin_token FROM PUBLIC;
 ";
 
 /// A tenant admin credential, as the platform admin sees it. Never carries the secret.
@@ -214,7 +214,7 @@ impl PgAdminTokenStore {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
         );
         let row = sqlx::query(
-            "INSERT INTO core.tb_admin_token (token_hash, tenant_id, description) \
+            "INSERT INTO fraiseql_control.tb_admin_token (token_hash, tenant_id, description) \
              VALUES ($1, $2, $3) \
              RETURNING id, tenant_id, description, created_at, last_used_at",
         )
@@ -239,7 +239,7 @@ impl PgAdminTokenStore {
         }
         let presented = hash_token(token);
         let Some(row) = sqlx::query(
-            "SELECT id, token_hash, tenant_id FROM core.tb_admin_token \
+            "SELECT id, token_hash, tenant_id FROM fraiseql_control.tb_admin_token \
              WHERE token_hash = $1 AND revoked_at IS NULL",
         )
         .bind(&presented)
@@ -254,10 +254,12 @@ impl PgAdminTokenStore {
         }
         let id: Uuid = row.get("id");
         // Best-effort: a failed touch must not fail an otherwise-valid authentication.
-        let _ = sqlx::query("UPDATE core.tb_admin_token SET last_used_at = now() WHERE id = $1")
-            .bind(id)
-            .execute(&self.db)
-            .await;
+        let _ = sqlx::query(
+            "UPDATE fraiseql_control.tb_admin_token SET last_used_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.db)
+        .await;
         Ok(Some(row.get("tenant_id")))
     }
 
@@ -272,7 +274,7 @@ impl PgAdminTokenStore {
     ) -> Result<Vec<AdminTokenRecord>, sqlx::Error> {
         let rows = sqlx::query(
             "SELECT id, tenant_id, description, created_at, last_used_at \
-             FROM core.tb_admin_token \
+             FROM fraiseql_control.tb_admin_token \
              WHERE revoked_at IS NULL AND ($1::uuid IS NULL OR tenant_id = $1) \
              ORDER BY created_at",
         )
@@ -289,7 +291,7 @@ impl PgAdminTokenStore {
     /// The database error if the update fails.
     pub async fn revoke(&self, id: Uuid) -> Result<bool, sqlx::Error> {
         let affected = sqlx::query(
-            "UPDATE core.tb_admin_token SET revoked_at = now() \
+            "UPDATE fraiseql_control.tb_admin_token SET revoked_at = now() \
              WHERE id = $1 AND revoked_at IS NULL",
         )
         .bind(id)

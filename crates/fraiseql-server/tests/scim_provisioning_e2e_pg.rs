@@ -39,42 +39,6 @@ const PATCH_OP: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 /// How this server signs the sessions it mints.
 const FIRST_PARTY: FirstPartyAuth = FirstPartyAuth::new("https://api.example.com", "fraiseql");
 
-fn with_database(url: &str, db: &str) -> String {
-    let (base, _old) = url.rsplit_once('/').expect("database URL has a path component");
-    format!("{base}/{db}")
-}
-
-async fn scratch_pool(admin_url: &str, db: &str) -> PgPool {
-    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    std::env::set_var(AUTH_URL_ENV, with_database(admin_url, db));
-    PgPool::connect(&with_database(admin_url, db))
-        .await
-        .expect("connect to scratch database")
-}
-
-async fn drop_scratch(admin_url: &str, db: &str) {
-    let Ok(admin) = PgPool::connect(admin_url).await else {
-        return;
-    };
-    // Reason: test SQL built from names and values this test defines.
-    let _ =
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-            .execute(&admin)
-            .await;
-    admin.close().await;
-}
-
 fn database_url_or_skip(test: &str) -> Option<String> {
     let url = try_database_url();
     if url.is_none() {
@@ -114,7 +78,10 @@ struct Rig {
     base:   String,
     client: reqwest::Client,
     token:  String,
+    /// The harness's own pool on the server's database: first-party auth's tables are its.
     pool:   PgPool,
+    /// The engine's database, its control role beside it: dropped with the rig.
+    db:     common::control::SeparatedDatabase,
     stop:   tokio::sync::oneshot::Sender<()>,
     handle: tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
 }
@@ -132,22 +99,28 @@ impl Rig {
     async fn shutdown(self) {
         let _ = self.stop.send(());
         let _ = self.handle.await;
+        self.pool.close().await;
+        drop(self.db);
     }
 }
 
-async fn boot(url: &str, db: &str) -> Rig {
-    boot_with(url, db, None).await
+async fn boot(tag: &str) -> Rig {
+    boot_with(tag, None).await
 }
 
 /// [`boot`], with a token revocation installed on the built server, the way the binary
 /// installs its `postgres` backend.
-async fn boot_with(url: &str, db: &str, revocation: Option<Arc<TokenRevocationManager>>) -> Rig {
+async fn boot_with(tag: &str, revocation: Option<Arc<TokenRevocationManager>>) -> Rig {
     FIRST_PARTY.set_env();
-    let pool = scratch_pool(url, db).await;
-    let scratch_url = with_database(url, db);
+    // The admin token keeps its state through a control role, so the engine runs as a role
+    // of its own; first-party auth runs as the harness's own role here.
+    let db = common::control::separated_database(tag)
+        .await
+        .expect("the caller checked that PostgreSQL is reachable");
+    std::env::set_var(AUTH_URL_ENV, db.admin_url());
+    let pool = db.admin_pool().await;
 
-    let mut config = scim_config();
-    config.database_url.clone_from(&scratch_url);
+    let config = common::control::on(&db, scim_config());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
@@ -189,6 +162,7 @@ async fn boot_with(url: &str, db: &str, revocation: Option<Arc<TokenRevocationMa
         client,
         token,
         pool,
+        db,
         stop,
         handle,
     }
@@ -199,11 +173,11 @@ async fn boot_with(url: &str, db: &str, revocation: Option<Arc<TokenRevocationMa
 /// a provisioning credential.
 #[tokio::test]
 async fn provisioning_and_admin_credentials_are_not_interchangeable() {
-    let Some(url) = database_url_or_skip("provisioning_and_admin_credentials") else {
+    if database_url_or_skip("provisioning_and_admin_credentials").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_creds";
-    let rig = boot(&url, db).await;
+    }
+    let db = "p16_scim_creds";
+    let rig = boot(db).await;
 
     // No credential at all.
     let resp = rig.client.get(format!("{}/scim/v2/Users", rig.base)).send().await.unwrap();
@@ -237,7 +211,6 @@ async fn provisioning_and_admin_credentials_are_not_interchangeable() {
     assert_eq!(resp.status(), 200);
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// SCIM reads its credential as every transport does: `Bearer <token>`, the scheme exact.
@@ -245,11 +218,11 @@ async fn provisioning_and_admin_credentials_are_not_interchangeable() {
 /// form it expects, rather than reaching the token store.
 #[tokio::test]
 async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
-    let Some(url) = database_url_or_skip("provisioning_credential_scheme") else {
+    if database_url_or_skip("provisioning_credential_scheme").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_scheme";
-    let rig = boot(&url, db).await;
+    }
+    let db = "p16_scim_scheme";
+    let rig = boot(db).await;
 
     let mut accepted = Vec::new();
     for (form, value) in [
@@ -279,17 +252,16 @@ async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
     assert_eq!(resp.status(), 200, "`Bearer <token>` is accepted");
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// The lifecycle an IdP drives, end to end, with the deactivation assertion at the centre.
 #[tokio::test]
 async fn provisioning_lifecycle_and_deactivation_over_http() {
-    let Some(url) = database_url_or_skip("provisioning_lifecycle") else {
+    if database_url_or_skip("provisioning_lifecycle").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_lifecycle";
-    let rig = boot(&url, db).await;
+    }
+    let db = "p16_scim_lifecycle";
+    let rig = boot(db).await;
 
     // Create.
     let resp = rig
@@ -452,17 +424,16 @@ async fn provisioning_lifecycle_and_deactivation_over_http() {
     assert_eq!(resp.status(), 404);
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// Discovery is what a provisioning client fetches before it will provision anything.
 #[tokio::test]
 async fn discovery_documents_describe_the_surface_that_exists() {
-    let Some(url) = database_url_or_skip("discovery_documents") else {
+    if database_url_or_skip("discovery_documents").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_discovery";
-    let rig = boot(&url, db).await;
+    }
+    let db = "p16_scim_discovery";
+    let rig = boot(db).await;
 
     let config: Value = rig
         .scim(reqwest::Method::GET, "/scim/v2/ServiceProviderConfig")
@@ -517,7 +488,6 @@ async fn discovery_documents_describe_the_surface_that_exists() {
     assert_eq!(user_schema["id"], "urn:ietf:params:scim:schemas:core:2.0:User");
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// A SCIM group becomes an RBAC role with **no permissions**, and its members become role
@@ -525,11 +495,11 @@ async fn discovery_documents_describe_the_surface_that_exists() {
 /// credential under another name.
 #[tokio::test]
 async fn groups_become_permissionless_rbac_roles() {
-    let Some(url) = database_url_or_skip("groups_become_rbac_roles") else {
+    if database_url_or_skip("groups_become_rbac_roles").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_groups";
-    let rig = boot(&url, db).await;
+    }
+    let db = "p16_scim_groups";
+    let rig = boot(db).await;
 
     let user: Value = rig
         .scim(reqwest::Method::POST, "/scim/v2/Users")
@@ -635,7 +605,6 @@ async fn groups_become_permissionless_rbac_roles() {
     );
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// Mint a provisioning credential scoped to `tenant`, the way an operator would.
@@ -676,11 +645,11 @@ async fn assignments_of(rig: &Rig, user_id: &str) -> Vec<Value> {
 /// credential's own tenant.
 #[tokio::test]
 async fn a_tenant_credentials_member_removal_removes_its_tenants_assignment() {
-    let Some(url) = database_url_or_skip("tenant_member_removal") else {
+    if database_url_or_skip("tenant_member_removal").is_none() {
         return;
-    };
-    let db = "fraiseql_scim_tenant_member_removal";
-    let rig = boot(&url, db).await;
+    }
+    let db = "scim_tenant_member_removal";
+    let rig = boot(db).await;
     let tenant = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let token = mint_for_tenant(&rig, "acme-okta", tenant).await;
     let as_tenant = |method: reqwest::Method, path: &str| {
@@ -723,7 +692,6 @@ async fn a_tenant_credentials_member_removal_removes_its_tenants_assignment() {
     let removed = resp.status();
     let left = assignments_of(&rig, &user_id).await;
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 
     assert_eq!(held.len(), 1, "the membership is an assignment: {held:?}");
     assert_eq!(held[0]["tenant_id"], tenant, "in the credential's tenant: {held:?}");
@@ -736,11 +704,11 @@ async fn a_tenant_credentials_member_removal_removes_its_tenants_assignment() {
 /// granted to the foreign user.
 #[tokio::test]
 async fn a_tenant_credential_cannot_reach_another_tenants_users() {
-    let Some(url) = database_url_or_skip("tenant_credential_isolation") else {
+    if database_url_or_skip("tenant_credential_isolation").is_none() {
         return;
-    };
-    let db = "fraiseql_scim_tenant_isolation";
-    let rig = boot(&url, db).await;
+    }
+    let db = "scim_tenant_isolation";
+    let rig = boot(db).await;
     let acme = mint_for_tenant(&rig, "acme-okta", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").await;
     let rival = mint_for_tenant(&rig, "rival-entra", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb").await;
     let as_tenant = |token: &str, method: reqwest::Method, path: &str| {
@@ -860,7 +828,6 @@ async fn a_tenant_credential_cannot_reach_another_tenants_users() {
     assert_eq!(resp.status(), 200);
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 // ── Deactivation ends the access tokens a user already holds ─────────────────────
@@ -964,11 +931,11 @@ async fn delete_user(rig: &Rig, user_id: &str) -> reqwest::Response {
 
 #[tokio::test]
 async fn a_put_deactivation_ends_the_users_access_tokens() {
-    let Some(url) = database_url_or_skip("a_put_deactivation_ends_access") else {
+    if database_url_or_skip("a_put_deactivation_ends_access").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_put_access";
-    let rig = boot_with(&url, db, Some(in_memory_revocation())).await;
+    }
+    let db = "p16_scim_put_access";
+    let rig = boot_with(db, Some(in_memory_revocation())).await;
     let (user_id, tokens) = provisioned_session(&rig, "put@example.com").await;
     assert_eq!(probe(&rig, &tokens.access_token).await, 200, "before the deactivation");
 
@@ -981,16 +948,15 @@ async fn a_put_deactivation_ends_the_users_access_tokens() {
     );
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 #[tokio::test]
 async fn a_patch_deactivation_ends_the_users_access_tokens() {
-    let Some(url) = database_url_or_skip("a_patch_deactivation_ends_access") else {
+    if database_url_or_skip("a_patch_deactivation_ends_access").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_patch_access";
-    let rig = boot_with(&url, db, Some(in_memory_revocation())).await;
+    }
+    let db = "p16_scim_patch_access";
+    let rig = boot_with(db, Some(in_memory_revocation())).await;
     let (user_id, tokens) = provisioned_session(&rig, "patch@example.com").await;
     assert_eq!(probe(&rig, &tokens.access_token).await, 200, "before the deactivation");
 
@@ -1003,16 +969,15 @@ async fn a_patch_deactivation_ends_the_users_access_tokens() {
     );
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 #[tokio::test]
 async fn a_delete_ends_the_users_access_tokens() {
-    let Some(url) = database_url_or_skip("a_delete_ends_access") else {
+    if database_url_or_skip("a_delete_ends_access").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_delete_access";
-    let rig = boot_with(&url, db, Some(in_memory_revocation())).await;
+    }
+    let db = "p16_scim_delete_access";
+    let rig = boot_with(db, Some(in_memory_revocation())).await;
     let (user_id, tokens) = provisioned_session(&rig, "delete@example.com").await;
     assert_eq!(probe(&rig, &tokens.access_token).await, 200, "before the delete");
 
@@ -1025,20 +990,19 @@ async fn a_delete_ends_the_users_access_tokens() {
     );
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// A delete whose access-token denial fails answers 500, so the `IdP` retries it: the
 /// account is gone, but its tokens are not, and a 204 would end the conversation.
 #[tokio::test]
 async fn a_delete_that_cannot_deny_the_access_tokens_answers_500() {
-    let Some(url) = database_url_or_skip("a_delete_that_cannot_deny") else {
+    if database_url_or_skip("a_delete_that_cannot_deny").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_delete_unwritable";
+    }
+    let db = "p16_scim_delete_unwritable";
     let revocation =
         Arc::new(TokenRevocationManager::new(Arc::new(UnwritableRevocations), false, false, 3600));
-    let rig = boot_with(&url, db, Some(revocation)).await;
+    let rig = boot_with(db, Some(revocation)).await;
     let (user_id, _tokens) = provisioned_session(&rig, "unwritable@example.com").await;
 
     let resp = delete_user(&rig, &user_id).await;
@@ -1053,7 +1017,6 @@ async fn a_delete_that_cannot_deny_the_access_tokens_answers_500() {
     assert_eq!(resp.status(), 200, "a delete that answered 500 must leave the user to retry on");
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// Make the database refuse to end a session, as a failing or read-only one would.
@@ -1096,11 +1059,11 @@ async fn session_is_live(pool: &PgPool, refresh_token: &str) -> bool {
 /// the sessions, sent again, ends them although the user is already inactive.
 #[tokio::test]
 async fn a_put_retried_after_a_failed_revocation_ends_the_sessions() {
-    let Some(url) = database_url_or_skip("a_put_retried_after_a_failed_revocation") else {
+    if database_url_or_skip("a_put_retried_after_a_failed_revocation").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_put_retry";
-    let rig = boot_with(&url, db, Some(in_memory_revocation())).await;
+    }
+    let db = "p16_scim_put_retry";
+    let rig = boot_with(db, Some(in_memory_revocation())).await;
     let (user_id, tokens) = provisioned_session(&rig, "put-retry@example.com").await;
 
     refuse_session_updates(&rig.pool).await;
@@ -1113,18 +1076,17 @@ async fn a_put_retried_after_a_failed_revocation_ends_the_sessions() {
     assert_session_ended(&rig, &tokens.refresh_token).await;
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// A deactivation whose session revocation fails answers 500, so the `IdP` retries it: a
 /// live refresh token outlives every access token, and would mint new ones.
 #[tokio::test]
 async fn a_deactivation_that_cannot_end_the_sessions_answers_500() {
-    let Some(url) = database_url_or_skip("a_deactivation_that_cannot_end_sessions") else {
+    if database_url_or_skip("a_deactivation_that_cannot_end_sessions").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_sessions_unwritable";
-    let rig = boot_with(&url, db, Some(in_memory_revocation())).await;
+    }
+    let db = "p16_scim_sessions_unwritable";
+    let rig = boot_with(db, Some(in_memory_revocation())).await;
     let (user_id, tokens) = provisioned_session(&rig, "sessions@example.com").await;
     refuse_session_updates(&rig.pool).await;
     let resp = deactivate_by_patch(&rig, &user_id).await;
@@ -1138,7 +1100,6 @@ async fn a_deactivation_that_cannot_end_the_sessions_answers_500() {
     assert_session_ended(&rig, &tokens.refresh_token).await;
 
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 }
 
 /// The document this suite serves loads, checked with no database.
@@ -1162,11 +1123,11 @@ fn the_document_loads_without_a_database() {
 /// answered with that error has written nothing.
 #[tokio::test]
 async fn a_failed_group_lookup_is_an_error_on_every_user_read() {
-    let Some(url) = database_url_or_skip("a_failed_group_lookup") else {
+    if database_url_or_skip("a_failed_group_lookup").is_none() {
         return;
-    };
-    let db = "fraiseql_p16_scim_group_lookup";
-    let rig = boot(&url, db).await;
+    }
+    let db = "p16_scim_group_lookup";
+    let rig = boot(db).await;
 
     let resp = rig
         .scim(reqwest::Method::POST, "/scim/v2/Users")
@@ -1233,7 +1194,6 @@ async fn a_failed_group_lookup_is_an_error_on_every_user_read() {
         .await
         .unwrap();
     rig.shutdown().await;
-    drop_scratch(&url, db).await;
 
     assert!(answered.is_empty(), "each read must answer 500 with no user: {answered:#?}");
     assert_eq!(

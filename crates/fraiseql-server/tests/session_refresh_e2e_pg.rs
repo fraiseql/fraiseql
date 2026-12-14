@@ -908,18 +908,21 @@ const ADMIN_TOKEN: &str = "session-refresh-admin-token-at-least-32-chars";
 /// next refresh mints an access token issued after the revocation, which it lets through.
 #[tokio::test]
 async fn the_studio_revoke_ends_the_users_refresh_tokens() {
-    let db = "fraiseql_session_studio_revoke";
-    let Some(url) = database_url_or_skip("the_studio_revoke_ends_the_refresh_tokens") else {
+    let Some(db) = common::control::database_or_skip("session_studio_revoke").await else {
         return;
     };
     set_test_env();
-    scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
-    let config = ServerConfig {
-        admin_api_enabled: true,
-        admin_token: Some(ADMIN_TOKEN.to_string()),
-        ..server_config(&scratch_url)
-    };
+    // First-party auth runs as the harness's own role here; the admin token's tenant
+    // credentials are the control role's.
+    std::env::set_var(AUTH_URL_ENV, db.admin_url());
+    let config = common::control::on(
+        &db,
+        ServerConfig {
+            admin_api_enabled: true,
+            admin_token: Some(ADMIN_TOKEN.to_string()),
+            ..server_config("")
+        },
+    );
     let server = Box::pin(boot_with(config, refreshable(), Some(in_memory_revocation()))).await;
     let base = &server.base;
 
@@ -941,7 +944,8 @@ async fn the_studio_revoke_ends_the_users_refresh_tokens() {
     );
     assert_no_tokens("a refresh after a Studio revoke", &body);
 
-    finish(&url, db, server).await;
+    server.stop().await;
+    drop(db);
 }
 
 // ── Rate limits ──────────────────────────────────────────────────────────────

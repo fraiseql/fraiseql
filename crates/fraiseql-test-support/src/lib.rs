@@ -43,6 +43,8 @@ pub mod held_replies;
 #[cfg(feature = "test-issuer")]
 pub mod issuer;
 pub mod sample_schema;
+#[cfg(feature = "boot-locks")]
+pub mod separated;
 pub mod services;
 pub mod tracing_capture;
 #[cfg(test)]

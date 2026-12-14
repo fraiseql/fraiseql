@@ -237,22 +237,29 @@ async fn start_with(
     test: &str,
     db: &str,
     config: impl FnOnce(ServerConfig) -> ServerConfig,
-) -> Option<(String, PgPool, RunningServer)> {
-    let url = database_url_or_skip(test)?;
+) -> Option<(common::control::SeparatedDatabase, PgPool, RunningServer)> {
+    let scratch = common::control::database_or_skip(&format!("fp_{test}")).await?;
+    let _ = db;
     set_test_env();
-    let pool = scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
-    let server = boot(config(server_config(&scratch_url))).await;
-    Some((url, pool, server))
+    // First-party auth runs as the harness's own role here; the admin token's tenant
+    // credentials are the control role's.
+    std::env::set_var(AUTH_URL_ENV, scratch.admin_url());
+    let pool = scratch.admin_pool().await;
+    let config = common::control::on(&scratch, config(server_config("")));
+    let server = boot(config).await;
+    Some((scratch, pool, server))
 }
 
-async fn start(test: &str, db: &str) -> Option<(String, PgPool, RunningServer)> {
+async fn start(
+    test: &str,
+    db: &str,
+) -> Option<(common::control::SeparatedDatabase, PgPool, RunningServer)> {
     start_with(test, db, |config| config).await
 }
 
-async fn finish(url: &str, db: &str, server: RunningServer) {
+async fn finish(scratch: common::control::SeparatedDatabase, _db: &str, server: RunningServer) {
     server.stop().await;
-    drop_scratch(url, db).await;
+    drop(scratch);
 }
 
 async fn post_json(
@@ -363,7 +370,7 @@ async fn signed_now(pool: &PgPool, sub: &str) -> String {
 #[tokio::test]
 async fn a_sign_in_mints_an_es256_token_under_a_published_key_and_graphql_admits_it() {
     let db = "fraiseql_first_party_sign_in";
-    let Some((url, _pool, server)) = start("a_sign_in_mints_an_es256_token", db).await else {
+    let Some((scratch, _pool, server)) = start("a_sign_in_mints_an_es256_token", db).await else {
         return;
     };
     let base = &server.base;
@@ -390,13 +397,13 @@ async fn a_sign_in_mints_an_es256_token_under_a_published_key_and_graphql_admits
 
     assert_eq!(probe(base, &session.access).await, StatusCode::OK, "its own token is admitted");
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 #[tokio::test]
 async fn an_hs256_token_is_refused() {
     let db = "fraiseql_first_party_hs256";
-    let Some((url, _pool, server)) = start("an_hs256_token_is_refused", db).await else {
+    let Some((scratch, _pool, server)) = start("an_hs256_token_is_refused", db).await else {
         return;
     };
     let now = fraiseql_time::Timestamp::now().as_second();
@@ -413,13 +420,13 @@ async fn an_hs256_token_is_refused() {
 
     assert_eq!(probe(&server.base, &hs256).await, StatusCode::UNAUTHORIZED);
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 #[tokio::test]
 async fn no_token_the_server_signs_outlives_the_session_lifetime() {
     let db = "fraiseql_first_party_lifetime";
-    let Some((url, _pool, server)) = start("no_token_outlives_the_lifetime", db).await else {
+    let Some((scratch, _pool, server)) = start("no_token_outlives_the_lifetime", db).await else {
         return;
     };
     let base = &server.base;
@@ -437,13 +444,13 @@ async fn no_token_the_server_signs_outlives_the_session_lifetime() {
     let refreshed = body["access_token"].as_str().expect("access_token");
     assert_eq!(lifetime_of(refreshed), SESSION_TTL_SECS, "the refresh");
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 #[tokio::test]
 async fn after_a_rotation_tokens_of_the_new_and_the_old_key_are_admitted() {
     let db = "fraiseql_first_party_rotation";
-    let Some((url, pool, server)) = start("after_a_rotation", db).await else {
+    let Some((scratch, pool, server)) = start("after_a_rotation", db).await else {
         return;
     };
     let base = &server.base;
@@ -464,13 +471,13 @@ async fn after_a_rotation_tokens_of_the_new_and_the_old_key_are_admitted() {
     let kids = published_kids(&jwks);
     assert!(kids.contains(&rotated) && kids.contains(&kid_of(&before.access)), "{jwks}");
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 #[tokio::test]
 async fn the_admin_jwks_refresh_reaches_the_ring() {
     let db = "fraiseql_first_party_admin_refresh";
-    let Some((url, pool, server)) = start("the_admin_jwks_refresh", db).await else {
+    let Some((scratch, pool, server)) = start("the_admin_jwks_refresh", db).await else {
         return;
     };
     let base = &server.base;
@@ -496,13 +503,13 @@ async fn the_admin_jwks_refresh_reaches_the_ring() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(probe(base, &second).await, StatusCode::OK, "the refresh re-read the ring");
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 #[tokio::test]
 async fn revoke_all_ends_the_users_sessions_and_refuses_their_access_token() {
     let db = "fraiseql_first_party_revoke_all";
-    let Some((url, _pool, server)) = start("revoke_all_ends_the_sessions", db).await else {
+    let Some((scratch, _pool, server)) = start("revoke_all_ends_the_sessions", db).await else {
         return;
     };
     let base = &server.base;
@@ -524,7 +531,7 @@ async fn revoke_all_ends_the_users_sessions_and_refuses_their_access_token() {
     assert!(body.get("access_token").is_none(), "{body}");
     assert_eq!(probe(base, &session.access).await, StatusCode::UNAUTHORIZED, "the access token");
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 #[tokio::test]
@@ -532,7 +539,7 @@ async fn an_external_providers_token_reaches_graphql_but_not_the_account_routes(
     let db = "fraiseql_first_party_external";
     let external = TestIssuer::start().await;
     let oidc = common::test_issuer::oidc_config(&external, true);
-    let Some((url, _pool, server)) =
+    let Some((scratch, _pool, server)) =
         start_with("an_external_providers_token", db, |config| ServerConfig {
             auth: Some(oidc),
             ..config
@@ -559,7 +566,7 @@ async fn an_external_providers_token_reaches_graphql_but_not_the_account_routes(
     let (status, body) = post_json(base, "/auth/v1/mfa/enroll", Some(&foreign), enroll).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "but not an account route: {body}");
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 // ── The access cookie on the OIDC mounts ────────────────────────────────────────
@@ -640,7 +647,7 @@ async fn call(base: &str, mount: Mount, sub: &str, token: &str, carrier: Carrier
 #[tokio::test]
 async fn in_json_transport_no_mount_takes_a_session_of_its_own_from_the_cookie() {
     let db = "fraiseql_first_party_cookie";
-    let Some((url, pool, server)) =
+    let Some((scratch, pool, server)) =
         start_with("no_mount_takes_a_session_from_the_cookie", db, every_cookie_mount).await
     else {
         return;
@@ -658,7 +665,7 @@ async fn in_json_transport_no_mount_takes_a_session_of_its_own_from_the_cookie()
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{what}: the same as a bearer");
     }
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 /// Beside an external provider, whose sign-in sets the cookie, every mount that took its
@@ -673,7 +680,7 @@ async fn beside_an_external_provider_its_cookie_counts_and_a_session_of_its_own_
         enabled:       true,
         expose_claims: Vec::new(),
     });
-    let Some((url, pool, server)) =
+    let Some((scratch, pool, server)) =
         start_with("beside_an_external_provider_its_cookie", db, |config| {
             every_cookie_mount(ServerConfig {
                 auth: Some(oidc),
@@ -698,7 +705,7 @@ async fn beside_an_external_provider_its_cookie_counts_and_a_session_of_its_own_
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{what}: the provider's cookie");
     }
 
-    finish(&url, db, server).await;
+    finish(scratch, db, server).await;
 }
 
 /// Unset, `revoke_all_ttl_secs` follows the sessions this server signs: the manager the
