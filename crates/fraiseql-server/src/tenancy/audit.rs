@@ -29,6 +29,10 @@ pub enum TenantEventKind {
     Resumed,
     /// Tenant was deleted.
     Deleted,
+    /// A domain was mapped to the tenant.
+    DomainMapped,
+    /// A domain mapped to the tenant was removed.
+    DomainUnmapped,
 }
 
 impl TenantEventKind {
@@ -41,6 +45,8 @@ impl TenantEventKind {
             Self::Suspended => "suspended",
             Self::Resumed => "resumed",
             Self::Deleted => "deleted",
+            Self::DomainMapped => "domain_mapped",
+            Self::DomainUnmapped => "domain_unmapped",
         }
     }
 }

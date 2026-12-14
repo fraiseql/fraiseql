@@ -1321,6 +1321,7 @@ mod tenant_admin_tests {
         super::super::tenant_admin::upsert_domain_handler(
             axum::extract::State(state.clone()),
             axum::extract::Path("api.acme.com".to_string()),
+            crate::extractors::OptionalSecurityContext(None),
             axum::Json(body),
         )
         .await
@@ -1739,6 +1740,40 @@ mod tenant_admin_tests {
                 .map(drop)
             }
 
+            async fn map(
+                &self,
+                domain: &str,
+                key: &str,
+            ) -> Result<(), super::super::super::types::ApiError> {
+                let body =
+                    serde_json::from_value(serde_json::json!({ "tenant_key": key })).unwrap();
+                admin::upsert_domain_handler(
+                    State(self.state.clone()),
+                    Path(domain.to_string()),
+                    OptionalSecurityContext(None),
+                    axum::Json(body),
+                )
+                .await
+                .map(drop)
+            }
+
+            async fn unmap(
+                &self,
+                domain: &str,
+            ) -> Result<(), super::super::super::types::ApiError> {
+                admin::delete_domain_handler(
+                    State(self.state.clone()),
+                    Path(domain.to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await
+                .map(drop)
+            }
+
+            fn route(&self, domain: &str) -> Option<String> {
+                self.state.domain_registry().lookup(domain)
+            }
+
             /// The events the separate audit log holds for `key`.
             async fn logged(&self, key: &str) -> usize {
                 self.events.events_for(key, 100, 0).await.unwrap().len()
@@ -1782,7 +1817,7 @@ mod tenant_admin_tests {
             answer(rig.resume("initech").await);
             let writes = rig.writes();
             assert_eq!(writes.len(), 1, "{writes:?}");
-            assert_eq!((writes[0].0.as_str(), writes[0].1), ("initech", TenantChange::Resumed));
+            assert_eq!((writes[0].0.as_str(), &writes[0].1), ("initech", &TenantChange::Resumed));
             assert_eq!(rig.status("initech"), Some(TenantStatus::Active));
         }
 
@@ -1799,7 +1834,7 @@ mod tenant_admin_tests {
             let _ = answer(delete_tenant(&rig.state, "acme", false).await);
             let writes = rig.writes();
             assert_eq!(writes.len(), 1, "{writes:?}");
-            assert_eq!((writes[0].0.as_str(), writes[0].1), ("acme", TenantChange::Removed));
+            assert_eq!((writes[0].0.as_str(), &writes[0].1), ("acme", &TenantChange::Removed));
             assert_eq!(writes[0].3.as_ref().unwrap()["purged"], false);
             assert_eq!(rig.status("acme"), None);
             assert_eq!(rig.logged("acme").await, 0, "the store records the event");
@@ -1818,7 +1853,7 @@ mod tenant_admin_tests {
             let _ = answer(delete_tenant(&rig.state, "globex", false).await);
             let writes = rig.writes();
             assert_eq!(writes.len(), 1, "{writes:?}");
-            assert_eq!((writes[0].0.as_str(), writes[0].1), ("globex", TenantChange::Removed));
+            assert_eq!((writes[0].0.as_str(), &writes[0].1), ("globex", &TenantChange::Removed));
             assert_eq!(writes[0].3.as_ref().unwrap()["held"], true);
             assert_eq!(rig.status("globex"), None);
         }
@@ -1828,6 +1863,90 @@ mod tenant_admin_tests {
             let rig = Rig::new(true);
             unwritten(&refusal(delete_tenant(&rig.state, "globex", false).await));
             assert_eq!(rig.status("globex"), Some(TenantStatus::Held));
+        }
+
+        #[tokio::test]
+        async fn a_mapped_domain_is_written_with_its_event() {
+            let rig = Rig::new(false);
+            answer(rig.map("acme.com", "acme").await);
+            assert_eq!(
+                rig.writes(),
+                vec![(
+                    "acme".to_string(),
+                    TenantChange::DomainMapped("acme.com".to_string()),
+                    Some("admin_token".to_string()),
+                    None
+                )]
+            );
+            assert_eq!(rig.route("acme.com").as_deref(), Some("acme"));
+            assert_eq!(rig.logged("acme").await, 0, "the store records the event");
+        }
+
+        #[tokio::test]
+        async fn a_mapping_the_store_refuses_maps_nothing() {
+            let rig = Rig::new(true);
+            unwritten(&refusal(rig.map("acme.com", "acme").await));
+            assert_eq!(rig.route("acme.com"), None);
+        }
+
+        /// The event goes to the tenant the domain mapped to.
+        #[tokio::test]
+        async fn an_unmapped_domain_is_written_against_its_tenant() {
+            let rig = Rig::new(false);
+            rig.state.domain_registry().register("acme.com", "acme");
+            answer(rig.unmap("acme.com").await);
+            let writes = rig.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert_eq!(
+                (writes[0].0.as_str(), &writes[0].1),
+                ("acme", &TenantChange::DomainUnmapped("acme.com".to_string()))
+            );
+            assert_eq!(rig.route("acme.com"), None);
+        }
+
+        #[tokio::test]
+        async fn an_unmapping_the_store_refuses_keeps_the_route() {
+            let rig = Rig::new(true);
+            rig.state.domain_registry().register("acme.com", "acme");
+            unwritten(&refusal(rig.unmap("acme.com").await));
+            assert_eq!(rig.route("acme.com").as_deref(), Some("acme"));
+        }
+
+        /// Without a store, a domain change is recorded in the audit log, like the
+        /// tenant's other changes.
+        #[tokio::test]
+        async fn without_a_store_domain_changes_are_logged() {
+            let events = Arc::new(InMemoryAuditLog::new());
+            let state = make_multitenant_state().with_tenant_audit_log(events.clone());
+            let executor =
+                Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter)));
+            state.tenant_registry().unwrap().upsert("acme", executor);
+            let body = serde_json::from_value(serde_json::json!({ "tenant_key": "acme" })).unwrap();
+            let _ = answer(
+                admin::upsert_domain_handler(
+                    State(state.clone()),
+                    Path("acme.com".to_string()),
+                    OptionalSecurityContext(None),
+                    axum::Json(body),
+                )
+                .await,
+            );
+            let _ = answer(
+                admin::delete_domain_handler(
+                    State(state.clone()),
+                    Path("acme.com".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await,
+            );
+            let kinds: Vec<_> = events
+                .events_for("acme", 100, 0)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|event| event.event.as_str())
+                .collect();
+            assert_eq!(kinds, ["domain_unmapped", "domain_mapped"], "newest first");
         }
 
         /// A request refused for its own reasons writes nothing.
@@ -1840,6 +1959,10 @@ mod tenant_admin_tests {
             assert_eq!(refusal(rig.suspend("globex").await).code, "CONFLICT");
             assert_eq!(refusal(rig.suspend("gone").await).code, "NOT_FOUND");
             assert_eq!(refusal(rig.resume("gone").await).code, "NOT_FOUND");
+            assert_eq!(refusal(rig.map("acme.com", "gone").await).code, "NOT_FOUND");
+            assert_eq!(refusal(rig.unmap("nowhere.com").await).code, "NOT_FOUND");
+            // A domain is removed by its registered name, not read like a `Host` header.
+            assert_eq!(refusal(rig.unmap("acme.com:8080").await).code, "NOT_FOUND");
             assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         }
 

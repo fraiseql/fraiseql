@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use super::audit::{AuditActor, TenantEventKind};
 
 /// One change to a stored tenant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TenantChange {
     /// The tenant is suspended.
     Suspended,
@@ -20,16 +20,22 @@ pub enum TenantChange {
     Resumed,
     /// The tenant is deleted. Its events stay.
     Removed,
+    /// This domain now maps to the tenant.
+    DomainMapped(String),
+    /// This domain no longer maps to the tenant.
+    DomainUnmapped(String),
 }
 
 impl TenantChange {
     /// The event that records this change.
     #[must_use]
-    pub const fn event(self) -> TenantEventKind {
+    pub const fn event(&self) -> TenantEventKind {
         match self {
             Self::Suspended => TenantEventKind::Suspended,
             Self::Resumed => TenantEventKind::Resumed,
             Self::Removed => TenantEventKind::Deleted,
+            Self::DomainMapped(_) => TenantEventKind::DomainMapped,
+            Self::DomainUnmapped(_) => TenantEventKind::DomainUnmapped,
         }
     }
 }

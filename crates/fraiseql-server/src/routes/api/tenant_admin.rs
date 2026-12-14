@@ -871,6 +871,7 @@ pub async fn tenant_events_handler(
 pub async fn upsert_domain_handler(
     State(state): State<AppState>,
     Path(domain): Path<String>,
+    _ctx: OptionalSecurityContext,
     Json(body): Json<DomainRegistrationRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     // Multi-tenant mode must be enabled
@@ -903,6 +904,7 @@ pub async fn upsert_domain_handler(
 pub async fn delete_domain_handler(
     State(state): State<AppState>,
     Path(domain): Path<String>,
+    _ctx: OptionalSecurityContext,
 ) -> Result<Json<DomainResponse>, ApiError> {
     state
         .tenant_registry()
