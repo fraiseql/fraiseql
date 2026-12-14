@@ -450,7 +450,7 @@ impl HoldReason {
     /// Whether the background retry tries this tenant again.
     #[must_use]
     pub const fn retried(&self) -> bool {
-        false
+        matches!(self, Self::Unreachable(_))
     }
 
     /// What failed, for the operator: logs, health and the admin API, never a data
@@ -492,6 +492,9 @@ pub struct TenantExecutorRegistry {
     default: Arc<ArcSwap<Executor>>,
     /// Per-tenant entries keyed by tenant identifier.
     tenants: DashMap<String, TenantEntry>,
+    /// Stored tenants that could not be restored, keyed like `tenants` and never in it. A
+    /// key enters or leaves it only under its `tenants` entry's lock.
+    held: DashMap<String, HeldTenant>,
     /// Compiled `[security.cost_budget] per_tenant_per_minute_default` (#379),
     /// read once from the default executor's schema at construction. Seeds a
     /// cost window for every registered tenant that does not set its own
@@ -524,6 +527,7 @@ impl TenantExecutorRegistry {
         Self {
             default,
             tenants: DashMap::new(),
+            held: DashMap::new(),
             default_minute_budget,
             #[cfg(test)]
             pause_before_replacing_an_entry: std::sync::OnceLock::new(),
@@ -571,9 +575,17 @@ impl TenantExecutorRegistry {
         match tenant_key {
             None => Ok(self.default.load()),
             Some(key) => {
-                let entry = self.tenants.get(key).ok_or_else(|| {
-                    FraiseQLError::unauthorized(format!("Tenant '{key}' is not registered"))
-                })?;
+                let Some(entry) = self.tenants.get(key) else {
+                    if self.held.contains_key(key) {
+                        return Err(FraiseQLError::ServiceUnavailable {
+                            message:     format!("Tenant '{key}' is unavailable"),
+                            retry_after: Some(HELD_RETRY_AFTER_SECS),
+                        });
+                    }
+                    return Err(FraiseQLError::unauthorized(format!(
+                        "Tenant '{key}' is not registered"
+                    )));
+                };
                 self.require_active(key, entry.value())?;
                 Ok(entry.value().executor.load())
             },
@@ -636,6 +648,7 @@ impl TenantExecutorRegistry {
             Entry::Vacant(vacant) => {
                 #[cfg(test)]
                 self.paused_before_replacing_an_entry(vacant.key());
+                self.held.remove(vacant.key());
                 vacant.insert(
                     TenantEntry::new(executor)
                         .with_default_minute_budget(self.default_minute_budget),
@@ -682,6 +695,7 @@ impl TenantExecutorRegistry {
             Entry::Vacant(vacant) => {
                 #[cfg(test)]
                 self.paused_before_replacing_an_entry(vacant.key());
+                self.held.remove(vacant.key());
                 vacant.insert(entry);
                 true
             },
@@ -922,19 +936,26 @@ impl TenantExecutorRegistry {
         Ok(entry.value().quota.clone())
     }
 
-    /// Remove a tenant from the registry.
+    /// Remove a tenant from the registry, served or held.
     ///
     /// In-flight requests that already hold a guard to this tenant's executor
     /// continue using it until the guard is dropped (Arc semantics).
     ///
     /// # Errors
     ///
-    /// Returns `FraiseQLError::NotFound` if the key is not registered.
+    /// Returns `FraiseQLError::NotFound` if the key is neither registered nor held.
     pub fn remove(&self, key: &str) -> fraiseql_error::Result<()> {
-        self.tenants
-            .remove(key)
-            .map(|_| ())
-            .ok_or_else(|| FraiseQLError::not_found("tenant", key))
+        match self.tenants.entry(key.to_string()) {
+            Entry::Occupied(served) => {
+                served.remove();
+                Ok(())
+            },
+            Entry::Vacant(vacant) => self
+                .held
+                .remove(vacant.key())
+                .map(|_| ())
+                .ok_or_else(|| FraiseQLError::not_found("tenant", key)),
+        }
     }
 
     /// Suspend a tenant — data requests will return 503 until resumed.
@@ -967,8 +988,13 @@ impl TenantExecutorRegistry {
     ///
     /// Returns `FraiseQLError::NotFound` if the tenant key is not registered.
     pub fn tenant_status(&self, key: &str) -> fraiseql_error::Result<TenantStatus> {
-        let entry = self.tenants.get(key).ok_or_else(|| FraiseQLError::not_found("tenant", key))?;
-        Ok(entry.value().status())
+        if let Some(entry) = self.tenants.get(key) {
+            return Ok(entry.value().status());
+        }
+        if self.held.contains_key(key) {
+            return Ok(TenantStatus::Held);
+        }
+        Err(FraiseQLError::not_found("tenant", key))
     }
 
     /// List all registered tenant keys.
@@ -982,21 +1008,34 @@ impl TenantExecutorRegistry {
     /// served.
     #[must_use = "a hold on a served tenant is refused"]
     pub fn hold(&self, key: &str, reason: HoldReason) -> bool {
-        let _ = (reason, HELD_RETRY_AFTER_SECS);
-        !self.tenants.contains_key(key)
+        match self.tenants.entry(key.to_string()) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(vacant) => {
+                self.held.insert(
+                    vacant.key().clone(),
+                    HeldTenant {
+                        reason,
+                        since: std::time::SystemTime::now(),
+                    },
+                );
+                true
+            },
+        }
     }
 
     /// `key`'s hold, if it is held.
     #[must_use]
     pub fn held(&self, key: &str) -> Option<HeldTenant> {
-        self.tenants.get(key).and(None)
+        self.held.get(key).map(|held| held.value().clone())
     }
 
     /// Every held tenant, sorted by key: what health, the metric and `doctor` report.
     #[must_use]
     pub fn held_tenants(&self) -> Vec<(String, HeldTenant)> {
-        let _ = self.tenants.len();
-        Vec::new()
+        let mut held: Vec<(String, HeldTenant)> =
+            self.held.iter().map(|e| (e.key().clone(), e.value().clone())).collect();
+        held.sort_by(|a, b| a.0.cmp(&b.0));
+        held
     }
 
     /// Number of registered tenants (excludes default).
