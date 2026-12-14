@@ -6,6 +6,7 @@ pub mod key;
 pub mod pool_factory;
 pub mod registry;
 pub mod schema_isolation;
+pub mod secret_ref;
 
 #[cfg(test)]
 mod key_tests;
