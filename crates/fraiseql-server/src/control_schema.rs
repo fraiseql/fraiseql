@@ -10,6 +10,10 @@
 //!
 //! [`separation_refusals`] is the check that enforces it. It names a schema and two roles and
 //! knows nothing of tenants, so any control table placed in the schema is covered.
+//!
+//! It reads objects that exist. A grant `ALTER DEFAULT PRIVILEGES` makes to the engine is
+//! refused at the first boot after an object receives it; the schema's DDL runs before the
+//! check, so that is the boot that created the object.
 
 use sqlx::PgPool;
 
@@ -32,8 +36,9 @@ pub enum Check {
     TablePrivilege,
     /// The engine cannot run a `SECURITY DEFINER` function the control role owns.
     DefinerFunction,
-    /// The control role owns the schema, everything in it, and every trigger function its
-    /// tables call.
+    /// The control role owns the schema, every relation, function and type in it, and every
+    /// trigger function its tables call. A relation's row type and an array type follow the
+    /// owner of what they belong to, so they are not listed twice.
     Ownership,
 }
 
@@ -71,9 +76,7 @@ pub async fn separation_refusals(
     let mut out = Vec::new();
     let mut refuse = |check, detail: String| out.push(Refusal { check, detail });
 
-    if engine == control {
-        refuse(Check::DistinctRoles, format!("both pools connect as `{engine}`"));
-    }
+    // A role that ignores privileges explains every refusal after it, so it leads.
 
     let privileged: Vec<String> = sqlx::query_scalar(
         "SELECT r.rolname::text FROM pg_catalog.pg_roles r \
@@ -86,6 +89,10 @@ pub async fn separation_refusals(
     .await?;
     for role in privileged {
         refuse(Check::EnginePrivileged, format!("`{engine}` can act as `{role}`"));
+    }
+
+    if engine == control {
+        refuse(Check::DistinctRoles, format!("both pools connect as `{engine}`"));
     }
 
     let (engine_in_control, control_in_engine): (bool, bool) = sqlx::query_as(
@@ -201,6 +208,12 @@ pub async fn separation_refusals(
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_catalog.pg_proc p ON p.oid = g.tgfoid \
          WHERE n.nspname = $1 AND NOT g.tgisinternal AND p.proowner <> $2::pg_catalog.regrole \
+         UNION ALL \
+         SELECT 'type ' || t.oid::pg_catalog.regtype::text, \
+                pg_catalog.pg_get_userbyid(t.typowner)::text \
+         FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+         WHERE n.nspname = $1 AND t.typrelid = 0 AND t.typowner <> $2::pg_catalog.regrole \
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type e WHERE e.typarray = t.oid) \
          ORDER BY 1",
     )
     .bind(schema)
