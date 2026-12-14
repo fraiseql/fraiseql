@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Every official SDK's own suite runs under ONE unfiltered, required check.
+"""Every official SDK's own suite runs under ONE unfiltered workflow, and the SDKs that
+gate a merge run under its required check.
 
 `sdk-conformance.yml` drives what each SDK *emits*. Each SDK's own unit suite and
 linters are a different check, and for a long time they gated nothing:
@@ -15,12 +16,16 @@ linters are a different check, and for a long time they gated nothing:
 
   A. its `push:` carries no `paths`/`paths-ignore` and reaches every working branch;
   B. every directory under sdks/official/ (minus NOT_AN_SDK) has a row in
-     `tools/sdk-suites-matrix.py`, and every row names an existing directory —
-     a twelfth SDK cannot arrive ungated;
-  C. the `suite` job has a setup step per SDK (`if: matrix.sdk == '<key>'`) and
-     runs `tools/sdk-suite.sh`;
-  D. a job named `SDK suites` needs that job, runs under `always()`, and is listed in
-     `tools/required-checks.toml` — the aggregate is the context that gates;
+     `tools/sdk-suites-matrix.py`, every row names an existing directory, and every
+     row is in exactly one of its sets, GATING or FROZEN — a twelfth SDK cannot
+     arrive without a decision on whether it gates;
+  C. each set has its suite job, `suite` for GATING and `frozen-suite` for FROZEN,
+     with a setup step for each of its SDKs (`if: matrix.sdk == '<key>'`), running
+     `tools/sdk-suite.sh`;
+  D. a job named `SDK suites` needs `suite`, runs under `always()`, and is listed in
+     `tools/required-checks.toml` — the aggregate is the context that gates; a job
+     named `SDK suites (frozen)` needs `frozen-suite` under `always()`, and reports
+     the frozen SDKs without gating (tools/suite-coverage-exemptions.toml lists it);
   E. no OTHER workflow runs `tools/sdk-suite.sh` on a branch push: a filtered copy
      is the shape #1467 removed, and it would run beside the gate without gating.
 
@@ -49,6 +54,8 @@ NOT_AN_SDK = {"conformance", "tests"}
 WORKFLOW = "sdk-suites.yml"
 AGGREGATE = "SDK suites"
 SUITE_JOB = "suite"
+FROZEN_AGGREGATE = "SDK suites (frozen)"
+FROZEN_SUITE_JOB = "frozen-suite"
 SUITE_SCRIPT = "tools/sdk-suite.sh"
 
 
@@ -155,9 +162,25 @@ def main() -> int:
     if not dirs:
         fatal("found zero SDKs under sdks/official; the layout changed and this gate went blind")
 
-    # B. the matrix table and the directories agree, both ways.
-    table = _load(root / "tools" / "sdk-suites-matrix.py", "_fraiseql_sdk_matrix").VERSIONS
+    # B. the matrix table and the directories agree, both ways, and each row is placed.
+    matrix_script = _load(root / "tools" / "sdk-suites-matrix.py", "_fraiseql_sdk_matrix")
+    table = matrix_script.VERSIONS
     keys = set(table)
+    sets = {}
+    for name in ("GATING", "FROZEN"):
+        members = getattr(matrix_script, name, None)
+        if members is None:
+            fatal(f"tools/sdk-suites-matrix.py defines no `{name}`; each SDK is placed in a set")
+        sets[name] = set(members)
+    for key in sorted(keys):
+        placed = [name for name in ("GATING", "FROZEN") if key in sets[name]]
+        if not placed:
+            findings.append(f"tools/sdk-suites-matrix.py: `{key}` is in neither GATING nor FROZEN")
+        elif len(placed) == 2:
+            findings.append(f"tools/sdk-suites-matrix.py: `{key}` is in both GATING and FROZEN")
+    for name, members in sets.items():
+        for key in sorted(members - keys):
+            findings.append(f"tools/sdk-suites-matrix.py: {name} names `{key}`, which has no row")
     for d in dirs:
         if d.removeprefix("fraiseql-") not in keys:
             findings.append(
@@ -176,7 +199,7 @@ def main() -> int:
         findings.append(
             f".github/workflows/{WORKFLOW} is missing: no required check runs the SDK suites"
         )
-        return report(findings, len(dirs))
+        return report(findings, len(dirs), sets)
     doc = parse(path, yaml)
 
     # A. unfiltered, every branch.
@@ -197,37 +220,13 @@ def main() -> int:
     if not isinstance(jobs, dict):
         fatal(f"{WORKFLOW}: `jobs` is not a mapping")
 
-    # C. a setup step per SDK, and the shared suite script.
-    suite = jobs.get(SUITE_JOB)
-    if not isinstance(suite, dict):
-        findings.append(f"{WORKFLOW} has no `{SUITE_JOB}` job")
-    else:
-        conds = " ".join(
-            str(s.get("if", "")) for s in suite.get("steps") or [] if isinstance(s, dict)
-        )
-        for key in sorted(keys):
-            if not re.search(rf"matrix\.sdk\s*==\s*'{re.escape(key)}'", conds):
-                findings.append(f"{WORKFLOW}: job `{SUITE_JOB}` has no setup step for `{key}`")
-        if not any(SUITE_SCRIPT in r for r in run_steps(suite)):
-            findings.append(f"{WORKFLOW}: job `{SUITE_JOB}` never runs {SUITE_SCRIPT}")
+    # C. each set's suite job: a setup step per SDK of the set, and the shared script.
+    for job_id, members in ((SUITE_JOB, sets["GATING"]), (FROZEN_SUITE_JOB, sets["FROZEN"])):
+        findings += suite_job_findings(jobs, job_id, members & keys)
 
-    # D. the aggregate, and that it is what the ruleset requires.
-    aggregates = [
-        (jid, j) for jid, j in jobs.items() if isinstance(j, dict) and j.get("name") == AGGREGATE
-    ]
-    if len(aggregates) != 1:
-        findings.append(
-            f"{WORKFLOW}: wanted exactly one job named `{AGGREGATE}`, found {len(aggregates)}"
-        )
-    else:
-        jid, job = aggregates[0]
-        if SUITE_JOB not in as_list(job.get("needs")):
-            findings.append(f"{WORKFLOW}: `{AGGREGATE}` ({jid}) does not need `{SUITE_JOB}`")
-        if "always()" not in str(job.get("if", "")):
-            findings.append(
-                f"{WORKFLOW}: `{AGGREGATE}` ({jid}) must run under `always()`, or a failed "
-                "suite skips it and GitHub reads the skipped context as passing"
-            )
+    # D. each set's aggregate; the gating one is what the ruleset requires.
+    for name, job_id in ((AGGREGATE, SUITE_JOB), (FROZEN_AGGREGATE, FROZEN_SUITE_JOB)):
+        findings += aggregate_findings(jobs, name, job_id)
     required = (root / "tools" / "required-checks.toml").read_text(encoding="utf-8")
     if not re.search(rf'^\s*"{re.escape(AGGREGATE)}",', required, re.M):
         findings.append(
@@ -249,18 +248,55 @@ def main() -> int:
                     f"{WORKFLOW}; a second copy runs without gating — delete it"
                 )
 
-    return report(findings, len(dirs))
+    return report(findings, len(dirs), sets)
 
 
-def report(findings: list[str], count: int) -> int:
+def suite_job_findings(jobs: dict, job_id: str, members: set[str]) -> list[str]:
+    """`job_id` sets up each SDK in `members` and runs the suite script."""
+    suite = jobs.get(job_id)
+    if not isinstance(suite, dict):
+        return [f"{WORKFLOW} has no `{job_id}` job"]
+    found = []
+    conds = " ".join(
+        str(s.get("if", "")) for s in suite.get("steps") or [] if isinstance(s, dict)
+    )
+    for key in sorted(members):
+        if not re.search(rf"matrix\.sdk\s*==\s*'{re.escape(key)}'", conds):
+            found.append(f"{WORKFLOW}: job `{job_id}` has no setup step for `{key}`")
+    if not any(SUITE_SCRIPT in r for r in run_steps(suite)):
+        found.append(f"{WORKFLOW}: job `{job_id}` never runs {SUITE_SCRIPT}")
+    return found
+
+
+def aggregate_findings(jobs: dict, name: str, job_id: str) -> list[str]:
+    """Exactly one job named `name`, needing `job_id` and running under `always()`."""
+    aggregates = [
+        (jid, j) for jid, j in jobs.items() if isinstance(j, dict) and j.get("name") == name
+    ]
+    if len(aggregates) != 1:
+        return [f"{WORKFLOW}: wanted exactly one job named `{name}`, found {len(aggregates)}"]
+    found = []
+    jid, job = aggregates[0]
+    if job_id not in as_list(job.get("needs")):
+        found.append(f"{WORKFLOW}: `{name}` ({jid}) does not need `{job_id}`")
+    if "always()" not in str(job.get("if", "")):
+        found.append(
+            f"{WORKFLOW}: `{name}` ({jid}) must run under `always()`, or a failed "
+            "suite skips it and GitHub reads the skipped context as passing"
+        )
+    return found
+
+
+def report(findings: list[str], count: int, sets: dict[str, set[str]]) -> int:
     if findings:
         print("sdk-workflow-coverage: FAIL", file=sys.stderr)
         for line in findings:
             print(f"  {line}", file=sys.stderr)
         return 1
     print(
-        f"sdk-workflow-coverage: OK — all {count} official SDKs run under the required "
-        f"`{AGGREGATE}` check ({WORKFLOW}, unfiltered)."
+        f"sdk-workflow-coverage: OK — {count} official SDKs: {len(sets['GATING'])} gating "
+        f"under the required `{AGGREGATE}` check, {len(sets['FROZEN'])} under "
+        f"`{FROZEN_AGGREGATE}` ({WORKFLOW}, unfiltered)."
     )
     return 0
 

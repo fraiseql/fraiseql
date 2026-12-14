@@ -1,6 +1,8 @@
 name: SDK suites
 
-# Every official SDK's own test suite and linters, as ONE required check (#1467).
+# Every official SDK's own test suite and linters, in ONE unfiltered workflow (#1467).
+# The GATING SDKs answer to the required check `SDK suites`; the FROZEN SDKs, which
+# take no new work, still run, under `SDK suites (frozen)`, which no rule requires.
 #
 # The per-SDK workflows this replaced were `paths:`-filtered. GitHub reports a
 # filtered-out required check as "not run", never "passed", so none of them could be
@@ -9,22 +11,27 @@ name: SDK suites
 # inside itself what to run:
 #
 #   changes    tools/sdk-suites-matrix.py diffs the push against its base and lists
-#              one matrix entry per (SDK, toolchain version) whose directory changed.
-#              A change to the suite's definition runs every SDK; an unresolvable
-#              base runs every SDK too.
-#   suite      the matrix: the SDK's setup action, then `bash tools/sdk-suite.sh
-#              <sdk>`, the same script `make test-sdks` runs, so CI and the local
-#              run cannot drift (#1346).
-#   SDK suites the aggregate, and the REQUIRED context: green when nothing needed to
-#              run or every entry passed, red otherwise (including a failed `changes`).
+#              one matrix entry per (SDK, toolchain version) whose directory changed,
+#              as one matrix per set (GATING, FROZEN). A change to the suite's
+#              definition runs every SDK; an unresolvable base runs every SDK too.
+#   suite, frozen-suite
+#              one matrix each: the SDK's setup action, then `bash
+#              tools/sdk-suite.sh <sdk>`, the same script `make test-sdks` runs, so CI
+#              and the local run cannot drift (#1346).
+#   SDK suites the GATING aggregate, and the REQUIRED context: green when nothing
+#              needed to run or every entry passed, red otherwise (including a failed
+#              `changes`).
+#   SDK suites (frozen)
+#              the same verdict over `frozen-suite`; reported, required by no rule.
 #
 # GitHub-hosted runners only: about two minutes per entry, and independent of the
 # self-hosted Dagger legs. push-only like the Dagger legs, so the check attaches to the
 # pushed SHA. `dependabot/**` and merge-queue refs are excluded as they are there.
 #
 # tools/check-sdk-workflow-coverage.py (preflight) requires this file to stay
-# unfiltered, every SDK directory to have a row in the matrix script and a setup step
-# below, and the aggregate to keep its name.
+# unfiltered, every SDK directory to have a row in the matrix script and to be in one
+# of its two sets, a setup step below in its set's job, and both aggregates to keep
+# their names.
 on:
   push:
     branches-ignore: ['dependabot/**', 'gh-readonly-queue/**']
@@ -45,6 +52,8 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       any: ${{ steps.matrix.outputs.any }}
+      frozen_matrix: ${{ steps.matrix.outputs.frozen_matrix }}
+      frozen_any: ${{ steps.matrix.outputs.frozen_any }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
         with:
@@ -63,13 +72,12 @@ jobs:
             python3 tools/sdk-suites-matrix.py --all
           fi
 
+  # The GATING SDKs (tools/sdk-suites-matrix.py), under the required `SDK suites`.
   suite:
     needs: changes
     if: ${{ needs.changes.outputs.any == 'true' }}
-    name: ${{ matrix.sdk }} ${{ matrix.version }}${{ matrix.task == 'dialyzer' && ' (dialyzer)' || '' }}
-    # Pinned, not ubuntu-latest: erlef/setup-beam maps the runner image to an OTP build
-    # and has none for ubuntu26 ("Tried to map a target OS from env. variable 'ImageOS'"),
-    # so every BEAM job failed when ubuntu-latest moved. Unpin once setup-beam knows it.
+    name: ${{ matrix.sdk }} ${{ matrix.version }}
+    # The image `frozen-suite` is pinned to (see there), so both sets run on one image.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -79,7 +87,6 @@ jobs:
       # Pins the interpreter `uv sync` resolves to the entry's version. Without it the
       # matrix entry named a version and the suite could run on another one.
       UV_PYTHON: ${{ matrix.sdk == 'python' && matrix.version || '' }}
-      FRAISEQL_SDK_COVERAGE: ${{ matrix.sdk == 'fsharp' && '1' || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
 
@@ -98,6 +105,31 @@ jobs:
           cache: npm
           cache-dependency-path: sdks/official/fraiseql-typescript/package-lock.json
 
+      # ── The suite ────────────────────────────────────────────────────────────
+      - name: tools/sdk-suite.sh ${{ matrix.sdk }}
+        if: ${{ matrix.task == 'suite' }}
+        run: bash tools/sdk-suite.sh "${{ matrix.sdk }}"
+
+  # The FROZEN SDKs (tools/sdk-suites-matrix.py): their suites run, and report under
+  # `SDK suites (frozen)`, which no rule requires.
+  frozen-suite:
+    needs: changes
+    if: ${{ needs.changes.outputs.frozen_any == 'true' }}
+    name: ${{ matrix.sdk }} ${{ matrix.version }}${{ matrix.task == 'dialyzer' && ' (dialyzer)' || '' }}
+    # Pinned, not ubuntu-latest: erlef/setup-beam maps the runner image to an OTP build
+    # and has none for ubuntu26 ("Tried to map a target OS from env. variable 'ImageOS'"),
+    # so every BEAM job failed when ubuntu-latest moved. Unpin once setup-beam knows it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.frozen_matrix) }}
+    env:
+      FRAISEQL_SDK_COVERAGE: ${{ matrix.sdk == 'fsharp' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      # ── Setup, one step per SDK ──────────────────────────────────────────────
       - if: ${{ matrix.sdk == 'go' }}
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c  # v6
         with:
@@ -233,9 +265,34 @@ jobs:
             echo "::error::could not decide which SDK suites to run"; exit 1
           fi
           if [ "$ANY" != true ]; then
-            echo "no official SDK changed: nothing to run"; exit 0
+            echo "no gating SDK changed: nothing to run"; exit 0
           fi
           if [ "$SUITE" != success ]; then
             echo "::error::an SDK suite did not pass (result: $SUITE)"; exit 1
           fi
           echo "every SDK suite passed"
+
+  frozen-aggregate:
+    name: SDK suites (frozen)
+    needs: [changes, frozen-suite]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every frozen SDK suite this push needed passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          ANY: ${{ needs.changes.outputs.frozen_any }}
+          SUITE: ${{ needs.frozen-suite.result }}
+        run: |
+          echo "changes=$CHANGES any=$ANY suite=$SUITE"
+          if [ "$CHANGES" != success ]; then
+            echo "::error::could not decide which SDK suites to run"; exit 1
+          fi
+          if [ "$ANY" != true ]; then
+            echo "no frozen SDK changed: nothing to run"; exit 0
+          fi
+          if [ "$SUITE" != success ]; then
+            echo "::error::a frozen SDK suite did not pass (result: $SUITE)"; exit 1
+          fi
+          echo "every frozen SDK suite passed"

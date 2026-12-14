@@ -11,6 +11,10 @@ It diffs the push against its base and emits one matrix entry per (SDK, toolchai
 version) for every official SDK whose directory changed. A change to the suite's own
 definition (`tools/sdk-suite.sh`, this script, the workflow) runs every SDK.
 
+The SDKs fall in two sets. A GATING SDK's suite runs under the required `SDK suites`
+check; a FROZEN SDK takes no new work, and its suite still runs, under `SDK suites
+(frozen)`, which no rule requires. Each set has its own matrix.
+
 It fails toward running: an unknown base (a new branch whose base cannot be found, a
 force-push past the old head) runs every SDK rather than none.
 
@@ -19,8 +23,10 @@ Usage:
   sdk-suites-matrix.py --all                         every SDK (a deliberate dispatch)
   sdk-suites-matrix.py --sdks                        prints the table's SDK keys
 
-Output (also to $GITHUB_OUTPUT when set):
-  matrix={"include": [...]}   any=true|false
+Output: every entry, as one matrix, on stdout. To $GITHUB_OUTPUT, when set, one matrix
+per set:
+  matrix={"include": [...]}          any=true|false          the GATING SDKs
+  frozen_matrix={"include": [...]}   frozen_any=true|false   the FROZEN SDKs
 """
 
 from __future__ import annotations
@@ -65,6 +71,14 @@ VERSIONS: dict[str, list[str]] = {
     "rust": [rust_sdk_msrv(), "stable"],
     "typescript": ["20", "22"],
 }
+
+# Which check each SDK's suite answers to. Every row of VERSIONS is in exactly one set;
+# `tools/check-sdk-workflow-coverage.py` refuses one in neither or both, so a new SDK is
+# placed on purpose rather than by default.
+GATING: frozenset[str] = frozenset({"python", "typescript"})
+FROZEN: frozenset[str] = frozenset(
+    {"csharp", "dart", "elixir", "fsharp", "go", "java", "php", "ruby", "rust"}
+)
 
 # Extra entries that are not `tools/sdk-suite.sh` runs.
 EXTRA: list[dict[str, str]] = [
@@ -132,8 +146,7 @@ def main() -> int:
     paths = None if args.all else changed_paths(args.base, args.head)
     sdks = touched(paths)
     include = entries(sdks)
-    matrix = json.dumps({"include": include}, separators=(",", ":"))
-    any_ = "true" if include else "false"
+    matrix = as_matrix(include)
 
     if args.all:
         why = "--all: running every SDK"
@@ -145,8 +158,15 @@ def main() -> int:
     print(matrix)
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a", encoding="utf-8") as fh:
-            fh.write(f"matrix={matrix}\nany={any_}\n")
+            for prefix, members in (("", GATING), ("frozen_", FROZEN)):
+                part = [e for e in include if e["sdk"] in members]
+                any_ = "true" if part else "false"
+                fh.write(f"{prefix}matrix={as_matrix(part)}\n{prefix}any={any_}\n")
     return 0
+
+
+def as_matrix(include: list[dict[str, str]]) -> str:
+    return json.dumps({"include": include}, separators=(",", ":"))
 
 
 if __name__ == "__main__":

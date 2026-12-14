@@ -1677,16 +1677,18 @@ test-crate-lists-gate:
 test-sdks:
 	@bash tools/test-sdks.sh $(SDKS)
 
-# Gate: every official SDK is gated by a workflow that runs on a BRANCH push. Four of
-# the eleven were not — two declared `tags` with no `branches` (which suppresses every
-# branch push), one was post-merge-only, and the official Ruby SDK's tests ran nowhere
-# because the workflow named for it watches the community copy (#1119).
+# Gate: every official SDK's suite runs in a workflow on every BRANCH push, the GATING
+# SDKs under the required `SDK suites` and the FROZEN ones under `SDK suites (frozen)`.
+# Four of the eleven once ran on no branch push — two declared `tags` with no `branches`
+# (which suppresses every branch push), one was post-merge-only, and the official Ruby
+# SDK's tests ran nowhere because the workflow named for it watches the community copy
+# (#1119).
 .PHONY: lint-sdk-workflows
 lint-sdk-workflows:
 	@python3 tools/check-sdk-workflow-coverage.py
 
 # Red-capability pin for the gate above, rule by rule, and for tools/sdk-suites-matrix.py,
-# which decides what the required `SDK suites` check runs (#1467).
+# which decides what the `SDK suites` and `SDK suites (frozen)` checks run (#1467).
 .PHONY: test-sdk-workflows-gate
 test-sdk-workflows-gate:
 	@bash tools/tests/sdk_workflow_coverage_test.sh
