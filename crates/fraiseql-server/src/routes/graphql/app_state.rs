@@ -172,6 +172,9 @@ pub struct AppState {
     pub domain_registry: Arc<DomainRegistry>,
     /// Tenant audit log (optional, for lifecycle event recording).
     pub tenant_audit_log: Option<crate::tenancy::audit::AuditLogHandle>,
+    /// Where tenant changes are written before they are served (`[tenancy.persistence]`).
+    /// `None` keeps tenants in memory only.
+    pub tenant_store: Option<crate::tenancy::store::TenantStoreHandle>,
     /// Usage aggregator — shared with the `MutationAuditLayer` tracing subscriber.
     ///
     /// Always present (never `Option`): when audit logging is disabled the
@@ -300,6 +303,7 @@ impl AppState {
             tenant_executor_factory: None,
             domain_registry: Arc::new(DomainRegistry::new()),
             tenant_audit_log: None,
+            tenant_store: None,
             usage: Arc::clone(crate::usage::aggregator::global_aggregator()),
             before_mutation_hooks: None,
             #[cfg(feature = "auth")]
@@ -485,6 +489,19 @@ impl AppState {
     #[must_use]
     pub const fn tenant_audit_log(&self) -> Option<&crate::tenancy::audit::AuditLogHandle> {
         self.tenant_audit_log.as_ref()
+    }
+
+    /// Write tenant changes through `store` before they are served.
+    #[must_use]
+    pub fn with_tenant_store(mut self, store: crate::tenancy::store::TenantStoreHandle) -> Self {
+        self.tenant_store = Some(store);
+        self
+    }
+
+    /// The tenant store, when tenants are kept across restarts.
+    #[must_use]
+    pub const fn tenant_store(&self) -> Option<&crate::tenancy::store::TenantStoreHandle> {
+        self.tenant_store.as_ref()
     }
 
     /// Attach before-mutation hooks from the functions subsystem.

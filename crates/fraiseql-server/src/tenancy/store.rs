@@ -1,0 +1,57 @@
+//! Where registered tenants are kept across restarts (`[tenancy.persistence]`).
+//!
+//! An admin request that changes a tenant writes the change and the event that records it
+//! through a [`TenantStore`], in one transaction, before the in-memory registry changes.
+//! A write that fails fails the request and leaves the registry as it was, so what is
+//! served never runs ahead of what the next boot restores.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use super::audit::{AuditActor, TenantEventKind};
+
+/// One change to a stored tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantChange {
+    /// The tenant is suspended.
+    Suspended,
+    /// The tenant is resumed.
+    Resumed,
+    /// The tenant is deleted. Its events stay.
+    Removed,
+}
+
+impl TenantChange {
+    /// The event that records this change.
+    #[must_use]
+    pub const fn event(self) -> TenantEventKind {
+        match self {
+            Self::Suspended => TenantEventKind::Suspended,
+            Self::Resumed => TenantEventKind::Resumed,
+            Self::Removed => TenantEventKind::Deleted,
+        }
+    }
+}
+
+/// A backend that keeps tenants across restarts.
+// Reason: async_trait required for dyn compatibility (held in AppState)
+#[async_trait]
+pub trait TenantStore: Send + Sync {
+    /// Apply `change` to `key` and record its event, with `actor` and `payload`, in one
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the transaction does not commit. Nothing is then changed.
+    async fn apply(
+        &self,
+        key: &str,
+        change: TenantChange,
+        actor: &AuditActor,
+        payload: Option<serde_json::Value>,
+    ) -> fraiseql_error::Result<()>;
+}
+
+/// A shared [`TenantStore`].
+pub type TenantStoreHandle = Arc<dyn TenantStore>;

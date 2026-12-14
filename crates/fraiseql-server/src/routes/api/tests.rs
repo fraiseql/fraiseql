@@ -1623,6 +1623,246 @@ mod tenant_admin_tests {
         }
     }
 
+    /// With a tenant store, a lifecycle change is written with its event before it is served,
+    /// and a write that fails changes nothing.
+    mod store {
+        use std::sync::Mutex;
+
+        use axum::extract::{Path, State};
+
+        use super::{super::super::tenant_admin as admin, *};
+        use crate::{
+            extractors::OptionalSecurityContext,
+            tenancy::{
+                audit::{AuditActor, InMemoryAuditLog, TenantAuditLog},
+                registry::{HoldReason, TenantStatus},
+                store::{TenantChange, TenantStore},
+            },
+        };
+
+        type Write = (String, TenantChange, Option<String>, Option<serde_json::Value>);
+
+        /// Records every write, or refuses every one.
+        #[derive(Default)]
+        struct Store {
+            refuse: bool,
+            writes: Mutex<Vec<Write>>,
+        }
+
+        #[async_trait]
+        impl TenantStore for Store {
+            async fn apply(
+                &self,
+                key: &str,
+                change: TenantChange,
+                actor: &AuditActor,
+                payload: Option<serde_json::Value>,
+            ) -> FraiseQLResult<()> {
+                if self.refuse {
+                    return Err(fraiseql_error::FraiseQLError::database(
+                        "could not connect: password=hunter2",
+                    ));
+                }
+                self.writes.lock().unwrap().push((
+                    key.to_string(),
+                    change,
+                    actor.id.clone(),
+                    payload,
+                ));
+                Ok(())
+            }
+        }
+
+        struct Rig {
+            state:  AppState,
+            store:  Arc<Store>,
+            events: Arc<InMemoryAuditLog>,
+        }
+
+        impl Rig {
+            /// `acme` served, `globex` held, `initech` served and suspended.
+            fn new(refuse: bool) -> Self {
+                let store = Arc::new(Store {
+                    refuse,
+                    ..Store::default()
+                });
+                let events = Arc::new(InMemoryAuditLog::new());
+                let state = make_multitenant_state()
+                    .with_tenant_store(store.clone())
+                    .with_tenant_audit_log(events.clone());
+                let registry = state.tenant_registry().unwrap();
+                for key in ["acme", "initech"] {
+                    let executor = Arc::new(Executor::read_only(
+                        CompiledSchema::default(),
+                        Arc::new(StubAdapter),
+                    ));
+                    registry.upsert(key, executor);
+                }
+                registry.suspend("initech").unwrap();
+                assert!(registry.hold(
+                    "globex",
+                    HoldReason::Unreachable("connection refused".to_string()),
+                    None
+                ));
+                Self {
+                    state,
+                    store,
+                    events,
+                }
+            }
+
+            fn writes(&self) -> Vec<Write> {
+                self.store.writes.lock().unwrap().clone()
+            }
+
+            fn status(&self, key: &str) -> Option<TenantStatus> {
+                self.state.tenant_registry().unwrap().tenant_status(key).ok()
+            }
+
+            async fn suspend(&self, key: &str) -> Result<(), super::super::super::types::ApiError> {
+                admin::suspend_tenant_handler(
+                    State(self.state.clone()),
+                    Path(key.to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await
+                .map(drop)
+            }
+
+            async fn resume(&self, key: &str) -> Result<(), super::super::super::types::ApiError> {
+                admin::resume_tenant_handler(
+                    State(self.state.clone()),
+                    Path(key.to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await
+                .map(drop)
+            }
+
+            /// The events the separate audit log holds for `key`.
+            async fn logged(&self, key: &str) -> usize {
+                self.events.events_for(key, 100, 0).await.unwrap().len()
+            }
+        }
+
+        /// A store that cannot be written answers 503 and says nothing of why: the reason
+        /// is the control database's, and goes to the log.
+        fn unwritten(refused: &super::super::super::types::ApiError) {
+            assert_eq!(refused.code, "SERVICE_UNAVAILABLE", "{refused}");
+            assert!(!refused.error.contains("hunter2"), "{refused}");
+        }
+
+        #[tokio::test]
+        async fn a_suspension_is_written_with_its_event_and_logged_once() {
+            let rig = Rig::new(false);
+            answer(rig.suspend("acme").await);
+            assert_eq!(
+                rig.writes(),
+                vec![(
+                    "acme".to_string(),
+                    TenantChange::Suspended,
+                    Some("admin_token".to_string()),
+                    None
+                )]
+            );
+            assert_eq!(rig.status("acme"), Some(TenantStatus::Suspended));
+            assert_eq!(rig.logged("acme").await, 0, "the store records the event");
+        }
+
+        #[tokio::test]
+        async fn a_suspension_the_store_refuses_changes_nothing() {
+            let rig = Rig::new(true);
+            unwritten(&refusal(rig.suspend("acme").await));
+            assert_eq!(rig.status("acme"), Some(TenantStatus::Active));
+        }
+
+        #[tokio::test]
+        async fn a_resumption_is_written_with_its_event() {
+            let rig = Rig::new(false);
+            answer(rig.resume("initech").await);
+            let writes = rig.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert_eq!((writes[0].0.as_str(), writes[0].1), ("initech", TenantChange::Resumed));
+            assert_eq!(rig.status("initech"), Some(TenantStatus::Active));
+        }
+
+        #[tokio::test]
+        async fn a_resumption_the_store_refuses_changes_nothing() {
+            let rig = Rig::new(true);
+            unwritten(&refusal(rig.resume("initech").await));
+            assert_eq!(rig.status("initech"), Some(TenantStatus::Suspended));
+        }
+
+        #[tokio::test]
+        async fn a_deletion_is_written_with_its_payload() {
+            let rig = Rig::new(false);
+            let _ = answer(delete_tenant(&rig.state, "acme", false).await);
+            let writes = rig.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert_eq!((writes[0].0.as_str(), writes[0].1), ("acme", TenantChange::Removed));
+            assert_eq!(writes[0].3.as_ref().unwrap()["purged"], false);
+            assert_eq!(rig.status("acme"), None);
+            assert_eq!(rig.logged("acme").await, 0, "the store records the event");
+        }
+
+        #[tokio::test]
+        async fn a_deletion_the_store_refuses_changes_nothing() {
+            let rig = Rig::new(true);
+            unwritten(&refusal(delete_tenant(&rig.state, "acme", false).await));
+            assert_eq!(rig.status("acme"), Some(TenantStatus::Active));
+        }
+
+        #[tokio::test]
+        async fn a_held_tenants_deletion_is_written_too() {
+            let rig = Rig::new(false);
+            let _ = answer(delete_tenant(&rig.state, "globex", false).await);
+            let writes = rig.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert_eq!((writes[0].0.as_str(), writes[0].1), ("globex", TenantChange::Removed));
+            assert_eq!(writes[0].3.as_ref().unwrap()["held"], true);
+            assert_eq!(rig.status("globex"), None);
+        }
+
+        #[tokio::test]
+        async fn a_held_tenants_deletion_the_store_refuses_changes_nothing() {
+            let rig = Rig::new(true);
+            unwritten(&refusal(delete_tenant(&rig.state, "globex", false).await));
+            assert_eq!(rig.status("globex"), Some(TenantStatus::Held));
+        }
+
+        /// A request refused for its own reasons writes nothing.
+        #[tokio::test]
+        async fn a_refused_request_writes_nothing() {
+            let rig = Rig::new(false);
+            rig.state.domain_registry().register("acme.com", "acme");
+            assert_eq!(refusal(delete_tenant(&rig.state, "acme", false).await).code, "CONFLICT");
+            assert_eq!(refusal(delete_tenant(&rig.state, "gone", false).await).code, "NOT_FOUND");
+            assert_eq!(refusal(rig.suspend("globex").await).code, "CONFLICT");
+            assert_eq!(refusal(rig.suspend("gone").await).code, "NOT_FOUND");
+            assert_eq!(refusal(rig.resume("gone").await).code, "NOT_FOUND");
+            assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+        }
+
+        /// Without a store, the separate audit log keeps recording, as before.
+        #[tokio::test]
+        async fn without_a_store_the_audit_log_records() {
+            let events = Arc::new(InMemoryAuditLog::new());
+            let state = make_multitenant_state().with_tenant_audit_log(events.clone());
+            let executor =
+                Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter)));
+            state.tenant_registry().unwrap().upsert("acme", executor);
+            let _ = answer(
+                admin::suspend_tenant_handler(
+                    State(state.clone()),
+                    Path("acme".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await,
+            );
+            assert_eq!(events.events_for("acme", 100, 0).await.unwrap().len(), 1);
+        }
+    }
+
     #[test]
     fn a_conflict_answers_409() {
         use axum::response::IntoResponse;
