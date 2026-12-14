@@ -240,7 +240,7 @@ pub async fn separation_refusals(
 /// control role's rights. The pin is a startup option, so a role default cannot change it.
 #[must_use]
 pub fn connect_options(options: PgConnectOptions) -> PgConnectOptions {
-    options.options(std::iter::empty::<(&str, &str)>())
+    options.options([("search_path", format!("pg_catalog,{CONTROL_SCHEMA}"))])
 }
 
 #[cfg(test)]
