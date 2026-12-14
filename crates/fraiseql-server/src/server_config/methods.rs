@@ -540,6 +540,34 @@ impl ServerConfig {
         self.graphql_incremental_batch_size.unwrap_or(100)
     }
 
+    /// `[tenancy.persistence]`: persistence needs the tenancy runtime and a usable
+    /// `secret_ref_prefix`, and a prefix needs persistence to be read at all.
+    fn validate_tenancy_persistence(&self) -> Result<(), String> {
+        let persistence = &self.tenancy.persistence;
+        if let Some(prefix) = &persistence.secret_ref_prefix {
+            crate::tenancy::secret_ref::SecretRefScope::new(prefix)?;
+            if !persistence.enabled {
+                return Err("[tenancy.persistence] secret_ref_prefix is set but enabled is \
+                            false: nothing would read it"
+                    .to_string());
+            }
+        }
+        if !persistence.enabled {
+            return Ok(());
+        }
+        if !self.tenancy.runtime.enabled {
+            return Err("[tenancy.persistence] enabled requires [tenancy.runtime] enabled: \
+                        there are no tenants to keep without it"
+                .to_string());
+        }
+        if persistence.secret_ref_prefix.is_none() {
+            return Err("[tenancy.persistence] enabled requires secret_ref_prefix: the path \
+                        under which each tenant's secrets live in the secrets backend"
+                .to_string());
+        }
+        Ok(())
+    }
+
     /// Validate configuration.
     ///
     /// # Errors
@@ -595,6 +623,8 @@ impl ServerConfig {
         if self.tenancy.storage_quota.interval_secs == 0 {
             return Err("[tenancy.storage_quota] interval_secs must be at least 1".to_string());
         }
+
+        self.validate_tenancy_persistence()?;
 
         // Enriched identity (#1324): `provision` is legal on one of the two
         // profiles that share `EnrichmentQueryConfig`.
