@@ -1572,6 +1572,40 @@ mod tenant_admin_tests {
             assert!(refused.error.contains("held"), "{refused}");
         }
 
+        /// The body `GET /health` answers for `state`, with its status code.
+        async fn health(state: AppState) -> (axum::http::StatusCode, serde_json::Value) {
+            use axum::response::IntoResponse;
+            let response =
+                crate::routes::health::health_handler(State(state)).await.into_response();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice(&body).unwrap())
+        }
+
+        /// `/health` answers without a token, so it counts held tenants and names none.
+        #[tokio::test]
+        async fn a_held_tenant_degrades_health_which_only_counts_it() {
+            let (code, body) = health(state()).await;
+            assert_eq!(code, axum::http::StatusCode::OK, "{body}");
+            assert_eq!(body["status"], "degraded", "{body}");
+            assert_eq!(body["tenants"]["held"], 1, "{body}");
+            let text = body.to_string();
+            assert!(!text.contains("acme") && !text.contains("connection refused"), "{text}");
+        }
+
+        #[tokio::test]
+        async fn with_nothing_held_health_counts_none() {
+            let (_, body) = health(make_multitenant_state()).await;
+            assert_eq!(body["status"], "healthy", "{body}");
+            assert_eq!(body["tenants"]["held"], 0, "{body}");
+        }
+
+        #[tokio::test]
+        async fn without_the_tenancy_runtime_health_has_no_tenants() {
+            let (_, body) = health(make_single_tenant_state()).await;
+            assert!(body.get("tenants").is_none(), "{body}");
+        }
+
         #[tokio::test]
         async fn a_held_tenants_events_can_be_read() {
             let state = state()

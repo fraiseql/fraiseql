@@ -833,6 +833,7 @@ mod health_tests {
             secrets: None,
             #[cfg(feature = "federation")]
             federation: None,
+            tenants: None,
             version: "2.0.0-a1".to_string(),
             schema_hash: Some("abc123def456abc1".to_string()),
         };
@@ -858,6 +859,7 @@ mod health_tests {
             cache:        None,
             secrets:      None,
             federation:   None,
+            tenants:      None,
             version:      "2.0.0".to_string(),
             schema_hash:  None,
         };
@@ -890,6 +892,7 @@ mod health_tests {
                     state:    CircuitHealthState::Open,
                 }],
             }),
+            tenants:      None,
             version:      "2.0.0".to_string(),
             schema_hash:  None,
         };

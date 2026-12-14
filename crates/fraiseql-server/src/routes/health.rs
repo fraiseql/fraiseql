@@ -41,6 +41,11 @@ pub struct HealthResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub federation: Option<FederationHealth>,
 
+    /// Tenants, when the tenancy runtime is on: how many are held. Only a count, since this
+    /// route answers without a token: which tenants are held, and why, is for the admin API.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenants: Option<TenantsHealth>,
+
     /// Server version.
     pub version: String,
 
@@ -51,6 +56,13 @@ pub struct HealthResponse {
     /// a schema mismatch (e.g. partial rollout or stale deployment).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_hash: Option<String>,
+}
+
+/// The tenancy runtime's health.
+#[derive(Debug, Serialize)]
+pub struct TenantsHealth {
+    /// Stored tenants that could not be restored: each answers 503 until it is.
+    pub held: usize,
 }
 
 /// Federation circuit breaker health snapshot.
@@ -255,6 +267,7 @@ pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse 
         secrets,
         #[cfg(feature = "federation")]
         federation,
+        tenants: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
         schema_hash,
     };

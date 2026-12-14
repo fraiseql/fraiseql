@@ -1224,6 +1224,45 @@ mod held {
         assert!(registry.held("acme").is_none());
     }
 
+    /// `fraiseql_tenants_held` follows the held map through holds, a removal and both
+    /// kinds of registration.
+    #[cfg(feature = "metrics")]
+    #[test]
+    fn the_held_gauge_counts_held_tenants() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let gauge = || {
+            handle
+                .render()
+                .lines()
+                .find_map(|line| line.strip_prefix("fraiseql_tenants_held ").map(str::to_string))
+        };
+        let registry = registry();
+        metrics::with_local_recorder(&recorder, || {
+            assert!(registry.hold("acme", unreachable(), None));
+            assert!(registry.hold("globex", unreachable(), None));
+        });
+        assert_eq!(gauge().as_deref(), Some("2"));
+        metrics::with_local_recorder(&recorder, || registry.remove("acme").unwrap());
+        assert_eq!(gauge().as_deref(), Some("1"));
+        metrics::with_local_recorder(&recorder, || {
+            registry.upsert("globex", tenant_executor("globex"));
+        });
+        assert_eq!(gauge().as_deref(), Some("0"));
+        metrics::with_local_recorder(&recorder, || {
+            assert!(registry.hold("initech", unreachable(), None));
+        });
+        assert_eq!(gauge().as_deref(), Some("1"));
+        metrics::with_local_recorder(&recorder, || {
+            registry.upsert_with_quota(
+                "initech",
+                tenant_executor("initech"),
+                TenantQuota::default(),
+            );
+        });
+        assert_eq!(gauge().as_deref(), Some("0"));
+    }
+
     #[test]
     fn removing_a_held_tenant_forgets_it() {
         let registry = registry();
