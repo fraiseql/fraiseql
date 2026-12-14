@@ -754,6 +754,9 @@
         },
         "storage_quota": {
           "interval_secs": 300
+        },
+        "persistence": {
+          "enabled": false
         }
       }
     },
@@ -3338,6 +3341,13 @@
             "interval_secs": 300
           }
         },
+        "persistence": {
+          "description": "Whether registered tenants and domains are kept across restarts\n(`[tenancy.persistence]`, #1637).",
+          "$ref": "#/$defs/TenancyPersistenceConfig",
+          "default": {
+            "enabled": false
+          }
+        },
         "mode": {
           "not": {},
           "deprecated": true,
@@ -3373,6 +3383,25 @@
           "format": "uint64",
           "minimum": 0,
           "default": 300
+        }
+      },
+      "additionalProperties": false
+    },
+    "TenancyPersistenceConfig": {
+      "description": "`[tenancy.persistence]`: keep registered tenants, their domains and their events in\nschema `fraiseql_control`, and restore them at boot (#1637).\n\nA stored tenant names its database through a reference into the server's secrets\nbackend, never a URL: `<secret_ref_prefix>/<key>/primary` for its pool, and\n`<secret_ref_prefix>/<key>/replica/<n>` for a read replica.\n\n```toml\n[tenancy.persistence]\nenabled = true\nsecret_ref_prefix = \"fraiseql/tenants\"\n```",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Keep registrations across restarts. Defaults to `false`: tenants live in memory.",
+          "type": "boolean",
+          "default": false
+        },
+        "secret_ref_prefix": {
+          "description": "The path under which each tenant's secrets live in the secrets backend. Required\nwhen `enabled`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

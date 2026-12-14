@@ -136,6 +136,9 @@ impl FunctionDispatchConfig {
 #[path = "admin_auth_max_failures_tests.rs"]
 mod admin_auth_max_failures_tests;
 #[cfg(test)]
+#[path = "tenancy_persistence_tests.rs"]
+mod tenancy_persistence_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 #[path = "toml_1_1_tests.rs"]
@@ -1724,6 +1727,34 @@ pub struct TenancyServerConfig {
     /// How often tenant storage quotas are measured (`[tenancy.storage_quota]`, #633).
     #[serde(default)]
     pub storage_quota: TenancyStorageQuotaConfig,
+    /// Whether registered tenants and domains are kept across restarts
+    /// (`[tenancy.persistence]`, #1637).
+    #[serde(default)]
+    pub persistence:   TenancyPersistenceConfig,
+}
+
+/// `[tenancy.persistence]`: keep registered tenants, their domains and their events in
+/// schema `fraiseql_control`, and restore them at boot (#1637).
+///
+/// A stored tenant names its database through a reference into the server's secrets
+/// backend, never a URL: `<secret_ref_prefix>/<key>/primary` for its pool, and
+/// `<secret_ref_prefix>/<key>/replica/<n>` for a read replica.
+///
+/// ```toml
+/// [tenancy.persistence]
+/// enabled = true
+/// secret_ref_prefix = "fraiseql/tenants"
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TenancyPersistenceConfig {
+    /// Keep registrations across restarts. Defaults to `false`: tenants live in memory.
+    #[serde(default)]
+    pub enabled:           bool,
+    /// The path under which each tenant's secrets live in the secrets backend. Required
+    /// when `enabled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref_prefix: Option<String>,
 }
 
 /// Tenant storage-quota measurement (`[tenancy.storage_quota]`, #633).
