@@ -15,7 +15,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
-use super::{CONTROL_SCHEMA, Check, separation_refusals};
+use super::{CONTROL_SCHEMA, Check, connect_options, separation_refusals};
 
 const PASSWORD: &str = "fq_control_schema_test";
 
@@ -80,6 +80,20 @@ impl Pair {
         let out = separation_refusals(&pool, CONTROL_SCHEMA, engine, &self.control).await.unwrap();
         pool.close().await;
         out
+    }
+
+    /// A one-connection pool as the control role, pinned as the server pins it, or not.
+    async fn control_pool(&self, pinned: bool) -> PgPool {
+        let options = PgConnectOptions::from_str(&self.db.url())
+            .unwrap()
+            .username(&self.control)
+            .password(PASSWORD);
+        let options = if pinned {
+            connect_options(options)
+        } else {
+            options
+        };
+        PgPoolOptions::new().max_connections(1).connect_with(options).await.unwrap()
     }
 
     async fn run(&self, sql: &str) {
@@ -431,4 +445,61 @@ async fn a_domain_the_engine_owns_is_refused() {
         &[],
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_control_connection_resolves_names_in_the_catalog_and_the_control_schema_only() {
+    let Some(pair) = Pair::new("pin").await else {
+        return;
+    };
+    let pool = pair.control_pool(true).await;
+    let path: String = sqlx::query_scalar("SHOW search_path").fetch_one(&pool).await.unwrap();
+    pool.close().await;
+    pair.finish().await;
+    assert_eq!(path, "pg_catalog,fraiseql_control");
+}
+
+#[tokio::test]
+async fn a_role_default_does_not_move_the_pin() {
+    let Some(pair) = Pair::new("pinrole").await else {
+        return;
+    };
+    pair.run("ALTER ROLE {c} SET search_path = public").await;
+    let pool = pair.control_pool(true).await;
+    let path: String = sqlx::query_scalar("SHOW search_path").fetch_one(&pool).await.unwrap();
+    pool.close().await;
+    pair.finish().await;
+    assert_eq!(path, "pg_catalog,fraiseql_control");
+}
+
+#[tokio::test]
+async fn a_function_the_engine_plants_in_public_does_not_run_on_a_control_connection() {
+    let Some(pair) = Pair::new("plant").await else {
+        return;
+    };
+    // An exact argument match beats pg_catalog's lower(text) wherever `public` is searched.
+    pair.run(
+        "GRANT CREATE ON SCHEMA public TO {e};
+         SET ROLE {e};
+         CREATE FUNCTION public.lower(varchar) RETURNS text LANGUAGE sql AS 'SELECT ''planted''';
+         RESET ROLE;",
+    )
+    .await;
+    let unpinned = lower_on(pair.control_pool(false).await).await;
+    let pinned = lower_on(pair.control_pool(true).await).await;
+    pair.finish().await;
+    // The plant is real: without the pin, the control role runs the engine's function.
+    assert_eq!(unpinned, "planted", "the planted function did not shadow lower()");
+    assert_eq!(pinned, "abc", "a control connection ran the engine's function");
+}
+
+/// `lower('ABC'::varchar)` on `pool`, which it closes.
+async fn lower_on(pool: PgPool) -> String {
+    let out: String = sqlx::query_scalar("SELECT lower($1::varchar)")
+        .bind("ABC")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    out
 }

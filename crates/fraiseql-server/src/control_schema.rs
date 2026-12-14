@@ -15,7 +15,7 @@
 //! refused at the first boot after an object receives it; the schema's DDL runs before the
 //! check, so that is the boot that created the object.
 
-use sqlx::PgPool;
+use sqlx::{PgPool, postgres::PgConnectOptions};
 
 /// The schema every control table lives in.
 pub const CONTROL_SCHEMA: &str = "fraiseql_control";
@@ -230,6 +230,17 @@ pub async fn separation_refusals(
     }
 
     Ok(out)
+}
+
+/// `options` for a control-pool connection: name resolution pinned to the catalog and the
+/// control schema.
+///
+/// Control SQL runs as the control role. A name it resolves through a schema the engine can
+/// create in, such as `public`, would let the engine plant an object that runs with the
+/// control role's rights. The pin is a startup option, so a role default cannot change it.
+#[must_use]
+pub fn connect_options(options: PgConnectOptions) -> PgConnectOptions {
+    options.options(std::iter::empty::<(&str, &str)>())
 }
 
 #[cfg(test)]
