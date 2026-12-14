@@ -258,6 +258,16 @@ pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse 
     #[cfg(not(feature = "federation"))]
     let status = determine_status(db_healthy, observers.as_ref(), secrets.as_ref());
 
+    let tenants = state.tenant_registry().map(|registry| TenantsHealth {
+        held: registry.held_count(),
+    });
+    // A held tenant answers 503 to its own requests while the server serves every other.
+    let status = if status == "healthy" && tenants.as_ref().is_some_and(|t| t.held > 0) {
+        "degraded"
+    } else {
+        status
+    };
+
     let response = HealthResponse {
         status: status.to_string(),
         database,
@@ -267,7 +277,7 @@ pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse 
         secrets,
         #[cfg(feature = "federation")]
         federation,
-        tenants: None,
+        tenants,
         version: env!("CARGO_PKG_VERSION").to_string(),
         schema_hash,
     };

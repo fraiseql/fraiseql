@@ -654,7 +654,9 @@ impl TenantExecutorRegistry {
             Entry::Vacant(vacant) => {
                 #[cfg(test)]
                 self.paused_before_replacing_an_entry(vacant.key());
-                self.held.remove(vacant.key());
+                if self.held.remove(vacant.key()).is_some() {
+                    self.publish_held();
+                }
                 vacant.insert(
                     TenantEntry::new(executor)
                         .with_default_minute_budget(self.default_minute_budget),
@@ -701,7 +703,9 @@ impl TenantExecutorRegistry {
             Entry::Vacant(vacant) => {
                 #[cfg(test)]
                 self.paused_before_replacing_an_entry(vacant.key());
-                self.held.remove(vacant.key());
+                if self.held.remove(vacant.key()).is_some() {
+                    self.publish_held();
+                }
                 vacant.insert(entry);
                 true
             },
@@ -954,14 +958,15 @@ impl TenantExecutorRegistry {
         match self.tenants.entry(key.to_string()) {
             Entry::Occupied(served) => {
                 served.remove();
-                Ok(())
             },
-            Entry::Vacant(vacant) => self
-                .held
-                .remove(vacant.key())
-                .map(|_| ())
-                .ok_or_else(|| FraiseQLError::not_found("tenant", key)),
+            Entry::Vacant(vacant) => {
+                self.held
+                    .remove(vacant.key())
+                    .ok_or_else(|| FraiseQLError::not_found("tenant", key))?;
+                self.publish_held();
+            },
         }
+        Ok(())
     }
 
     /// Suspend a tenant — data requests will return 503 until resumed.
@@ -1025,6 +1030,7 @@ impl TenantExecutorRegistry {
                         schema,
                     },
                 );
+                self.publish_held();
                 true
             },
         }
@@ -1036,7 +1042,19 @@ impl TenantExecutorRegistry {
         self.held.get(key).map(|held| held.value().clone())
     }
 
-    /// Every held tenant, sorted by key: what health, the metric and `doctor` report.
+    /// How many tenants are held.
+    #[must_use]
+    pub fn held_count(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Set `fraiseql_tenants_held` to the number of held tenants.
+    fn publish_held(&self) {
+        #[allow(clippy::cast_precision_loss)] // Reason: a gauge; f64 is the facade's type
+        metrics::gauge!("fraiseql_tenants_held").set(self.held.len() as f64);
+    }
+
+    /// Every held tenant, sorted by key: what the admin API and `doctor` report.
     #[must_use]
     pub fn held_tenants(&self) -> Vec<(String, HeldTenant)> {
         let mut held: Vec<(String, HeldTenant)> =
