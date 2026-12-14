@@ -20,7 +20,7 @@ use super::{CONTROL_SCHEMA, Check, separation_refusals};
 const PASSWORD: &str = "fq_control_schema_test";
 
 /// A fresh database with a separated pair: `engine` and `control` are two login roles,
-/// `control` owns schema `fraiseql_control`, a table and a sequence in it, and a
+/// `control` owns schema `fraiseql_control`, a table, a sequence and an enum in it, and a
 /// `SECURITY DEFINER` function nobody else may run.
 struct Pair {
     db:      FreshDatabase,
@@ -50,6 +50,7 @@ impl Pair {
                  SET ROLE {control};
                  CREATE TABLE {CONTROL_SCHEMA}.tenant (key text PRIMARY KEY, n int);
                  CREATE SEQUENCE {CONTROL_SCHEMA}.revision;
+                 CREATE TYPE {CONTROL_SCHEMA}.kind AS ENUM ('a');
                  CREATE FUNCTION {CONTROL_SCHEMA}.bump() RETURNS bigint
                      LANGUAGE sql SECURITY DEFINER AS 'SELECT 1::bigint';
                  REVOKE ALL ON FUNCTION {CONTROL_SCHEMA}.bump() FROM PUBLIC;
@@ -188,11 +189,16 @@ async fn one_role_for_both_is_refused() {
 
 #[tokio::test]
 async fn a_superuser_engine_is_refused() {
+    let Some(pair) = Pair::new("su").await else {
+        return;
+    };
+    pair.run("ALTER ROLE {e} SUPERUSER").await;
+    let refusals = pair.refusals().await;
+    pair.finish().await;
     // A superuser is a member of every role, so it also reaches everything the control role
-    // owns.
-    cell(
-        "su",
-        "ALTER ROLE {e} SUPERUSER",
+    // owns; the operator reads the cause first.
+    assert_refused(
+        &refusals,
         Check::EnginePrivileged,
         &[
             Check::Membership,
@@ -200,8 +206,8 @@ async fn a_superuser_engine_is_refused() {
             Check::TablePrivilege,
             Check::DefinerFunction,
         ],
-    )
-    .await;
+    );
+    assert_eq!(refusals[0].check, Check::EnginePrivileged, "the cause leads: {refusals:?}");
 }
 
 #[tokio::test]
@@ -397,4 +403,32 @@ async fn a_trigger_calling_a_function_the_engine_owns_is_refused() {
 async fn a_missing_schema_is_refused() {
     // Nothing in it to scan would otherwise pass every other check.
     cell("missing", "DROP SCHEMA fraiseql_control CASCADE", Check::Ownership, &[]).await;
+}
+
+#[tokio::test]
+async fn an_enum_the_engine_owns_is_refused() {
+    // Its owner can add values to a column the control role writes.
+    cell(
+        "enumown",
+        "CREATE TYPE fraiseql_control.status AS ENUM ('active');
+         ALTER TABLE fraiseql_control.tenant ADD COLUMN status fraiseql_control.status;
+         ALTER TYPE fraiseql_control.status OWNER TO {e}",
+        Check::Ownership,
+        &[],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_domain_the_engine_owns_is_refused() {
+    // Its owner can drop or replace the constraint a control column relies on.
+    cell(
+        "domainown",
+        "CREATE DOMAIN fraiseql_control.positive AS int CHECK (VALUE > 0);
+         ALTER TABLE fraiseql_control.tenant ADD COLUMN weight fraiseql_control.positive;
+         ALTER DOMAIN fraiseql_control.positive OWNER TO {e}",
+        Check::Ownership,
+        &[],
+    )
+    .await;
 }
