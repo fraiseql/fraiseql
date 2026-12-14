@@ -1,9 +1,16 @@
 //! Multi-tenancy infrastructure: pool factory, executor construction, health monitoring.
 
 pub mod audit;
+pub(crate) mod dispatch;
+pub mod key;
 pub mod pool_factory;
+pub mod registry;
 pub mod schema_isolation;
 
+#[cfg(test)]
+mod key_tests;
+#[cfg(test)]
+mod registry_tests;
 #[cfg(test)]
 mod tests;
 
@@ -11,10 +18,12 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use fraiseql_core::runtime::Executor;
 use fraiseql_error::Result;
+pub use key::{DomainRegistry, TenantKeyResolver};
 pub use pool_factory::{
     FromPoolConfig, TENANT_CACHE_ENABLED, TenantPoolConfig, create_tenant_executor,
     create_tenant_executor_with_adapter, destroy_tenant_schema, tenant_cache_config,
 };
+pub use registry::{TenantExecutorRegistry, TenantStatusSource};
 
 /// Type-erased async factory for creating tenant executors.
 ///

@@ -39,9 +39,9 @@ use fraiseql_server::{
             DeleteTenantQuery, TenantRegistrationRequest, delete_tenant_handler,
             upsert_tenant_handler,
         },
-        graphql::{AppState, tenant_registry::TenantExecutorRegistry},
+        graphql::AppState,
     },
-    tenancy::{TenantPoolConfig, make_executor_factory},
+    tenancy::{TenantPoolConfig, make_executor_factory, registry::TenantExecutorRegistry},
 };
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};

@@ -10,7 +10,8 @@ use tracing::{debug, warn};
 use super::{AsyncOperationsRuntime, store::ClaimedOperation};
 use crate::{
     admission::{Refusal, Tenant, audit},
-    routes::graphql::{AppState, tenant_dispatch},
+    routes::graphql::AppState,
+    tenancy::dispatch,
 };
 
 /// Run one worker loop until the task is aborted (graceful shutdown).
@@ -132,15 +133,11 @@ pub(crate) async fn execute_claimed(
     // Submission charged the document to the tenant's budgets; its `before:mutation`
     // hooks' reads are charged here, as they run, with that charge counted toward the
     // per-request budget.
-    let request_reads = tenant_dispatch::admitted_request_read_meter(
+    let request_reads = dispatch::admitted_request_read_meter(
         state,
         op.tenant_key.as_deref(),
         Some(&ctx),
-        tenant_dispatch::estimate_request_cost(
-            &op.document,
-            op.variables.as_ref(),
-            &dispatch.executor,
-        ),
+        dispatch::estimate_request_cost(&op.document, op.variables.as_ref(), &dispatch.executor),
     );
     let execution = crate::request_scope::scoped(
         crate::request_scope::RequestScope {

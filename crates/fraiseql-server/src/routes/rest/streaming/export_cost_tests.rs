@@ -176,7 +176,7 @@ async fn an_export_the_meter_refuses_sends_nothing() {
 /// The meter `acme`'s registry lends, its window [`UNBOUNDED_EXPORT`] plus one batch: the
 /// export, then its second batch, fit; its third does not.
 fn tenant_window_meter() -> Arc<dyn CostMeter> {
-    use crate::routes::graphql::{TenantExecutorRegistry, tenant_registry::TenantQuota};
+    use crate::tenancy::{TenantExecutorRegistry, registry::TenantQuota};
 
     let schema = export_schema();
     let executor = executor_over(&schema, Vec::new());
@@ -193,7 +193,7 @@ fn tenant_window_meter() -> Arc<dyn CostMeter> {
             ..TenantQuota::default()
         },
     );
-    crate::routes::graphql::tenant_dispatch::tenant_cost_meter(&registry, "acme", None)
+    crate::tenancy::dispatch::tenant_cost_meter(&registry, "acme", None)
         .expect("acme has a cost budget")
 }
 

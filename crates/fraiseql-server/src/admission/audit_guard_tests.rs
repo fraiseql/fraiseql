@@ -345,7 +345,7 @@ fn sources(root: &std::path::Path, dir: &std::path::Path, files: &mut Vec<String
 
 /// Whether `file` is the tenant seam itself: admission, and the dispatch module it calls.
 fn is_seam(file: &str) -> bool {
-    file.starts_with("admission/") || file == "routes/graphql/tenant_dispatch.rs"
+    file.starts_with("admission/") || file == "tenancy/dispatch.rs"
 }
 
 /// Where a tenant call is made outside the seam and not classified in `TENANT_CALLERS`.
@@ -402,7 +402,7 @@ fn a_direct_tenant_call_is_reported() {
             let executor = state.app.executor_for_tenant(key);
             charge(state)
         }
-        fn charge(state: AppState) { tenant_dispatch::charge_cost_budget(state, None, None, None); }
+        fn charge(state: AppState) { dispatch::charge_cost_budget(state, None, None, None); }
     ";
     let found = unclassified_tenant_calls("routes/injected.rs", src);
     assert_eq!(

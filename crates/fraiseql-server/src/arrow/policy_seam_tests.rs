@@ -317,9 +317,8 @@ async fn an_unsanitised_database_error_over_flight_keeps_its_text() {
 #[tokio::test]
 async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_default() {
     let state = failing_server(false).await.build_app_state();
-    let registry = Arc::new(crate::routes::graphql::tenant_registry::TenantExecutorRegistry::new(
-        state.executor.clone(),
-    ));
+    let registry =
+        Arc::new(crate::tenancy::registry::TenantExecutorRegistry::new(state.executor.clone()));
     let seam = PolicyGatedExecutor::new(state.with_tenant_registry(registry));
 
     let mut bound = flight_session_context();
@@ -356,9 +355,8 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
 #[tokio::test]
 async fn a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor() {
     let state = failing_server(false).await.build_app_state();
-    let registry = Arc::new(crate::routes::graphql::tenant_registry::TenantExecutorRegistry::new(
-        state.executor.clone(),
-    ));
+    let registry =
+        Arc::new(crate::tenancy::registry::TenantExecutorRegistry::new(state.executor.clone()));
     let tenant = failing_server_naming(false, "tenant_registered_shadow").await.build_app_state();
     registry.upsert("tenant-registered", tenant.executor.load_full());
     let seam = PolicyGatedExecutor::new(state.with_tenant_registry(registry));
@@ -444,7 +442,7 @@ mod tenant_records {
     };
     use crate::{
         admission::audit::captured,
-        routes::graphql::tenant_registry::{TenantExecutorRegistry, TenantQuota},
+        tenancy::registry::{TenantExecutorRegistry, TenantQuota},
     };
 
     /// The seam over a registry holding tenant `t-flight` under `quota`, with `adjust`

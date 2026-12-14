@@ -724,7 +724,7 @@ shard = "matrix"
 
 [[site]]
 id = "tenancy.hint-mismatch"
-file = "crates/fraiseql-server/src/routes/graphql/tenant_key.rs"
+file = "crates/fraiseql-server/src/tenancy/key.rs"
 function = "resolve"
 anchor = "hints.iter().find(|(_, named)| Some(named.as_str()) != bound)"
 mutant = "hints.iter().find(|(_, named)| Some(named.as_str()) != bound && false)"
@@ -896,7 +896,7 @@ shard = "function-tenant"
 
 [[site]]
 id = "tenancy.dispatch.executor"
-file = "crates/fraiseql-server/src/routes/graphql/tenant_dispatch.rs"
+file = "crates/fraiseql-server/src/tenancy/dispatch.rs"
 function = "dispatch_to_tenant"
 anchor = "state.executor_for_tenant(tenant_key)?"
 mutant = "state.executor_for_tenant({ let _ = tenant_key; None })?"
@@ -2550,7 +2550,7 @@ id = "audit.async-worker.dispatch"
 file = "crates/fraiseql-server/src/async_operations/worker.rs"
 function = "execute_claimed"
 anchor = "let dispatch = match tenant.dispatch(state) {"
-mutant = "let dispatch = match tenant_dispatch::dispatch_to_tenant(state, tenant.key()).map_err(Refusal::Dispatch) {"
+mutant = "let dispatch = match crate::tenancy::dispatch::dispatch_to_tenant(state, tenant.key()).map_err(Refusal::Dispatch) {"
 killers = [
   "a_tenant_suspended_before_the_worker_runs_its_operation_is_recorded_at_dispatch",
 ]
@@ -2606,7 +2606,7 @@ id = "audit.mcp.charge"
 file = "crates/fraiseql-server/src/mcp/handler.rs"
 function = "call_tool_from"
 anchor = "tenant.charge(state, security_context, cost).map_err(|refusal| match refusal {"
-mutant = "crate::routes::graphql::tenant_dispatch::charge_cost_budget(state, tenant.key(), security_context, cost).map_err(Refusal::Cost).map_err(|refusal| match refusal {"
+mutant = "crate::tenancy::dispatch::charge_cost_budget(state, tenant.key(), security_context, cost).map_err(Refusal::Cost).map_err(|refusal| match refusal {"
 killers = ["a_tenants_mcp_tool_calls_are_charged_to_its_cost_window"]
 shard = "mcp-tenant-dispatch"
 
@@ -5188,7 +5188,7 @@ shard = "function-tenant"
 
 [[site]]
 id = "audience.rebuild.tenant-write-gate"
-file = "crates/fraiseql-server/src/routes/graphql/tenant_registry.rs"
+file = "crates/fraiseql-server/src/tenancy/registry.rs"
 function = "gated"
 anchor = "Arc::new(executor.reconfigured(executor.config().clone().with_write_gate(gate)))"
 mutant = "Arc::new(executor.rebuild_with(executor.public_schema().clone(), executor.config().clone().with_write_gate(gate)))"
@@ -5534,7 +5534,7 @@ id = "audit.flight.tenant-dispatch"
 file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
 function = "PolicyGatedExecutor::execute_with_security"
 anchor = 'let dispatch = tenant.dispatch(&self.state).map_err(admission_refusal)?;'
-mutant = 'let dispatch = tenant_dispatch::dispatch_to_tenant(&self.state, tenant_key)?;'
+mutant = 'let dispatch = crate::tenancy::dispatch::dispatch_to_tenant(&self.state, tenant_key)?;'
 killers = ["a_session_over_its_tenants_request_rate_is_recorded_at_dispatch"]
 shard = "server-lib-flight-tenant-records"
 
@@ -5543,7 +5543,7 @@ id = "audit.flight.tenant-charge"
 file = "crates/fraiseql-server/src/arrow/policy_seam.rs"
 function = "PolicyGatedExecutor::execute_with_security"
 anchor = '.charge(&self.state, Some(security_context), estimated_cost)'
-mutant = '.key().map_or(Ok::<(), Refusal>(()), |_| Ok(())).and_then(|()| tenant_dispatch::charge_cost_budget(&self.state, tenant_key, Some(security_context), estimated_cost).map_err(Refusal::Cost))'
+mutant = '.key().map_or(Ok::<(), Refusal>(()), |_| Ok(())).and_then(|()| crate::tenancy::dispatch::charge_cost_budget(&self.state, tenant_key, Some(security_context), estimated_cost).map_err(Refusal::Cost))'
 killers = ["a_query_over_its_tenants_cost_budget_is_recorded_at_charge"]
 shard = "server-lib-flight-tenant-records"
 

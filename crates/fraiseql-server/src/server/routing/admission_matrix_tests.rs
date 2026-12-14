@@ -557,7 +557,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost | FunctionQueryReadCost => Applied(at(
                 "fraiseql-server/src/routes/graphql/handler.rs",
                 "execute_admitted",
-                "tenant_dispatch::admitted_request_read_meter",
+                "dispatch::admitted_request_read_meter",
             )),
             // A root `@stream`'s continuation batches; a `@defer` or nested `@stream`
             // delivery is answered whole and charged at admission.
@@ -601,11 +601,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => Applied(at(ASYNC, "submit", ".charge")),
             // The operation runs in the worker, which charges its hooks' and its functions'
             // reads as they run.
-            HookReadCost | FunctionQueryReadCost => Applied(at(
-                WORKER,
-                "execute_claimed",
-                "tenant_dispatch::admitted_request_read_meter",
-            )),
+            HookReadCost | FunctionQueryReadCost => {
+                Applied(at(WORKER, "execute_claimed", "dispatch::admitted_request_read_meter"))
+            },
             StreamDeliveryCost => NotApplicable(
                 "the operation's result is produced whole and stored, never delivered in batches",
             ),
@@ -669,7 +667,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost | FunctionQueryReadCost => Applied(at(
                 "fraiseql-server/src/mcp/handler.rs",
                 "call_tool_from",
-                "tenant_dispatch::tenant_cost_meter",
+                "dispatch::tenant_cost_meter",
             )),
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
@@ -702,7 +700,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost | FunctionQueryReadCost => Applied(at(
                 FLIGHT,
                 "execute_with_security",
-                "tenant_dispatch::admitted_request_read_meter",
+                "dispatch::admitted_request_read_meter",
             )),
             // `flights_graphql_ticket_is_executed_whole_before_it_streams` pins it.
             StreamDeliveryCost => NotApplicable(
@@ -728,7 +726,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => Applied(at(
                 "fraiseql-server/src/routes/grpc/mod.rs",
                 "cost_meter",
-                "tenant_dispatch::registry_cost_meter",
+                "dispatch::registry_cost_meter",
             )),
             FunctionQueryReadCost => NotApplicable(
                 "no call runs a function-backed query: the descriptor registers no method for \
@@ -768,12 +766,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
             TenantCostBudget => Applied(at(
                 "fraiseql-server/src/query_bridge.rs",
                 "execute_query",
-                "tenant_dispatch::charge_tenant_cost",
+                "dispatch::charge_tenant_cost",
             )),
             HookReadCost | FunctionQueryReadCost => Applied(at(
                 "fraiseql-server/src/query_bridge.rs",
                 "execute_query",
-                "tenant_dispatch::registry_admitted_request_read_meter",
+                "dispatch::registry_admitted_request_read_meter",
             )),
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },

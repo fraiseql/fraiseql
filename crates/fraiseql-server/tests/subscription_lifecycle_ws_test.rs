@@ -745,8 +745,7 @@ async fn tenant_fail_closed_gate_activates_on_the_live_ws_path() {
         ))
     };
     let app = fraiseql_server::routes::graphql::AppState::new(executor());
-    let registry =
-        fraiseql_server::routes::graphql::TenantExecutorRegistry::new(Arc::clone(&app.executor));
+    let registry = fraiseql_server::tenancy::TenantExecutorRegistry::new(Arc::clone(&app.executor));
     registry.upsert("tenant_a", executor());
     registry.upsert("tenant_b", executor());
     let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
@@ -880,8 +879,9 @@ async fn an_anonymous_upgrade_is_refused_where_auth_is_required() {
 
 mod tenant_admission {
     use fraiseql_core::runtime::Executor;
-    use fraiseql_server::routes::graphql::{
-        AppState, TenantExecutorRegistry, tenant_registry::TenantQuota,
+    use fraiseql_server::{
+        routes::graphql::AppState,
+        tenancy::{TenantExecutorRegistry, registry::TenantQuota},
     };
     use fraiseql_test_utils::failing_adapter::FailingAdapter;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;

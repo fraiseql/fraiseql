@@ -3404,7 +3404,7 @@ mod cost_budgets {
         schema::CostBudgetConfig,
         security::{OidcConfig, OidcValidator},
     };
-    use fraiseql_server::routes::graphql::{TenantExecutorRegistry, tenant_registry::TenantQuota};
+    use fraiseql_server::tenancy::{TenantExecutorRegistry, registry::TenantQuota};
     use fraiseql_test_support::issuer::TestIssuer;
 
     use super::*;

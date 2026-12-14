@@ -28,7 +28,10 @@ use fraiseql_core::{
 use fraiseql_test_utils::failing_adapter::FailingAdapter;
 use serde_json::json;
 
-use crate::routes::graphql::{AppState, TenantExecutorRegistry, tenant_registry::TenantQuota};
+use crate::{
+    routes::graphql::AppState,
+    tenancy::{TenantExecutorRegistry, registry::TenantQuota},
+};
 
 /// The surfaces driven here, by their admission-matrix name: every surface whose
 /// `HookReadCost` cell is applied.

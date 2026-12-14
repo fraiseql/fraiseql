@@ -505,7 +505,7 @@ mod http_cache {
         let (router, _) = router_with(
             |_| {},
             |state| {
-                let domains = crate::routes::graphql::tenant_key::DomainRegistry::new();
+                let domains = crate::tenancy::key::DomainRegistry::new();
                 domains.register("acme.example", "acme");
                 state.with_domain_registry(Arc::new(domains))
             },

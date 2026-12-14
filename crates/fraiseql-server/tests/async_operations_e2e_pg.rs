@@ -6,7 +6,7 @@
 //! semantics drive `AsyncOperationStore` directly, with no server and so no worker — they are
 //! about what the store's conditional UPDATEs allow, simulating a dead worker needs a hand on
 //! `heartbeat_at`, and a live worker polls the same `claim` and takes the rows they plant.
-//! Multi-tenant execution routing rides the same `tenant_dispatch` seam as `/graphql` and MCP
+//! Multi-tenant execution routing rides the same `tenancy::dispatch` seam as `/graphql` and MCP
 //! (#858's two-tenant e2e pins that seam); here the recorded `tenant_key` is asserted through
 //! submission and the single-tenant dispatch path, and the worker is driven under a tenant
 //! registry to show it dispatches to the stored tenant.
@@ -38,8 +38,9 @@ use fraiseql_core::{
 use fraiseql_server::{
     async_operations::{AsyncOperationStore, AsyncOperationsRuntime, worker},
     request_scope::RequestScope,
-    routes::graphql::{AppState, tenant_registry::TenantExecutorRegistry},
+    routes::graphql::AppState,
     server_config::{AsyncOperationsConfig, ServerConfig},
+    tenancy::registry::TenantExecutorRegistry,
 };
 use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
 use serde_json::{Value, json};

@@ -286,7 +286,7 @@ impl Server {
             .with_tenant_status_source(
                 state
                     .tenant_registry()
-                    .map(|r| Arc::clone(r) as Arc<dyn crate::routes::graphql::TenantStatusSource>),
+                    .map(|r| Arc::clone(r) as Arc<dyn crate::tenancy::TenantStatusSource>),
             );
 
         // #596/#539: hand the subscription path what the GraphQL handler resolves a

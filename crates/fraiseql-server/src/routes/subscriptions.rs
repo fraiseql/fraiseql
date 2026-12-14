@@ -69,11 +69,12 @@ use crate::middleware::stream_auth::{StreamAuthGuard, StreamPrincipal, StreamRef
 use crate::{
     admission::{Refusal, Tenant},
     extractors::OptionalSecurityContext,
-    routes::graphql::{AppState, TenantStatusSource},
+    routes::graphql::AppState,
     subscriptions::{
         lifecycle::SubscriptionLifecycle,
         protocol::{ProtocolCodec, WsProtocol},
     },
+    tenancy::TenantStatusSource,
 };
 
 // ── Subscription metrics (module-level atomics) ──────────────────────
@@ -812,7 +813,7 @@ fn admit_subscription(
     principal: Option<&SecurityContext>,
 ) -> Result<(), Refusal> {
     let executor = tenant.executor(app)?;
-    let cost = crate::routes::graphql::tenant_dispatch::estimate_request_cost(
+    let cost = crate::tenancy::dispatch::estimate_request_cost(
         document.text(),
         Some(variables),
         &executor,

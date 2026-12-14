@@ -24,11 +24,12 @@ use fraiseql_core::{
 use fraiseql_server::{
     middleware::ClientAddress,
     routes::{
-        graphql::{AppState, TenantExecutorRegistry, tenant_registry::TenantQuota},
+        graphql::AppState,
         subscriptions::{SubscriptionState, subscription_handler},
     },
     service_account::ServicePrincipal,
     subscriptions::{ConnectionCaps, Holder, OpenConnections},
+    tenancy::{TenantExecutorRegistry, registry::TenantQuota},
 };
 use fraiseql_test_utils::failing_adapter::FailingAdapter;
 use futures::{SinkExt, StreamExt};

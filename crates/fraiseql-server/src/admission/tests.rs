@@ -20,9 +20,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{AdmissionPolicy, identify};
-use crate::routes::graphql::{
-    AppState, TenantExecutorRegistry, graphql_get_handler, graphql_handler,
-    tenant_registry::TenantQuota,
+use crate::{
+    routes::graphql::{AppState, graphql_get_handler, graphql_handler},
+    tenancy::{TenantExecutorRegistry, registry::TenantQuota},
 };
 
 /// An executor whose `users` query answers one row with this `id`.
@@ -207,7 +207,7 @@ fn a_record_of_another_tenants_resource_names_its_holder() {
 #[test]
 fn the_default_tenants_name_is_no_tenant_key() {
     let name = super::audit::DEFAULT_TENANT_NAME;
-    assert!(crate::routes::graphql::tenant_key::validate_tenant_key(name).is_err());
+    assert!(crate::tenancy::key::validate_tenant_key(name).is_err());
     assert!(fraiseql_storage::ObjectTenant::new(Some(name)).is_err());
 }
 

@@ -419,7 +419,7 @@ mod ws_admission {
     };
 
     use super::*;
-    use crate::routes::graphql::TenantExecutorRegistry;
+    use crate::tenancy::TenantExecutorRegistry;
 
     /// The server's `/ws` behind `idp`, with tenant `acme` registered (suspended when
     /// `suspended`), served on an ephemeral port.

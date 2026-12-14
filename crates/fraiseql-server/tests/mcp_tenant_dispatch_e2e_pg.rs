@@ -34,11 +34,11 @@ use fraiseql_core::{
 };
 use fraiseql_server::{
     mcp::handler::FraiseQLMcpService,
-    routes::graphql::{
-        AppState,
-        tenant_registry::{TenantExecutorRegistry, TenantQuota},
+    routes::graphql::AppState,
+    tenancy::{
+        TenantPoolConfig, create_tenant_executor,
+        registry::{TenantExecutorRegistry, TenantQuota},
     },
-    tenancy::{TenantPoolConfig, create_tenant_executor},
 };
 use fraiseql_test_support::try_database_url;
 use serde_json::Value;

@@ -24,9 +24,7 @@ use fraiseql_storage::{
 use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
 use super::FunctionStorageService;
-use crate::{
-    query_bridge::ExecutorSource, routes::graphql::tenant_registry::TenantExecutorRegistry,
-};
+use crate::{query_bridge::ExecutorSource, tenancy::registry::TenantExecutorRegistry};
 
 /// The function every invocation in these cells is of.
 const FUNCTION: &str = "reportDownload";

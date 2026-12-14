@@ -6,7 +6,7 @@
 //!
 //! The resolver only **extracts and validates** the key format. It does NOT check
 //! whether the key is registered — that validation happens in
-//! [`TenantExecutorRegistry::executor_for`](super::tenant_registry::TenantExecutorRegistry::executor_for).
+//! [`TenantExecutorRegistry::executor_for`](super::registry::TenantExecutorRegistry::executor_for).
 
 use axum::http::HeaderMap;
 use dashmap::DashMap;

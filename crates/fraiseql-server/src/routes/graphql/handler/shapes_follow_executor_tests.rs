@@ -31,9 +31,10 @@ use tower::ServiceExt as _;
 use crate::{
     routes::{
         before_mutation::hook_reads_tests::{TENANT, principal},
-        graphql::{AppState, TenantExecutorRegistry, graphql_handler},
+        graphql::{AppState, graphql_handler},
     },
     service_account::ServicePrincipal,
+    tenancy::TenantExecutorRegistry,
     validation::RequestValidator,
 };
 

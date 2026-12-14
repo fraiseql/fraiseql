@@ -449,7 +449,7 @@ fn with_no_registry_a_named_tenant_derives_no_route_table() {
 #[test]
 fn a_deregistered_tenants_route_table_is_dropped() {
     let state = make_app_state(schema_with_rest());
-    let registry = Arc::new(crate::routes::graphql::TenantExecutorRegistry::new(Arc::new(
+    let registry = Arc::new(crate::tenancy::TenantExecutorRegistry::new(Arc::new(
         arc_swap::ArcSwap::from(state.executor.load_full()),
     )));
     let state = state.with_tenant_registry(Arc::clone(&registry));
@@ -488,7 +488,10 @@ mod admission {
     use tower::ServiceExt;
 
     use super::{RestMountConfig, rest_router, schema_with_rest};
-    use crate::routes::graphql::{AppState, TenantExecutorRegistry, tenant_registry::TenantQuota};
+    use crate::{
+        routes::graphql::AppState,
+        tenancy::{TenantExecutorRegistry, registry::TenantQuota},
+    };
 
     const KEY: &str = "rest-static-key";
 

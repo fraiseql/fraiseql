@@ -93,7 +93,7 @@ pub async fn call_tool(
     // The call is charged as a GraphQL request is: the estimated cost of the document,
     // before it runs.
     if let Some(charge_cost) = ctx.charge_cost {
-        let cost = crate::routes::graphql::tenant_dispatch::estimate_request_cost(
+        let cost = crate::tenancy::dispatch::estimate_request_cost(
             &operation.document,
             Some(&variables),
             ctx.executor,

@@ -200,11 +200,9 @@ mod tenant_scoring {
 
     use super::*;
     use crate::{
-        routes::{
-            before_mutation::hook_reads_tests::{TENANT, principal},
-            graphql::TenantExecutorRegistry,
-        },
+        routes::before_mutation::hook_reads_tests::{TENANT, principal},
         service_account::ServicePrincipal,
+        tenancy::TenantExecutorRegistry,
         validation::RequestValidator,
     };
 

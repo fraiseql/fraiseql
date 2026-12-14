@@ -984,13 +984,13 @@ fn rps_gate_check<C: Clock>(
 }
 
 #[cfg(test)]
-#[path = "tenant_registry_cost_window_tests.rs"]
+#[path = "registry_cost_window_tests.rs"]
 mod cost_window_tests;
 
 #[cfg(all(test, feature = "auth"))]
-#[path = "tenant_registry_rps_tests.rs"]
+#[path = "registry_rps_tests.rs"]
 mod rps_tests;
 
 #[cfg(test)]
-#[path = "tenant_registry_function_view_tests.rs"]
+#[path = "registry_function_view_tests.rs"]
 mod function_view_tests;

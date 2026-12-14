@@ -1331,8 +1331,7 @@ fn admitting_tenant_a(state: SubscriptionState, schema: &CompiledSchema) -> Subs
         ))
     };
     let app = fraiseql_server::routes::graphql::AppState::new(executor());
-    let registry =
-        fraiseql_server::routes::graphql::TenantExecutorRegistry::new(Arc::clone(&app.executor));
+    let registry = fraiseql_server::tenancy::TenantExecutorRegistry::new(Arc::clone(&app.executor));
     registry.upsert("tenant_a", executor());
     state.with_app(app.with_tenant_registry(Arc::new(registry)))
 }

@@ -1106,7 +1106,7 @@ mod tenant_admin_tests {
         schema::CompiledSchema,
     };
 
-    use crate::routes::graphql::{AppState, TenantExecutorRegistry};
+    use crate::{routes::graphql::AppState, tenancy::TenantExecutorRegistry};
 
     #[derive(Debug, Clone)]
     struct StubAdapter;
@@ -1397,9 +1397,9 @@ mod tenant_admin_tests {
             extractors::OptionalSecurityContext,
             routes::{
                 api::{tenant_admin::upsert_tenant_handler, types::ApiError},
-                graphql::{AppState, TenantExecutorRegistry},
+                graphql::AppState,
             },
-            tenancy::make_executor_factory,
+            tenancy::{TenantExecutorRegistry, make_executor_factory},
         };
 
         struct Rig {

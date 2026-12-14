@@ -18,6 +18,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **The tenant registry and key resolver live in `fraiseql_server::tenancy`
+  (#1637); embedders only.** `routes::graphql::tenant_registry` is now
+  `tenancy::registry` and `routes::graphql::tenant_key` is now `tenancy::key`;
+  `TenantExecutorRegistry`, `TenantStatusSource`, `DomainRegistry` and `TenantKeyResolver`
+  are re-exported from `tenancy` and no longer from `routes::graphql`. Nothing else
+  changes: an import names the new path.
+
 - **Declared input rules are enforced, and the rule set is the one the input walk holds
   (#1635).** A compiled schema whose input field declares `validation_rules` used to be
   refused at load; it now loads and the server holds every written value to them. A rule

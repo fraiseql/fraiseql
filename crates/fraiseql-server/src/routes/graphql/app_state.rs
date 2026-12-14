@@ -11,12 +11,14 @@ use fraiseql_core::{
 };
 use tracing::{info, warn};
 
-use super::{tenant_key::DomainRegistry, tenant_registry::TenantExecutorRegistry};
 #[cfg(feature = "auth")]
 use crate::auth::rate_limiting::KeyedRateLimiter;
 use crate::{
-    config::error_sanitization::ErrorSanitizer, error::GraphQLError,
-    metrics_server::MetricsCollector, usage::aggregator::UsageAggregator,
+    config::error_sanitization::ErrorSanitizer,
+    error::GraphQLError,
+    metrics_server::MetricsCollector,
+    tenancy::{DomainRegistry, TenantExecutorRegistry},
+    usage::aggregator::UsageAggregator,
 };
 
 /// Server state containing executor and configuration.

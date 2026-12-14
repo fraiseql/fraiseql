@@ -176,9 +176,9 @@ mod tenant_scoring {
     use serde_json::json;
 
     use super::*;
-    use crate::routes::{
-        before_mutation::hook_reads_tests::{TENANT, principal},
-        graphql::TenantExecutorRegistry,
+    use crate::{
+        routes::before_mutation::hook_reads_tests::{TENANT, principal},
+        tenancy::TenantExecutorRegistry,
     };
 
     /// 3 where `users` reads one object, 201 where it reads a list of the default page.

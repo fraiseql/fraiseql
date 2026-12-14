@@ -25,10 +25,10 @@ use fraiseql_server::{
     middleware::{AuthUser, TenantClaim},
     routes::{
         api::tenant_admin::upsert_tenant_handler,
-        graphql::{AppState, tenant_registry::TenantExecutorRegistry},
+        graphql::AppState,
         rest::{RestMountConfig, rest_router},
     },
-    tenancy::make_executor_factory,
+    tenancy::{make_executor_factory, registry::TenantExecutorRegistry},
 };
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};

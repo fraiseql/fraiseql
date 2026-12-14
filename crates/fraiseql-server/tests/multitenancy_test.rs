@@ -27,11 +27,12 @@ use fraiseql_core::{
     schema::{CompiledSchema, QueryDefinition, SqlProjectionHint},
 };
 use fraiseql_server::{
-    routes::graphql::{
-        AppState, DomainRegistry, TenantExecutorRegistry, TenantKeyResolver,
-        tenant_registry::{TenantQuota, TenantStatus},
+    routes::graphql::AppState,
+    tenancy::{
+        DomainRegistry, TenantExecutorRegistry, TenantKeyResolver,
+        audit::{AuditActor, InMemoryAuditLog, TenantAuditLog, TenantEventKind},
+        registry::{TenantQuota, TenantStatus},
     },
-    tenancy::audit::{AuditActor, InMemoryAuditLog, TenantAuditLog, TenantEventKind},
 };
 
 // ── Stub adapter ────────────────────────────────────────────────────────

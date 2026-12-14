@@ -17,10 +17,7 @@ use fraiseql_core::{
 use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
 use super::{SubscriptionState, admit_upgrade};
-use crate::{
-    admission::Refusal,
-    routes::graphql::{AppState, TenantExecutorRegistry},
-};
+use crate::{admission::Refusal, routes::graphql::AppState, tenancy::TenantExecutorRegistry};
 
 fn executor() -> Arc<Executor> {
     Arc::new(Executor::new(CompiledSchema::default(), Arc::new(FailingAdapter::new())))
@@ -149,7 +146,7 @@ fn the_upgrade_holds_no_permit_once_admitted() {
     registry.upsert_with_quota(
         "foo",
         executor(),
-        crate::routes::graphql::tenant_registry::TenantQuota {
+        crate::tenancy::registry::TenantQuota {
             max_concurrent: Some(1),
             ..Default::default()
         },

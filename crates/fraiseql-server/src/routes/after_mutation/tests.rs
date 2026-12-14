@@ -1488,7 +1488,7 @@ mod bridge_cost_budget {
     use crate::{
         observers::runtime::InMemoryDlq,
         query_bridge::ExecutorSource,
-        routes::graphql::tenant_registry::{ActorCostBudget, TenantExecutorRegistry, TenantQuota},
+        tenancy::registry::{ActorCostBudget, TenantExecutorRegistry, TenantQuota},
     };
 
     const QUERY: &str = "{ users { id } }";
@@ -1984,7 +1984,7 @@ export default async () => {
         };
         use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
-        use crate::routes::graphql::tenant_registry::{TenantExecutorRegistry, TenantQuota};
+        use crate::tenancy::registry::{TenantExecutorRegistry, TenantQuota};
 
         const READ: &str = r"
 export default async () => {
@@ -2165,8 +2165,8 @@ mod ledger_lease_pg {
     use crate::{
         observers::runtime::InMemoryDlq,
         query_bridge::ExecutorSource,
-        routes::graphql::tenant_registry::{TenantExecutorRegistry, TenantQuota},
         subsystems::BeforeMutationHooks,
+        tenancy::registry::{TenantExecutorRegistry, TenantQuota},
     };
 
     const READ: &str = r"

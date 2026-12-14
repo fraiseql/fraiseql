@@ -16,16 +16,11 @@ use tracing::info;
 
 use crate::{
     extractors::OptionalSecurityContext,
-    routes::{
-        api::types::ApiError,
-        graphql::{
-            AppState,
-            tenant_registry::{ActorCostBudget, TenantQuota},
-        },
-    },
+    routes::{api::types::ApiError, graphql::AppState},
     tenancy::{
         audit::{AuditActor, TenantEventKind},
         pool_factory::TenantPoolConfig,
+        registry::{ActorCostBudget, TenantQuota},
     },
 };
 
@@ -263,7 +258,7 @@ pub async fn upsert_tenant_handler(
     // Reject keys that the header validator would accept but schema-mode
     // provisioning would later reject, so the drift surfaces at registration
     // time rather than at the first schema-mode DDL job (#333).
-    crate::routes::graphql::tenant_key::validate_tenant_key(&key)
+    crate::tenancy::key::validate_tenant_key(&key)
         .map_err(|e| ApiError::validation_error(e.to_string()))?;
 
     let registry = state

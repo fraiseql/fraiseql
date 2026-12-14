@@ -377,7 +377,7 @@ impl FraiseQLMcpService {
         // document is charged below, once it is built, and counted toward the meter's
         // per-request total, so that budget bounds the document and its hooks' reads.
         let hook_meter = state.tenant_registry().zip(tenant.key()).and_then(|(registry, key)| {
-            crate::routes::graphql::tenant_dispatch::tenant_cost_meter(
+            crate::tenancy::dispatch::tenant_cost_meter(
                 registry,
                 key,
                 security_context.map(fraiseql_core::security::SecurityContext::actor_type),

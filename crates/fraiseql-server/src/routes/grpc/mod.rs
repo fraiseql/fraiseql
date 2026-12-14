@@ -27,7 +27,7 @@ use crate::{
         RateLimiter,
         oidc_auth::{ABSENT, MALFORMED, STEP as AUTHENTICATE},
     },
-    routes::graphql::tenant_registry::TenantExecutorRegistry,
+    tenancy::registry::TenantExecutorRegistry,
 };
 
 /// The step an identity refusal is recorded at.
@@ -704,7 +704,7 @@ impl DynamicGrpcService {
     ) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
         self.cost_budgets.as_ref().zip(security_context).and_then(|(registry, ctx)| {
             let tenant = ctx.tenant_id.as_ref()?;
-            crate::routes::graphql::tenant_dispatch::registry_cost_meter(
+            crate::tenancy::dispatch::registry_cost_meter(
                 registry,
                 tenant.0.as_str(),
                 Some(ctx.actor_type()),

@@ -29,11 +29,9 @@ use fraiseql_error::FraiseQLError;
 
 pub use self::audit::Origin;
 use crate::{
-    routes::graphql::{
-        app_state::AppState,
-        tenant_dispatch::{self, TenantDispatch},
-    },
+    routes::graphql::app_state::AppState,
     service_account::SaAuth,
+    tenancy::dispatch::{self, TenantDispatch},
     tracing_utils,
 };
 
@@ -335,7 +333,7 @@ impl Tenant {
         headers: &HeaderMap,
         origin: Origin,
     ) -> Result<Self, Refusal> {
-        match tenant_dispatch::resolve_tenant_key(state, security_context, headers) {
+        match dispatch::resolve_tenant_key(state, security_context, headers) {
             Ok(key) => Ok(Self { key, origin }),
             Err(error) => {
                 let refusal = Refusal::Tenant(error);
@@ -434,12 +432,12 @@ impl Tenant {
     /// [`Refusal::Dispatch`] for an unregistered key, a suspended tenant or an exhausted
     /// quota.
     pub fn dispatch(&self, state: &AppState) -> Result<TenantDispatch, Refusal> {
-        tenant_dispatch::dispatch_to_tenant(state, self.key())
+        dispatch::dispatch_to_tenant(state, self.key())
             .map_err(|error| self.refused(Refusal::Dispatch(error), "dispatch"))
     }
 
     /// The meter a request whose cost the engine scores read by read lends with its request
-    /// budget: `tenant_dispatch::cost_meter`, keyed on the principal's actor class. `None`
+    /// budget: `dispatch::cost_meter`, keyed on the principal's actor class. `None`
     /// when the tenant has no cost budget.
     #[must_use]
     pub fn cost_meter(
@@ -447,7 +445,7 @@ impl Tenant {
         state: &AppState,
         security_context: Option<&SecurityContext>,
     ) -> Option<std::sync::Arc<dyn fraiseql_core::security::CostMeter>> {
-        tenant_dispatch::cost_meter(state, self.key(), security_context)
+        dispatch::cost_meter(state, self.key(), security_context)
     }
 
     /// Charge the tenant's cost budget with the operation's estimated `cost`, keyed on the
@@ -464,7 +462,7 @@ impl Tenant {
         security_context: Option<&SecurityContext>,
         cost: Option<u64>,
     ) -> Result<(), Refusal> {
-        tenant_dispatch::charge_cost_budget(state, self.key(), security_context, cost)
+        dispatch::charge_cost_budget(state, self.key(), security_context, cost)
             .map_err(|error| self.refused(Refusal::Cost(error), "charge"))
     }
 }
