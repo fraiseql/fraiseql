@@ -13,9 +13,9 @@
 //! Both tables are scoped to the tenant (see [`crate::tenant`]): `(tenant_key,
 //! bucket, key)` is unique, with the default tenant's `NULL` key not distinct.
 //!
-//! `_fraiseql_storage_policies` (#974) holds per-bucket access policies pushed
-//! over the admin API — one row per bucket, replacing that bucket's configured
-//! policy wholesale. See [`crate::policy::store`] for the precedence rule.
+//! The per-bucket access policies pushed over the admin API are not here: they decide
+//! who may read and write, so they live in schema `fraiseql_control`, created on the
+//! control role's pool by [`crate::StoragePolicyStore::provision`].
 
 /// Run the storage migration, serialized against every concurrent runner (#1286).
 ///
@@ -186,16 +186,5 @@ ALTER TABLE _fraiseql_storage_objects
     DROP CONSTRAINT IF EXISTS _fraiseql_storage_objects_bucket_key_key;
 ALTER TABLE _fraiseql_storage_uploads
     DROP CONSTRAINT IF EXISTS _fraiseql_storage_uploads_bucket_key_key;
-
--- #974: per-bucket policies written over the admin API. The rules are held as
--- the operator wrote them (a JSON list of policy rule specs) rather than in
--- parsed form, so a boot-time load re-validates through the same door the
--- write came through. A row here REPLACES the bucket config policy wholesale;
--- the two are never merged.
-CREATE TABLE IF NOT EXISTS _fraiseql_storage_policies (
-    bucket     TEXT        PRIMARY KEY,
-    rules      JSONB       NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
 "
 }

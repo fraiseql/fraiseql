@@ -109,11 +109,16 @@ async fn rig(bucket: &str) -> Rig {
         .expect("DATABASE_URL must be set (or enable fraiseql-test-support/local-testcontainers)");
     let pool = PgPool::connect(svc.url()).await.unwrap();
     fraiseql_storage::migrations::run_storage_migration(&pool).await.unwrap();
+    // The policy table lives in schema `fraiseql_control`, created by its store.
+    fraiseql_storage::StoragePolicyStore::new(pool.clone())
+        .provision()
+        .await
+        .unwrap();
     // Start from no stored policy *for this bucket*, so a previous run of this
     // same test cannot decide it. Scoped rather than a whole-table DELETE: the
     // tests run in parallel, and truncating the table removed rows the siblings
     // were still asserting against (#1114, #1167, #1186).
-    sqlx::query("DELETE FROM _fraiseql_storage_policies WHERE bucket = $1")
+    sqlx::query("DELETE FROM fraiseql_control._fraiseql_storage_policies WHERE bucket = $1")
         .bind(bucket)
         .execute(&pool)
         .await

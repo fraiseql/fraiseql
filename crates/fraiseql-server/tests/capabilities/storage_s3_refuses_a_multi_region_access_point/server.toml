@@ -10,3 +10,6 @@ backend = "s3"
 bucket = "arn:aws:s3::123456789012:accesspoint/mfzwi23gnjvgw.mrap"
 region = "us-east-1"
 endpoint = "http://127.0.0.1:9"
+
+[control.database]
+url_env = "FRAISEQL_CAPABILITY_CONTROL_URL"

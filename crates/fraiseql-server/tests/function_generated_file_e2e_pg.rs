@@ -13,7 +13,7 @@
 //! PostgreSQL and the local storage backend.
 //!
 //! **Execution engine:** PostgreSQL · **Infrastructure:** `DATABASE_URL` ·
-//! **Parallelism:** owns a scratch database, and boots one server with one V8 isolate, so
+//! **Parallelism:** owns a separated database, and boots one server with one V8 isolate, so
 //! this file holds one booted test.
 #![cfg(all(feature = "functions-runtime-deno", feature = "auth"))]
 #![allow(clippy::unwrap_used, clippy::print_stderr)] // Reason: test code — panics/skips are fine
@@ -25,12 +25,11 @@ use std::{collections::HashMap, time::Duration};
 use fraiseql_cli::schema::{ConvertOptions, SchemaConverter, intermediate::IntermediateSchema};
 use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::server_config::{ServerConfig, StorageSectionConfig};
-use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
+use fraiseql_test_support::issuer::TestIssuer;
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-const DB: &str = "fraiseql_function_generated_file";
 const BUCKET: &str = "reports";
 /// The user who asks for the report.
 const ADA: &str = "u-ada";
@@ -144,29 +143,6 @@ fn storage(dir: &std::path::Path) -> HashMap<String, StorageSectionConfig> {
     )])
 }
 
-fn with_database(url: &str, db: &str) -> String {
-    let (base, _old) = url.rsplit_once('/').expect("database URL has a path component");
-    format!("{base}/{db}")
-}
-
-async fn scratch_pool(admin_url: &str) -> PgPool {
-    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
-    // Reason: test SQL: names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {DB} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL: names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {DB}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    PgPool::connect(&with_database(admin_url, DB))
-        .await
-        .expect("connect to scratch database")
-}
-
 /// Every stored object in the bucket: `(key, owner)`.
 async fn objects(pool: &PgPool) -> Vec<(String, Option<String>)> {
     sqlx::query_as(
@@ -186,12 +162,10 @@ async fn answer(request: RequestBuilder) -> (StatusCode, String) {
 
 #[tokio::test]
 async fn a_generated_file_is_its_callers_to_download_and_no_one_elses() {
-    let Some(url) = try_database_url() else {
-        eprintln!("SKIP: DATABASE_URL not set");
+    let Some(db) = common::control::database_or_skip("fn_generated_file").await else {
         return;
     };
-    let pool = scratch_pool(&url).await;
-    let scratch_url = with_database(&url, DB);
+    let pool = db.engine_pool().await;
     sqlx::raw_sql(include_str!("../../fraiseql-cli/sql/helpers/mutation_response.sql"))
         .execute(&pool)
         .await
@@ -224,14 +198,17 @@ async fn a_generated_file_is_its_callers_to_download_and_no_one_elses() {
     let files = tempfile::tempdir().unwrap();
     let storage = storage(files.path());
     let issuer = TestIssuer::start().await;
-    let config = ServerConfig {
-        cors_enabled: false,
-        cache_enabled: false,
-        database_url: scratch_url.clone(),
-        auth: Some(common::test_issuer::oidc_config(&issuer, false)),
-        storage,
-        ..ServerConfig::default()
-    };
+    // The bucket's stored policies keep their state through a control role of its own.
+    let config = common::control::on(
+        &db,
+        ServerConfig {
+            cors_enabled: false,
+            cache_enabled: false,
+            auth: Some(common::test_issuer::oidc_config(&issuer, false)),
+            storage,
+            ..ServerConfig::default()
+        },
+    );
     let server = Box::pin(fraiseql_server::build_server(
         config,
         fraiseql_server::Artifact {

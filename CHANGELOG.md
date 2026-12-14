@@ -18,6 +18,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`fraiseql-storage` no longer creates the bucket policy table with its migration;
+  embedders only.** `migrations::storage_migration_sql` and `run_storage_migration` create
+  the object and upload tables alone. The policy table lives in schema `fraiseql_control`
+  and is created by `StoragePolicyStore::provision` (its DDL is `policy::POLICY_SCHEMA_SQL`)
+  on the pool the store was given, which is the control role's.
+  `fraiseql_server::server_config::build_storage_state` takes that pool as a second
+  argument and refuses storage without it.
+
 - **The Postgres revocation manager takes the control pool; embedders only.**
   `fraiseql_server::boot::postgres_revocation_manager` takes the control role's pool as a
   third argument, and `token_revocation::build_postgres_revocation_manager` takes it in
@@ -2969,6 +2977,17 @@ disagreed, and the promise was the part that was wrong.
   (`INSERT INTO fraiseql_control.fraiseql_revoked_tokens SELECT * FROM
   public.fraiseql_revoked_tokens`, and the same for `fraiseql_revoked_users`): a revocation
   not copied no longer applies.
+- **Object-storage bucket policies move to schema `fraiseql_control`, on the control
+  role.** The policies pushed over `/api/v1/admin/storage/{bucket}/policies` were kept in
+  `_fraiseql_storage_policies`, created as the engine's role beside the object metadata,
+  where a statement running as that role could widen who may read or write a bucket. The
+  server now creates the table in `fraiseql_control` as the control role and reads and
+  writes it through the control role's pool; the object metadata stays with the engine. A
+  server with `[storage.<name>]` therefore needs `[control.database]`, and refuses to boot
+  without it, naming the section. To upgrade, after the first boot and before serving, copy
+  the rows across as a superuser (`INSERT INTO fraiseql_control._fraiseql_storage_policies
+  SELECT * FROM public._fraiseql_storage_policies`): a bucket whose policy is not copied
+  falls back to its configured one.
 
 - **Stripe and Slack webhook signatures are checked over the body's bytes as sent.**
   Both verifiers built the signed content as text, reading the body with ill-formed

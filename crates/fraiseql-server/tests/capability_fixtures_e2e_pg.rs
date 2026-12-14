@@ -1978,21 +1978,51 @@ fn every_none_effect_has_a_positive_twin() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// An admin token keeps its tenant credentials in schema `fraiseql_control`, which a server
-/// reaches only through a control role of its own. So a fixture whose `server.toml` sets
-/// `admin_token` runs with `control_role = true`, its `[control.database] url_env` naming
-/// [`CONTROL_URL_ENV`], or it is a fixture about the boot refusing that layout: a `refused`
-/// effect naming `[control.database]`. Dropping the key from a fixture fails here, by name.
-/// Needs no database.
+/// The control stores a fixture configures: `admin_token` and `[storage.<name>]` in its
+/// `server.toml`, and API keys or token revocations kept in PostgreSQL in its
+/// `fraiseql.toml`. Each keeps its state in schema `fraiseql_control`.
+fn control_stores_of(server: &toml::Value, project: &toml::Value) -> Vec<&'static str> {
+    let mut stores = Vec::new();
+    if server.get("admin_token").is_some() {
+        stores.push("admin_token");
+    }
+    if server
+        .get("storage")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|s| !s.is_empty())
+    {
+        stores.push("[storage.<name>]");
+    }
+    let security = project.get("security");
+    let api_keys = security.and_then(|s| s.get("api_keys"));
+    if api_keys.and_then(|k| k.get("storage")).and_then(toml::Value::as_str) == Some("postgres") {
+        stores.push("[security.api_keys] storage = \"postgres\"");
+    }
+    let revocation = security.and_then(|s| s.get("token_revocation"));
+    if revocation.and_then(|r| r.get("backend")).and_then(toml::Value::as_str) == Some("postgres") {
+        stores.push("[security.token_revocation] backend = \"postgres\"");
+    }
+    stores
+}
+
+/// What decides who a server lets in, and what a caller may store, is kept in schema
+/// `fraiseql_control`, which a server reaches only through a control role of its own. So a
+/// fixture that configures a control store ([`control_stores_of`]) runs with
+/// `control_role = true`, its `[control.database] url_env` naming [`CONTROL_URL_ENV`], or it
+/// is a fixture about the boot refusing that layout: a `refused` effect naming
+/// `[control.database]`. Dropping the key from a fixture fails here, by name. Needs no
+/// database.
 #[test]
-fn an_admin_token_runs_beside_a_control_role() {
+fn a_control_store_runs_beside_a_control_role() {
     let mut failures = Vec::new();
     for (name, dir) in fixtures(&fixtures_dir()) {
         let fixture = read_fixture(&dir).unwrap_or_else(|e| panic!("fixture {name}: {e}"));
-        let server: toml::Value =
-            toml::from_str(&std::fs::read_to_string(dir.join("server.toml")).unwrap())
-                .unwrap_or_else(|e| panic!("fixture {name}: server.toml: {e}"));
-        let admin_token = server.get("admin_token").is_some();
+        let read = |file: &str| -> toml::Value {
+            toml::from_str(&std::fs::read_to_string(dir.join(file)).unwrap())
+                .unwrap_or_else(|e| panic!("fixture {name}: {file}: {e}"))
+        };
+        let server = read("server.toml");
+        let stores = control_stores_of(&server, &read("fraiseql.toml"));
         let url_env = server
             .get("control")
             .and_then(|control| control.get("database"))
@@ -2008,10 +2038,11 @@ fn an_admin_token_runs_beside_a_control_role() {
             &fixture.effect,
             Effect::Refused { message } if message.contains("[control.database]")
         );
-        if admin_token && !fixture.control_role && !refused {
+        if !stores.is_empty() && !fixture.control_role && !refused {
             failures.push(format!(
-                "{name} sets admin_token without control_role = true: its server would refuse \
-                 to boot. Set control_role = true, or make it a fixture about that refusal"
+                "{name} configures {} without control_role = true: its server would refuse to \
+                 boot. Set control_role = true, or make it a fixture about that refusal",
+                stores.join(", ")
             ));
         }
     }
@@ -2029,6 +2060,36 @@ mod harness_rules {
     }
 
     const ROW: &str = r#"row = { query = "SELECT 1", expect = [] }"#;
+
+    fn stores_of(server: &str, project: &str) -> Vec<&'static str> {
+        control_stores_of(&toml::from_str(server).unwrap(), &toml::from_str(project).unwrap())
+    }
+
+    #[test]
+    fn each_control_store_a_fixture_can_configure_is_named() {
+        assert_eq!(stores_of("admin_token = \"t\"", ""), ["admin_token"]);
+        assert_eq!(stores_of("[storage.files]\nbackend = \"local\"", ""), ["[storage.<name>]"]);
+        assert_eq!(
+            stores_of("", "[security.api_keys]\nstorage = \"postgres\""),
+            ["[security.api_keys] storage = \"postgres\""]
+        );
+        assert_eq!(
+            stores_of("", "[security.token_revocation]\nbackend = \"postgres\""),
+            ["[security.token_revocation] backend = \"postgres\""]
+        );
+    }
+
+    #[test]
+    fn state_kept_elsewhere_is_no_control_store() {
+        assert_eq!(
+            stores_of(
+                "",
+                "[security.api_keys]\nstorage = \"env\"\n\
+                 [security.token_revocation]\nbackend = \"memory\""
+            ),
+            Vec::<&str>::new()
+        );
+    }
 
     #[test]
     fn an_effect_that_appears_fails_a_none() {

@@ -73,6 +73,11 @@ async fn harness() -> Option<Harness> {
     fraiseql_storage::migrations::run_storage_migration(&pool)
         .await
         .expect("ensure the object-metadata table");
+    // The policy table lives in schema `fraiseql_control`, created by its store.
+    fraiseql_storage::StoragePolicyStore::new(pool.clone())
+        .provision()
+        .await
+        .unwrap();
     sqlx::query("TRUNCATE _fraiseql_storage_objects")
         .execute(&pool)
         .await

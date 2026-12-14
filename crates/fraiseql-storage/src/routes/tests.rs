@@ -35,6 +35,8 @@ async fn test_state(bucket_name: &str, access: BucketAccess) -> (StorageState, i
 
     // Create metadata table
     crate::migrations::run_storage_migration(&pool).await.unwrap();
+    // The policy table lives in schema `fraiseql_control`, created by its store.
+    crate::StoragePolicyStore::new(pool.clone()).provision().await.unwrap();
     sqlx::query("TRUNCATE _fraiseql_storage_objects").execute(&pool).await.unwrap();
     sqlx::query("TRUNCATE _fraiseql_storage_uploads").execute(&pool).await.unwrap();
 
@@ -2639,7 +2641,7 @@ mod hot_reload {
     /// Clear any policy rows a previous test in this (single-threaded) suite
     /// left behind — the storage suite shares one database.
     async fn clear_policies(state: &StorageState) {
-        sqlx::query("DELETE FROM _fraiseql_storage_policies")
+        sqlx::query("DELETE FROM fraiseql_control._fraiseql_storage_policies")
             .execute(state.policy_store.pool())
             .await
             .unwrap();
@@ -2835,7 +2837,7 @@ mod hot_reload {
         // Corrupt the row the way a hand-edit would: a method spelling this
         // build does not know.
         sqlx::query(
-            "UPDATE _fraiseql_storage_policies \
+            "UPDATE fraiseql_control._fraiseql_storage_policies \
              SET rules = '[{\"methods\":[\"reed\"],\"principal\":\"owner\"}]'::jsonb \
              WHERE bucket = 'docs'",
         )
@@ -3643,6 +3645,8 @@ async fn a_key_shaped_stored_etag_settles_to_the_content_hash_on_read() {
         .unwrap();
     }
     crate::migrations::run_storage_migration(&pool).await.unwrap();
+    // The policy table lives in schema `fraiseql_control`, created by its store.
+    crate::StoragePolicyStore::new(pool.clone()).provision().await.unwrap();
 
     for key in ["dir/scoped.txt", "bare.txt"] {
         let get = authenticated_router(state.clone()).oneshot(get_req("docs", key)).await.unwrap();

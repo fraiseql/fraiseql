@@ -8,3 +8,6 @@ audience = "fraiseql"
 [storage.files]
 backend = "local"
 path = "objects"
+
+[control.database]
+url_env = "FRAISEQL_CAPABILITY_CONTROL_URL"

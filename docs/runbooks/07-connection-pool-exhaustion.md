@@ -124,7 +124,7 @@ opens on that database. All of them count against PostgreSQL's `max_connections`
 |---|---|---|---|
 | query pool | GraphQL, REST and gRPC reads and writes | `pool_min_size`, `pool_max_size`, `pool_timeout_secs` | `pool_min_size` |
 | application pool | SCIM, async operations, `[session_state] backend = "postgres"`, sources, inbound, observer management API | `[application_pool]` `max_connections` (default 5), `acquire_timeout_secs` (default 10) | none: it opens connections on demand |
-| control pool (`[control.database]`, the control role) | tenant admin tokens, the RBAC API, API keys and token revocations kept in the database (looked up on every request that presents a key or a token) | `[control.database]` `pool_max` (default 2; 10 with API keys or revocations kept in the database), `acquire_timeout_secs` (default 30) | `pool_min` (default 0) |
+| control pool (`[control.database]`, the control role) | tenant admin tokens, the RBAC API, API keys and token revocations kept in the database (looked up on every request that presents a key or a token), the stored object-storage bucket policies | `[control.database]` `pool_max` (default 2; 10 with API keys or revocations kept in the database), `acquire_timeout_secs` (default 30) | `pool_min` (default 0) |
 | observer pool (`observers` builds) | the observer runtime and its listener | `[observers.runtime.pool]` (default 2 to 5) | `min_connections` (default 2) |
 
 `[auth.database]` is one more pool, on its own role and URL. A request that waits on

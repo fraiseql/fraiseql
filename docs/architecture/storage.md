@@ -390,8 +390,11 @@ curl -X PUT https://api.example.com/api/v1/admin/storage/docs/policies \
   -d '{"rules":[{"methods":["read"],"principal":"role:auditor","key_prefix":"reports/"}]}'
 ```
 
-Pushed policies live in `_fraiseql_storage_policies`, one row per bucket, and
-are loaded at boot. Four rules govern the two sources:
+Pushed policies live in `fraiseql_control._fraiseql_storage_policies`, one row
+per bucket, and are loaded at boot. A policy decides who may read and write, so
+the table belongs to the control role (see
+[the control database role](../operations/control-database.md)): a server with
+`[storage.<name>]` needs `[control.database]`. Four rules govern the two sources:
 
 **A stored policy replaces the configured one, wholesale.** They are never
 merged. "What can this caller do" stays answerable by reading one list, and

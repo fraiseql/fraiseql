@@ -40,6 +40,11 @@ async fn storage_on_pool() -> Option<(StorageState, sqlx::PgPool, impl std::any:
     let db = fraiseql_test_support::boot_locks::fresh_database("fn_storage").await?;
     let pool = db.pool().await;
     fraiseql_storage::migrations::run_storage_migration(&pool).await.unwrap();
+    // The policy table lives in schema `fraiseql_control`, created by its store.
+    fraiseql_storage::StoragePolicyStore::new(pool.clone())
+        .provision()
+        .await
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let bucket = BucketConfig {
         name: "docs".to_owned(),

@@ -316,3 +316,23 @@ fn postgres_revocation_without_the_section_is_refused_at_the_open_by_name() {
     );
     assert!(message.contains("[control.database]"), "{message}");
 }
+
+/// A local `[storage.files]` section.
+const STORAGE: &str = "[storage.files]\nbackend = \"local\"\npath = \"objects\"\n";
+
+#[test]
+fn storage_keeps_its_policies_in_the_control_schema_off_the_request_path() {
+    let stores = control_stores(&config(STORAGE), &CompiledSchema::new());
+    assert_eq!(stores.len(), 1, "{stores:?}");
+    assert_eq!(default_pool_max(&stores), 2);
+}
+
+#[test]
+fn storage_without_the_section_is_refused_at_the_open_by_name() {
+    let message = match open_for_control_stores(&config(STORAGE), &CompiledSchema::new()) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("[storage.<name>]"), "{message}");
+    assert!(message.contains("[control.database]"), "{message}");
+}

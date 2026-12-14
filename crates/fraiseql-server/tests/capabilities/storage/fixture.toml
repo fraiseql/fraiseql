@@ -1,5 +1,7 @@
 # An authenticated upload to a local-backend bucket stores the object and records it.
 capability = "storage"
+# Object storage keeps its stored bucket policies through a control role of its own.
+control_role = true
 
 [[stimulus]]
 http = { method = "PUT", path = "/storage/v1/object/files/notes/hello.txt", body = '{"hello":"storage"}', auth = { oidc = { sub = "agent-1", aud = "fraiseql" } }, status = 200 }

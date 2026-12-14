@@ -213,17 +213,30 @@ fn resolve_from_map(
 /// backend, and assembles the state. Object storage via the binary is
 /// PostgreSQL-only because [`StorageMetadataRepo`] requires a `sqlx::PgPool`.
 ///
+/// The stored bucket policies decide who may read and write, so they live in schema
+/// `fraiseql_control`, on the control role's pool `control`: their table is created there,
+/// as that role, before they are read.
+///
 /// # Errors
 ///
 /// Returns an error message when the storage section is invalid (see
-/// [`resolve_storage_section`]), the metadata database cannot be reached, the
-/// metadata table cannot be created, or the backend cannot be constructed (for
-/// example, a backend whose Cargo feature is not compiled in).
-pub async fn build_storage_state(config: &ServerConfig) -> Result<Option<StorageState>, String> {
+/// [`resolve_storage_section`]), when there is no control pool, the metadata
+/// database cannot be reached, the metadata or policy table cannot be created, or
+/// the backend cannot be constructed (for example, a backend whose Cargo feature is
+/// not compiled in).
+pub async fn build_storage_state(
+    config: &ServerConfig,
+    control: Option<&sqlx::PgPool>,
+) -> Result<Option<StorageState>, String> {
     let Some(resolved) = resolve_storage_section(config)? else {
         return Ok(None);
     };
     let bucket_name = resolved.bucket.name.clone();
+    let control = control.cloned().ok_or_else(|| {
+        "storage: the stored bucket policies keep their state in schema `fraiseql_control`, \
+         through the control role: add [control.database]"
+            .to_string()
+    })?;
 
     let pool = PgPoolOptions::new()
         .max_connections(STORAGE_METADATA_POOL_MAX)
@@ -242,6 +255,11 @@ pub async fn build_storage_state(config: &ServerConfig) -> Result<Option<Storage
     )
     .await
     .map_err(|e| format!("storage: failed to ensure the object-metadata table exists: {e}"))?;
+    let policy_store = fraiseql_storage::StoragePolicyStore::new(control);
+    policy_store
+        .provision()
+        .await
+        .map_err(|e| format!("storage: failed to ensure the bucket policy table exists: {e}"))?;
 
     let backend = fraiseql_storage::create_backend(&resolved.backend).await.map_err(|e| {
         format!("storage: failed to create backend for bucket '{bucket_name}': {e}")
@@ -256,7 +274,7 @@ pub async fn build_storage_state(config: &ServerConfig) -> Result<Option<Storage
         StorageRlsEvaluator::new(),
         buckets,
         Arc::new(fraiseql_storage::UploadSessionRepo::new(pool.clone())),
-        Arc::new(fraiseql_storage::StoragePolicyStore::new(pool)),
+        Arc::new(policy_store),
     );
 
     apply_stored_policies(&state).await?;
@@ -300,7 +318,7 @@ async fn apply_stored_policies(state: &StorageState) -> Result<(), String> {
         return Err(format!(
             "storage: the stored policy for bucket '{bucket}' is not valid ({error}). It was \
              written outside the admin API or by a different version; fix or delete the \
-             _fraiseql_storage_policies row before starting."
+             fraiseql_control._fraiseql_storage_policies row before starting."
         ));
     }
     report.log_problems();

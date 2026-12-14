@@ -280,7 +280,7 @@ impl PolicyReloadReport {
                 bucket = %bucket, error = %error,
                 "a stored storage policy is not valid and was NOT applied; the policy already in \
                  force for this bucket keeps serving. Fix or delete the \
-                 _fraiseql_storage_policies row."
+                 fraiseql_control._fraiseql_storage_policies row."
             );
         }
         for bucket in &self.unknown_buckets {

@@ -76,9 +76,12 @@ pub async fn build_server(config: ServerConfig, artifact: Artifact) -> anyhow::R
     // Wire `[storage.<name>]` into a mounted /storage/v1/* route group. Built
     // before the server is constructed (which moves `config`); a None result
     // means no storage was configured. PostgreSQL-only — see build_storage_state.
-    let storage_state = crate::server_config::build_storage_state(&config)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let storage_state = crate::server_config::build_storage_state(
+        &config,
+        pools.control().map(crate::ControlPool::pool),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(state) = &storage_state {
         tracing::info!(
             buckets = state.buckets.load().len(),

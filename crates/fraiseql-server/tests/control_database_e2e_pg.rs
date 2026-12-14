@@ -14,7 +14,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics/skips are fine
 
 use fraiseql_core::schema::CompiledSchema;
-use fraiseql_server::server_config::{ControlDatabaseConfig, ControlServerConfig, ServerConfig};
+use fraiseql_server::server_config::{
+    ControlDatabaseConfig, ControlServerConfig, ServerConfig, StorageSectionConfig,
+};
 use fraiseql_test_support::separated::{SeparatedDatabase, separated_database};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -25,7 +27,8 @@ const ADMIN_TOKEN: &str = "control-database-admin-token-at-least-32-chars";
 const TENANT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// The tables a server with `admin_token` keeps in schema `fraiseql_control`.
-const CONTROL_TABLES: [&str; 9] = [
+const CONTROL_TABLES: [&str; 10] = [
+    "_fraiseql_storage_policies",
     "fraiseql_permission_audit",
     "fraiseql_permissions",
     "fraiseql_revoked_tokens",
@@ -71,7 +74,8 @@ fn the_document_loads_without_a_database() {
     assert!(bare_schema().security.is_none());
 }
 
-/// A server with an admin token on `db`, its control tables reached as `control_url`.
+/// A server with an admin token and local object storage on `db`, its control tables
+/// reached as `control_url`.
 fn config(db: &SeparatedDatabase, control_url: &str) -> ServerConfig {
     // The suite runs single-threaded, and every test sets the variable it reads.
     std::env::set_var(CONTROL_URL_ENV, control_url);
@@ -79,6 +83,7 @@ fn config(db: &SeparatedDatabase, control_url: &str) -> ServerConfig {
         cors_enabled: false,
         database_url: db.engine_url(),
         admin_token: Some(ADMIN_TOKEN.to_string()),
+        storage: local_storage(),
         control: ControlServerConfig {
             database: Some(ControlDatabaseConfig::new(CONTROL_URL_ENV)),
         },
@@ -206,7 +211,8 @@ async fn the_control_tables_are_the_control_roles_and_serve_the_admin_api() {
     let owned: Vec<(String, String)> = sqlx::query_as(
         "SELECT c.relname::text, pg_get_userbyid(c.relowner)::text FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'fraiseql_control' AND c.relkind = 'r' ORDER BY 1",
+         WHERE n.nspname = 'fraiseql_control' AND c.relkind = 'r' \
+         ORDER BY c.relname::text COLLATE \"C\"",
     )
     .fetch_all(&admin)
     .await
@@ -351,6 +357,38 @@ async fn postgres_api_keys_without_a_control_database_refuse_the_boot() {
     .err()
     .unwrap();
     assert!(refusal.contains("[security.api_keys] storage = \"postgres\""), "{refusal}");
+    assert!(refusal.contains("[control.database]"), "{refusal}");
+}
+
+/// A local `[storage.files]` section, under a directory of this process's own.
+fn local_storage() -> std::collections::HashMap<String, StorageSectionConfig> {
+    let dir = std::env::temp_dir().join(format!("fq_ctl_storage_{}", std::process::id()));
+    serde_json::from_value(json!({
+        "files": { "backend": "local", "path": dir.to_string_lossy() },
+    }))
+    .unwrap()
+}
+
+/// Object storage alone needs the control role: its stored bucket policies decide who may
+/// read and write.
+#[tokio::test]
+async fn storage_without_a_control_database_refuses_the_boot() {
+    let Some(db) = separated_or_skip("ctl_storage_missing").await else {
+        return;
+    };
+    let refusal = Rig::boot_over(
+        ServerConfig {
+            cors_enabled: false,
+            database_url: db.engine_url(),
+            storage: local_storage(),
+            ..ServerConfig::default()
+        },
+        bare_schema(),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(refusal.contains("[storage.<name>]"), "{refusal}");
     assert!(refusal.contains("[control.database]"), "{refusal}");
 }
 

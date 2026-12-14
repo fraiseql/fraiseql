@@ -67,7 +67,9 @@ use std::collections::BTreeMap;
 use fraiseql_time::Timestamp;
 use serde::{Deserialize, Serialize};
 pub use spec::{PolicyRuleSpec, PolicySpecError, parse_policy, policy_to_specs};
-pub use store::{PolicySource, StoragePolicyStore, StoredPolicyRow, policy_source};
+pub use store::{
+    POLICY_SCHEMA_SQL, PolicySource, StoragePolicyStore, StoredPolicyRow, policy_source,
+};
 
 /// A caller's token claims, normalised to strings for exact matching.
 ///

@@ -1,6 +1,8 @@
 # An upload whose key climbs out of the bucket (`..`, sent escaped so no client folds it
 # away) is refused before any backend writes, and nothing is recorded.
 capability = "storage"
+# Object storage keeps its stored bucket policies through a control role of its own.
+control_role = true
 role = "hostile"
 
 [[stimulus]]

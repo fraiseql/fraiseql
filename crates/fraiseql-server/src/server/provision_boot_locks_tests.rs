@@ -176,8 +176,10 @@ const STORES: &[&Store] = &[
 
 /// Boot scripts the server provisions that no test here covers yet, each with its issue.
 /// A script these name is not a `pub const` of this crate, so the scan cannot see it.
-const NOT_COVERED_YET: &[(&str, &str)] =
-    &[("fraiseql_storage::migrations::storage_migration_sql", "#2590")];
+const NOT_COVERED_YET: &[(&str, &str)] = &[
+    ("fraiseql_storage::migrations::storage_migration_sql", "#2590"),
+    ("fraiseql_storage::policy::POLICY_SCHEMA_SQL", "#2590"),
+];
 
 /// Every `pub const <NAME>SQL: &str` under `src/`, outside test files, as
 /// `<file under src/>::<NAME>`.

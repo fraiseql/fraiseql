@@ -44,8 +44,8 @@ fn db_err(e: sqlx::Error) -> FraiseQLError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicySource {
-    /// `_fraiseql_storage_policies` — hot-reloadable, and wins over the config
-    /// file whenever a row exists.
+    /// `fraiseql_control._fraiseql_storage_policies` — hot-reloadable, and wins over the
+    /// config file whenever a row exists.
     Store,
     /// `[[storage.<name>.policies]]` — needs a config deploy to change.
     ConfigFile,
@@ -81,7 +81,7 @@ pub const fn policy_source(stored: bool, configured: bool) -> PolicySource {
     }
 }
 
-/// A row of `_fraiseql_storage_policies`.
+/// A row of `fraiseql_control._fraiseql_storage_policies`.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct StoredPolicyRow {
     /// The bucket this policy governs.
@@ -119,11 +119,43 @@ pub struct StoragePolicyStore {
     pool: PgPool,
 }
 
+/// DDL for the stored policies, in schema `fraiseql_control`: a policy decides who may
+/// read and write a bucket, so the control role owns it, not the engine's.
+///
+/// The rules are held as the operator wrote them (a JSON list of policy rule specs) rather
+/// than in parsed form, so a boot-time load re-validates through the same door the write
+/// came through. A row here replaces the bucket's configured policy wholesale; the two are
+/// never merged.
+pub const POLICY_SCHEMA_SQL: &str = "\
+CREATE SCHEMA IF NOT EXISTS fraiseql_control;
+CREATE TABLE IF NOT EXISTS fraiseql_control._fraiseql_storage_policies (
+    bucket     TEXT        PRIMARY KEY,
+    rules      JSONB       NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+";
+
 impl StoragePolicyStore {
-    /// Wrap a connection pool.
+    /// Wrap the control role's connection pool: the table lives in schema
+    /// `fraiseql_control`.
     #[must_use]
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// Create the policy table ([`POLICY_SCHEMA_SQL`]) on this store's pool, serialized
+    /// against every concurrent runner by the workspace's one DDL lock, as the storage
+    /// migration is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying [`sqlx::Error`] if the lock cannot be taken or the DDL fails.
+    pub async fn provision(&self) -> Result<(), sqlx::Error> {
+        // Reason: this module's own DDL constant, behind the workspace's fixed lock statement.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(fraiseql_guard::ddl::lock_prefixed(POLICY_SCHEMA_SQL)))
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
     }
 
     /// The underlying pool, for tests that need to plant a row this API would
@@ -140,7 +172,8 @@ impl StoragePolicyStore {
     /// Returns `FraiseQLError::File` on database failure.
     pub async fn list(&self) -> Result<Vec<StoredPolicyRow>, FraiseQLError> {
         sqlx::query_as(
-            "SELECT bucket, rules, updated_at FROM _fraiseql_storage_policies ORDER BY bucket",
+            "SELECT bucket, rules, updated_at FROM fraiseql_control._fraiseql_storage_policies \
+             ORDER BY bucket",
         )
         .fetch_all(&self.pool)
         .await
@@ -155,7 +188,8 @@ impl StoragePolicyStore {
     /// Returns `FraiseQLError::File` on database failure.
     pub async fn get(&self, bucket: &str) -> Result<Option<StoredPolicyRow>, FraiseQLError> {
         sqlx::query_as(
-            "SELECT bucket, rules, updated_at FROM _fraiseql_storage_policies WHERE bucket = $1",
+            "SELECT bucket, rules, updated_at FROM fraiseql_control._fraiseql_storage_policies \
+             WHERE bucket = $1",
         )
         .bind(bucket)
         .fetch_optional(&self.pool)
@@ -185,7 +219,7 @@ impl StoragePolicyStore {
             })
         })?;
         sqlx::query_as(
-            "INSERT INTO _fraiseql_storage_policies (bucket, rules, updated_at) \
+            "INSERT INTO fraiseql_control._fraiseql_storage_policies (bucket, rules, updated_at) \
              VALUES ($1, $2, now()) \
              ON CONFLICT (bucket) DO UPDATE SET rules = EXCLUDED.rules, updated_at = now() \
              RETURNING bucket, rules, updated_at",
@@ -204,11 +238,13 @@ impl StoragePolicyStore {
     ///
     /// Returns `FraiseQLError::File` on database failure.
     pub async fn delete(&self, bucket: &str) -> Result<bool, FraiseQLError> {
-        let result = sqlx::query("DELETE FROM _fraiseql_storage_policies WHERE bucket = $1")
-            .bind(bucket)
-            .execute(&self.pool)
-            .await
-            .map_err(db_err)?;
+        let result = sqlx::query(
+            "DELETE FROM fraiseql_control._fraiseql_storage_policies WHERE bucket = $1",
+        )
+        .bind(bucket)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
         Ok(result.rows_affected() > 0)
     }
 }

@@ -2,13 +2,14 @@
 
 Some of what the server keeps in PostgreSQL decides who it lets in: the tenant administrator
 tokens, the roles, permissions and role assignments the RBAC management API writes, the
-API keys kept in the database, and the token revocations kept there. That
+API keys kept in the database, the token revocations kept there, and the object-storage
+bucket policies pushed over the admin API. That
 state lives in a schema of its own, `fraiseql_control`, owned by a PostgreSQL role of its own,
 the control role, which the server reaches through a pool of its own.
 
 The engine's role, which runs your queries and mutations, holds nothing on `fraiseql_control`.
 A statement that runs as the engine's role, whatever it is, cannot read or change a tenant
-administrator token, a role assignment, an API key or a revocation.
+administrator token, a role assignment, an API key, a revocation or a bucket policy.
 
 `[control.database]` names the control role's connection:
 
@@ -49,14 +50,16 @@ to `pg_catalog, fraiseql_control`.
 | `fraiseql_control.tb_api_key` | `/api/v1/admin/api-keys` (API keys, `[security.api_keys] storage = "postgres"`) |
 | `fraiseql_control.fraiseql_revoked_tokens` | token revocation (`[security.token_revocation] backend = "postgres"`) |
 | `fraiseql_control.fraiseql_revoked_users` | revoking every token of a user (same setting) |
+| `fraiseql_control._fraiseql_storage_policies` | `/api/v1/admin/storage/{bucket}/policies` (`[storage.<name>]`) |
 
 The server creates them at boot, as the control role, under its migration lock.
 
 ## When it is required
 
-Three settings turn these tables on: `admin_token` (the administrator tokens and the RBAC
-tables) and, in the compiled schema, `[security.api_keys] storage = "postgres"` (the API
-keys) and `[security.token_revocation] backend = "postgres"` (the revocations). A server
+Four settings turn these tables on: `admin_token` (the administrator tokens and the RBAC
+tables), `[storage.<name>]` (the bucket policies) and, in the compiled schema,
+`[security.api_keys] storage = "postgres"` (the API keys) and
+`[security.token_revocation] backend = "postgres"` (the revocations). A server
 with any of them needs `[control.database]`. Without it the server refuses to boot, in
 every mode, naming each setting and the section to add. A server with
 `[control.database]` and none of them refuses too, because nothing would use the pool.
@@ -112,9 +115,9 @@ names the engine's user before it creates any role.
 
 ## Upgrading from a release that kept these tables beside the engine
 
-Earlier releases created `core.tb_admin_token`, `core.tb_api_key`, the five RBAC tables and
-the two revocation tables (in the engine's default schema, usually `public`) as the engine's
-role. This release does not read them and
+Earlier releases created `core.tb_admin_token`, `core.tb_api_key`, the five RBAC tables, the
+two revocation tables and `_fraiseql_storage_policies` (in the engine's default schema,
+usually `public`) as the engine's role. This release does not read them and
 does not move them.
 
 1. Create the control role and grant it `CONNECT` and `CREATE` on the database (above).
@@ -123,8 +126,8 @@ does not move them.
 3. Set the control role's URL in an environment variable and add `[control.database]`
    naming it.
 4. Boot the new release once. It creates the new, empty tables as the control role.
-5. Copy the RBAC rows, the API keys and the revocations across, as a superuser, before
-   serving traffic:
+5. Copy the RBAC rows, the API keys, the revocations and the bucket policies across, as a
+   superuser, before serving traffic:
 
    ```sql
    INSERT INTO fraiseql_control.fraiseql_roles SELECT * FROM public.fraiseql_roles;
@@ -138,11 +141,14 @@ does not move them.
    INSERT INTO fraiseql_control.fraiseql_revoked_tokens
        SELECT * FROM public.fraiseql_revoked_tokens;
    INSERT INTO fraiseql_control.fraiseql_revoked_users SELECT * FROM public.fraiseql_revoked_users;
+   INSERT INTO fraiseql_control._fraiseql_storage_policies
+       SELECT * FROM public._fraiseql_storage_policies;
    ```
 
    API keys keep working across the copy: the table stores each key's verifier hash, and
    the copied rows carry their expiry and revocation unchanged. A revoked token stays
-   revoked only if its row is copied before the new release serves.
+   revoked only if its row is copied before the new release serves, and a bucket whose
+   pushed policy is not copied falls back to its configured policy.
 
 6. Mint each tenant administrator token again (`POST /api/admin-tokens`) and hand the new
    tokens out. Tokens minted by an earlier release are not carried over and no longer
