@@ -44,6 +44,9 @@ pub mod service_account;
 pub mod stored_caller;
 // Token revocation
 pub mod token_revocation;
+// Schema `fraiseql_control`: the control role's tables, out of the engine role's reach
+#[allow(dead_code)] // Reason: the tenancy persistence boot calls it; until then only its tests do
+mod control_schema;
 // How long a `revoke-all` is kept, checked against the sessions this server signs
 pub mod revoke_all_ttl;
 
