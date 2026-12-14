@@ -21,6 +21,7 @@ use crate::{
         audit::{AuditActor, TenantEventKind},
         pool_factory::TenantPoolConfig,
         registry::{ActorCostBudget, TenantQuota},
+        store::TenantChange,
     },
 };
 
@@ -44,6 +45,48 @@ fn audit_actor(ctx: &OptionalSecurityContext) -> AuditActor {
             acting_for: c.acting_for(),
         },
     )
+}
+
+/// Make `change` to `key`: written with its event through the tenant store first, when
+/// there is one, then applied in memory by `apply`.
+///
+/// A store that cannot be written answers 503 and `apply` never runs, so what is served
+/// never runs ahead of what the next boot restores. Without a store, the event goes to
+/// the audit log after `apply`, and a failure there is only logged.
+async fn write_through(
+    state: &AppState,
+    key: &str,
+    change: TenantChange,
+    ctx: &OptionalSecurityContext,
+    payload: Option<serde_json::Value>,
+    apply: impl FnOnce() -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let actor = audit_actor(ctx);
+    if let Some(store) = state.tenant_store() {
+        store.apply(key, change, &actor, payload).await.map_err(|e| {
+            tracing::warn!(tenant_key = %key, error = %e, "tenant store write failed");
+            ApiError::new(
+                format!("tenant '{key}' was not changed: the tenant registry could not be written"),
+                "SERVICE_UNAVAILABLE",
+            )
+        })?;
+        return apply();
+    }
+    apply()?;
+    if let Some(audit_log) = state.tenant_audit_log() {
+        if let Err(e) = audit_log.record(key, change.event(), Some(&actor), payload).await {
+            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
+        }
+    }
+    Ok(())
+}
+
+/// 404 unless `key` is registered or held.
+fn known(registry: &crate::tenancy::TenantExecutorRegistry, key: &str) -> Result<(), ApiError> {
+    registry
+        .tenant_status(key)
+        .map(drop)
+        .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
 }
 
 // ── Request / Response types ─────────────────────────────────────────────
@@ -487,33 +530,26 @@ pub async fn delete_tenant_handler(
     };
     drop(executor);
 
-    registry
-        .remove(&key)
-        .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
-
     let retained = if params.purge { None } else { schema_name };
+    // The event must distinguish "deregistered" from "data destroyed"; they are very
+    // different events to be reading back a year later.
+    let payload = serde_json::json!({
+        "purged": params.purge,
+        "schema_retained": retained,
+        "schema_dropped": dropped,
+    });
+    write_through(&state, &key, TenantChange::Removed, &ctx, Some(payload), || {
+        registry
+            .remove(&key)
+            .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
+    })
+    .await?;
     info!(
         tenant_key = %key,
         purged = params.purge,
         schema_retained = ?retained,
         "tenant executor removed"
     );
-
-    if let Some(audit_log) = state.tenant_audit_log() {
-        // The audit record must distinguish "deregistered" from "data destroyed";
-        // they are very different events to be reading back a year later.
-        let payload = serde_json::json!({
-            "purged": params.purge,
-            "schema_retained": retained,
-            "schema_dropped": dropped,
-        });
-        if let Err(e) = audit_log
-            .record(&key, TenantEventKind::Deleted, Some(&audit_actor(&ctx)), Some(payload))
-            .await
-        {
-            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
-        }
-    }
 
     Ok(Json(TenantResponse {
         status: if params.purge {
@@ -564,25 +600,19 @@ async fn delete_held_tenant(
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
-    registry
-        .remove(&key)
-        .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
+    let payload = serde_json::json!({
+        "purged": false,
+        "held": true,
+        "schema_retained": schema,
+        "schema_dropped": null,
+    });
+    write_through(state, &key, TenantChange::Removed, ctx, Some(payload), || {
+        registry
+            .remove(&key)
+            .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
+    })
+    .await?;
     info!(tenant_key = %key, schema_retained = ?schema, "held tenant removed");
-
-    if let Some(audit_log) = state.tenant_audit_log() {
-        let payload = serde_json::json!({
-            "purged": false,
-            "held": true,
-            "schema_retained": schema,
-            "schema_dropped": null,
-        });
-        if let Err(e) = audit_log
-            .record(&key, TenantEventKind::Deleted, Some(&audit_actor(ctx)), Some(payload))
-            .await
-        {
-            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
-        }
-    }
 
     Ok(Json(TenantResponse {
         status: if schema.is_some() {
@@ -630,20 +660,15 @@ pub async fn suspend_tenant_handler(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     refuse_held(registry, &key)?;
-    registry
-        .suspend(&key)
-        .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
+    known(registry, &key)?;
+    write_through(&state, &key, TenantChange::Suspended, &ctx, None, || {
+        registry
+            .suspend(&key)
+            .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
+    })
+    .await?;
 
     info!(tenant_key = %key, "tenant suspended");
-
-    if let Some(audit_log) = state.tenant_audit_log() {
-        if let Err(e) = audit_log
-            .record(&key, TenantEventKind::Suspended, Some(&audit_actor(&ctx)), None)
-            .await
-        {
-            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
-        }
-    }
 
     Ok(Json(TenantResponse::status_only(key, "suspended")))
 }
@@ -666,20 +691,15 @@ pub async fn resume_tenant_handler(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     refuse_held(registry, &key)?;
-    registry
-        .resume(&key)
-        .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
+    known(registry, &key)?;
+    write_through(&state, &key, TenantChange::Resumed, &ctx, None, || {
+        registry
+            .resume(&key)
+            .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
+    })
+    .await?;
 
     info!(tenant_key = %key, "tenant resumed");
-
-    if let Some(audit_log) = state.tenant_audit_log() {
-        if let Err(e) = audit_log
-            .record(&key, TenantEventKind::Resumed, Some(&audit_actor(&ctx)), None)
-            .await
-        {
-            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
-        }
-    }
 
     Ok(Json(TenantResponse::status_only(key, "resumed")))
 }
