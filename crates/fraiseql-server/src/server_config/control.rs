@@ -1,7 +1,7 @@
 //! `[control]`: the role that owns and writes schema `fraiseql_control`, on a pool of its own.
 //!
 //! The control tables decide what the server serves at its next boot, so the engine's role
-//! holds nothing on them (see [`crate::control_schema`]). This section names the role that
+//! holds nothing on them (see the `control_schema` module). This section names the role that
 //! does: `[control.database] url_env` is the environment variable holding its connection
 //! URL, as `[auth.database] url_env` is for first-party auth. The URL carries the control
 //! role's password, so nothing here logs or returns it.
@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 
 use super::ServerConfig;
 
@@ -66,12 +66,42 @@ impl ControlDatabaseConfig {
         }
     }
 
-    /// Refuse values that could not work.
+    /// Refuse values that could not work: a `url_env` that is not an environment
+    /// variable's name, a pool that can hold no connection, and a minimum above the
+    /// maximum.
+    ///
+    /// A refusal never repeats `url_env`'s value when it is not a name, since that value
+    /// may be the URL.
     ///
     /// # Errors
     ///
     /// Returns a message naming the key it refuses.
-    pub const fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
+        let name = self.url_env.trim();
+        if name.is_empty() {
+            return Err("[control.database] url_env is empty: name the environment variable \
+                        that holds the control role's connection URL"
+                .to_string());
+        }
+        let is_name = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !name.starts_with(|c: char| c.is_ascii_digit());
+        if !is_name {
+            return Err("[control.database] url_env is not an environment variable name: it \
+                        names the variable that holds the URL, and must not hold the URL \
+                        itself"
+                .to_string());
+        }
+        let max = self.pool_max.unwrap_or(Self::DEFAULT_POOL_MAX);
+        if max == 0 {
+            return Err("[control.database] pool_max = 0 leaves the pool no connection".to_string());
+        }
+        if let Some(min) = self.pool_min {
+            if min > max {
+                return Err(format!(
+                    "[control.database] pool_min = {min} is above pool_max = {max}"
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -79,15 +109,65 @@ impl ControlDatabaseConfig {
 /// Open the control pool `config` describes, reading environment variables through
 /// `read_env`; `None` when `[control.database]` is absent.
 ///
+/// The pool connects with `[database_tls]`, as every pool on the engine's database does,
+/// and with `search_path` pinned (`control_schema::connect_options`). It
+/// connects on first use: building it runs no database I/O.
+///
 /// # Errors
 ///
-/// Returns a message naming the key or variable it refuses.
+/// Returns a message when the section is malformed; when its variable is unset, empty or
+/// not a PostgreSQL URL; when `[database_tls]` or `database_url` is invalid; and when the
+/// control URL connects as the role `database_url` connects as. No message quotes a URL.
 pub fn open_control_pool(
     config: &ServerConfig,
     read_env: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<PgPool>, String> {
-    let _ = (config, read_env, Duration::ZERO, PgPoolOptions::new());
-    Ok(None)
+    let Some(database) = &config.control.database else {
+        return Ok(None);
+    };
+    database.check()?;
+
+    let name = database.url_env.trim();
+    let url = match read_env(name) {
+        Some(url) if url.trim().is_empty() => {
+            return Err(format!("[control.database] url_env names `{name}`, which is empty"));
+        },
+        Some(url) => url,
+        None => {
+            return Err(format!("[control.database] url_env names `{name}`, which is not set"));
+        },
+    };
+    // The parse error is dropped on purpose: it can quote the URL.
+    let options: PgConnectOptions = url.parse().map_err(|_| {
+        format!("[control.database] the value of `{name}` is not a PostgreSQL connection URL")
+    })?;
+
+    let engine = super::application_pool::connect_options(config)?;
+    if options.get_username() == engine.get_username() {
+        return Err(format!(
+            "[control.database] connects as `{}`, the role database_url connects as: the \
+             control role must be a role of its own, so the engine's role holds nothing on \
+             schema `{}`",
+            engine.get_username(),
+            crate::control_schema::CONTROL_SCHEMA
+        ));
+    }
+
+    let options = crate::control_schema::connect_options(
+        super::application_pool::with_database_tls(options, config)?,
+    );
+    let max = database.pool_max.unwrap_or(ControlDatabaseConfig::DEFAULT_POOL_MAX);
+    let timeout = database
+        .acquire_timeout_secs
+        .unwrap_or(ControlDatabaseConfig::DEFAULT_ACQUIRE_TIMEOUT_SECS);
+    tracing::info!(url_env = name, pool_max = max, "The control role runs on its own pool");
+    Ok(Some(
+        PgPoolOptions::new()
+            .min_connections(database.pool_min.unwrap_or(0))
+            .max_connections(max)
+            .acquire_timeout(Duration::from_secs(timeout))
+            .connect_lazy_with(options),
+    ))
 }
 
 #[cfg(test)]

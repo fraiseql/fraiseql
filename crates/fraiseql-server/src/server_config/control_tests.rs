@@ -94,8 +94,8 @@ async fn an_unset_tls_mode_leaves_the_control_url_to_decide() {
     assert!(matches!(pool.connect_options().get_ssl_mode(), PgSslMode::Require));
 }
 
-#[test]
-fn the_engine_role_as_the_control_role_is_refused() {
+#[tokio::test]
+async fn the_engine_role_as_the_control_role_is_refused() {
     let message = refused(&section(), "postgres://engine:other-pw@127.0.0.1:1/app");
     assert!(message.contains("[control.database]"), "{message}");
     assert!(message.contains("`engine`"), "{message}");
@@ -122,6 +122,14 @@ fn a_value_that_is_not_a_url_is_refused_without_quoting_it() {
     let message = refused(&section(), "control secret-pw somewhere");
     assert!(message.contains("`FQ_CONTROL_URL`"), "{message}");
     assert!(!message.contains("secret-pw"), "{message}");
+}
+
+#[tokio::test]
+async fn opening_the_pool_refuses_a_malformed_section() {
+    let config =
+        config("[control.database]\nurl_env = \"FQ_CONTROL_URL\"\npool_min = 3\npool_max = 2\n");
+    let message = refused(&config, CONTROL_URL);
+    assert!(message.contains("[control.database] pool_min"), "{message}");
 }
 
 #[test]

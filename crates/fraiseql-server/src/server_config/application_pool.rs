@@ -75,13 +75,25 @@ impl Default for ApplicationPoolConfig {
 /// Returns a message when `[database_tls]` is invalid or `database_url` is not a PostgreSQL
 /// connection URL. The parse error is not quoted: it can carry the URL.
 pub fn connect_options(config: &ServerConfig) -> Result<PgConnectOptions, String> {
-    use fraiseql_core::db::postgres::PostgresSslMode;
-
-    let tls = config.postgres_tls()?;
-    let mut options: PgConnectOptions = config
+    let options: PgConnectOptions = config
         .database_url
         .parse()
         .map_err(|_| "database_url is not a PostgreSQL connection URL".to_string())?;
+    with_database_tls(options, config)
+}
+
+/// `options` with `[database_tls]` applied: its mode when set, and its CA bundle.
+///
+/// # Errors
+///
+/// Returns a message when `[database_tls]` is invalid.
+pub fn with_database_tls(
+    mut options: PgConnectOptions,
+    config: &ServerConfig,
+) -> Result<PgConnectOptions, String> {
+    use fraiseql_core::db::postgres::PostgresSslMode;
+
+    let tls = config.postgres_tls()?;
     if let Some(mode) = tls.mode {
         options = options.ssl_mode(match mode {
             PostgresSslMode::Disable => PgSslMode::Disable,

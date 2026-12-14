@@ -816,6 +816,9 @@ impl ServerConfig {
         }
 
         self.application_pool.validate()?;
+        if let Some(ref database) = self.control.database {
+            database.check()?;
+        }
 
         if let Some(ref scim) = self.scim {
             scim.validate()?;
