@@ -64,6 +64,10 @@ const GRANTEE: &str =
 ///
 /// Run it on the control role's pool after the schema's DDL. It reads the catalog only.
 ///
+/// Role names are taken as spelled. `control` reaches `regrole` through `quote_ident`:
+/// the cast reads text as an identifier and would fold `Control` to `control`. A control
+/// role that does not exist fails the cast, so the check errors instead of passing.
+///
 /// # Errors
 ///
 /// A catalog query fails, or a role does not exist.
@@ -167,7 +171,7 @@ pub async fn separation_refusals(
          FROM pg_catalog.pg_proc p, \
               LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, \
                   pg_catalog.acldefault('f', p.proowner))) a \
-         WHERE p.prosecdef AND p.proowner = $2::pg_catalog.regrole \
+         WHERE p.prosecdef AND p.proowner = pg_catalog.quote_ident($2)::pg_catalog.regrole \
            AND a.privilege_type = 'EXECUTE' AND {ENGINE_REACHES_GRANTEE} \
          ORDER BY 1, 2"
     )))
@@ -185,7 +189,7 @@ pub async fn separation_refusals(
     let foreign_owned: Vec<(String, String)> = sqlx::query_as(
         "SELECT 'schema ' || n.nspname::text, pg_catalog.pg_get_userbyid(n.nspowner)::text \
          FROM pg_catalog.pg_namespace n \
-         WHERE n.nspname = $1 AND n.nspowner <> $2::pg_catalog.regrole \
+         WHERE n.nspname = $1 AND n.nspowner <> pg_catalog.quote_ident($2)::pg_catalog.regrole \
          UNION ALL \
          SELECT 'missing schema ' || $1, '' \
          WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1) \
@@ -193,12 +197,12 @@ pub async fn separation_refusals(
          SELECT 'relation ' || n.nspname::text || '.' || c.relname::text, \
                 pg_catalog.pg_get_userbyid(c.relowner)::text \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1 AND c.relowner <> $2::pg_catalog.regrole \
+         WHERE n.nspname = $1 AND c.relowner <> pg_catalog.quote_ident($2)::pg_catalog.regrole \
          UNION ALL \
          SELECT 'function ' || p.oid::pg_catalog.regprocedure::text, \
                 pg_catalog.pg_get_userbyid(p.proowner)::text \
          FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-         WHERE n.nspname = $1 AND p.proowner <> $2::pg_catalog.regrole \
+         WHERE n.nspname = $1 AND p.proowner <> pg_catalog.quote_ident($2)::pg_catalog.regrole \
          UNION ALL \
          SELECT 'trigger function ' || p.oid::pg_catalog.regprocedure::text || ' of ' \
                     || n.nspname::text || '.' || c.relname::text, \
@@ -207,12 +211,14 @@ pub async fn separation_refusals(
          JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_catalog.pg_proc p ON p.oid = g.tgfoid \
-         WHERE n.nspname = $1 AND NOT g.tgisinternal AND p.proowner <> $2::pg_catalog.regrole \
+         WHERE n.nspname = $1 AND NOT g.tgisinternal \
+           AND p.proowner <> pg_catalog.quote_ident($2)::pg_catalog.regrole \
          UNION ALL \
          SELECT 'type ' || t.oid::pg_catalog.regtype::text, \
                 pg_catalog.pg_get_userbyid(t.typowner)::text \
          FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-         WHERE n.nspname = $1 AND t.typrelid = 0 AND t.typowner <> $2::pg_catalog.regrole \
+         WHERE n.nspname = $1 AND t.typrelid = 0 \
+           AND t.typowner <> pg_catalog.quote_ident($2)::pg_catalog.regrole \
            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type e WHERE e.typarray = t.oid) \
          ORDER BY 1",
     )
