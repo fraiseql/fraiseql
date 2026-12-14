@@ -272,17 +272,25 @@ echo "── 3. the SDK gate, end to end, over the two rows it used to get wrong
 
 sdk_fixture() {
     local dir="$1" push="$2"
-    mkdir -p "$dir/tools" "$dir/sdks/official/fraiseql-demo" "$dir/.github/workflows"
+    mkdir -p "$dir/tools" "$dir/sdks/official/fraiseql-demo" "$dir/sdks/official/fraiseql-old" \
+             "$dir/.github/workflows"
     cp "$REPO_ROOT/tools/check-sdk-workflow-coverage.py" \
        "$REPO_ROOT/tools/check-suite-coverage.py" "$dir/tools/"
-    printf 'VERSIONS = {"demo": ["1"]}\n' >"$dir/tools/sdk-suites-matrix.py"
+    printf 'VERSIONS = {"demo": ["1"], "old": ["1"]}\nGATING = {"demo"}\nFROZEN = {"old"}\n' \
+        >"$dir/tools/sdk-suites-matrix.py"
     printf 'required = [\n  "SDK suites",\n]\n' >"$dir/tools/required-checks.toml"
     { echo "name: SDK suites"; echo "on:"; printf '%s' "$push"
       echo "jobs:"
       echo "  suite:"; echo "    runs-on: ubuntu-latest"; echo "    steps:"
       echo "      - if: \${{ matrix.sdk == 'demo' }}"; echo "        run: true"
       echo "      - run: bash tools/sdk-suite.sh demo"
+      echo "  frozen-suite:"; echo "    runs-on: ubuntu-latest"; echo "    steps:"
+      echo "      - if: \${{ matrix.sdk == 'old' }}"; echo "        run: true"
+      echo "      - run: bash tools/sdk-suite.sh old"
       echo "  aggregate:"; echo "    name: SDK suites"; echo "    needs: [suite]"
+      echo "    if: \${{ always() }}"; echo "    runs-on: ubuntu-latest"
+      echo "    steps:"; echo "      - run: true"
+      echo "  frozen-aggregate:"; echo "    name: SDK suites (frozen)"; echo "    needs: [frozen-suite]"
       echo "    if: \${{ always() }}"; echo "    runs-on: ubuntu-latest"
       echo "    steps:"; echo "      - run: true"; } >"$dir/.github/workflows/sdk-suites.yml"
 }
