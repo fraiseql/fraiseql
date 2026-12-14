@@ -105,15 +105,26 @@ const OWASP_PAYLOADS: &[&str] = &[
 ///
 /// Safety means:
 /// 1. The payload doesn't appear as executable SQL (outside string quotes)
-/// 2. Single quotes are properly doubled/escaped
+/// 2. Single quotes are doubled, and a payload holding a backslash is an escape string (`E'…'`)
+///    with its backslashes doubled too
 /// 3. SQL keywords from payload are contained in string literals
 fn assert_injection_safe(sql: &str, payload: &str, operator: &str) {
-    // Verify payload is escaped (quotes doubled)
-    if payload.contains('\'') {
+    // A payload holding a backslash is written as an escape string, `E'…'`, with each
+    // backslash and each quote doubled: PostgreSQL reads that the same under every
+    // `standard_conforming_strings`. Any other payload is a plain literal with its quotes
+    // doubled.
+    if payload.contains('\\') {
+        let escaped = payload.replace('\\', "\\\\").replace('\'', "''");
+        assert!(
+            sql.contains("E'") && sql.contains(&escaped),
+            "{operator}: a backslash payload must be an escape string, backslashes and quotes \
+             doubled.\n  payload: {payload}\n  sql: {sql}"
+        );
+    } else if payload.contains('\'') {
         let escaped = payload.replace('\'', "''");
         assert!(
             sql.contains(&escaped),
-            "{operator}: Single quotes not properly escaped.\n  Payload: {payload}\n  SQL: {sql}"
+            "{operator}: single quotes in payload must be doubled.\n  payload: {payload}\n  sql: {sql}"
         );
     }
 

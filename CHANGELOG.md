@@ -3472,6 +3472,12 @@ disagreed, and the promise was the part that was wrong.
   A `Utf8` or `LargeUtf8` value holding quotes or backslashes is stored exactly as the
   client sent it, under every database and role configuration.
 
+- **A gRPC read's filter, and the wire adapter's, match text as sent, whatever the database
+  settings.** A filter value or key holding quotes or backslashes is written into the query
+  as a literal PostgreSQL reads the same way under every `standard_conforming_strings`
+  setting, by the one writer Flight uploads use. Where the setting was `off`, such a value
+  was read differently from what the client sent.
+
 - **`/metrics` shortens a query label to 80 characters, not 80 bytes.** The `query` label
   of the database statistics series keeps the first 80 characters of the query text, cut
   between characters, so a text with multibyte characters is rendered like any other.

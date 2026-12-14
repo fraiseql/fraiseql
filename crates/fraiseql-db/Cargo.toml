@@ -173,3 +173,7 @@ required-features = ["postgres"]
 [[test]]
 name = "vector_scan_startup_options_pg"
 required-features = ["postgres"]
+
+[[test]]
+name = "where_sql_text_literals_pg"
+required-features = ["postgres"]

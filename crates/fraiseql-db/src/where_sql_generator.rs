@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::{
     WhereClause, WhereOperator,
     dialect::{PostgresDialect, SqlDialect},
+    sql_literal::sql_text_literal,
     types::sql_hints::ScalarFieldType,
     where_clause::field_types::{FieldTypeMap, operand_type},
 };
@@ -153,8 +154,7 @@ impl WhereSqlGenerator {
             } => {
                 // Wire adapter: use native column name directly with escaped literal value.
                 // Cast suffix is omitted — wire protocol assembles raw SQL without bind params.
-                let escaped_col = Self::escape_sql_string(column)?;
-                let col_expr = format!("\"{escaped_col}\"");
+                let col_expr = PostgresDialect.quote_identifier(Self::bounded(column)?);
                 // A native column already has its own SQL type, so the JSONB
                 // text cast must not be applied to it.
                 Self::compare_sql(&col_expr, operator, value, ScalarFieldType::Text)
@@ -249,21 +249,18 @@ impl WhereSqlGenerator {
 
         if path.len() == 1 {
             // Simple path: data->>'field'
-            // SECURITY: Escape field name to prevent SQL injection
-            let escaped = Self::escape_sql_string(&path[0])?;
-            Ok(format!("data->>'{}'", escaped))
+            Ok(format!("data->>{}", sql_text_literal(Self::bounded(&path[0])?)))
         } else {
             // Nested path: data#>'{a,b,c}'->>'d'
             // SECURITY: Escape all field names to prevent SQL injection
             let nested = &path[..path.len() - 1];
             let last = &path[path.len() - 1];
 
-            // Escape all nested components
-            let escaped_nested: Vec<String> =
-                nested.iter().map(|n| Self::escape_sql_string(n)).collect::<Result<Vec<_>>>()?;
-            let nested_path = escaped_nested.join(",");
-            let escaped_last = Self::escape_sql_string(last)?;
-            Ok(format!("data#>'{{{}}}'->>'{}'", nested_path, escaped_last))
+            let nested: Vec<&str> =
+                nested.iter().map(|n| Self::bounded(n)).collect::<Result<Vec<_>>>()?;
+            let nested_path = sql_text_literal(&format!("{{{}}}", nested.join(",")));
+            let last = sql_text_literal(Self::bounded(last)?);
+            Ok(format!("data#>{nested_path}->>{last}"))
         }
     }
 
@@ -417,17 +414,17 @@ impl WhereSqlGenerator {
 
             // String operators with wildcards
             (Value::String(s), WhereOperator::Contains | WhereOperator::Icontains) => {
-                Ok(format!("'%{}%'", Self::escape_sql_string(s)?))
+                Ok(sql_text_literal(&format!("%{}%", Self::bounded(s)?)))
             },
             (Value::String(s), WhereOperator::Startswith | WhereOperator::Istartswith) => {
-                Ok(format!("'{}%'", Self::escape_sql_string(s)?))
+                Ok(sql_text_literal(&format!("{}%", Self::bounded(s)?)))
             },
             (Value::String(s), WhereOperator::Endswith | WhereOperator::Iendswith) => {
-                Ok(format!("'%{}'", Self::escape_sql_string(s)?))
+                Ok(sql_text_literal(&format!("%{}", Self::bounded(s)?)))
             },
 
             // Regular strings
-            (Value::String(s), _) => Ok(format!("'{}'", Self::escape_sql_string(s)?)),
+            (Value::String(s), _) => Ok(sql_text_literal(Self::bounded(s)?)),
 
             // Arrays (for IN / NIN). `ANY`/`ALL` require the array operand to be
             // parenthesised, and an empty `ARRAY[]` has no inferable element
@@ -445,9 +442,7 @@ impl WhereSqlGenerator {
                 | WhereOperator::ArrayContainedBy
                 | WhereOperator::ArrayOverlaps,
             ) => {
-                // SECURITY: Serialize to JSON string and escape single quotes to prevent
-                // SQL injection. The serde_json serializer handles internal escaping, and
-                // we escape single quotes for the SQL string literal context.
+                // The JSON text, written as a literal by the one text literal writer.
                 let json_str =
                     serde_json::to_string(value).map_err(|e| FraiseQLError::Internal {
                         message: format!("Failed to serialize JSON for array operator: {e}"),
@@ -464,8 +459,7 @@ impl WhereSqlGenerator {
                         path:    None,
                     });
                 }
-                let escaped = json_str.replace('\'', "''");
-                Ok(format!("'{}'::jsonb", escaped))
+                Ok(format!("{}::jsonb", sql_text_literal(&json_str)))
             },
 
             _ => Err(FraiseQLError::Internal {
@@ -477,7 +471,8 @@ impl WhereSqlGenerator {
         }
     }
 
-    fn escape_sql_string(s: &str) -> Result<String> {
+    /// `s`, refused when it is longer than [`MAX_SQL_VALUE_BYTES`].
+    fn bounded(s: &str) -> Result<&str> {
         if s.len() > MAX_SQL_VALUE_BYTES {
             return Err(FraiseQLError::Validation {
                 message: format!(
@@ -489,7 +484,7 @@ impl WhereSqlGenerator {
                 path:    None,
             });
         }
-        Ok(s.replace('\'', "''"))
+        Ok(s)
     }
 }
 

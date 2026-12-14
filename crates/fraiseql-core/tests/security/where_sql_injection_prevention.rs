@@ -50,14 +50,26 @@ const INJECTION_PAYLOADS: &[&str] = &[
 
 /// Assert that a SQL string safely escapes a payload containing single quotes.
 ///
-/// "Safely escaped" means every single quote in the payload is doubled ('') in the SQL,
-/// so the payload becomes a string literal rather than executable SQL.
+/// "Safely escaped" means the payload is one string literal: every single quote doubled
+/// (''), and, when it holds a backslash, an escape string (`E'…'`) with every backslash
+/// doubled too, so the payload is a string literal rather than executable SQL whatever the
+/// database's `standard_conforming_strings`.
 fn assert_injection_safe(sql: &str, payload: &str, context: &str) {
-    // If payload contains single quotes, they must be doubled in the SQL output
-    if payload.contains('\'') {
-        let escaped_payload = payload.replace('\'', "''");
+    // A payload holding a backslash is written as an escape string, `E'…'`, with each
+    // backslash and each quote doubled: PostgreSQL reads that the same under every
+    // `standard_conforming_strings`. Any other payload is a plain literal with its quotes
+    // doubled.
+    if payload.contains('\\') {
+        let escaped = payload.replace('\\', "\\\\").replace('\'', "''");
         assert!(
-            sql.contains(&escaped_payload),
+            sql.contains("E'") && sql.contains(&escaped),
+            "{context}: a backslash payload must be an escape string, backslashes and quotes \
+             doubled.\n  payload: {payload}\n  sql: {sql}"
+        );
+    } else if payload.contains('\'') {
+        let escaped = payload.replace('\'', "''");
+        assert!(
+            sql.contains(&escaped),
             "{context}: single quotes in payload must be doubled.\n  payload: {payload}\n  sql: {sql}"
         );
     }

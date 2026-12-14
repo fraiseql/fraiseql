@@ -286,23 +286,17 @@ fn test_sql_injection_in_nested_field_name() {
 }
 
 #[test]
-fn escape_sql_string_rejects_oversized_input() {
+fn bounded_rejects_oversized_input() {
     let large = "a".repeat(MAX_SQL_VALUE_BYTES + 1);
-    let result = WhereSqlGenerator::escape_sql_string(&large);
+    let result = WhereSqlGenerator::bounded(&large);
     assert!(matches!(result, Err(FraiseQLError::Validation { .. })));
 }
 
 #[test]
-fn escape_sql_string_accepts_exactly_max_bytes() {
+fn bounded_accepts_exactly_max_bytes() {
     let at_limit = "a".repeat(MAX_SQL_VALUE_BYTES);
-    WhereSqlGenerator::escape_sql_string(&at_limit)
+    WhereSqlGenerator::bounded(&at_limit)
         .unwrap_or_else(|e| panic!("expected Ok for string at exactly MAX_SQL_VALUE_BYTES: {e}"));
-}
-
-#[test]
-fn escape_sql_string_escapes_single_quotes() {
-    let result = WhereSqlGenerator::escape_sql_string("it's").unwrap();
-    assert_eq!(result, "it''s");
 }
 
 #[test]

@@ -51,6 +51,7 @@ pub mod keyset;
 pub mod order_by;
 pub mod path_escape;
 pub mod projection_generator;
+pub mod sql_literal;
 pub mod traits;
 pub mod view_name;
 pub mod where_clause;
@@ -89,6 +90,7 @@ pub use projection_generator::{
 };
 /// The `serde_json` this crate's public API is built against (#1198).
 pub use serde_json;
+pub use sql_literal::sql_text_literal;
 /// The `tokio_postgres` this crate's public API is built against (#1198).
 #[cfg(feature = "postgres")]
 pub use tokio_postgres;

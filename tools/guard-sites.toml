@@ -171,6 +171,16 @@ patterns = [
 name = "executor"
 patterns = ['\bexecutor_for(?:_tenant)?\s*\(']
 
+[[family]]
+name = "sql-text-literal"
+# A text value written into SQL as a literal by doubling its quotes. Under
+# `standard_conforming_strings = off` such a literal reads a backslash as an escape, so a
+# value can end it early: `fraiseql_db::sql_text_literal` is the one writer, and every
+# other quote-doubling escaper is exempt only for names a schema or the catalog supplies.
+# The scan reads code with char literals and string contents blanked, so
+# `replace('\'', "''")` reads as `replace(    , "  ")`: one character replaced by two.
+patterns = ['\.replace\(\s*(?:" "\s*)?,\s*"  "\s*\)']
+
 # ── Shards: the test command a site's killers run in ─────────────────────────────────
 
 [[shard]]
@@ -452,6 +462,11 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --feat
 name = "server-lib-stream-records"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth,rest,observers --lib -- stream_closes close_records middleware::stream_auth:: --test-threads=1"
+
+[[shard]]
+name = "db-text-literal"
+crate = "crates/fraiseql-db"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-db --features postgres --test where_sql_text_literals_pg"
 
 # ── Held: not inventoried until their hold lifts ─────────────────────────────────────
 
@@ -5554,3 +5569,136 @@ anchor = "BucketAccess::Private => is_admin(caller.roles) || is_owner(caller.use
 mutant = "BucketAccess::Private => is_admin(caller.roles) || (is_owner(caller.user_id, object) && object.key.is_empty()),"
 killers = ["a_generated_file_is_its_callers_to_download_and_no_one_elses"]
 shard = "function-generated-file"
+
+# ── A text value becomes a SQL literal in one place ─────────────────────────────────
+
+# Every other quote-doubling escaper writes a name, not a request value (family
+# `sql-text-literal`), or is not a SQL literal at all.
+
+[[exempt]]
+file = "crates/fraiseql-cli/src/schema/accent_insensitive.rs"
+function = "function_ddl"
+reason = "the unaccent extension's schema, read from the catalog, written into DDL the CLI generates; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-cli/src/schema/database_validator.rs"
+function = "statement"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/cache/embedding_graph.rs"
+function = "reads_cte"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/cache/fact_table_cache.rs"
+function = "fetch_table_version"
+reason = "a fact table's name from the compiled schema; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/compiler/fact_table/detector.rs"
+function = "generate_json_path"
+reason = "JSON path parts read from the database's own catalog by the compiler; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/runtime/aggregation/mod.rs"
+function = "escape_sql_string"
+reason = "the STRING_AGG delimiter, a constant the aggregate compiler chooses; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/runtime/aggregation/mod.rs"
+function = "emit_like_pattern_param"
+reason = "not a SQL literal: `!` escapes LIKE's metacharacters in a value that is then bound as a parameter"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/schema/header_policy.rs"
+function = "policies_reading_settings_sql"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/schema/locale_collations.rs"
+function = "missing_locale_collations"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/schema/rls_gate.rs"
+function = "function_sql"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/schema/source_probe.rs"
+function = "regclass_literal"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/schema/source_probe.rs"
+function = "refuse_unproven_native_joins"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/schema/subscribable_ddl.rs"
+function = "sql_string_literal"
+reason = "names from the compiled schema, written into the DDL `fraiseql setup` emits; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-core/src/utils/config_diagnostic/schema.rs"
+function = "escape"
+reason = "not SQL: a JSON Pointer segment (`~` and `/` escaped) in a configuration diagnostic"
+
+[[exempt]]
+file = "crates/fraiseql-db/src/path_escape.rs"
+function = "escape_postgres_jsonb_segment"
+reason = "a JSON key: a request's WHERE key passes `validate_graphql_identifier`, and every other key is a name the schema declares, so none holds a quote or a backslash"
+
+[[exempt]]
+file = "crates/fraiseql-db/src/projection_generator.rs"
+function = "localized_translations_expr"
+reason = "an output key of a localized string, from the compiled schema; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-db/src/projection_generator.rs"
+function = "escape_sql_string"
+reason = "field names, JSON keys and type names from the compiled schema; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-federation/src/database_resolver.rs"
+function = "select_expr"
+reason = "a federated field, an already-validated identifier the schema declares; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-federation/src/database_resolver.rs"
+function = "select_text_expr"
+reason = "a federated field, an already-validated identifier the schema declares; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-federation/src/query_builder.rs"
+function = "key_match_expr"
+reason = "a federated key field, an already-validated identifier the schema declares; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-server/src/sql_source_check.rs"
+function = "existence_sql"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-server/src/sql_source_check.rs"
+function = "privilege_sql"
+reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
+
+[[exempt]]
+file = "crates/fraiseql-wire/src/operators/field/mod.rs"
+function = "Value::to_sql_literal"
+reason = "fraiseql-wire's own value type: the crate sits below fraiseql-db and cannot call the shared writer; nothing outside the crate calls it, and it goes with the crate"
+
+[[site]]
+id = "sql-text-literal.writer"
+file = "crates/fraiseql-db/src/sql_literal.rs"
+function = "sql_text_literal"
+anchor = "if text.contains('\\\\') {\n        format!(\"E'{}'\", text.replace('\\\\', \"\\\\\\\\\").replace('\\'', \"''\"))\n    } else {\n        format!(\"'{}'\", text.replace('\\'', \"''\"))\n    }"
+mutant = "{\n        format!(\"'{}'\", text.replace('\\'', \"''\"))\n    }"
+killers = [
+  "a_text_value_matches_its_own_rows_whatever_the_settings",
+  "a_pattern_value_reads_the_same_whatever_the_settings",
+  "a_json_value_reads_back_as_sent_whatever_the_settings",
+]
+shard = "db-text-literal"

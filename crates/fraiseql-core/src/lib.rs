@@ -138,6 +138,8 @@ pub mod db {
         projection_generator::{
             self, PeriodKind, PeriodRead, PostgresProjectionGenerator, ProjectionField,
         },
+        // The one writer of a text value as a SQL literal, for the Flight upload's INSERT.
+        sql_literal::sql_text_literal,
         // The traits a transport bounds on, and the types that appear in those bounds.
         // `ResultCacheStats` is here as the return type of `Executor::result_cache_stats`,
         // not as a way to reach the cache: the executor mediates every operation on it.
