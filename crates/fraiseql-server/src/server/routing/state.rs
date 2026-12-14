@@ -362,10 +362,7 @@ impl Server {
         // The domain registry is already present (an empty default) and is
         // populated at runtime via `PUT /api/v1/admin/domains/{domain}`.
         if self.config.tenancy.runtime.enabled {
-            use crate::{
-                routes::graphql::tenant_registry::TenantExecutorRegistry,
-                tenancy::audit::InMemoryAuditLog,
-            };
+            use crate::tenancy::{audit::InMemoryAuditLog, registry::TenantExecutorRegistry};
 
             // Seed the registry with the default executor (the `ArcSwap`-wrapped
             // one `AppState` holds), so requests with no/unknown tenant fall back

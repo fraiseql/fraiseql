@@ -25,7 +25,8 @@ use http::HeaderMap;
 
 use crate::{
     admission::{Origin, Refusal, Tenant},
-    routes::graphql::{app_state::AppState, handler::stages, tenant_dispatch},
+    routes::graphql::{app_state::AppState, handler::stages},
+    tenancy::dispatch,
 };
 
 /// A [`QueryExecutor`] that enforces the transport-independent policy before it
@@ -142,7 +143,7 @@ impl QueryExecutor for PolicyGatedExecutor {
 
         // 4. Per-tenant cost budget, charged at the same chokepoint as the other quotas and from
         //    the same estimate.
-        let estimated_cost = tenant_dispatch::estimate_request_cost(query, variables, executor);
+        let estimated_cost = dispatch::estimate_request_cost(query, variables, executor);
         tenant
             .charge(&self.state, Some(security_context), estimated_cost)
             .map_err(admission_refusal)?;
@@ -159,7 +160,7 @@ impl QueryExecutor for PolicyGatedExecutor {
             None,
             Some(security_context),
         )?;
-        let request_reads = tenant_dispatch::admitted_request_read_meter(
+        let request_reads = dispatch::admitted_request_read_meter(
             &self.state,
             tenant_key,
             Some(security_context),

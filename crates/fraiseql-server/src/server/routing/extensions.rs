@@ -486,7 +486,7 @@ async fn admit_storage_request(
         Option<fraiseql_storage::StorageUser>,
         fraiseql_storage::ObjectTenant,
         admission::Tenant,
-        crate::routes::graphql::tenant_dispatch::TenantDispatch,
+        crate::tenancy::dispatch::TenantDispatch,
     ),
     Box<axum::response::Response>,
 > {

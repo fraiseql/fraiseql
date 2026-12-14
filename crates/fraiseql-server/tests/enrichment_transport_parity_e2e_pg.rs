@@ -816,7 +816,7 @@ async fn the_same_schema_boots_once_a_resolver_is_configured() {
 /// what the tenant factory produces, `RuntimeConfig::default()` and all. A test that
 /// registered a fully-configured executor would prove nothing about the real path.
 async fn tenant_keyed_service() -> Option<(FraiseQLMcpService, TestIssuer)> {
-    use fraiseql_server::routes::graphql::tenant_registry::TenantExecutorRegistry;
+    use fraiseql_server::tenancy::registry::TenantExecutorRegistry;
 
     let url = try_database_url()?;
     let adapter = PostgresAdapter::new(&url).await.expect("connect to the test database");

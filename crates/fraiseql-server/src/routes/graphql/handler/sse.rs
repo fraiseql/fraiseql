@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use super::{
-    super::{app_state::AppState, request::GraphQLRequest, tenant_dispatch},
+    super::{app_state::AppState, request::GraphQLRequest},
     execute_admitted,
     incremental::{self, Chunk, Wire},
     stages,
@@ -53,6 +53,7 @@ use crate::{
     admission,
     error::{ErrorResponse, GraphQLError},
     middleware::stream_auth::{StreamAuthGuard, StreamPrincipal},
+    tenancy::dispatch,
 };
 
 /// A validated plan for one `@stream` delivery.
@@ -212,15 +213,12 @@ pub(in super::super) async fn handle_sse(
         let dispatch = tenant
             .dispatch(&state)
             .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
-        let estimated_cost = tenant_dispatch::estimate_request_cost(
-            &query,
-            request.variables.as_ref(),
-            &dispatch.executor,
-        );
+        let estimated_cost =
+            dispatch::estimate_request_cost(&query, request.variables.as_ref(), &dispatch.executor);
         tenant
             .charge(&state, security_context.as_ref(), estimated_cost)
             .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
-        let reads = tenant_dispatch::admitted_request_read_meter(
+        let reads = dispatch::admitted_request_read_meter(
             &state,
             tenant.key(),
             security_context.as_ref(),
@@ -702,7 +700,7 @@ impl BatchScope {
         query: &str,
         variables: &Value,
     ) -> fraiseql_core::error::Result<()> {
-        tenant_dispatch::estimate_request_cost(query, Some(variables), executor)
+        dispatch::estimate_request_cost(query, Some(variables), executor)
             .map_or(Ok(()), |cost| self.delivery.charge_cost(cost))
     }
 }

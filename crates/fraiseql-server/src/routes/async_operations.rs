@@ -20,12 +20,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::graphql::{AppState, tenant_dispatch};
+use super::graphql::AppState;
 use crate::{
     admission::{self, AdmissionPolicy, Refusal},
     async_operations::AsyncOperationsRuntime,
     extractors::{OptionalSecurityContext, PeerIp},
     routes::idempotency::{IdempotencyCheck, IdempotencyScope, StoredResponse, hash_body},
+    tenancy::dispatch,
 };
 
 /// Router state: the shared runtime plus the app state (tenant resolution,
@@ -227,11 +228,8 @@ async fn submit(
     // Cost is charged at submission (#379/#391): a queue must not be a budget
     // bypass, and a never-executable submission should be refused before it is
     // stored.
-    let cost = tenant_dispatch::estimate_request_cost(
-        &query,
-        body.variables.as_ref(),
-        &state.app.executor(),
-    );
+    let cost =
+        dispatch::estimate_request_cost(&query, body.variables.as_ref(), &state.app.executor());
     if let Err(refusal) = tenant.charge(&state.app, Some(&ctx), cost) {
         return refusal_response(&refusal);
     }

@@ -27,9 +27,9 @@ use fraiseql_core::{
     },
     security::{OidcConfig, OidcValidator},
 };
-use fraiseql_server::routes::{
-    graphql::{TenantExecutorRegistry, tenant_registry::TenantQuota},
-    grpc::{self, DynamicGrpcService},
+use fraiseql_server::{
+    routes::grpc::{self, DynamicGrpcService},
+    tenancy::{TenantExecutorRegistry, registry::TenantQuota},
 };
 use fraiseql_test_support::{
     boot_locks::{FreshDatabase, fresh_database},

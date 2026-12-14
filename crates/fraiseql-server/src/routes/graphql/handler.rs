@@ -688,14 +688,14 @@ async fn execute_admitted(
     // M-quotas (cost): one estimate serves both budget enforcement and
     // observability (#379).
     let estimated_cost =
-        super::tenant_dispatch::estimate_request_cost(&query, variables.as_ref(), executor);
+        crate::tenancy::dispatch::estimate_request_cost(&query, variables.as_ref(), executor);
     tenant
         .charge(&state, security_context.as_ref(), estimated_cost)
         .map_err(|refusal| ErrorResponse::from_error(admission_error(&refusal)))?;
 
     // A `before:mutation` hook's reads are the request's: charged to its tenant's budgets,
     // the per-request one bounding them with the document admission just charged.
-    let request_reads = super::tenant_dispatch::admitted_request_read_meter(
+    let request_reads = crate::tenancy::dispatch::admitted_request_read_meter(
         &state,
         tenant.key(),
         security_context.as_ref(),
@@ -952,7 +952,7 @@ pub(crate) fn admission_error(refusal: &Refusal) -> GraphQLError {
 /// tenant key (→ 403 Forbidden) and [`FraiseQLError::ServiceUnavailable`] for a
 /// suspended tenant (→ 503 with a `Retry-After` header carrying `retry_after`).
 /// Previously both collapsed to 403, discarding the variant and the retry hint.
-pub(super) fn tenant_dispatch_error(error: &FraiseQLError) -> GraphQLError {
+pub(crate) fn tenant_dispatch_error(error: &FraiseQLError) -> GraphQLError {
     match error {
         FraiseQLError::ServiceUnavailable { retry_after, .. } => {
             GraphQLError::service_unavailable(error.to_string(), *retry_after)

@@ -30,10 +30,10 @@ use fraiseql_server::{
     extractors::OptionalSecurityContext,
     routes::{
         api::tenant_admin::{TenantRegistrationRequest, upsert_tenant_handler},
-        graphql::{AppState, tenant_registry::TenantExecutorRegistry},
+        graphql::AppState,
         rest::{RestMountConfig, rest_router},
     },
-    tenancy::{TenantPoolConfig, make_executor_factory},
+    tenancy::{TenantPoolConfig, make_executor_factory, registry::TenantExecutorRegistry},
 };
 use fraiseql_test_support::try_database_url;
 use serde_json::{Value, json};

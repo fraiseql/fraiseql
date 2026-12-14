@@ -83,7 +83,7 @@ enum Source {
 
 use crate::{
     admission::{Origin, Refusal, audit},
-    routes::graphql::tenant_registry::TenantExecutorRegistry,
+    tenancy::registry::TenantExecutorRegistry,
 };
 
 impl ExecutorSource {
@@ -326,14 +326,14 @@ impl QueryExecutor for RunAsQueryExecutor {
                     .charged_tenant
                     .as_deref()
                     .or_else(|| identity.tenant_id.as_ref().map(|t| t.0.as_str()));
-                let cost = crate::routes::graphql::tenant_dispatch::estimate_request_cost(
+                let cost = crate::tenancy::dispatch::estimate_request_cost(
                     query,
                     variables.as_ref(),
                     executor,
                 );
                 key.map_or((Ok(()), RequestReadMeter::Unmetered), |key| {
                     (
-                        crate::routes::graphql::tenant_dispatch::charge_tenant_cost(
+                        crate::tenancy::dispatch::charge_tenant_cost(
                             registry,
                             key,
                             Some(identity.actor_type()),
@@ -342,7 +342,7 @@ impl QueryExecutor for RunAsQueryExecutor {
                         .map_err(|error| {
                             refused(Refusal::Cost(error), &origin, "charge", Some(key))
                         }),
-                        crate::routes::graphql::tenant_dispatch::registry_admitted_request_read_meter(
+                        crate::tenancy::dispatch::registry_admitted_request_read_meter(
                             registry,
                             key,
                             Some(identity.actor_type()),

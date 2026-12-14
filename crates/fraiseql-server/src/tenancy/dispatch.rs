@@ -19,7 +19,8 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use fraiseql_core::{runtime::Executor, security::SecurityContext};
 
-use super::{AppState, TenantKeyResolver, tenant_registry::TenantExecutorRegistry};
+use super::{TenantKeyResolver, registry::TenantExecutorRegistry};
+use crate::routes::graphql::AppState;
 
 /// The executor a request must run on, plus the quota permits it holds.
 pub struct TenantDispatch {

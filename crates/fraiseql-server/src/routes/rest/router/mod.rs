@@ -435,7 +435,7 @@ struct RestScope {
     tenant:      Option<String>,
     /// Charged with the cost of the request's reads, when its tenant has a cost budget.
     cost_meter:  Option<Arc<dyn fraiseql_core::security::CostMeter>>,
-    _dispatch:   Option<crate::routes::graphql::tenant_dispatch::TenantDispatch>,
+    _dispatch:   Option<crate::tenancy::dispatch::TenantDispatch>,
 }
 
 impl RestScope {

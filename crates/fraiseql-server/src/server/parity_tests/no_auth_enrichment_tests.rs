@@ -14,10 +14,8 @@ use super::{
 use crate::{
     Server,
     extractors::OptionalSecurityContext,
-    routes::{
-        api::tenant_admin::{TenantRegistrationRequest, upsert_tenant_handler},
-        graphql::TenantExecutorRegistry,
-    },
+    routes::api::tenant_admin::{TenantRegistrationRequest, upsert_tenant_handler},
+    tenancy::TenantExecutorRegistry,
 };
 
 const REFUSAL: &str = "built without the `auth` feature";
