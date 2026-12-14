@@ -69,8 +69,12 @@ impl SecretRefScope {
     ///
     /// Returns a message when the prefix is empty or has an empty, `.` or `..` segment.
     pub fn new(prefix: &str) -> Result<Self, String> {
+        let prefix: Vec<&str> = prefix.split('/').collect();
+        if let Err(refusal) = plain_segments(&prefix) {
+            return Err(format!("[tenancy.persistence] secret_ref_prefix is refused: {refusal}"));
+        }
         Ok(Self {
-            prefix: prefix.split('/').map(str::to_string).collect(),
+            prefix: prefix.into_iter().map(str::to_string).collect(),
         })
     }
 
@@ -80,9 +84,45 @@ impl SecretRefScope {
     ///
     /// The [`SecretRefRefusal`] that rules it out.
     pub fn slot(&self, key: &str, reference: &str) -> Result<SecretSlot, SecretRefRefusal> {
-        let _ = (&self.prefix, key, reference.split('/').count());
-        Ok(SecretSlot::Primary)
+        let segments: Vec<&str> = reference.split('/').collect();
+        plain_segments(&segments)?;
+        let under = segments.len() >= self.prefix.len()
+            && segments.iter().zip(&self.prefix).all(|(segment, own)| segment == own);
+        if !under {
+            return Err(SecretRefRefusal::OutsidePrefix);
+        }
+        let rest = &segments[self.prefix.len()..];
+        match rest {
+            [own, "primary"] if *own == key => Ok(SecretSlot::Primary),
+            [own, "replica", index] if *own == key => replica_index(index),
+            [own, ..] if *own == key => Err(SecretRefRefusal::NotASlot),
+            _ => Err(SecretRefRefusal::OtherTenant),
+        }
     }
+}
+
+/// Refuse an empty, `.` or `..` segment.
+fn plain_segments(segments: &[&str]) -> Result<(), SecretRefRefusal> {
+    if segments.iter().any(|s| s.is_empty()) {
+        return Err(SecretRefRefusal::EmptySegment);
+    }
+    if segments.iter().any(|s| matches!(*s, "." | "..")) {
+        return Err(SecretRefRefusal::DotSegment);
+    }
+    Ok(())
+}
+
+/// A replica index: ASCII digits, no sign, no leading zero, within `u32`.
+fn replica_index(index: &str) -> Result<SecretSlot, SecretRefRefusal> {
+    let plain =
+        index.bytes().all(|b| b.is_ascii_digit()) && (index == "0" || !index.starts_with('0'));
+    if !plain {
+        return Err(SecretRefRefusal::ReplicaIndex);
+    }
+    index
+        .parse()
+        .map(SecretSlot::Replica)
+        .map_err(|_| SecretRefRefusal::ReplicaIndex)
 }
 
 #[cfg(test)]
