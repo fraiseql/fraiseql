@@ -16,6 +16,7 @@ mod build_features;
 mod cache;
 #[cfg(feature = "cdc-outbound")]
 pub mod cdc_outbound;
+pub mod control;
 pub(crate) mod defaults;
 pub mod egress;
 pub mod json_schema;
@@ -149,6 +150,7 @@ pub use auth_issuer::IssuerConfig;
 pub use cache::CacheCrossInstance;
 #[cfg(feature = "cdc-outbound")]
 pub use cdc_outbound::{CdcOutboundConfig, CdcSinkSectionConfig};
+pub use control::{ControlDatabaseConfig, ControlServerConfig};
 use defaults::{
     default_bind_addr, default_database_url, default_graphql_path, default_health_path,
     default_introspection_path, default_liveness_path, default_max_header_bytes,
@@ -596,6 +598,11 @@ pub struct ServerConfig {
     /// connection idle and opens up to `max_connections` (default 5) on demand.
     #[serde(default)]
     pub application_pool: ApplicationPoolConfig,
+
+    /// `[control]`: the role that owns and writes schema `fraiseql_control`, on its own
+    /// pool. `[control.database] url_env` names the environment variable holding its URL.
+    #[serde(default)]
+    pub control: ControlServerConfig,
 
     /// How many pool connections streaming reads may hold at once (#958).
     ///
@@ -1353,6 +1360,7 @@ impl std::fmt::Debug for ServerConfig {
         s.field("pool_max_size", &self.pool_max_size);
         s.field("pool_timeout_secs", &self.pool_timeout_secs);
         s.field("application_pool", &self.application_pool);
+        s.field("control", &self.control);
         s.field("pool_max_streaming_reads", &self.pool_max_streaming_reads);
         s.field("vector_hnsw_iterative_scan", &self.vector_hnsw_iterative_scan);
         s.field("vector_ivfflat_iterative_scan", &self.vector_ivfflat_iterative_scan);
@@ -1827,6 +1835,7 @@ impl Default for ServerConfig {
             saml: None, // SAML sign-in is opt-in
             scim: None, // Provisioning is opt-in
             application_pool: ApplicationPoolConfig::default(),
+            control: ControlServerConfig::default(),
             admin_sql: None,       // The SQL console is opt-in (#962)
             hmac_secret_env: None, // No HMAC secret → unsigned idempotency token
             tls: None,             // TLS disabled by default

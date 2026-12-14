@@ -112,6 +112,11 @@ const MANIFEST: &[(&str, &str)] = &[
     ),
     // ── Database pool ────────────────────────────────────────────────────────
     ("database_url", "primary database connection URL"),
+    (
+        "control.*",
+        "[control.database]: the control role's pool, opened by \
+         server_config::control::open_control_pool (ControlServerConfig)",
+    ),
     ("pool_min_size", "DB pool min size"),
     ("pool_max_size", "DB pool max size"),
     ("pool_timeout_secs", "DB pool acquire timeout"),

@@ -326,6 +326,11 @@
         "acquire_timeout_secs": 10
       }
     },
+    "control": {
+      "description": "`[control]`: the role that owns and writes schema `fraiseql_control`, on its own\npool. `[control.database] url_env` names the environment variable holding its URL.",
+      "$ref": "#/$defs/ControlServerConfig",
+      "default": {}
+    },
     "pool_max_streaming_reads": {
       "description": "How many pool connections streaming reads may hold at once (#958).\n\n`None` (the default) derives a quarter of `pool_max_size`, at least 1.\n\nA streaming read — an NDJSON/CSV/XLSX export, a gRPC server-streaming RPC —\nkeeps its connection for as long as the client is reading, which on a large\nexport is unbounded. Raise this on a server whose job is bulk export; lower\nit on one where exports are incidental and must never cost interactive\nrequests their connections.",
       "type": [
@@ -964,6 +969,65 @@
         }
       },
       "additionalProperties": false
+    },
+    "ControlServerConfig": {
+      "description": "`[control]`: settings for the control role.\n\n```toml\n[control.database]\nurl_env = \"FRAISEQL_CONTROL_DATABASE_URL\"\n```",
+      "type": "object",
+      "properties": {
+        "database": {
+          "description": "The database the control role connects to (`[control.database]`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ControlDatabaseConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ControlDatabaseConfig": {
+      "description": "`[control.database]`: the control role's connection, as an environment variable's name.",
+      "type": "object",
+      "properties": {
+        "url_env": {
+          "description": "The environment variable that holds the control role's connection URL.",
+          "type": "string"
+        },
+        "pool_min": {
+          "description": "Connections the pool keeps open. Unset: none until needed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "pool_max": {
+          "description": "The most connections the pool opens. Unset: [`Self::DEFAULT_POOL_MAX`].",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "acquire_timeout_secs": {
+          "description": "How long a caller waits for a connection, in seconds. Unset:\n[`Self::DEFAULT_ACQUIRE_TIMEOUT_SECS`].",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url_env"
+      ]
     },
     "HnswIterativeScan": {
       "description": "How pgvector's HNSW index behaves when a filter eliminates the candidates it\nhanded up (#1116).\n\nWith `off` — pgvector's own default before 1.0, which defaults to\n`strict_order` — an HNSW scan produces one bounded candidate list and the\nfilter is applied to it. Once the filter is selective the list is exhausted\nbefore `k` survivors exist, and the query **succeeds** with fewer rows:\nmeasured at 100 000 documents, `k = 10` and a 1%-selective filter, three\nrows and a recall of 0.20, with nothing to distinguish that\nfrom \"only three matched\". That is why FraiseQL names a value here instead\nof inheriting the server's.\n\n⚠ An invalid value is **not** an error. pgvector's GUC is defined when its\nlibrary loads, after the startup packet has been accepted, so a bad value\nproduces `WARNING: invalid value for parameter \"hnsw.iterative_scan\"` and\nsilently falls back to `off` — the failure this setting exists to prevent.\nBeing an enum is what keeps an unrepresentable value from reaching the wire.",

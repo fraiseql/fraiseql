@@ -1,0 +1,145 @@
+#![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code
+
+use sqlx::postgres::PgSslMode;
+
+use super::*;
+
+const ENGINE_URL: &str = "postgres://engine@127.0.0.1:1/app";
+const CONTROL_URL: &str = "postgres://control:control-pw@127.0.0.1:1/app";
+
+fn config(toml_tail: &str) -> ServerConfig {
+    toml::from_str(&format!("database_url = \"{ENGINE_URL}\"\n{toml_tail}")).unwrap()
+}
+
+fn section() -> ServerConfig {
+    config("[control.database]\nurl_env = \"FQ_CONTROL_URL\"\n")
+}
+
+fn env(url: &'static str) -> impl Fn(&str) -> Option<String> {
+    move |name| (name == "FQ_CONTROL_URL").then(|| url.to_string())
+}
+
+fn opened(config: &ServerConfig, url: &'static str) -> PgPool {
+    match open_control_pool(config, env(url)) {
+        Ok(Some(pool)) => pool,
+        other => panic!("expected a control pool, got {other:?}"),
+    }
+}
+
+fn refused(config: &ServerConfig, url: &'static str) -> String {
+    match open_control_pool(config, env(url)) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn no_control_section_opens_no_pool() {
+    let config = config("");
+    assert!(matches!(open_control_pool(&config, env(CONTROL_URL)), Ok(None)));
+}
+
+#[test]
+fn an_unknown_key_in_the_section_does_not_parse() {
+    let err = toml::from_str::<ServerConfig>(
+        "[control.database]\nurl_env = \"FQ_CONTROL_URL\"\nurl = \"postgres://x\"\n",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unknown field `url`"), "{err}");
+}
+
+#[tokio::test]
+async fn the_control_pool_holds_two_connections_and_keeps_none_idle() {
+    let pool = opened(&section(), CONTROL_URL);
+    assert_eq!(pool.options().get_max_connections(), 2);
+    assert_eq!(pool.options().get_min_connections(), 0);
+    assert_eq!(pool.options().get_acquire_timeout(), Duration::from_secs(30));
+    assert_eq!(pool.size(), 0, "building the pool opens no connection");
+    assert_eq!(pool.connect_options().get_username(), "control");
+}
+
+#[tokio::test]
+async fn the_control_pool_takes_its_sizing_from_its_section() {
+    let config = config(
+        "[control.database]\nurl_env = \"FQ_CONTROL_URL\"\npool_min = 1\npool_max = 4\n\
+         acquire_timeout_secs = 7\n",
+    );
+    let pool = opened(&config, CONTROL_URL);
+    assert_eq!(pool.options().get_min_connections(), 1);
+    assert_eq!(pool.options().get_max_connections(), 4);
+    assert_eq!(pool.options().get_acquire_timeout(), Duration::from_secs(7));
+}
+
+#[tokio::test]
+async fn every_control_connection_pins_its_search_path() {
+    let pool = opened(&section(), CONTROL_URL);
+    let options = pool.connect_options().get_options().unwrap_or_default().to_string();
+    assert!(
+        options.contains("search_path=pg_catalog,fraiseql_control"),
+        "startup options: {options:?}"
+    );
+}
+
+#[tokio::test]
+async fn database_tls_applies_to_the_control_pool() {
+    let mut config = section();
+    config.database_tls = Some(toml::from_str("postgres_ssl_mode = \"verify-full\"").unwrap());
+    let pool = opened(&config, "postgres://control@db.example.com/app?sslmode=disable");
+    assert!(matches!(pool.connect_options().get_ssl_mode(), PgSslMode::VerifyFull));
+}
+
+#[tokio::test]
+async fn an_unset_tls_mode_leaves_the_control_url_to_decide() {
+    let pool = opened(&section(), "postgres://control@db.example.com/app?sslmode=require");
+    assert!(matches!(pool.connect_options().get_ssl_mode(), PgSslMode::Require));
+}
+
+#[test]
+fn the_engine_role_as_the_control_role_is_refused() {
+    let message = refused(&section(), "postgres://engine:other-pw@127.0.0.1:1/app");
+    assert!(message.contains("[control.database]"), "{message}");
+    assert!(message.contains("`engine`"), "{message}");
+    assert!(!message.contains("postgres://") && !message.contains("other-pw"), "{message}");
+}
+
+#[test]
+fn an_unset_variable_is_refused_by_name() {
+    let message = match open_control_pool(&section(), |_| None) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("`FQ_CONTROL_URL`") && message.contains("not set"), "{message}");
+}
+
+#[test]
+fn an_empty_variable_is_refused_by_name() {
+    let message = refused(&section(), "  ");
+    assert!(message.contains("`FQ_CONTROL_URL`") && message.contains("empty"), "{message}");
+}
+
+#[test]
+fn a_value_that_is_not_a_url_is_refused_without_quoting_it() {
+    let message = refused(&section(), "control secret-pw somewhere");
+    assert!(message.contains("`FQ_CONTROL_URL`"), "{message}");
+    assert!(!message.contains("secret-pw"), "{message}");
+}
+
+#[test]
+fn a_malformed_section_is_refused_at_validation_naming_the_key() {
+    let well_formed =
+        config("cors_enabled = false\n[control.database]\nurl_env = \"FQ_CONTROL_URL\"\n");
+    assert_eq!(well_formed.validate(), Ok(()), "the baseline passes validation");
+    for (tail, key, absent) in [
+        ("url_env = \" \"\n", "url_env", ""),
+        ("url_env = \"postgres://control:pw@h/app\"\n", "url_env", "pw@h"),
+        ("url_env = \"FQ_CONTROL_URL\"\npool_max = 0\n", "pool_max", ""),
+        ("url_env = \"FQ_CONTROL_URL\"\npool_min = 3\npool_max = 2\n", "pool_min", ""),
+    ] {
+        let config = config(&format!("cors_enabled = false\n[control.database]\n{tail}"));
+        let Err(message) = config.validate() else {
+            panic!("{tail:?} passed validation");
+        };
+        assert!(message.contains(&format!("[control.database] {key}")), "{tail:?}: {message}");
+        assert!(absent.is_empty() || !message.contains(absent), "{tail:?}: {message}");
+    }
+}
