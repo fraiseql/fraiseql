@@ -470,6 +470,9 @@ pub struct HeldTenant {
     pub reason: HoldReason,
     /// When it was held.
     pub since:  std::time::SystemTime,
+    /// The schema its stored registration isolates it in, when it has one: what deleting
+    /// it leaves behind.
+    pub schema: Option<String>,
 }
 
 /// Retry hint (seconds) for a held tenant's data requests.
@@ -1007,7 +1010,7 @@ impl TenantExecutorRegistry {
     /// again or removed. Returns `false`, holding nothing, when `key` is registered and
     /// served.
     #[must_use = "a hold on a served tenant is refused"]
-    pub fn hold(&self, key: &str, reason: HoldReason) -> bool {
+    pub fn hold(&self, key: &str, reason: HoldReason, schema: Option<String>) -> bool {
         match self.tenants.entry(key.to_string()) {
             Entry::Occupied(_) => false,
             Entry::Vacant(vacant) => {
@@ -1016,6 +1019,7 @@ impl TenantExecutorRegistry {
                     HeldTenant {
                         reason,
                         since: std::time::SystemTime::now(),
+                        schema,
                     },
                 );
                 true

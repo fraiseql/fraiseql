@@ -1363,6 +1363,14 @@ mod tenant_admin_tests {
         .await
     }
 
+    #[allow(clippy::panic)] // Reason: test helper; a refusal where an answer belongs fails the test
+    fn answer<T>(result: Result<T, super::super::types::ApiError>) -> T {
+        match result {
+            Ok(answer) => answer,
+            Err(refused) => panic!("expected an answer, got {refused}"),
+        }
+    }
+
     #[allow(clippy::panic)] // Reason: test helper; an answer where a refusal belongs fails the test
     fn refusal<T: std::fmt::Debug>(
         result: Result<T, super::super::types::ApiError>,
@@ -1434,6 +1442,151 @@ mod tenant_admin_tests {
         state.domain_registry().register("orphan.com", "gone");
         let refused = refusal(delete_tenant(&state, "gone", false).await);
         assert_eq!(refused.code, "NOT_FOUND", "{refused}");
+    }
+
+    mod held {
+        use axum::extract::{Path, Query, State};
+
+        use super::{super::super::tenant_admin as admin, *};
+        use crate::{extractors::OptionalSecurityContext, tenancy::registry::HoldReason};
+
+        /// `acme` held with its schema named, `globex` served.
+        fn state() -> AppState {
+            let state = make_multitenant_state();
+            let registry = state.tenant_registry().unwrap();
+            let executor =
+                Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter)));
+            registry.upsert("globex", executor);
+            assert!(registry.hold(
+                "acme",
+                HoldReason::Unreachable("connection refused".to_string()),
+                Some("tenant_acme".to_string()),
+            ));
+            state
+        }
+
+        fn held(state: &AppState) -> bool {
+            state.tenant_registry().unwrap().held("acme").is_some()
+        }
+
+        #[tokio::test]
+        async fn deleting_a_held_tenant_removes_it_and_reports_its_schema() {
+            let state = state();
+            let answer = answer(delete_tenant(&state, "acme", false).await);
+            assert_eq!(answer.status, "removed_schema_retained");
+            assert_eq!(answer.schema_retained.as_deref(), Some("tenant_acme"));
+            assert!(!held(&state));
+        }
+
+        #[tokio::test]
+        async fn deleting_a_held_tenant_without_a_schema_answers_removed() {
+            let state = make_multitenant_state();
+            let registry = state.tenant_registry().unwrap();
+            assert!(registry.hold("acme", HoldReason::Refused("x".to_string()), None));
+            let answer = answer(delete_tenant(&state, "acme", false).await);
+            assert_eq!(answer.status, "removed");
+            assert_eq!(answer.schema_retained, None);
+        }
+
+        /// Its database cannot be reached, so its schema cannot be dropped: refused, and the
+        /// hold is kept.
+        #[tokio::test]
+        async fn purging_a_held_tenant_is_a_conflict() {
+            let state = state();
+            let refused = refusal(delete_tenant(&state, "acme", true).await);
+            assert_eq!(refused.code, "CONFLICT", "{refused}");
+            assert!(held(&state));
+        }
+
+        #[tokio::test]
+        async fn deleting_a_held_tenant_that_domains_map_to_is_a_conflict() {
+            let state = state();
+            state.domain_registry().register("acme.com", "acme");
+            let refused = refusal(delete_tenant(&state, "acme", false).await);
+            assert_eq!(refused.code, "CONFLICT", "{refused}");
+            assert!(refused.error.contains("acme.com"), "{refused}");
+            assert!(held(&state));
+        }
+
+        #[tokio::test]
+        async fn suspending_or_resuming_a_held_tenant_is_a_conflict() {
+            let state = state();
+            let suspend = admin::suspend_tenant_handler(
+                State(state.clone()),
+                Path("acme".to_string()),
+                OptionalSecurityContext(None),
+            )
+            .await;
+            assert_eq!(refusal(suspend).code, "CONFLICT");
+            let resume = admin::resume_tenant_handler(
+                State(state.clone()),
+                Path("acme".to_string()),
+                OptionalSecurityContext(None),
+            )
+            .await;
+            assert_eq!(refusal(resume).code, "CONFLICT");
+            assert!(held(&state));
+        }
+
+        #[tokio::test]
+        async fn a_held_tenant_reads_as_held_with_its_reason() {
+            let state = state();
+            let answer = answer(
+                admin::get_tenant_handler(State(state.clone()), Path("acme".to_string())).await,
+            );
+            assert_eq!(answer.status, "held");
+            let hold = answer.held.as_ref().unwrap();
+            assert_eq!(hold.reason, "connection refused");
+            assert!(hold.retried);
+            assert!(hold.since_unix_secs > 0);
+        }
+
+        #[tokio::test]
+        async fn a_served_tenant_reads_with_no_hold() {
+            let state = state();
+            let answer = answer(
+                admin::get_tenant_handler(State(state.clone()), Path("globex".to_string())).await,
+            );
+            assert_eq!(answer.status, "active");
+            assert!(answer.held.is_none());
+        }
+
+        #[tokio::test]
+        async fn the_list_names_held_tenants_too() {
+            let state = state();
+            let answer = answer(admin::list_tenants_handler(State(state.clone())).await);
+            let mut tenants = answer.tenants.clone();
+            tenants.sort();
+            assert_eq!(tenants, ["acme", "globex"]);
+            assert_eq!(answer.count, 2);
+            assert_eq!(answer.held, ["acme"]);
+        }
+
+        #[tokio::test]
+        async fn a_held_tenant_is_unhealthy_naming_the_hold() {
+            let state = state();
+            let refused = refusal(
+                admin::tenant_health_handler(State(state.clone()), Path("acme".to_string())).await,
+            );
+            assert_eq!(refused.code, "SERVICE_UNAVAILABLE", "{refused}");
+            assert!(refused.error.contains("held"), "{refused}");
+        }
+
+        #[tokio::test]
+        async fn a_held_tenants_events_can_be_read() {
+            let state = state()
+                .with_tenant_audit_log(Arc::new(crate::tenancy::audit::InMemoryAuditLog::new()));
+            let query = serde_json::from_value(serde_json::json!({})).unwrap();
+            let answer = answer(
+                admin::tenant_events_handler(
+                    State(state.clone()),
+                    Path("acme".to_string()),
+                    Query(query),
+                )
+                .await,
+            );
+            assert_eq!(answer.key, "acme");
+        }
     }
 
     #[test]

@@ -1147,7 +1147,7 @@ mod held {
     #[test]
     fn a_held_tenant_answers_503_with_retry_after_and_no_detail() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.hold("acme", unreachable(), None));
         match served(&registry, "acme") {
             Err(FraiseQLError::ServiceUnavailable {
                 message,
@@ -1163,7 +1163,7 @@ mod held {
     #[test]
     fn a_held_tenant_reports_held() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.hold("acme", unreachable(), None));
         assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Held));
         assert_eq!(TenantStatus::Held.as_str(), "held");
     }
@@ -1171,16 +1171,16 @@ mod held {
     #[test]
     fn an_unknown_key_is_still_unauthorized() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.hold("acme", unreachable(), None));
         assert!(matches!(served(&registry, "globex"), Err(FraiseQLError::Authorization { .. })));
     }
 
     #[test]
     fn held_tenants_are_listed_by_key_with_their_reasons() {
         let registry = registry();
-        assert!(registry.hold("globex", HoldReason::Refused("schema refused".to_string())));
+        assert!(registry.hold("globex", HoldReason::Refused("schema refused".to_string()), None));
         for key in ["initech", "acme", "umbrella"] {
-            assert!(registry.hold(key, unreachable()));
+            assert!(registry.hold(key, unreachable(), None));
         }
         let held = registry.held_tenants();
         let keys: Vec<&str> = held.iter().map(|(key, _)| key.as_str()).collect();
@@ -1200,7 +1200,7 @@ mod held {
     fn a_hold_never_displaces_a_served_tenant() {
         let registry = registry();
         registry.upsert("acme", tenant_executor("acme"));
-        assert!(!registry.hold("acme", unreachable()));
+        assert!(!registry.hold("acme", unreachable(), None));
         assert!(served(&registry, "acme").is_ok());
         assert!(registry.held("acme").is_none());
     }
@@ -1208,7 +1208,7 @@ mod held {
     #[test]
     fn registering_a_held_tenant_again_serves_it() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.hold("acme", unreachable(), None));
         registry.upsert("acme", tenant_executor("acme"));
         assert!(served(&registry, "acme").is_ok());
         assert!(registry.held("acme").is_none());
@@ -1218,7 +1218,7 @@ mod held {
     #[test]
     fn registering_a_held_tenant_again_with_a_quota_serves_it() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.hold("acme", unreachable(), None));
         registry.upsert_with_quota("acme", tenant_executor("acme"), TenantQuota::default());
         assert!(served(&registry, "acme").is_ok());
         assert!(registry.held("acme").is_none());
@@ -1227,7 +1227,7 @@ mod held {
     #[test]
     fn removing_a_held_tenant_forgets_it() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable()));
+        assert!(registry.hold("acme", unreachable(), None));
         assert!(registry.remove("acme").is_ok());
         assert!(registry.held("acme").is_none());
         assert!(matches!(served(&registry, "acme"), Err(FraiseQLError::Authorization { .. })));

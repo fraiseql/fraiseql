@@ -146,12 +146,26 @@ pub struct DeleteTenantQuery {
 pub struct TenantMetadata {
     /// The tenant key.
     pub key:            String,
-    /// Tenant lifecycle status (`"active"` or `"suspended"`).
+    /// Tenant lifecycle status (`"active"`, `"suspended"` or `"held"`).
     pub status:         &'static str,
     /// Number of queries in the tenant's compiled schema.
     pub query_count:    usize,
     /// Number of mutations in the tenant's compiled schema.
     pub mutation_count: usize,
+    /// Why the tenant is held, when its status is `"held"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held:           Option<HeldMetadata>,
+}
+
+/// A held tenant's hold, as `GET /api/v1/admin/tenants/{key}` reports it.
+#[derive(Debug, Serialize)]
+pub struct HeldMetadata {
+    /// What failed when it was restored.
+    pub reason:          String,
+    /// Whether the server retries it in the background.
+    pub retried:         bool,
+    /// When it was held, in seconds since the Unix epoch.
+    pub since_unix_secs: u64,
 }
 
 /// Response for `GET /api/v1/admin/tenants`.
@@ -161,6 +175,8 @@ pub struct TenantListResponse {
     pub tenants: Vec<String>,
     /// Number of registered tenants.
     pub count:   usize,
+    /// The tenants among them that are held: stored, but not restored.
+    pub held:    Vec<String>,
 }
 
 /// Response for `GET /api/v1/admin/tenants/{key}/health`.
@@ -618,6 +634,7 @@ pub async fn get_tenant_handler(
         status: status.as_str(),
         query_count: executor.public_schema().queries.len(),
         mutation_count: executor.public_schema().mutations.len(),
+        held: None,
     }))
 }
 
@@ -638,7 +655,11 @@ pub async fn list_tenants_handler(
     let tenants = registry.tenant_keys();
     let count = tenants.len();
 
-    Ok(Json(TenantListResponse { tenants, count }))
+    Ok(Json(TenantListResponse {
+        tenants,
+        count,
+        held: Vec::new(),
+    }))
 }
 
 /// `GET /api/v1/admin/tenants/{key}/health` — health check a tenant's pool.
