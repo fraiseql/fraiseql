@@ -450,6 +450,10 @@ pub async fn delete_tenant_handler(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
+    if let Some(hold) = registry.held(&key) {
+        return delete_held_tenant(&state, key, params.purge, &ctx, hold.schema).await;
+    }
+
     // Resolve the executor first: it owns the only adapter that can reach the
     // tenant's database, and `registry.remove` would drop it.
     let executor = registry
@@ -457,16 +461,7 @@ pub async fn delete_tenant_handler(
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
     let owns_a_schema = executor.public_schema().tenancy_mode() == TenancyMode::Schema;
 
-    // Refused before anything changes, `?purge=true` included: a domain left mapped to a
-    // deleted key would route its requests to a tenant that is gone.
-    let mapped = state.domain_registry().domains_of(&key);
-    if !mapped.is_empty() {
-        return Err(ApiError::conflict(format!(
-            "tenant '{key}' still has domains mapped to it: {}. Remove each with \
-             DELETE /api/v1/admin/domains/{{domain}} first.",
-            mapped.join(", ")
-        )));
-    }
+    refuse_while_domains_map_to(&state, &key)?;
 
     if params.purge && !owns_a_schema {
         return Err(ApiError::validation_error(format!(
@@ -534,6 +529,88 @@ pub async fn delete_tenant_handler(
     }))
 }
 
+/// Refuse to delete `key` while domains map to it, naming them.
+///
+/// Called before anything changes, `?purge=true` included: a domain left mapped to a
+/// deleted key would route its requests to a tenant that is gone.
+fn refuse_while_domains_map_to(state: &AppState, key: &str) -> Result<(), ApiError> {
+    let mapped = state.domain_registry().domains_of(key);
+    if mapped.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::conflict(format!(
+        "tenant '{key}' still has domains mapped to it: {}. Remove each with \
+         DELETE /api/v1/admin/domains/{{domain}} first.",
+        mapped.join(", ")
+    )))
+}
+
+/// Delete a held tenant: it has no executor, so its schema can only be reported, never
+/// dropped.
+async fn delete_held_tenant(
+    state: &AppState,
+    key: String,
+    purge: bool,
+    ctx: &OptionalSecurityContext,
+    schema: Option<String>,
+) -> Result<Json<TenantResponse>, ApiError> {
+    refuse_while_domains_map_to(state, &key)?;
+    if purge {
+        return Err(ApiError::conflict(format!(
+            "tenant '{key}' is held: its database cannot be reached, so its schema cannot be \
+             purged. Register it again and then purge it, or delete it without ?purge=true."
+        )));
+    }
+    let registry = state
+        .tenant_registry()
+        .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
+    registry
+        .remove(&key)
+        .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
+    info!(tenant_key = %key, schema_retained = ?schema, "held tenant removed");
+
+    if let Some(audit_log) = state.tenant_audit_log() {
+        let payload = serde_json::json!({
+            "purged": false,
+            "held": true,
+            "schema_retained": schema,
+            "schema_dropped": null,
+        });
+        if let Err(e) = audit_log
+            .record(&key, TenantEventKind::Deleted, Some(&audit_actor(ctx)), Some(payload))
+            .await
+        {
+            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
+        }
+    }
+
+    Ok(Json(TenantResponse {
+        status: if schema.is_some() {
+            "removed_schema_retained"
+        } else {
+            "removed"
+        },
+        key,
+        schema_retained: schema,
+        schema_dropped: None,
+    }))
+}
+
+/// Refuse a lifecycle change of a held tenant: it is not served, so there is nothing to
+/// suspend or resume.
+fn refuse_held(
+    registry: &crate::tenancy::TenantExecutorRegistry,
+    key: &str,
+) -> Result<(), ApiError> {
+    if registry.held(key).is_none() {
+        return Ok(());
+    }
+    Err(ApiError::conflict(format!(
+        "tenant '{key}' is held: it is not served, so it cannot be suspended or resumed. \
+         Register it again, or delete it."
+    )))
+}
+
 /// `POST /api/v1/admin/tenants/{key}/suspend` — suspend a tenant.
 ///
 /// Suspended tenants' data requests return 503 with `Retry-After: 60`.
@@ -552,6 +629,7 @@ pub async fn suspend_tenant_handler(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
+    refuse_held(registry, &key)?;
     registry
         .suspend(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
@@ -587,6 +665,7 @@ pub async fn resume_tenant_handler(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
+    refuse_held(registry, &key)?;
     registry
         .resume(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
@@ -625,6 +704,24 @@ pub async fn get_tenant_handler(
         .tenant_status(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
 
+    if let Some(hold) = registry.held(&key) {
+        let since_unix_secs = hold
+            .since
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        return Ok(Json(TenantMetadata {
+            key,
+            status: status.as_str(),
+            query_count: 0,
+            mutation_count: 0,
+            held: Some(HeldMetadata {
+                reason: hold.reason.detail().to_string(),
+                retried: hold.reason.retried(),
+                since_unix_secs,
+            }),
+        }));
+    }
+
     let executor = registry
         .executor_for_admin(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
@@ -652,13 +749,15 @@ pub async fn list_tenants_handler(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
-    let tenants = registry.tenant_keys();
+    let held: Vec<String> = registry.held_tenants().into_iter().map(|(key, _)| key).collect();
+    let mut tenants = registry.tenant_keys();
+    tenants.extend(held.iter().cloned());
     let count = tenants.len();
 
     Ok(Json(TenantListResponse {
         tenants,
         count,
-        held: Vec::new(),
+        held,
     }))
 }
 
@@ -675,6 +774,13 @@ pub async fn tenant_health_handler(
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
+
+    if let Some(hold) = registry.held(&key) {
+        return Err(ApiError::new(
+            format!("tenant '{key}' is held: {}", hold.reason.detail()),
+            "SERVICE_UNAVAILABLE",
+        ));
+    }
 
     registry.health_check(&key).await.map_err(|e| match &e {
         fraiseql_error::FraiseQLError::NotFound { .. } => {
@@ -712,7 +818,7 @@ pub async fn tenant_events_handler(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     registry
-        .executor_for_admin(&key)
+        .tenant_status(&key)
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
 
     let audit_log = state

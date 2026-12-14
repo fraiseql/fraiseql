@@ -437,6 +437,9 @@ async fn measure_storage(key: &str, executor: &Executor, storage: &StorageQuota)
 }
 
 /// Why a stored tenant is held instead of served.
+///
+/// The detail is shown to the read-only admin token (`GET …/tenants/{key}`, `…/health`),
+/// so whoever builds one names what failed, never a connection URL or a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
     /// Its own pool could not reach its database. Retried in the background.
