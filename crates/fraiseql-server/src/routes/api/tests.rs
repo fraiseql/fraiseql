@@ -1346,6 +1346,103 @@ mod tenant_admin_tests {
         assert_eq!(state.domain_registry().lookup("api.acme.com"), Some("tenant-abc".to_string()));
     }
 
+    /// `DELETE /api/v1/admin/tenants/{key}` as the handler answers it.
+    async fn delete_tenant(
+        state: &AppState,
+        key: &str,
+        purge: bool,
+    ) -> Result<axum::Json<super::super::tenant_admin::TenantResponse>, super::super::types::ApiError>
+    {
+        let query = serde_json::from_value(serde_json::json!({ "purge": purge })).unwrap();
+        super::super::tenant_admin::delete_tenant_handler(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(key.to_string()),
+            axum::extract::Query(query),
+            crate::extractors::OptionalSecurityContext(None),
+        )
+        .await
+    }
+
+    #[allow(clippy::panic)] // Reason: test helper; an answer where a refusal belongs fails the test
+    fn refusal<T: std::fmt::Debug>(
+        result: Result<T, super::super::types::ApiError>,
+    ) -> super::super::types::ApiError {
+        match result {
+            Err(refused) => refused,
+            Ok(answer) => panic!("expected a refusal, got {answer:?}"),
+        }
+    }
+
+    /// A state with tenants `acme` and `globex`; `acme` has four domains, `globex` one.
+    fn state_with_mapped_domains() -> AppState {
+        let state = make_multitenant_state();
+        let registry = state.tenant_registry().unwrap();
+        for key in ["acme", "globex"] {
+            let executor =
+                Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter)));
+            registry.upsert(key, executor);
+        }
+        for domain in ["d.acme.com", "a.acme.com", "c.acme.com", "b.acme.com"] {
+            state.domain_registry().register(domain, "acme");
+        }
+        state.domain_registry().register("globex.com", "globex");
+        state
+    }
+
+    /// Deleting a tenant that domains still map to is refused, naming every one of them, and
+    /// changes nothing: a deleted tenant's domain would otherwise route to a key that is
+    /// gone. Removing a domain is an act of its own.
+    #[tokio::test]
+    async fn deleting_a_tenant_with_mapped_domains_is_a_conflict_naming_them() {
+        let state = state_with_mapped_domains();
+        let refused = refusal(delete_tenant(&state, "acme", false).await);
+        assert_eq!(refused.code, "CONFLICT", "{refused}");
+        assert!(
+            refused.error.contains("a.acme.com, b.acme.com, c.acme.com, d.acme.com"),
+            "every domain, sorted: {refused}"
+        );
+        assert!(!refused.error.contains("globex.com"), "{refused}");
+        assert!(state.tenant_registry().unwrap().executor_for_admin("acme").is_ok());
+        assert_eq!(state.domain_registry().lookup("a.acme.com"), Some("acme".to_string()));
+    }
+
+    /// The refusal comes before `?purge=true` is considered, so a conflict never follows a
+    /// dropped schema.
+    #[tokio::test]
+    async fn a_purge_of_a_tenant_with_mapped_domains_is_the_same_conflict() {
+        let state = state_with_mapped_domains();
+        let refused = refusal(delete_tenant(&state, "acme", true).await);
+        assert_eq!(refused.code, "CONFLICT", "{refused}");
+        assert!(state.tenant_registry().unwrap().executor_for_admin("acme").is_ok());
+    }
+
+    #[tokio::test]
+    async fn once_its_domains_are_removed_the_tenant_deletes() {
+        let state = state_with_mapped_domains();
+        for domain in ["a.acme.com", "b.acme.com", "c.acme.com", "d.acme.com"] {
+            assert!(state.domain_registry().remove(domain));
+        }
+        assert!(delete_tenant(&state, "acme", false).await.is_ok());
+        assert!(state.tenant_registry().unwrap().executor_for_admin("acme").is_err());
+        assert_eq!(state.domain_registry().lookup("globex.com"), Some("globex".to_string()));
+    }
+
+    /// A key that is not registered stays a 404, domains or not.
+    #[tokio::test]
+    async fn deleting_an_unregistered_tenant_is_still_not_found() {
+        let state = state_with_mapped_domains();
+        state.domain_registry().register("orphan.com", "gone");
+        let refused = refusal(delete_tenant(&state, "gone", false).await);
+        assert_eq!(refused.code, "NOT_FOUND", "{refused}");
+    }
+
+    #[test]
+    fn a_conflict_answers_409() {
+        use axum::response::IntoResponse;
+        let response = super::super::types::ApiError::conflict("x").into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    }
+
     /// The tenant caches and the gates a registration runs read one flag, so the gates
     /// check a tenant's schema under the cache it gets.
     #[test]

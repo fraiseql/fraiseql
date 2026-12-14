@@ -61,6 +61,11 @@ impl ApiError {
     pub fn not_found(msg: impl fmt::Display) -> Self {
         Self::new(format!("Not found: {}", msg), "NOT_FOUND")
     }
+
+    /// Create a conflict error: the request contradicts state that must change first.
+    pub fn conflict(msg: impl fmt::Display) -> Self {
+        Self::new(format!("Conflict: {msg}"), "CONFLICT")
+    }
 }
 
 impl fmt::Display for ApiError {
