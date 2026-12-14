@@ -871,7 +871,7 @@ pub async fn tenant_events_handler(
 pub async fn upsert_domain_handler(
     State(state): State<AppState>,
     Path(domain): Path<String>,
-    _ctx: OptionalSecurityContext,
+    ctx: OptionalSecurityContext,
     Json(body): Json<DomainRegistrationRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     // Multi-tenant mode must be enabled
@@ -884,7 +884,12 @@ pub async fn upsert_domain_handler(
         .executor_for(Some(&body.tenant_key))
         .map_err(|_| ApiError::not_found(format!("tenant '{}'", body.tenant_key)))?;
 
-    state.domain_registry().register(&domain, &body.tenant_key);
+    let change = TenantChange::DomainMapped(domain.clone());
+    write_through(&state, &body.tenant_key, change, &ctx, None, || {
+        state.domain_registry().register(&domain, &body.tenant_key);
+        Ok(())
+    })
+    .await?;
 
     info!(domain = %domain, tenant_key = %body.tenant_key, "domain mapping registered");
 
@@ -904,15 +909,19 @@ pub async fn upsert_domain_handler(
 pub async fn delete_domain_handler(
     State(state): State<AppState>,
     Path(domain): Path<String>,
-    _ctx: OptionalSecurityContext,
+    ctx: OptionalSecurityContext,
 ) -> Result<Json<DomainResponse>, ApiError> {
     state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
-    if !state.domain_registry().remove(&domain) {
-        return Err(ApiError::not_found(format!("domain '{domain}'")));
-    }
+    let not_found = || ApiError::not_found(format!("domain '{domain}'"));
+    let key = state.domain_registry().tenant_of(&domain).ok_or_else(not_found)?;
+    let change = TenantChange::DomainUnmapped(domain.clone());
+    write_through(&state, &key, change, &ctx, None, || {
+        state.domain_registry().remove(&domain).then_some(()).ok_or_else(not_found)
+    })
+    .await?;
 
     info!(domain = %domain, "domain mapping removed");
 

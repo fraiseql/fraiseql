@@ -167,6 +167,13 @@ impl DomainRegistry {
         self.domains.remove(domain).is_some()
     }
 
+    /// The tenant `domain` maps to, by its exact registered name: what the admin API
+    /// removes, where [`lookup`](Self::lookup) reads a `Host` header.
+    #[must_use]
+    pub fn tenant_of(&self, domain: &str) -> Option<String> {
+        self.domains.get(domain).map(|v| v.clone())
+    }
+
     /// Lookup tenant key by domain.
     ///
     /// Strips the port from the `Host` header value before lookup
