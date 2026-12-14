@@ -31,23 +31,30 @@ struct Pair {
 
 impl Pair {
     async fn new(tag: &str) -> Option<Self> {
+        Self::named(tag, &format!("fq_cs_{tag}_e"), &format!("fq_cs_{tag}_c")).await
+    }
+
+    /// The pair with roles named `engine` and `control`, quoted wherever the fixture names
+    /// them, so any spelling a role can have is kept as it is.
+    async fn named(tag: &str, engine: &str, control: &str) -> Option<Self> {
         let db = fresh_database(&format!("cs_{tag}")).await?;
         let admin = db.pool().await;
-        let engine = format!("fq_cs_{tag}_e");
-        let control = format!("fq_cs_{tag}_c");
+        let (engine, control) = (engine.to_string(), control.to_string());
         for role in [&engine, &control] {
             drop_role(&admin, role).await;
             exec(
                 &admin,
-                &format!("CREATE ROLE {role} LOGIN PASSWORD '{PASSWORD}' NOSUPERUSER NOBYPASSRLS"),
+                &format!(
+                    "CREATE ROLE \"{role}\" LOGIN PASSWORD '{PASSWORD}' NOSUPERUSER NOBYPASSRLS"
+                ),
             )
             .await;
         }
         exec(
             &admin,
             &format!(
-                "CREATE SCHEMA {CONTROL_SCHEMA} AUTHORIZATION {control};
-                 SET ROLE {control};
+                "CREATE SCHEMA {CONTROL_SCHEMA} AUTHORIZATION \"{control}\";
+                 SET ROLE \"{control}\";
                  CREATE TABLE {CONTROL_SCHEMA}.tenant (key text PRIMARY KEY, n int);
                  CREATE SEQUENCE {CONTROL_SCHEMA}.revision;
                  CREATE TYPE {CONTROL_SCHEMA}.kind AS ENUM ('a');
@@ -72,12 +79,21 @@ impl Pair {
     }
 
     async fn refusals_for(&self, engine: &str) -> Vec<super::Refusal> {
+        self.try_refusals(engine, &self.control).await.unwrap()
+    }
+
+    /// The check as the control role, naming `engine` and `control` as given.
+    async fn try_refusals(
+        &self,
+        engine: &str,
+        control: &str,
+    ) -> Result<Vec<super::Refusal>, sqlx::Error> {
         let options = PgConnectOptions::from_str(&self.db.url())
             .unwrap()
             .username(&self.control)
             .password(PASSWORD);
         let pool = PgPoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
-        let out = separation_refusals(&pool, CONTROL_SCHEMA, engine, &self.control).await.unwrap();
+        let out = separation_refusals(&pool, CONTROL_SCHEMA, engine, control).await;
         pool.close().await;
         out
     }
@@ -109,7 +125,7 @@ impl Pair {
                 &self.admin,
                 &format!(
                     "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') \
-                     THEN EXECUTE 'DROP OWNED BY {role} CASCADE'; END IF; END $$"
+                     THEN EXECUTE 'DROP OWNED BY \"{role}\" CASCADE'; END IF; END $$"
                 ),
             )
             .await;
@@ -131,7 +147,7 @@ async fn exec(pool: &PgPool, sql: &str) {
 }
 
 async fn drop_role(pool: &PgPool, role: &str) {
-    exec(pool, &format!("DROP ROLE IF EXISTS {role}")).await;
+    exec(pool, &format!("DROP ROLE IF EXISTS \"{role}\"")).await;
 }
 
 /// `refusals` holds a refusal of `check`, and none of any check outside `allowed`.
@@ -502,4 +518,41 @@ async fn lower_on(pool: PgPool) -> String {
         .unwrap();
     pool.close().await;
     out
+}
+
+/// A role's name is taken as it is spelled: a control role with an uppercase letter or a
+/// hyphen is checked under that name, not refused as missing.
+#[tokio::test]
+async fn a_control_role_spelled_in_mixed_case_is_checked_by_its_own_name() {
+    let (engine, control) = ("fq-CS-Mixed-Engine", "fq-CS-Mixed-Control");
+    let Some(pair) = Pair::named("mixed", engine, control).await else {
+        return;
+    };
+    let separated = pair.try_refusals(engine, control).await;
+    exec(
+        &pair.admin,
+        &format!("ALTER TABLE {CONTROL_SCHEMA}.tenant OWNER TO \"{engine}\""),
+    )
+    .await;
+    let foreign = pair.try_refusals(engine, control).await;
+    pair.finish().await;
+    assert!(
+        matches!(&separated, Ok(refusals) if refusals.is_empty()),
+        "a separated pair in mixed case: {separated:?}"
+    );
+    let foreign = foreign.unwrap_or_else(|e| panic!("the check could not run: {e}"));
+    // The owner holds every privilege on its table, so those are refused too.
+    assert_refused(&foreign, Check::Ownership, &[Check::TablePrivilege]);
+}
+
+/// A control role that does not exist stops the check: it is never an empty list.
+#[tokio::test]
+async fn a_control_role_that_does_not_exist_is_an_error() {
+    let Some(pair) = Pair::new("norole").await else {
+        return;
+    };
+    let engine = pair.engine.clone();
+    let result = pair.try_refusals(&engine, "fq_cs_norole_absent").await;
+    pair.finish().await;
+    assert!(result.is_err(), "a missing control role passed: {result:?}");
 }
