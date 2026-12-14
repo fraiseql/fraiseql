@@ -25,31 +25,47 @@ const ADMIN_TOKEN: &str = "control-database-admin-token-at-least-32-chars";
 const TENANT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// The tables a server with `admin_token` keeps in schema `fraiseql_control`.
-const CONTROL_TABLES: [&str; 6] = [
+const CONTROL_TABLES: [&str; 7] = [
     "fraiseql_permission_audit",
     "fraiseql_permissions",
     "fraiseql_role_permissions",
     "fraiseql_roles",
     "fraiseql_user_roles",
     "tb_admin_token",
+    "tb_api_key",
 ];
 
 /// PostgreSQL's SQLSTATE for a privilege the role does not hold.
 const INSUFFICIENT_PRIVILEGE: &str = "42501";
 
+/// A schema that keeps its API keys in PostgreSQL, which puts them in the control schema.
 fn schema() -> CompiledSchema {
     serde_json::from_value(json!({
         "fraiseql_version": fraiseql_core::schema::CURRENT_FRAISEQL_VERSION,
         "types": [],
         "queries": [],
         "mutations": [],
+        "security": { "api_keys": { "enabled": true, "storage": "postgres" } },
     }))
     .unwrap()
 }
 
+/// A schema that keeps nothing in the control schema.
+fn bare_schema() -> CompiledSchema {
+    let mut schema = schema();
+    schema.security = None;
+    schema
+}
+
 #[test]
 fn the_document_loads_without_a_database() {
-    schema();
+    assert!(
+        schema()
+            .security
+            .and_then(|s| s.api_keys)
+            .is_some_and(|k| k.storage == "postgres")
+    );
+    assert!(bare_schema().security.is_none());
 }
 
 /// A server with an admin token on `db`, its control tables reached as `control_url`.
@@ -78,7 +94,12 @@ struct Rig {
 impl Rig {
     /// Build and serve `config`; `Err` carries the refusal of a boot that does not serve.
     async fn boot(config: ServerConfig) -> Result<Self, String> {
-        let server = Box::pin(fraiseql_server::build_server(config, schema().into()))
+        Box::pin(Self::boot_over(config, schema())).await
+    }
+
+    /// [`Self::boot`], serving `schema`.
+    async fn boot_over(config: ServerConfig, schema: CompiledSchema) -> Result<Self, String> {
+        let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
             .await
             .map_err(|e| format!("{e:#}"))?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -172,6 +193,10 @@ async fn the_control_tables_are_the_control_roles_and_serve_the_admin_api() {
         .call(Method::POST, "/api/roles", json!({ "name": "editor", "permissions": [] }))
         .await;
     assert_eq!(status, StatusCode::CREATED, "the RBAC API writes a role: {body}");
+    let (status, body) = rig
+        .call(Method::POST, "/api/v1/admin/api-keys", json!({ "name": "ci", "scopes": [] }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "the platform mints an API key: {body}");
     rig.shutdown().await;
 
     let admin = db.admin_pool().await;
@@ -307,6 +332,25 @@ async fn an_admin_token_without_a_control_database_refuses_the_boot() {
     assert!(refusal.contains("[control.database]"), "{refusal}");
 }
 
+/// API keys kept in PostgreSQL, with no admin token, need the control role all the same:
+/// every request reads them.
+#[tokio::test]
+async fn postgres_api_keys_without_a_control_database_refuse_the_boot() {
+    let Some(db) = separated_or_skip("ctl_keys_missing").await else {
+        return;
+    };
+    let refusal = Rig::boot(ServerConfig {
+        cors_enabled: false,
+        database_url: db.engine_url(),
+        ..ServerConfig::default()
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(refusal.contains("[security.api_keys] storage = \"postgres\""), "{refusal}");
+    assert!(refusal.contains("[control.database]"), "{refusal}");
+}
+
 /// A deployment that keeps nothing in schema `fraiseql_control` boots as it always has: no
 /// control role, no `[control.database]`, and an engine that may be the superuser. Nothing
 /// creates the schema.
@@ -315,11 +359,14 @@ async fn a_server_with_no_control_store_boots_without_a_control_role() {
     let Some(db) = separated_or_skip("ctl_no_store").await else {
         return;
     };
-    let rig = Rig::boot(ServerConfig {
-        cors_enabled: false,
-        database_url: db.admin_url(),
-        ..ServerConfig::default()
-    })
+    let rig = Rig::boot_over(
+        ServerConfig {
+            cors_enabled: false,
+            database_url: db.admin_url(),
+            ..ServerConfig::default()
+        },
+        bare_schema(),
+    )
     .await
     .expect("a server with no control store boots on a superuser engine");
     let health = rig.client.get(format!("{}/health", rig.base)).send().await.unwrap();

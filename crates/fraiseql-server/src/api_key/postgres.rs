@@ -26,8 +26,8 @@ use super::sha256_hash;
 /// `[security.api_keys] storage = "postgres"` — and by the live-PG tests,
 /// which is what keeps it valid PostgreSQL (#748 precedent).
 pub const PG_API_KEY_SCHEMA_SQL: &str = r"
-CREATE SCHEMA IF NOT EXISTS core;
-CREATE TABLE IF NOT EXISTS core.tb_api_key (
+CREATE SCHEMA IF NOT EXISTS fraiseql_control;
+CREATE TABLE IF NOT EXISTS fraiseql_control.tb_api_key (
     pk_api_key      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     selector        TEXT NOT NULL UNIQUE,
     verifier_hash   BYTEA NOT NULL,
@@ -169,7 +169,7 @@ impl PgApiKeyStore {
         let verifier_hash = sha256_hash(verifier.as_bytes()).to_vec();
 
         let row = sqlx::query(
-            "INSERT INTO core.tb_api_key (selector, verifier_hash, name, scopes, expires_at)
+            "INSERT INTO fraiseql_control.tb_api_key (selector, verifier_hash, name, scopes, expires_at)
              VALUES ($1, $2, $3, $4, $5)
              RETURNING created_at",
         )
@@ -201,7 +201,7 @@ impl PgApiKeyStore {
     pub async fn list_keys(&self) -> Result<Vec<ApiKeyRecord>, ApiKeyStoreError> {
         let rows = sqlx::query(
             "SELECT selector, name, scopes, created_at, expires_at, revoked_at, last_used_at
-             FROM core.tb_api_key ORDER BY created_at DESC",
+             FROM fraiseql_control.tb_api_key ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -229,7 +229,7 @@ impl PgApiKeyStore {
     /// [`ApiKeyStoreError::Database`] on query failure.
     pub async fn revoke(&self, selector: &str) -> Result<(), ApiKeyStoreError> {
         let result = sqlx::query(
-            "UPDATE core.tb_api_key SET revoked_at = COALESCE(revoked_at, now())
+            "UPDATE fraiseql_control.tb_api_key SET revoked_at = COALESCE(revoked_at, now())
              WHERE selector = $1",
         )
         .bind(selector)
@@ -256,7 +256,7 @@ impl PgApiKeyStore {
         let (_, verifier, _) = generate_key_material();
         let verifier_hash = sha256_hash(verifier.as_bytes()).to_vec();
         let result = sqlx::query(
-            "UPDATE core.tb_api_key SET verifier_hash = $2
+            "UPDATE fraiseql_control.tb_api_key SET verifier_hash = $2
              WHERE selector = $1 AND revoked_at IS NULL",
         )
         .bind(selector)
@@ -278,7 +278,7 @@ impl PgApiKeyStore {
     ) -> Result<Option<ResolvedDbKey>, ApiKeyStoreError> {
         let row = sqlx::query(
             "SELECT verifier_hash, name, scopes, expires_at, revoked_at
-             FROM core.tb_api_key WHERE selector = $1",
+             FROM fraiseql_control.tb_api_key WHERE selector = $1",
         )
         .bind(selector)
         .fetch_optional(&self.pool)
@@ -299,10 +299,12 @@ impl PgApiKeyStore {
     /// Stamp a successful use. Best-effort: an error here must not fail the
     /// authenticated request, so the caller logs rather than propagates.
     pub(super) async fn touch(&self, selector: &str) -> Result<(), ApiKeyStoreError> {
-        sqlx::query("UPDATE core.tb_api_key SET last_used_at = now() WHERE selector = $1")
-            .bind(selector)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE fraiseql_control.tb_api_key SET last_used_at = now() WHERE selector = $1",
+        )
+        .bind(selector)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

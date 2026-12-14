@@ -1,9 +1,9 @@
 //! `[application_pool]`: the application database pool the binary opens.
 //!
-//! SCIM, API keys, async operations, the `postgres` session-state backend, sources, inbound
-//! webhooks and mail, and function dispatch tracking all run against this pool (see [`crate::ApplicationPool`]). The binary used to open a pool
-//! only in builds with the `observers` feature, and every one of those capabilities was
-//! absent from the default build.
+//! SCIM, async operations, the `postgres` session-state backend, sources, inbound webhooks
+//! and mail, and function dispatch tracking all run against this pool (see
+//! [`crate::ApplicationPool`]). The binary used to open a pool only in builds with the `observers`
+//! feature, and every one of those capabilities was absent from the default build.
 //!
 //! The pool keeps no idle connection: `min_connections` is 0, so a deployment that configures
 //! none of those capabilities holds no connection for it. It opens connections on first use,

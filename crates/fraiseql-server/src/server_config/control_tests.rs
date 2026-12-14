@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code
 
+use fraiseql_core::schema::{ApiKeySecurityConfig, CompiledSchema, SecurityConfig};
 use sqlx::postgres::PgSslMode;
 
 use super::*;
@@ -20,14 +21,14 @@ fn env(url: &'static str) -> impl Fn(&str) -> Option<String> {
 }
 
 fn opened(config: &ServerConfig, url: &'static str) -> PgPool {
-    match open_control_pool(config, env(url)) {
+    match open_control_pool(config, ControlDatabaseConfig::DEFAULT_POOL_MAX, env(url)) {
         Ok(Some(pool)) => pool,
         other => panic!("expected a control pool, got {other:?}"),
     }
 }
 
 fn refused(config: &ServerConfig, url: &'static str) -> String {
-    match open_control_pool(config, env(url)) {
+    match open_control_pool(config, ControlDatabaseConfig::DEFAULT_POOL_MAX, env(url)) {
         Err(message) => message,
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -36,7 +37,10 @@ fn refused(config: &ServerConfig, url: &'static str) -> String {
 #[test]
 fn no_control_section_opens_no_pool() {
     let config = config("");
-    assert!(matches!(open_control_pool(&config, env(CONTROL_URL)), Ok(None)));
+    assert!(matches!(
+        open_control_pool(&config, ControlDatabaseConfig::DEFAULT_POOL_MAX, env(CONTROL_URL)),
+        Ok(None)
+    ));
 }
 
 #[test]
@@ -104,10 +108,11 @@ async fn the_engine_role_as_the_control_role_is_refused() {
 
 #[test]
 fn an_unset_variable_is_refused_by_name() {
-    let message = match open_control_pool(&section(), |_| None) {
-        Err(message) => message,
-        other => panic!("expected a refusal, got {other:?}"),
-    };
+    let message =
+        match open_control_pool(&section(), ControlDatabaseConfig::DEFAULT_POOL_MAX, |_| None) {
+            Err(message) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
     assert!(message.contains("`FQ_CONTROL_URL`") && message.contains("not set"), "{message}");
 }
 
@@ -158,7 +163,7 @@ fn a_malformed_section_is_refused_at_validation_naming_the_key() {
 #[test]
 fn an_admin_token_without_the_section_is_refused_at_the_open() {
     let config = config(&format!("admin_token = \"{}\"\n", "a".repeat(32)));
-    let message = match open_for_control_stores(&config) {
+    let message = match open_for_control_stores(&config, &CompiledSchema::new()) {
         Err(message) => message,
         other => panic!("expected a refusal, got {other:?}"),
     };
@@ -168,7 +173,7 @@ fn an_admin_token_without_the_section_is_refused_at_the_open() {
 
 #[test]
 fn a_section_with_nothing_to_hold_is_refused_at_the_open() {
-    let message = match open_for_control_stores(&section()) {
+    let message = match open_for_control_stores(&section(), &CompiledSchema::new()) {
         Err(message) => message,
         other => panic!("expected a refusal, got {other:?}"),
     };
@@ -177,5 +182,94 @@ fn a_section_with_nothing_to_hold_is_refused_at_the_open() {
 
 #[test]
 fn no_store_and_no_section_open_nothing() {
-    assert!(matches!(open_for_control_stores(&config("")), Ok(None)));
+    assert!(matches!(open_for_control_stores(&config(""), &CompiledSchema::new()), Ok(None)));
+}
+
+/// A compiled schema whose `[security.api_keys]` is on, kept in `storage`.
+fn api_keys_in(storage: &str, enabled: bool) -> CompiledSchema {
+    let mut schema = CompiledSchema::new();
+    schema.security = Some(SecurityConfig {
+        api_keys: Some(ApiKeySecurityConfig {
+            enabled,
+            storage: storage.to_string(),
+            ..ApiKeySecurityConfig::default()
+        }),
+        ..SecurityConfig::default()
+    });
+    schema
+}
+
+#[test]
+fn the_admin_routes_alone_size_the_pool_at_two() {
+    let config = config(&format!("admin_token = \"{}\"\n", "a".repeat(32)));
+    let stores = control_stores(&config, &CompiledSchema::new());
+    assert_eq!(stores.len(), 1, "{stores:?}");
+    assert_eq!(default_pool_max(&stores), 2);
+}
+
+#[test]
+fn postgres_api_keys_size_the_pool_for_the_request_path() {
+    let stores = control_stores(&config(""), &api_keys_in("postgres", true));
+    assert_eq!(stores.len(), 1, "{stores:?}");
+    assert_eq!(default_pool_max(&stores), 10);
+}
+
+#[test]
+fn api_keys_kept_elsewhere_or_off_keep_nothing_in_the_control_schema() {
+    for schema in [api_keys_in("env", true), api_keys_in("postgres", false)] {
+        assert_eq!(control_stores(&config(""), &schema), Vec::new());
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_pool_max_wins_over_either_default() {
+    let config = config("[control.database]\nurl_env = \"FQ_CONTROL_URL\"\npool_max = 4\n");
+    for default_max in [
+        ControlDatabaseConfig::DEFAULT_POOL_MAX,
+        ControlDatabaseConfig::DEFAULT_REQUEST_POOL_MAX,
+    ] {
+        let pool = open_control_pool(&config, default_max, env(CONTROL_URL)).unwrap().unwrap();
+        assert_eq!(pool.options().get_max_connections(), 4);
+    }
+}
+
+#[tokio::test]
+async fn the_default_size_is_the_one_the_stores_ask_for() {
+    let pool = open_control_pool(
+        &section(),
+        ControlDatabaseConfig::DEFAULT_REQUEST_POOL_MAX,
+        env(CONTROL_URL),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pool.options().get_max_connections(), 10);
+}
+
+#[tokio::test]
+async fn a_pool_min_above_the_default_size_is_refused_where_the_pool_opens() {
+    let config = config(
+        "cors_enabled = false\n[control.database]\nurl_env = \"FQ_CONTROL_URL\"\npool_min = 3\n",
+    );
+    assert_eq!(config.validate(), Ok(()), "no pool_max to compare against at validation");
+    let message = refused(&config, CONTROL_URL);
+    assert!(
+        message.contains("pool_min = 3") && message.contains("set pool_max"),
+        "{message}"
+    );
+    let opened = open_control_pool(
+        &config,
+        ControlDatabaseConfig::DEFAULT_REQUEST_POOL_MAX,
+        env(CONTROL_URL),
+    );
+    assert!(matches!(opened, Ok(Some(_))), "{opened:?}");
+}
+
+#[test]
+fn postgres_api_keys_without_the_section_are_refused_at_the_open_by_name() {
+    let message = match open_for_control_stores(&config(""), &api_keys_in("postgres", true)) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("[security.api_keys] storage = \"postgres\""), "{message}");
+    assert!(message.contains("[control.database]"), "{message}");
 }

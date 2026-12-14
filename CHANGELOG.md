@@ -2941,6 +2941,16 @@ disagreed, and the promise was the part that was wrong.
   from the old tables as a superuser, mint the tenant administrator tokens again (the old
   ones no longer authenticate), then drop the old tables. The SQL is in
   [the control database role](docs/operations/control-database.md).
+- **API keys kept in the database move to schema `fraiseql_control`, on the control role.**
+  With `[security.api_keys] storage = "postgres"`, `tb_api_key` was created in schema
+  `core` as the engine's role, where a statement running as that role could mint or restore
+  a key. The server now creates it in `fraiseql_control` and reads and writes it through
+  the control role's pool, so such a server needs `[control.database]` (it refuses to boot
+  without it, naming `[security.api_keys] storage = "postgres"`). Every request that
+  presents a key reads this pool, so its default size is 10 when database API keys are on,
+  and 2 otherwise; `pool_max` sets it. To upgrade, after the first boot copy the rows across
+  as a superuser (`INSERT INTO fraiseql_control.tb_api_key SELECT * FROM core.tb_api_key`):
+  the keys keep working, and the old table can then be dropped.
 
 - **Stripe and Slack webhook signatures are checked over the body's bytes as sent.**
   Both verifiers built the signed content as text, reading the body with ill-formed

@@ -64,8 +64,9 @@ pub async fn build_server(config: ServerConfig, artifact: Artifact) -> anyhow::R
         .map_err(|e| anyhow::anyhow!(e))?;
     // A third, on the control role, when a configured subsystem keeps its state in
     // schema `fraiseql_control`.
-    let control_pool = crate::server_config::control::open_for_control_stores(&config)
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let control_pool =
+        crate::server_config::control::open_for_control_stores(&config, &artifact.schema)
+            .map_err(|e| anyhow::anyhow!(e))?;
     let pools = crate::ServerPools::new(
         Some(crate::ApplicationPool::new(application_pool)),
         build_observer_pool(&config).await?,

@@ -304,7 +304,20 @@ async fn start_over(
     schema: CompiledSchema,
     adjust: impl FnOnce(&mut ServerConfig),
 ) -> Option<Mount> {
-    let url = try_database_url()?;
+    Box::pin(start_over_on(None, schema, adjust)).await
+}
+
+/// [`start_over`], on `separated` when given: its engine role serves, and its control role
+/// holds the control tables.
+async fn start_over_on(
+    separated: Option<&common::control::SeparatedDatabase>,
+    schema: CompiledSchema,
+    adjust: impl FnOnce(&mut ServerConfig),
+) -> Option<Mount> {
+    let url = match separated {
+        Some(db) => db.engine_url(),
+        None => try_database_url()?,
+    };
     let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect to the test database"));
     seed(&adapter).await;
 
@@ -312,6 +325,9 @@ async fn start_over(
     let mut config = server_config(&issuer);
     adjust(&mut config);
     config.database_url = url;
+    if let Some(db) = separated {
+        config = common::control::on(db, config);
+    }
 
     // The application pool `build_server` opens on `database_url` is what makes
     // `[identity.enrichment]` live: without one the resolver is never constructed, the
@@ -1454,14 +1470,16 @@ async fn seed_keyed(adapter: &PostgresAdapter) {
 }
 
 /// A mount admitting by the Postgres-stored API keys, looked up again at every re-check,
-/// streaming `keyedRows` one row per batch; and a key it admits, with its selector.
-async fn start_with_api_keys() -> Option<(Mount, String, String)> {
-    let url = try_database_url()?;
-    let adapter = PostgresAdapter::new(&url).await.expect("connect to the test database");
+/// streaming `keyedRows` one row per batch; a key it admits, with its selector; and the
+/// database it runs on, whose control role holds the keys.
+async fn start_with_api_keys() -> Option<(Mount, String, String, common::control::SeparatedDatabase)>
+{
+    let db = common::control::database_or_skip("enrichment_api_keys").await?;
+    let adapter = PostgresAdapter::new(&db.engine_url())
+        .await
+        .expect("connect to the test database");
     seed_keyed(&adapter).await;
-    let store = fraiseql_server::api_key::postgres::PgApiKeyStore::new(
-        sqlx::PgPool::connect(&url).await.expect("key store pool"),
-    );
+    let store = fraiseql_server::api_key::postgres::PgApiKeyStore::new(db.control_pool().await);
     store.ensure_schema().await.expect("the key table");
     let (key, record) = store
         .create_key(&format!("p36-keyed-{}", std::process::id()), &["read:*".to_string()], None)
@@ -1493,7 +1511,7 @@ async fn start_with_api_keys() -> Option<(Mount, String, String)> {
     };
     schema.security = Some(security);
     schema.build_indexes();
-    let mount = Box::pin(start_over(schema, |config| {
+    let mount = Box::pin(start_over_on(Some(&db), schema, |config| {
         // The key is the principal: no bearer is required and no actor table admits it.
         config.auth = config.auth.take().map(|mut auth| {
             auth.required = false;
@@ -1504,7 +1522,7 @@ async fn start_with_api_keys() -> Option<(Mount, String, String)> {
         config.subscription_auth_recheck_secs = 0;
     }))
     .await?;
-    Some((mount, key, record.selector))
+    Some((mount, key, record.selector, db))
 }
 
 /// A long `@stream` delivery admitted by an API key ends once the key no longer
@@ -1512,11 +1530,11 @@ async fn start_with_api_keys() -> Option<(Mount, String, String)> {
 /// with `UNAUTHENTICATED`, before every row.
 #[tokio::test]
 async fn graphql_stream_admitted_by_a_key_ends_once_the_key_is_revoked() {
-    let Some(((base, shutdown, _issuer), key, selector)) = start_with_api_keys().await else {
-        eprintln!("skipping: DATABASE_URL not set");
+    let Some(((base, shutdown, _issuer), key, selector, db)) = start_with_api_keys().await else {
         return;
     };
-    let pool = sqlx::PgPool::connect(&try_database_url().unwrap()).await.unwrap();
+    // The gates are locks held per database: taken on the one the server runs on.
+    let pool = db.admin_pool().await;
     let mut held = pool.acquire().await.unwrap();
     for gate in KEYED_BASE + 1..=KEYED_BASE + KEYED_KEYS {
         sqlx::query("SELECT pg_advisory_lock($1)")
@@ -1560,7 +1578,7 @@ async fn graphql_stream_admitted_by_a_key_ends_once_the_key_is_revoked() {
             .await
             .unwrap();
     };
-    let store = fraiseql_server::api_key::postgres::PgApiKeyStore::new(pool.clone());
+    let store = fraiseql_server::api_key::postgres::PgApiKeyStore::new(db.control_pool().await);
     store.revoke(&selector).await.expect("revoke the key");
     for gate in gate..=KEYED_BASE + KEYED_KEYS {
         sqlx::query("SELECT pg_advisory_unlock($1)")

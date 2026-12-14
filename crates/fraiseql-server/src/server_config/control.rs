@@ -38,7 +38,8 @@ pub struct ControlDatabaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool_min: Option<u32>,
 
-    /// The most connections the pool opens. Unset: [`Self::DEFAULT_POOL_MAX`].
+    /// The most connections the pool opens. Unset: [`Self::DEFAULT_POOL_MAX`], or
+    /// [`Self::DEFAULT_REQUEST_POOL_MAX`] when a store on the request path is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool_max: Option<u32>,
 
@@ -51,9 +52,12 @@ pub struct ControlDatabaseConfig {
 impl ControlDatabaseConfig {
     /// How long a caller waits for a connection when `acquire_timeout_secs` is unset.
     pub const DEFAULT_ACQUIRE_TIMEOUT_SECS: u64 = 30;
-    /// The pool's size when `pool_max` is unset: the admin routes and the boot reload are
-    /// its only users.
+    /// The pool's size when `pool_max` is unset and the admin routes and the boot reload
+    /// are its only users.
     pub const DEFAULT_POOL_MAX: u32 = 2;
+    /// The pool's size when `pool_max` is unset and a configured store is read on the
+    /// request path: every authenticated request then waits on this pool.
+    pub const DEFAULT_REQUEST_POOL_MAX: u32 = 10;
 
     /// `[control.database]` reading its URL from `url_env`, with the default pool.
     #[must_use]
@@ -68,7 +72,8 @@ impl ControlDatabaseConfig {
 
     /// Refuse values that could not work: a `url_env` that is not an environment
     /// variable's name, a pool that can hold no connection, and a minimum above the
-    /// maximum.
+    /// configured maximum. A minimum above the default maximum is refused where the pool
+    /// opens, which knows the default.
     ///
     /// A refusal never repeats `url_env`'s value when it is not a name, since that value
     /// may be the URL.
@@ -91,11 +96,10 @@ impl ControlDatabaseConfig {
                         itself"
                 .to_string());
         }
-        let max = self.pool_max.unwrap_or(Self::DEFAULT_POOL_MAX);
-        if max == 0 {
+        if self.pool_max == Some(0) {
             return Err("[control.database] pool_max = 0 leaves the pool no connection".to_string());
         }
-        if let Some(min) = self.pool_min {
+        if let (Some(min), Some(max)) = (self.pool_min, self.pool_max) {
             if min > max {
                 return Err(format!(
                     "[control.database] pool_min = {min} is above pool_max = {max}"
@@ -107,7 +111,8 @@ impl ControlDatabaseConfig {
 }
 
 /// Open the control pool `config` describes, reading environment variables through
-/// `read_env`; `None` when `[control.database]` is absent.
+/// `read_env`; `None` when `[control.database]` is absent. `default_max` is its size when
+/// `pool_max` is unset ([`default_pool_max`]).
 ///
 /// The pool connects with `[database_tls]`, as every pool on the engine's database does,
 /// and with `search_path` pinned (`control_schema::connect_options`). It
@@ -120,6 +125,7 @@ impl ControlDatabaseConfig {
 /// control URL connects as the role `database_url` connects as. No message quotes a URL.
 pub fn open_control_pool(
     config: &ServerConfig,
+    default_max: u32,
     read_env: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<PgPool>, String> {
     let Some(database) = &config.control.database else {
@@ -156,39 +162,84 @@ pub fn open_control_pool(
     let options = crate::control_schema::connect_options(
         super::application_pool::with_database_tls(options, config)?,
     );
-    let max = database.pool_max.unwrap_or(ControlDatabaseConfig::DEFAULT_POOL_MAX);
+    let max = database.pool_max.unwrap_or(default_max);
+    let min = database.pool_min.unwrap_or(0);
+    if min > max {
+        return Err(format!(
+            "[control.database] pool_min = {min} is above the pool's default size {max}: set \
+             pool_max"
+        ));
+    }
     let timeout = database
         .acquire_timeout_secs
         .unwrap_or(ControlDatabaseConfig::DEFAULT_ACQUIRE_TIMEOUT_SECS);
     tracing::info!(url_env = name, pool_max = max, "The control role runs on its own pool");
     Ok(Some(
         PgPoolOptions::new()
-            .min_connections(database.pool_min.unwrap_or(0))
+            .min_connections(min)
             .max_connections(max)
             .acquire_timeout(Duration::from_secs(timeout))
             .connect_lazy_with(options),
     ))
 }
 
-/// The configured subsystems that keep their state in schema `fraiseql_control`, as a
-/// refusal names them.
+/// A configured subsystem that keeps its state in schema `fraiseql_control`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlStore {
+    /// The configuration that turns it on, as a refusal names it.
+    pub name:        &'static str,
+    /// Whether requests read it as they are served, rather than the admin routes alone.
+    pub per_request: bool,
+}
+
+/// The configured subsystems that keep their state in schema `fraiseql_control`: from the
+/// server's configuration and from the compiled schema's `security` section.
 #[must_use]
-pub fn control_stores(config: &ServerConfig) -> Vec<&'static str> {
+pub fn control_stores(
+    config: &ServerConfig,
+    schema: &fraiseql_core::schema::CompiledSchema,
+) -> Vec<ControlStore> {
     let mut stores = Vec::new();
     if config.admin_token.is_some() {
-        stores.push("admin_token (tenant admin tokens and role assignments)");
+        stores.push(ControlStore {
+            name:        "admin_token (tenant admin tokens and role assignments)",
+            per_request: false,
+        });
+    }
+    if crate::api_key::api_key_config_from_schema(schema)
+        .is_some_and(|keys| keys.enabled && keys.storage == "postgres")
+    {
+        stores.push(ControlStore {
+            name:        "[security.api_keys] storage = \"postgres\"",
+            per_request: true,
+        });
     }
     stores
 }
 
+/// The control pool's size when `pool_max` is unset.
+///
+/// [`ControlDatabaseConfig::DEFAULT_POOL_MAX`] for the admin routes alone, and
+/// [`ControlDatabaseConfig::DEFAULT_REQUEST_POOL_MAX`] when a store in `stores` is read on
+/// the request path.
+#[must_use]
+pub fn default_pool_max(stores: &[ControlStore]) -> u32 {
+    if stores.iter().any(|store| store.per_request) {
+        ControlDatabaseConfig::DEFAULT_REQUEST_POOL_MAX
+    } else {
+        ControlDatabaseConfig::DEFAULT_POOL_MAX
+    }
+}
+
 /// The refusal for `stores` configured with no control pool to keep their state through.
 #[must_use]
-pub fn missing_control_database(stores: &[&str]) -> String {
+pub fn missing_control_database(stores: &[ControlStore]) -> String {
+    let names: Vec<&str> = stores.iter().map(|store| store.name).collect();
     format!(
         "{} keep their state in schema `{}`, which the server reaches through a role of its \
          own: add [control.database] with url_env naming the environment variable that holds \
          that role's connection URL",
-        stores.join(", "),
+        names.join(", "),
         crate::control_schema::CONTROL_SCHEMA
     )
 }
@@ -203,8 +254,9 @@ pub fn missing_control_database(stores: &[&str]) -> String {
 /// [`open_control_pool`].
 pub fn open_for_control_stores(
     config: &ServerConfig,
+    schema: &fraiseql_core::schema::CompiledSchema,
 ) -> Result<Option<crate::ControlPool>, String> {
-    let stores = control_stores(config);
+    let stores = control_stores(config, schema);
     match (config.control.database.is_some(), stores.is_empty()) {
         (false, true) => return Ok(None),
         (false, false) => return Err(missing_control_database(&stores)),
@@ -215,7 +267,10 @@ pub fn open_for_control_stores(
         },
         (true, false) => {},
     }
-    Ok(open_control_pool(config, |name| std::env::var(name).ok())?.map(crate::ControlPool::new))
+    Ok(
+        open_control_pool(config, default_pool_max(&stores), |name| std::env::var(name).ok())?
+            .map(crate::ControlPool::new),
+    )
 }
 
 #[cfg(test)]

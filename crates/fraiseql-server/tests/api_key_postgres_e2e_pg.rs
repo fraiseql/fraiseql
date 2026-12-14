@@ -476,7 +476,7 @@ async fn an_expiry_is_held_to_the_last_instant_the_server_holds() {
 
     let (full_key, record) = store.create_key("stored-past", &[], None).await.expect("create");
     sqlx::query(
-        "UPDATE core.tb_api_key SET expires_at = '20000-01-01 00:00:00+00' WHERE selector = $1",
+        "UPDATE fraiseql_control.tb_api_key SET expires_at = '20000-01-01 00:00:00+00' WHERE selector = $1",
     )
     .bind(&record.selector)
     .execute(&pool)

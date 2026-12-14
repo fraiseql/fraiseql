@@ -1,13 +1,14 @@
 # The control database role
 
 Some of what the server keeps in PostgreSQL decides who it lets in: the tenant administrator
-tokens and the roles, permissions and role assignments the RBAC management API writes. That
+tokens, the roles, permissions and role assignments the RBAC management API writes, and the
+API keys kept in the database. That
 state lives in a schema of its own, `fraiseql_control`, owned by a PostgreSQL role of its own,
 the control role, which the server reaches through a pool of its own.
 
 The engine's role, which runs your queries and mutations, holds nothing on `fraiseql_control`.
 A statement that runs as the engine's role, whatever it is, cannot read or change a tenant
-administrator token or a role assignment.
+administrator token, a role assignment or an API key.
 
 `[control.database]` names the control role's connection:
 
@@ -15,7 +16,7 @@ administrator token or a role assignment.
 # server.toml
 [control.database]
 url_env = "FRAISEQL_CONTROL_DATABASE_URL"  # the environment variable that holds the URL
-pool_max = 2                               # optional: the most connections (default 2)
+pool_max = 2                               # optional: the most connections (default 2 or 10)
 pool_min = 0                               # optional: connections kept open (default 0)
 acquire_timeout_secs = 30                  # optional: how long a caller waits (default 30)
 ```
@@ -23,6 +24,11 @@ acquire_timeout_secs = 30                  # optional: how long a caller waits (
 ```sh
 export FRAISEQL_CONTROL_DATABASE_URL="postgresql://fraiseql_control:<password>@db:5432/app"
 ```
+
+When `pool_max` is unset, the pool holds 2 connections while the admin routes are its only
+users, and 10 once a store that requests read is configured (API keys kept in the
+database): every request that presents a key then waits on this pool. Set `pool_max` to size
+it yourself; it always wins.
 
 The configuration carries the variable's name, never the URL. The server reads the URL at
 boot, and its logs name the variable, never its value. The pool connects with the same
@@ -39,18 +45,20 @@ to `pg_catalog, fraiseql_control`.
 | `fraiseql_control.fraiseql_role_permissions` | `/api/roles/{id}/permissions` |
 | `fraiseql_control.fraiseql_user_roles` | `/api/user-roles` |
 | `fraiseql_control.fraiseql_permission_audit` | every change made through the RBAC API |
+| `fraiseql_control.tb_api_key` | `/api/v1/admin/api-keys` (API keys, `[security.api_keys] storage = "postgres"`) |
 
 The server creates them at boot, as the control role, under its migration lock.
 
 ## When it is required
 
-`admin_token` turns these tables on, so a server with `admin_token` needs
-`[control.database]`. Without it the server refuses to boot, in every mode, naming
-`admin_token` and the section to add. A server with `[control.database]` and no
-`admin_token` refuses too, because nothing would use the pool.
+Two settings turn these tables on: `admin_token` (the administrator tokens and the RBAC
+tables) and, in the compiled schema, `[security.api_keys] storage = "postgres"` (the API
+keys). A server with either needs `[control.database]`. Without it the server refuses to
+boot, in every mode, naming each setting and the section to add. A server with
+`[control.database]` and neither refuses too, because nothing would use the pool.
 
-A server without `admin_token` needs no control role and creates no `fraiseql_control`
-schema: it boots exactly as before.
+A server with neither needs no control role and creates no `fraiseql_control` schema: it
+boots exactly as before.
 
 The boot also refuses:
 
@@ -58,7 +66,8 @@ The boot also refuses:
   where the name goes);
 - a variable that is unset or empty, or a value that is not a PostgreSQL connection URL;
 - a control URL that logs in as the user `database_url` logs in as;
-- `pool_max = 0`, and `pool_min` above `pool_max`.
+- `pool_max = 0`, and `pool_min` above `pool_max`, or above the default size when
+  `pool_max` is unset.
 
 ## The boot check
 
@@ -99,8 +108,8 @@ names the engine's user before it creates any role.
 
 ## Upgrading from a release that kept these tables beside the engine
 
-Earlier releases created `core.tb_admin_token` and the five RBAC tables (in the engine's
-default schema, usually `public`) as the engine's role. This release does not read them and
+Earlier releases created `core.tb_admin_token`, `core.tb_api_key` and the five RBAC tables
+(in the engine's default schema, usually `public`) as the engine's role. This release does not read them and
 does not move them.
 
 1. Create the control role and grant it `CONNECT` and `CREATE` on the database (above).
@@ -109,7 +118,7 @@ does not move them.
 3. Set the control role's URL in an environment variable and add `[control.database]`
    naming it.
 4. Boot the new release once. It creates the new, empty tables as the control role.
-5. Copy the RBAC rows across, as a superuser, before serving traffic:
+5. Copy the RBAC rows and the API keys across, as a superuser, before serving traffic:
 
    ```sql
    INSERT INTO fraiseql_control.fraiseql_roles SELECT * FROM public.fraiseql_roles;
@@ -119,7 +128,11 @@ does not move them.
    INSERT INTO fraiseql_control.fraiseql_user_roles SELECT * FROM public.fraiseql_user_roles;
    INSERT INTO fraiseql_control.fraiseql_permission_audit
        SELECT * FROM public.fraiseql_permission_audit;
+   INSERT INTO fraiseql_control.tb_api_key SELECT * FROM core.tb_api_key;
    ```
+
+   API keys keep working across the copy: the table stores each key's verifier hash, and
+   the copied rows carry their expiry and revocation unchanged.
 
 6. Mint each tenant administrator token again (`POST /api/admin-tokens`) and hand the new
    tokens out. Tokens minted by an earlier release are not carried over and no longer

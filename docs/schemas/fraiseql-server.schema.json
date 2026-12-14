@@ -319,7 +319,7 @@
       "default": 30
     },
     "application_pool": {
-      "description": "`[application_pool]`: the second pool the binary opens on `database_url`,\nwhich SCIM, API keys, async operations, the `postgres` session-state backend,\nsources and inbound run against. It keeps no connection idle and opens up to\n`max_connections` (default 5) on demand.",
+      "description": "`[application_pool]`: the second pool the binary opens on `database_url`,\nwhich SCIM, async operations, the `postgres` session-state backend, sources and\ninbound run against. It keeps no connection idle and opens up to\n`max_connections` (default 5) on demand.",
       "$ref": "#/$defs/ApplicationPoolConfig",
       "default": {
         "max_connections": 5,
@@ -1006,7 +1006,7 @@
           "minimum": 0
         },
         "pool_max": {
-          "description": "The most connections the pool opens. Unset: [`Self::DEFAULT_POOL_MAX`].",
+          "description": "The most connections the pool opens. Unset: [`Self::DEFAULT_POOL_MAX`], or\n[`Self::DEFAULT_REQUEST_POOL_MAX`] when a store on the request path is configured.",
           "type": [
             "integer",
             "null"

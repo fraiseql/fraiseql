@@ -53,7 +53,7 @@ const ADMIN_TOKEN: Store = Store {
 const API_KEY: Store = Store {
     tag:      "api_key",
     declared: "api_key/postgres.rs::PG_API_KEY_SCHEMA_SQL",
-    schema:   "core",
+    schema:   "fraiseql_control",
     ddl:      PG_API_KEY_SCHEMA_SQL,
 };
 const ASYNC_OPERATIONS: Store = Store {

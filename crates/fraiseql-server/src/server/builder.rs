@@ -124,6 +124,9 @@ pub(super) struct SchemaSubsystems {
     /// "postgres"` needs it, and a config that demands it without one refuses
     /// to boot there (#627).
     pub api_key_config: Option<crate::api_key::ApiKeyConfig>,
+    /// The configured subsystems that keep their state in schema `fraiseql_control`,
+    /// from the server's configuration and this schema's `security` section.
+    pub control_stores: Vec<crate::server_config::control::ControlStore>,
     pub service_account_authenticator:
         Option<Arc<crate::service_account::ServiceAccountAuthenticator>>,
     pub revocation_manager: Option<Arc<crate::token_revocation::TokenRevocationManager>>,
@@ -356,6 +359,7 @@ impl Server {
             deployment,
         )?;
         let api_key_config = crate::api_key::api_key_config_from_schema(schema);
+        let control_stores = crate::server_config::control::control_stores(config, schema);
         let service_account_authenticator =
             crate::service_account::service_account_authenticator_from_schema(schema);
         if service_account_authenticator.is_some() {
@@ -393,6 +397,7 @@ impl Server {
             #[cfg(feature = "inbound")]
             webhook_routes,
             api_key_config,
+            control_stores,
             service_account_authenticator,
             revocation_manager,
             trusted_docs,
@@ -505,10 +510,10 @@ impl Server {
         // and a configured control store refuses to start without it: on the engine's pool
         // the engine's role would own the tables.
         let control_pool = pools.control().map(|pool| pool.pool().clone());
-        let control_stores = crate::server_config::control::control_stores(&config);
+        let control_stores = &subsystems.control_stores;
         if db_pool.is_some() && control_pool.is_none() && !control_stores.is_empty() {
             return Err(ServerError::ConfigError(
-                crate::server_config::control::missing_control_database(&control_stores),
+                crate::server_config::control::missing_control_database(control_stores),
             ));
         }
         crate::server::initialization::refuse_scim_it_cannot_mount(
@@ -533,6 +538,7 @@ impl Server {
             #[cfg(feature = "inbound")]
             webhook_routes,
             api_key_config,
+            control_stores: _,
             service_account_authenticator,
             revocation_manager,
             trusted_docs,
@@ -547,12 +553,13 @@ impl Server {
         // keys that authenticates nothing, silently.
         let api_key_authenticator = match &api_key_config {
             Some(cfg) if cfg.enabled && cfg.storage == "postgres" => {
-                let pool = db_pool.clone().ok_or_else(|| {
+                // The keys live in schema `fraiseql_control`, on the control role's pool.
+                let pool = control_pool.clone().ok_or_else(|| {
                     ServerError::ConfigError(
-                        "[security.api_keys] storage = \"postgres\" requires a database \
-                         pool, and this server was constructed without one. Pass a PgPool \
-                         to Server::new (the binary does this automatically when \
-                         database_url is set), or use storage = \"env\"."
+                        "[security.api_keys] storage = \"postgres\" requires the control \
+                         role's pool, and this server was constructed without one. Add \
+                         [control.database] (the binary opens the pool from it), or use \
+                         storage = \"env\"."
                             .to_string(),
                     )
                 })?;
