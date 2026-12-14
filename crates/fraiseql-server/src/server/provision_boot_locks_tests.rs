@@ -66,7 +66,7 @@ const ASYNC_OPERATIONS: Store = Store {
 const TOKEN_REVOCATION: Store = Store {
     tag:      "token_revocation",
     declared: "token_revocation.rs::REVOKED_TOKENS_SCHEMA_SQL",
-    schema:   "public",
+    schema:   "fraiseql_control",
     ddl:      REVOKED_TOKENS_SCHEMA_SQL,
 };
 const USAGE: Store = Store {

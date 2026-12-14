@@ -214,6 +214,12 @@ pub fn control_stores(
             per_request: true,
         });
     }
+    if crate::token_revocation::revocation_backend_is_postgres(schema) {
+        stores.push(ControlStore {
+            name:        "[security.token_revocation] backend = \"postgres\"",
+            per_request: true,
+        });
+    }
     stores
 }
 

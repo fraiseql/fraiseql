@@ -439,7 +439,8 @@ async fn revoke_actually_revokes_when_a_store_is_configured() {
 
     let sub = "compromised-user";
     let before: Option<i64> = sqlx::query_scalar(
-        "SELECT revoked_after FROM fraiseql_revoked_users WHERE sub = $1 AND expires_at > NOW()",
+        "SELECT revoked_after FROM fraiseql_control.fraiseql_revoked_users \
+         WHERE sub = $1 AND expires_at > NOW()",
     )
     .bind(sub)
     .fetch_optional(&server.pool)
@@ -454,7 +455,8 @@ async fn revoke_actually_revokes_when_a_store_is_configured() {
     assert_eq!(body["success"].as_bool(), Some(true), "{body}");
 
     let after: Option<i64> = sqlx::query_scalar(
-        "SELECT revoked_after FROM fraiseql_revoked_users WHERE sub = $1 AND expires_at > NOW()",
+        "SELECT revoked_after FROM fraiseql_control.fraiseql_revoked_users \
+         WHERE sub = $1 AND expires_at > NOW()",
     )
     .bind(sub)
     .fetch_optional(&server.pool)

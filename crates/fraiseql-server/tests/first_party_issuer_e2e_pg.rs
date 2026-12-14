@@ -37,7 +37,7 @@ use fraiseql_server::{
     server_config::{AsyncOperationsConfig, ServerConfig},
     token_revocation::{InMemoryRevocationStore, TokenRevocationManager},
 };
-use fraiseql_test_support::{issuer::TestIssuer, try_database_url};
+use fraiseql_test_support::issuer::TestIssuer;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -58,50 +58,6 @@ fn set_test_env() {
     std::env::set_var(SMTP_PASSWORD_ENV, "unused");
     // The playground is refused outside development mode, and the cookie tests reach it.
     std::env::set_var("FRAISEQL_ENV", "development");
-}
-
-fn with_database(url: &str, db: &str) -> String {
-    let (base, _old) = url.rsplit_once('/').expect("database URL has a path component");
-    format!("{base}/{db}")
-}
-
-async fn scratch_pool(admin_url: &str, db: &str) -> PgPool {
-    let admin = PgPool::connect(admin_url).await.expect("connect to admin database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-        .execute(&admin)
-        .await
-        .expect("drop scratch database");
-    // Reason: test SQL built from names and values this test defines.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
-        .execute(&admin)
-        .await
-        .expect("create scratch database");
-    admin.close().await;
-    std::env::set_var(AUTH_URL_ENV, with_database(admin_url, db));
-    PgPool::connect(&with_database(admin_url, db))
-        .await
-        .expect("connect to scratch database")
-}
-
-async fn drop_scratch(admin_url: &str, db: &str) {
-    let Ok(admin) = PgPool::connect(admin_url).await else {
-        return;
-    };
-    // Reason: test SQL built from names and values this test defines.
-    let _ =
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")))
-            .execute(&admin)
-            .await;
-    admin.close().await;
-}
-
-fn database_url_or_skip(test: &str) -> Option<String> {
-    let url = try_database_url();
-    if url.is_none() {
-        eprintln!("SKIP {test}: DATABASE_URL not set");
-    }
-    url
 }
 
 /// Password sign-in with `MFA` available, refreshable, signing its sessions.
@@ -713,15 +669,10 @@ async fn beside_an_external_provider_its_cookie_counts_and_a_session_of_its_own_
 #[tokio::test]
 async fn the_postgres_manager_keeps_a_revoke_all_as_long_as_a_session_is_accepted() {
     const DAY: i64 = 86_400;
-    let Some(url) = database_url_or_skip(
-        "the_postgres_manager_keeps_a_revoke_all_as_long_as_a_session_is_accepted",
-    ) else {
+    let Some(db) = common::control::database_or_skip("fp_revocation_ttl").await else {
         return;
     };
     set_test_env();
-    let db = "fraiseql_first_party_revoke_all_ttl";
-    let pool = scratch_pool(&url, db).await;
-    let scratch_url = with_database(&url, db);
 
     let mut schema = schema();
     if let Some(session) = schema.auth.as_mut().and_then(|auth| auth.session.as_mut()) {
@@ -735,18 +686,22 @@ async fn the_postgres_manager_keeps_a_revoke_all_as_long_as_a_session_is_accepte
         ..fraiseql_core::schema::SecurityConfig::default()
     });
 
-    let manager =
-        fraiseql_server::boot::postgres_revocation_manager(&server_config(&scratch_url), &schema)
-            .await
-            .expect("the server builds its manager")
-            .expect("a postgres manager");
+    let control = db.control_pool().await;
+    let manager = fraiseql_server::boot::postgres_revocation_manager(
+        &server_config(&db.engine_url()),
+        &schema,
+        Some(&control),
+    )
+    .await
+    .expect("the server builds its manager")
+    .expect("a postgres manager");
     manager.revoke_all_for_user("revoked-user").await.expect("revoke-all");
 
     let held: i64 = sqlx::query_scalar(
-        "SELECT EXTRACT(EPOCH FROM expires_at - NOW())::BIGINT FROM fraiseql_revoked_users \
-         WHERE sub = 'revoked-user'",
+        "SELECT EXTRACT(EPOCH FROM expires_at - NOW())::BIGINT \
+         FROM fraiseql_control.fraiseql_revoked_users WHERE sub = 'revoked-user'",
     )
-    .fetch_one(&pool)
+    .fetch_one(&control)
     .await
     .expect("the revoke-all row");
     let accepted = 2 * DAY + 61;
@@ -755,6 +710,5 @@ async fn the_postgres_manager_keeps_a_revoke_all_as_long_as_a_session_is_accepte
         "held {held}s; a session is accepted for {accepted}s"
     );
 
-    pool.close().await;
-    drop_scratch(&url, db).await;
+    control.close().await;
 }

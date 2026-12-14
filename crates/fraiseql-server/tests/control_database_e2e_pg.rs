@@ -25,9 +25,11 @@ const ADMIN_TOKEN: &str = "control-database-admin-token-at-least-32-chars";
 const TENANT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// The tables a server with `admin_token` keeps in schema `fraiseql_control`.
-const CONTROL_TABLES: [&str; 7] = [
+const CONTROL_TABLES: [&str; 9] = [
     "fraiseql_permission_audit",
     "fraiseql_permissions",
+    "fraiseql_revoked_tokens",
+    "fraiseql_revoked_users",
     "fraiseql_role_permissions",
     "fraiseql_roles",
     "fraiseql_user_roles",
@@ -38,14 +40,18 @@ const CONTROL_TABLES: [&str; 7] = [
 /// PostgreSQL's SQLSTATE for a privilege the role does not hold.
 const INSUFFICIENT_PRIVILEGE: &str = "42501";
 
-/// A schema that keeps its API keys in PostgreSQL, which puts them in the control schema.
+/// A schema that keeps its API keys and its token revocations in PostgreSQL, which puts
+/// them in the control schema.
 fn schema() -> CompiledSchema {
     serde_json::from_value(json!({
         "fraiseql_version": fraiseql_core::schema::CURRENT_FRAISEQL_VERSION,
         "types": [],
         "queries": [],
         "mutations": [],
-        "security": { "api_keys": { "enabled": true, "storage": "postgres" } },
+        "security": {
+            "api_keys": { "enabled": true, "storage": "postgres" },
+            "token_revocation": { "enabled": true, "backend": "postgres" },
+        },
     }))
     .unwrap()
 }
@@ -59,12 +65,9 @@ fn bare_schema() -> CompiledSchema {
 
 #[test]
 fn the_document_loads_without_a_database() {
-    assert!(
-        schema()
-            .security
-            .and_then(|s| s.api_keys)
-            .is_some_and(|k| k.storage == "postgres")
-    );
+    let security = schema().security.unwrap();
+    assert!(security.api_keys.is_some_and(|k| k.storage == "postgres"));
+    assert!(security.token_revocation.is_some_and(|r| r.backend == "postgres"));
     assert!(bare_schema().security.is_none());
 }
 
@@ -349,6 +352,40 @@ async fn postgres_api_keys_without_a_control_database_refuse_the_boot() {
     .unwrap();
     assert!(refusal.contains("[security.api_keys] storage = \"postgres\""), "{refusal}");
     assert!(refusal.contains("[control.database]"), "{refusal}");
+}
+
+/// Token revocations kept in PostgreSQL, alone, need the control role: every request
+/// checks them.
+#[tokio::test]
+async fn postgres_revocation_without_a_control_database_refuses_the_boot() {
+    let Some(db) = separated_or_skip("ctl_revocation_missing").await else {
+        return;
+    };
+    let mut schema = bare_schema();
+    schema.security = schema_with_only_revocation();
+    let refusal = Rig::boot_over(
+        ServerConfig {
+            cors_enabled: false,
+            database_url: db.engine_url(),
+            ..ServerConfig::default()
+        },
+        schema,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        refusal.contains("[security.token_revocation] backend = \"postgres\""),
+        "{refusal}"
+    );
+    assert!(refusal.contains("[control.database]"), "{refusal}");
+}
+
+/// `[security]` with Postgres token revocation and nothing else.
+fn schema_with_only_revocation() -> Option<fraiseql_core::schema::SecurityConfig> {
+    let mut security = schema().security.unwrap();
+    security.api_keys = None;
+    Some(security)
 }
 
 /// A deployment that keeps nothing in schema `fraiseql_control` boots as it always has: no

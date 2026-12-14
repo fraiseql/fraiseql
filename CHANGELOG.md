@@ -18,6 +18,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **The Postgres revocation manager takes the control pool; embedders only.**
+  `fraiseql_server::boot::postgres_revocation_manager` takes the control role's pool as a
+  third argument, and `token_revocation::build_postgres_revocation_manager` takes it in
+  place of the database URL: the revocation tables live in schema `fraiseql_control`, and
+  neither opens a pool of its own on `database_url` any more.
+
 - **The tenant registry and key resolver live in `fraiseql_server::tenancy`
   (#1637); embedders only.** `routes::graphql::tenant_registry` is now
   `tenancy::registry` and `routes::graphql::tenant_key` is now `tenancy::key`;
@@ -2951,6 +2957,18 @@ disagreed, and the promise was the part that was wrong.
   and 2 otherwise; `pool_max` sets it. To upgrade, after the first boot copy the rows across
   as a superuser (`INSERT INTO fraiseql_control.tb_api_key SELECT * FROM core.tb_api_key`):
   the keys keep working, and the old table can then be dropped.
+- **Token revocations kept in the database move to schema `fraiseql_control`, on the
+  control role.** With `[security.token_revocation] backend = "postgres"`,
+  `fraiseql_revoked_tokens` and `fraiseql_revoked_users` were created as the engine's role
+  in its default schema, where a statement running as that role could delete a revocation
+  and bring a revoked token back. The server now creates them in `fraiseql_control` and
+  checks them through the control role's pool, instead of a pool of their own on
+  `database_url`, so such a server needs `[control.database]` (it refuses to boot without
+  it, naming the setting); the pool's default size is 10, as for database API keys. To
+  upgrade, after the first boot and before serving, copy both tables across as a superuser
+  (`INSERT INTO fraiseql_control.fraiseql_revoked_tokens SELECT * FROM
+  public.fraiseql_revoked_tokens`, and the same for `fraiseql_revoked_users`): a revocation
+  not copied no longer applies.
 
 - **Stripe and Slack webhook signatures are checked over the body's bytes as sent.**
   Both verifiers built the signed content as text, reading the body with ill-formed

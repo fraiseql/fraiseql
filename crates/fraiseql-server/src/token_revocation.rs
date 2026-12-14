@@ -335,23 +335,19 @@ impl RevocationStore for RedisRevocationStore {
 // PostgreSQL backend
 // ───────────────────────────────────────────────────────────────
 
-/// Maximum size of the dedicated pool used for token-revocation metadata.
-/// Revocation is metadata-light (one row per revoked token), so a small pool is
-/// sufficient and keeps startup cheap.
-const REVOCATION_POOL_MAX: u32 = 5;
-
 /// Idempotent DDL for the PostgreSQL revocation store.
 ///
 /// `fraiseql_revoked_tokens` holds single-JTI revocations; `fraiseql_revoked_users`
 /// holds per-user `revoke-all` epochs (`revoked_after` unix seconds, retained until
 /// `expires_at`).
 pub const REVOKED_TOKENS_SCHEMA_SQL: &str = "\
-CREATE TABLE IF NOT EXISTS fraiseql_revoked_tokens (
+CREATE SCHEMA IF NOT EXISTS fraiseql_control;
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_revoked_tokens (
     jti TEXT PRIMARY KEY,
     sub TEXT,
     expires_at TIMESTAMPTZ NOT NULL
 );
-CREATE TABLE IF NOT EXISTS fraiseql_revoked_users (
+CREATE TABLE IF NOT EXISTS fraiseql_control.fraiseql_revoked_users (
     sub TEXT PRIMARY KEY,
     revoked_after BIGINT NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL
@@ -360,14 +356,14 @@ CREATE TABLE IF NOT EXISTS fraiseql_revoked_users (
 -- table lock, where `IF NOT EXISTS` alone still would.
 DO $revoked_tokens_shape$
 BEGIN
-    IF to_regclass('idx_fraiseql_revoked_tokens_sub') IS NULL THEN
-        CREATE INDEX idx_fraiseql_revoked_tokens_sub ON fraiseql_revoked_tokens (sub);
+    IF to_regclass('fraiseql_control.idx_fraiseql_revoked_tokens_sub') IS NULL THEN
+        CREATE INDEX idx_fraiseql_revoked_tokens_sub ON fraiseql_control.fraiseql_revoked_tokens (sub);
     END IF;
-    IF to_regclass('idx_fraiseql_revoked_tokens_expires') IS NULL THEN
-        CREATE INDEX idx_fraiseql_revoked_tokens_expires ON fraiseql_revoked_tokens (expires_at);
+    IF to_regclass('fraiseql_control.idx_fraiseql_revoked_tokens_expires') IS NULL THEN
+        CREATE INDEX idx_fraiseql_revoked_tokens_expires ON fraiseql_control.fraiseql_revoked_tokens (expires_at);
     END IF;
-    IF to_regclass('idx_fraiseql_revoked_users_expires') IS NULL THEN
-        CREATE INDEX idx_fraiseql_revoked_users_expires ON fraiseql_revoked_users (expires_at);
+    IF to_regclass('fraiseql_control.idx_fraiseql_revoked_users_expires') IS NULL THEN
+        CREATE INDEX idx_fraiseql_revoked_users_expires ON fraiseql_control.fraiseql_revoked_users (expires_at);
     END IF;
 END
 $revoked_tokens_shape$;";
@@ -418,16 +414,20 @@ impl PostgresRevocationStore {
     /// Returns [`RevocationError::Backend`] if the delete fails.
     pub async fn cleanup_expired(&self) -> Result<u64, RevocationError> {
         let now = now_on(&*self.clock);
-        let tokens = sqlx::query("DELETE FROM fraiseql_revoked_tokens WHERE expires_at <= $1")
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| RevocationError::Backend(format!("cleanup failed: {e}")))?;
-        let users = sqlx::query("DELETE FROM fraiseql_revoked_users WHERE expires_at <= $1")
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| RevocationError::Backend(format!("cleanup failed: {e}")))?;
+        let tokens = sqlx::query(
+            "DELETE FROM fraiseql_control.fraiseql_revoked_tokens WHERE expires_at <= $1",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| RevocationError::Backend(format!("cleanup failed: {e}")))?;
+        let users = sqlx::query(
+            "DELETE FROM fraiseql_control.fraiseql_revoked_users WHERE expires_at <= $1",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| RevocationError::Backend(format!("cleanup failed: {e}")))?;
         Ok(tokens.rows_affected() + users.rows_affected())
     }
 }
@@ -445,7 +445,7 @@ impl RevocationStore for PostgresRevocationStore {
     async fn is_revoked(&self, jti: &str) -> Result<bool, RevocationError> {
         let revoked: bool = sqlx::query_scalar(
             "SELECT EXISTS (
-                 SELECT 1 FROM fraiseql_revoked_tokens WHERE jti = $1 AND expires_at > $2
+                 SELECT 1 FROM fraiseql_control.fraiseql_revoked_tokens WHERE jti = $1 AND expires_at > $2
              )",
         )
         .bind(jti)
@@ -461,7 +461,7 @@ impl RevocationStore for PostgresRevocationStore {
         // Single-JTI revocation does not carry a `sub` (the trait signature has none);
         // it is recorded NULL, matching the in-memory backend.
         sqlx::query(
-            "INSERT INTO fraiseql_revoked_tokens (jti, sub, expires_at)
+            "INSERT INTO fraiseql_control.fraiseql_revoked_tokens (jti, sub, expires_at)
              VALUES ($1, NULL, $2)
              ON CONFLICT (jti) DO UPDATE
                  SET expires_at = GREATEST(fraiseql_revoked_tokens.expires_at, EXCLUDED.expires_at)",
@@ -484,7 +484,7 @@ impl RevocationStore for PostgresRevocationStore {
         let now = now_on(&*self.clock);
         let expires_at = crate::time_text::later_by(now, ttl_secs);
         sqlx::query(
-            "INSERT INTO fraiseql_revoked_users (sub, revoked_after, expires_at)
+            "INSERT INTO fraiseql_control.fraiseql_revoked_users (sub, revoked_after, expires_at)
              VALUES ($1, $2, $3)
              ON CONFLICT (sub) DO UPDATE
                  SET revoked_after = GREATEST(fraiseql_revoked_users.revoked_after,
@@ -502,7 +502,7 @@ impl RevocationStore for PostgresRevocationStore {
 
     async fn user_revoked_after(&self, sub: &str) -> Result<Option<i64>, RevocationError> {
         let epoch: Option<i64> = sqlx::query_scalar(
-            "SELECT revoked_after FROM fraiseql_revoked_users
+            "SELECT revoked_after FROM fraiseql_control.fraiseql_revoked_users
              WHERE sub = $1 AND expires_at > $2",
         )
         .bind(sub)
@@ -863,8 +863,8 @@ pub async fn revocation_manager_from_schema_in(
 }
 
 /// Build a PostgreSQL-backed `TokenRevocationManager` from the compiled schema's
-/// `security.token_revocation` config, connecting a dedicated metadata pool from
-/// `database_url`.
+/// `security.token_revocation` config, on the control role's pool `control`: its tables
+/// live in schema `fraiseql_control`.
 ///
 /// Returns `Ok(None)` when token revocation is disabled or the backend is not
 /// `"postgres"` (the `memory`/`redis` backends are built on the generic construction
@@ -873,12 +873,13 @@ pub async fn revocation_manager_from_schema_in(
 ///
 /// # Errors
 ///
-/// Returns an error message when the `token_revocation` config is invalid, the
-/// database cannot be reached, or the backing table cannot be created.
+/// Returns an error message when the `token_revocation` config is invalid, when the
+/// backend is `"postgres"` and there is no control pool, or when the backing tables
+/// cannot be created.
 ///
 /// `revoke_all_ttl_secs` is as for [`revocation_manager_from_schema`].
 pub async fn build_postgres_revocation_manager(
-    database_url: &str,
+    control: Option<&sqlx::PgPool>,
     schema: &fraiseql_core::schema::CompiledSchema,
     revoke_all_ttl_secs: u64,
 ) -> std::result::Result<Option<Arc<TokenRevocationManager>>, String> {
@@ -893,11 +894,11 @@ pub async fn build_postgres_revocation_manager(
         return Ok(None);
     }
 
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(REVOCATION_POOL_MAX)
-        .connect(database_url)
-        .await
-        .map_err(|e| format!("token revocation: failed to connect to PostgreSQL: {e}"))?;
+    let pool = control.cloned().ok_or_else(|| {
+        "[security.token_revocation] backend = \"postgres\" keeps its state in schema \
+         `fraiseql_control`, through the control role: add [control.database]"
+            .to_string()
+    })?;
 
     let store = PostgresRevocationStore::new(pool)
         .await

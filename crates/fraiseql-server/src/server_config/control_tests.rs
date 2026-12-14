@@ -273,3 +273,46 @@ fn postgres_api_keys_without_the_section_are_refused_at_the_open_by_name() {
     assert!(message.contains("[security.api_keys] storage = \"postgres\""), "{message}");
     assert!(message.contains("[control.database]"), "{message}");
 }
+
+/// A compiled schema whose `[security.token_revocation]` is on, kept in `backend`.
+fn revocation_in(backend: &str, enabled: bool) -> CompiledSchema {
+    let mut schema = CompiledSchema::new();
+    schema.security = Some(SecurityConfig {
+        token_revocation: Some(
+            serde_json::from_value(serde_json::json!({ "enabled": enabled, "backend": backend }))
+                .unwrap(),
+        ),
+        ..SecurityConfig::default()
+    });
+    schema
+}
+
+#[test]
+fn postgres_revocation_sizes_the_pool_for_the_request_path() {
+    let stores = control_stores(&config(""), &revocation_in("postgres", true));
+    assert_eq!(stores.len(), 1, "{stores:?}");
+    assert_eq!(default_pool_max(&stores), 10);
+}
+
+#[test]
+fn revocation_kept_elsewhere_or_off_keeps_nothing_in_the_control_schema() {
+    for schema in [
+        revocation_in("memory", true),
+        revocation_in("postgres", false),
+    ] {
+        assert_eq!(control_stores(&config(""), &schema), Vec::new());
+    }
+}
+
+#[test]
+fn postgres_revocation_without_the_section_is_refused_at_the_open_by_name() {
+    let message = match open_for_control_stores(&config(""), &revocation_in("postgres", true)) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(
+        message.contains("[security.token_revocation] backend = \"postgres\""),
+        "{message}"
+    );
+    assert!(message.contains("[control.database]"), "{message}");
+}

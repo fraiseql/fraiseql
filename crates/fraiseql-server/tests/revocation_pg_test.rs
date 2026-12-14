@@ -182,12 +182,12 @@ async fn postgres_revocation_store_never_moves_an_epoch_or_an_expiry_back() {
     };
     let longer = ahead_clock.now_secs_i64() + 3_600;
     assert_eq!(
-        expiry_of("fraiseql_revoked_users", "sub", sub).await,
+        expiry_of("fraiseql_control.fraiseql_revoked_users", "sub", sub).await,
         longer,
         "the epoch keeps the longer retention"
     );
     assert_eq!(
-        expiry_of("fraiseql_revoked_tokens", "jti", jti).await,
+        expiry_of("fraiseql_control.fraiseql_revoked_tokens", "jti", jti).await,
         longer,
         "the jti keeps the longer lifetime"
     );
