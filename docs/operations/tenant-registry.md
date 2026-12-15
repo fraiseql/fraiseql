@@ -114,8 +114,11 @@ served. While a tenant is held:
 - `GET /api/v1/admin/tenants/{key}` answers with `"status": "held"` and a `held` object:
   the `reason`, whether it is `retried`, and `since_unix_secs`. The reason names what
   failed, never a connection URL or a credential.
-- `GET /api/v1/admin/tenants` lists it under `held`; `…/{key}/health` answers 503 with the
-  reason.
+- `GET /api/v1/admin/tenants` lists it under `held`, with the same `reason`, `retried`
+  and `since_unix_secs`; `…/{key}/health` answers 503 with the reason.
+- `fraiseql doctor --server <url> --admin-token <token>` reads that list and reports each
+  held tenant: a tenant a check refused fails the run, naming the check; one held for the
+  retry warns.
 - `/health` answers `degraded`, with the number of held tenants under `tenants.held`, and the
   gauge `fraiseql_tenants_held` counts them. The status code stays 200.
 - It can be registered again (`PUT`), which serves it if the registration succeeds, or

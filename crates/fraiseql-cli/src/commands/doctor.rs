@@ -667,16 +667,22 @@ pub(crate) fn database_tls_check(config: &Path) -> Result<PostgresTlsConfig, Doc
 /// Runs the standard checks, then — when `against_db` is set — appends the
 /// change-log contract/RLS/grant/capture reports, the internal-call resolution
 /// results for `schemas`, and the mutation→function contract drift report.
+/// With `server`, appends one check per tenant that server holds, read through its
+/// admin API with `admin_token`.
+///
 /// Returns `true` if all checks passed (exit 0), `false` if any failed (exit 1).
-pub async fn run_with_db_checks(
-    config: &Path,
-    schema: &Path,
-    db_url: Option<&str>,
-    against_db: Option<&str>,
-    runtime: bool,
-    schemas: &[String],
-    json: bool,
-) -> bool {
+pub async fn run_with_db_checks(run: &DoctorRun<'_>) -> bool {
+    let DoctorRun {
+        config,
+        schema,
+        db_url,
+        against_db,
+        runtime,
+        schemas,
+        server,
+        admin_token,
+        json,
+    } = *run;
     // Connectivity prefers the explicit URL the run already connected with, so a
     // `--against-db`-only run no longer reports "DATABASE_URL not set" (#488).
     // Precedence: --db-url > --against-db > env (the env fallback lives in the
@@ -707,6 +713,10 @@ pub async fn run_with_db_checks(
         checks.extend(runtime_probe_checks(against_db.or(db_url), tls, schema).await);
     }
 
+    if let Some(server) = server {
+        checks.extend(held_tenant_checks(server, admin_token).await);
+    }
+
     if json {
         print_json_report(&checks);
     } else {
@@ -714,6 +724,29 @@ pub async fn run_with_db_checks(
     }
 
     checks.iter().all(|c| c.status != CheckStatus::Fail)
+}
+
+/// What one `fraiseql doctor` run checks, from its flags.
+#[derive(Debug, Clone, Copy)]
+pub struct DoctorRun<'a> {
+    /// `fraiseql.toml`.
+    pub config:      &'a Path,
+    /// `schema.compiled.json`.
+    pub schema:      &'a Path,
+    /// The database URL for the connectivity check.
+    pub db_url:      Option<&'a str>,
+    /// The database the live passes run against.
+    pub against_db:  Option<&'a str>,
+    /// Whether to run the runtime smoke.
+    pub runtime:     bool,
+    /// The schemas the body-resolution pass scans.
+    pub schemas:     &'a [String],
+    /// The base URL of a running server whose held tenants are reported.
+    pub server:      Option<&'a str>,
+    /// The bearer token for `server`'s admin API.
+    pub admin_token: Option<&'a str>,
+    /// Whether to print JSON.
+    pub json:        bool,
 }
 
 /// The checks `doctor --against-db` runs against the live database at `url`.
@@ -2258,16 +2291,95 @@ pub struct HeldTenant {
 }
 
 /// One check per tenant `list` holds; one passing check when it holds none.
+///
+/// A tenant held for the background retry warns: it is served once its database answers
+/// and its secrets are read. A tenant a check refused fails: nothing serves it again until
+/// it is registered again or deleted.
 #[must_use]
 pub fn held_tenant_report(list: &TenantList) -> Vec<DoctorCheck> {
-    let _ = list;
-    Vec::new()
+    if list.held.is_empty() {
+        return vec![DoctorCheck::pass(
+            HELD_TENANTS_NAME,
+            "the server holds no tenant",
+        )];
+    }
+    list.held
+        .iter()
+        .map(|tenant| {
+            if tenant.retried {
+                DoctorCheck::warn(
+                    HELD_TENANTS_NAME,
+                    format!("{} is held and retried: {}", tenant.key, tenant.reason),
+                    "The server serves it once its database answers and its secrets are read.",
+                )
+            } else {
+                DoctorCheck::fail(
+                    HELD_TENANTS_NAME,
+                    format!("{} is held: {}", tenant.key, tenant.reason),
+                    format!(
+                        "It is not retried. Fix what refused it and register it again \
+                         (PUT /api/v1/admin/tenants/{}), or delete it.",
+                        tenant.key
+                    ),
+                )
+            }
+        })
+        .collect()
 }
 
 /// The tenants the server at `server` holds, read through its admin API with
 /// `admin_token`.
+///
+/// Never panics: a server that does not answer, a refused token and an answer without
+/// the list of held tenants each become one failing check. An answer without the list is
+/// never read as holding none.
 pub async fn held_tenant_checks(server: &str, admin_token: Option<&str>) -> Vec<DoctorCheck> {
-    let _ = (server, admin_token);
-    tokio::task::yield_now().await;
-    Vec::new()
+    let url = format!("{}/api/v1/admin/tenants", server.trim_end_matches('/'));
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(10)).build() {
+        Ok(client) => client,
+        Err(e) => {
+            return vec![DoctorCheck::fail(
+                HELD_TENANTS_NAME,
+                format!("no HTTP client: {e}"),
+                "Report this: the CLI could not build an HTTP client.",
+            )];
+        },
+    };
+    let mut request = client.get(&url);
+    if let Some(token) = admin_token {
+        request = request.bearer_auth(token);
+    }
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(e) => {
+            return vec![DoctorCheck::fail(
+                HELD_TENANTS_NAME,
+                format!("{server} did not answer: {e}"),
+                "Pass the base URL of a running server to --server, e.g. http://localhost:8080.",
+            )];
+        },
+    };
+    let status = response.status();
+    if !status.is_success() {
+        let hint = match status.as_u16() {
+            401 | 403 => {
+                "Pass the server's admin_readonly_token, or its admin_token, to --admin-token."
+            },
+            404 => "The server answers 404 when its admin API or multi-tenancy is not enabled.",
+            _ => "Read the server's log for the refusal.",
+        };
+        return vec![DoctorCheck::fail(
+            HELD_TENANTS_NAME,
+            format!("{url} answered {status}"),
+            hint,
+        )];
+    }
+    match response.json::<TenantList>().await {
+        Ok(list) => held_tenant_report(&list),
+        Err(e) => vec![DoctorCheck::fail(
+            HELD_TENANTS_NAME,
+            format!("{url} answered without a list of held tenants: {e}"),
+            "Run a server and a CLI of the same version.",
+        )],
+    }
 }

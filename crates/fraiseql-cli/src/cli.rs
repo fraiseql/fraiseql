@@ -755,6 +755,7 @@ EXAMPLES:
     fraiseql doctor --schema schema.compiled.json --config fraiseql.toml
     fraiseql doctor --db-url postgres://user:pass@host:5432/db
     fraiseql doctor --runtime --against-db postgres://user:pass@host:5432/db
+    fraiseql doctor --server http://localhost:8080 --admin-token <TOKEN>
     fraiseql doctor --json")]
     Doctor {
         /// Path to fraiseql.toml configuration file.
@@ -801,6 +802,18 @@ EXAMPLES:
             default_value = "public"
         )]
         schemas: Vec<String>,
+
+        /// Base URL of a running server (e.g. http://localhost:8080): report each tenant
+        /// it holds, with what refused it, read from its admin API
+        /// (`GET /api/v1/admin/tenants`). A tenant a check refused fails the run; one held
+        /// for the server's retry warns.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+
+        /// Bearer token for `--server`'s admin API: its `admin_readonly_token`, or its
+        /// `admin_token`.
+        #[arg(long, value_name = "TOKEN", requires = "server")]
+        admin_token: Option<String>,
 
         /// Output machine-readable JSON (for CI integration).
         #[arg(long)]

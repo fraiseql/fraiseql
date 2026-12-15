@@ -542,17 +542,21 @@ pub async fn run() {
             against_db,
             runtime,
             schemas,
+            server,
+            admin_token,
             json: json_flag,
         } => {
-            let all_passed = commands::doctor::run_with_db_checks(
-                &config,
-                &schema,
-                db_url.as_deref(),
-                against_db.as_deref(),
+            let all_passed = commands::doctor::run_with_db_checks(&commands::doctor::DoctorRun {
+                config: &config,
+                schema: &schema,
+                db_url: db_url.as_deref(),
+                against_db: against_db.as_deref(),
                 runtime,
-                &schemas,
-                json_flag,
-            )
+                schemas: &schemas,
+                server: server.as_deref(),
+                admin_token: admin_token.as_deref(),
+                json: json_flag,
+            })
             .await;
             if all_passed {
                 Ok(())

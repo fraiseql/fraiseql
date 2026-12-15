@@ -2204,6 +2204,37 @@ mod doctor_tests {
             assert!(checks[0].detail.contains("no connection could be made"), "{checks:?}");
         }
 
+        /// The list `doctor` reads is the list the server writes: its own response type,
+        /// serialized, reads back as the hold it carries.
+        #[cfg(feature = "run-server")]
+        #[test]
+        fn the_servers_own_list_reads_as_the_holds_it_carries() {
+            use fraiseql_server::routes::api::tenant_admin::{
+                HeldMetadata, HeldTenantEntry, TenantListResponse,
+            };
+
+            let written = TenantListResponse {
+                tenants: vec!["acme".to_string()],
+                count:   1,
+                held:    vec![HeldTenantEntry {
+                    key:  "acme".to_string(),
+                    hold: HeldMetadata {
+                        reason:          "its stored quota does not verify".to_string(),
+                        retried:         false,
+                        since_unix_secs: 1_700_000_000,
+                    },
+                }],
+            };
+            let read =
+                serde_json::from_value::<TenantList>(serde_json::to_value(&written).unwrap());
+            assert!(read.is_ok(), "{read:?}");
+            let checks = held_tenant_report(&read.unwrap());
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Fail, "{checks:?}");
+            assert!(checks[0].detail.contains("acme"), "{checks:?}");
+            assert!(checks[0].detail.contains("its stored quota does not verify"), "{checks:?}");
+        }
+
         #[tokio::test]
         async fn the_list_is_read_from_the_admin_api_with_the_token() {
             let body = json!({ "tenants": ["acme"], "count": 1, "held": refused() });

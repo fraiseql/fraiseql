@@ -208,7 +208,7 @@ pub struct TenantMetadata {
     pub held:           Option<HeldMetadata>,
 }
 
-/// A held tenant's hold, as `GET /api/v1/admin/tenants/{key}` reports it.
+/// A held tenant's hold, as `GET /api/v1/admin/tenants/{key}` and the tenant list report it.
 #[derive(Debug, Serialize)]
 pub struct HeldMetadata {
     /// What failed when it was restored.
@@ -219,6 +219,29 @@ pub struct HeldMetadata {
     pub since_unix_secs: u64,
 }
 
+impl From<&crate::tenancy::registry::HeldTenant> for HeldMetadata {
+    fn from(hold: &crate::tenancy::registry::HeldTenant) -> Self {
+        Self {
+            reason:          hold.reason.detail().to_string(),
+            retried:         hold.reason.retried(),
+            since_unix_secs: hold
+                .since
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        }
+    }
+}
+
+/// A held tenant in `GET /api/v1/admin/tenants`: its key and its hold.
+#[derive(Debug, Serialize)]
+pub struct HeldTenantEntry {
+    /// The tenant key.
+    pub key:  String,
+    /// Its hold.
+    #[serde(flatten)]
+    pub hold: HeldMetadata,
+}
+
 /// Response for `GET /api/v1/admin/tenants`.
 #[derive(Debug, Serialize)]
 pub struct TenantListResponse {
@@ -226,8 +249,8 @@ pub struct TenantListResponse {
     pub tenants: Vec<String>,
     /// Number of registered tenants.
     pub count:   usize,
-    /// The tenants among them that are held: stored, but not restored.
-    pub held:    Vec<String>,
+    /// The tenants among them that are held, stored but not restored, each with its hold.
+    pub held:    Vec<HeldTenantEntry>,
 }
 
 /// Response for `GET /api/v1/admin/tenants/{key}/health`.
@@ -906,20 +929,12 @@ pub async fn get_tenant_handler(
         .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))?;
 
     if let Some(hold) = registry.held(&key) {
-        let since_unix_secs = hold
-            .since
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
         return Ok(Json(TenantMetadata {
             key,
             status: status.as_str(),
             query_count: 0,
             mutation_count: 0,
-            held: Some(HeldMetadata {
-                reason: hold.reason.detail().to_string(),
-                retried: hold.reason.retried(),
-                since_unix_secs,
-            }),
+            held: Some(HeldMetadata::from(&hold)),
         }));
     }
 
@@ -936,7 +951,9 @@ pub async fn get_tenant_handler(
     }))
 }
 
-/// `GET /api/v1/admin/tenants` — list all registered tenant keys.
+/// `GET /api/v1/admin/tenants` — list all registered tenant keys, and each held tenant
+/// with its hold: what failed, and whether it is retried. `fraiseql doctor --server` reads
+/// it.
 ///
 /// Never includes credentials.
 ///
@@ -950,9 +967,16 @@ pub async fn list_tenants_handler(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
-    let held: Vec<String> = registry.held_tenants().into_iter().map(|(key, _)| key).collect();
+    let held: Vec<HeldTenantEntry> = registry
+        .held_tenants()
+        .into_iter()
+        .map(|(key, hold)| HeldTenantEntry {
+            key,
+            hold: HeldMetadata::from(&hold),
+        })
+        .collect();
     let mut tenants = registry.tenant_keys();
-    tenants.extend(held.iter().cloned());
+    tenants.extend(held.iter().map(|entry| entry.key.clone()));
     let count = tenants.len();
 
     Ok(Json(TenantListResponse {

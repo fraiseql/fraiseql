@@ -2265,7 +2265,9 @@ disagreed, and the promise was the part that was wrong.
   through the checks and the pool build a registration takes, with its domains and its
   suspension. One that cannot be served is held: its requests answer 503 with
   `Retry-After`, the admin API names the reason, `/health` answers `degraded` with
-  `tenants.held`, and `fraiseql_tenants_held` counts them. A tenant held because its own
+  `tenants.held`, `fraiseql_tenants_held` counts them, and
+  `fraiseql doctor --server <url> --admin-token <token>` reports each with what refused
+  it. A tenant held because its own
   database did not answer, or because the secrets backend did not return a secret it
   names, is tried again every `retry_interval_secs` (default 30) and served once both
   answer; one a check refuses stays held until it is registered again or deleted. Replicas share the registry but learn of each other's changes only when they
