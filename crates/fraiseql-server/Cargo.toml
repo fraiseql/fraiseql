@@ -584,6 +584,10 @@ required-features = ["auth"]
 [[test]]
 name = "control_database_e2e_pg"
 
+# #1637: the tenant registry in schema `fraiseql_control`, on the control role.
+[[test]]
+name = "tenant_registry_e2e_pg"
+
 # The observer runtime and admin API, and the operator principal the admin gate admits.
 [[test]]
 name = "observer_headers_env_e2e_pg"

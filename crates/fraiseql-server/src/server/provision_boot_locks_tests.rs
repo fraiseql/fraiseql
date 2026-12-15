@@ -25,6 +25,7 @@ use crate::{
     api::{admin_principal, rbac_management::db_backend::RBAC_SCHEMA_SQL},
     api_key::postgres::PG_API_KEY_SCHEMA_SQL,
     async_operations::store::ASYNC_OPERATIONS_SCHEMA_SQL,
+    tenancy::pg_store::TENANT_REGISTRY_SCHEMA_SQL,
     token_revocation::REVOKED_TOKENS_SCHEMA_SQL,
     usage::aggregator::USAGE_SCHEMA_SQL,
 };
@@ -61,6 +62,13 @@ const ASYNC_OPERATIONS: Store = Store {
     declared: "async_operations/store.rs::ASYNC_OPERATIONS_SCHEMA_SQL",
     schema:   "_system",
     ddl:      ASYNC_OPERATIONS_SCHEMA_SQL,
+};
+
+const TENANT_REGISTRY: Store = Store {
+    tag:      "tenant_registry",
+    declared: "tenancy/pg_store.rs::TENANT_REGISTRY_SCHEMA_SQL",
+    schema:   "fraiseql_control",
+    ddl:      TENANT_REGISTRY_SCHEMA_SQL,
 };
 
 const TOKEN_REVOCATION: Store = Store {
@@ -150,6 +158,16 @@ async fn async_operations_boot_builds_the_pinned_shape() {
 }
 
 #[tokio::test]
+async fn tenant_registry_second_boot_waits_on_nothing() {
+    second_boot_waits_on_nothing(&TENANT_REGISTRY).await;
+}
+
+#[tokio::test]
+async fn tenant_registry_boot_builds_the_pinned_shape() {
+    boot_builds_the_pinned_shape(&TENANT_REGISTRY).await;
+}
+
+#[tokio::test]
 async fn token_revocation_second_boot_waits_on_nothing() {
     second_boot_waits_on_nothing(&TOKEN_REVOCATION).await;
 }
@@ -170,6 +188,7 @@ const STORES: &[&Store] = &[
     &ADMIN_TOKEN,
     &API_KEY,
     &ASYNC_OPERATIONS,
+    &TENANT_REGISTRY,
     &TOKEN_REVOCATION,
     &USAGE,
 ];

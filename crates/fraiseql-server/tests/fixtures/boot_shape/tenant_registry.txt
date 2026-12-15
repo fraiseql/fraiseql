@@ -1,0 +1,26 @@
+column fraiseql_control.tb_tenant.connection_ref jsonb not null
+column fraiseql_control.tb_tenant.created_at timestamp with time zone not null default now()
+column fraiseql_control.tb_tenant.quota jsonb not null
+column fraiseql_control.tb_tenant.schema jsonb not null
+column fraiseql_control.tb_tenant.suspended boolean not null default false
+column fraiseql_control.tb_tenant.tenant_key text not null
+column fraiseql_control.tb_tenant.updated_at timestamp with time zone not null default now()
+column fraiseql_control.tb_tenant_domain.created_at timestamp with time zone not null default now()
+column fraiseql_control.tb_tenant_domain.domain text not null
+column fraiseql_control.tb_tenant_domain.tenant_key text not null
+column fraiseql_control.tb_tenant_event.acting_for_user_id uuid null
+column fraiseql_control.tb_tenant_event.actor text null
+column fraiseql_control.tb_tenant_event.actor_type text null
+column fraiseql_control.tb_tenant_event.event text not null
+column fraiseql_control.tb_tenant_event.occurred_at timestamp with time zone not null default now()
+column fraiseql_control.tb_tenant_event.payload jsonb null
+column fraiseql_control.tb_tenant_event.pk_tenant_event bigint not null
+column fraiseql_control.tb_tenant_event.tenant_key text not null
+index CREATE INDEX idx_tenant_domain_tenant ON fraiseql_control.tb_tenant_domain USING btree (tenant_key)
+index CREATE INDEX idx_tenant_event_tenant ON fraiseql_control.tb_tenant_event USING btree (tenant_key, pk_tenant_event DESC)
+index CREATE UNIQUE INDEX tb_tenant_domain_pkey ON fraiseql_control.tb_tenant_domain USING btree (domain)
+index CREATE UNIQUE INDEX tb_tenant_event_pkey ON fraiseql_control.tb_tenant_event USING btree (pk_tenant_event)
+index CREATE UNIQUE INDEX tb_tenant_pkey ON fraiseql_control.tb_tenant USING btree (tenant_key)
+row level security fraiseql_control.tb_tenant off
+row level security fraiseql_control.tb_tenant_domain off
+row level security fraiseql_control.tb_tenant_event off

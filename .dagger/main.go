@@ -2453,6 +2453,11 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// admin token store and the RBAC API mount on every build.
 		"echo '### cargo test -p fraiseql-server --test control_database_e2e_pg (control role and pool)'",
 		"cargo test -p fraiseql-server --test control_database_e2e_pg -- --test-threads=1",
+		// #1637: the tenant registry in schema `fraiseql_control`, on the control role. Each
+		// change and its event commit together, a tenant a domain maps to is not deleted
+		// (RESTRICT), and the engine's role is refused on every registry table.
+		"echo '### cargo test -p fraiseql-server --test tenant_registry_e2e_pg (#1637 tenant registry)'",
+		"cargo test -p fraiseql-server --test tenant_registry_e2e_pg -- --test-threads=1",
 		// #2098 — the application pool on a DEFAULT-features build, the shape the default
 		// image ships: SCIM, the RBAC API and tenant admin tokens mounted through the
 		// binary's own boot path. Its own line, with no `--features`, on purpose:

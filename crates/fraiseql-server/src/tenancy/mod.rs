@@ -6,6 +6,7 @@ pub mod connection_ref;
 pub mod credentials;
 pub(crate) mod dispatch;
 pub mod key;
+pub mod pg_store;
 pub mod pool_factory;
 pub mod registry;
 pub mod schema_isolation;

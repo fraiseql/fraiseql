@@ -1,0 +1,395 @@
+//! #1637: the tenant registry in schema `fraiseql_control`, on the control role.
+//!
+//! The store writes each admin change and its event in one transaction, and refuses a
+//! change it cannot make whole. The engine's role reaches none of its tables.
+//!
+//! Each test runs on a database of its own with an engine role and a control role
+//! (`fraiseql_test_support::separated`), and creates the tables as the control role.
+//!
+//! Self-skips when no `DATABASE_URL` is set.
+//!
+//! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
+//! **Parallelism:** each test creates and drops its own database and roles.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code — panics/skips are fine
+
+use fraiseql_server::tenancy::{
+    audit::{AuditActor, TenantAuditLog, TenantEventKind},
+    connection_ref::TenantConnectionRef,
+    pg_store::{PgTenantStore, TENANT_REGISTRY_SCHEMA_SQL},
+    registry::TenantQuota,
+    store::{TenantChange, TenantRecord, TenantStore},
+};
+use fraiseql_test_support::separated::{SeparatedDatabase, separated_database};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+/// PostgreSQL's SQLSTATE for a privilege the role does not hold.
+const INSUFFICIENT_PRIVILEGE: &str = "42501";
+
+/// The registry's tables.
+const TABLES: [&str; 3] = ["tb_tenant", "tb_tenant_domain", "tb_tenant_event"];
+
+/// A separated database with the registry's tables created by the control role, and a
+/// store on the control role's pool.
+struct Rig {
+    db:    SeparatedDatabase,
+    store: PgTenantStore,
+}
+
+impl Rig {
+    async fn new(tag: &str) -> Option<Self> {
+        let Some(db) = separated_database(tag).await else {
+            eprintln!("skipping {tag}: DATABASE_URL not set");
+            return None;
+        };
+        let control = db.control_pool().await;
+        fraiseql_server::migration_lock::run_migration(&control, TENANT_REGISTRY_SCHEMA_SQL)
+            .await
+            .unwrap();
+        Some(Self {
+            db,
+            store: PgTenantStore::new(control),
+        })
+    }
+
+    async fn apply(&self, key: &str, change: TenantChange) -> fraiseql_error::Result<()> {
+        self.store.apply(key, change, &actor(), Some(json!({ "by": "test" }))).await
+    }
+
+    /// The pool of a role that may read every table: the test's view of what is stored.
+    async fn admin(&self) -> PgPool {
+        self.db.admin_pool().await
+    }
+
+    /// `key`'s stored row: `schema`, `connection_ref`, `quota` and `suspended`.
+    async fn row(&self, key: &str) -> Option<(Value, Value, Value, bool)> {
+        let admin = self.admin().await;
+        let row = sqlx::query_as(
+            "SELECT schema, connection_ref, quota, suspended FROM fraiseql_control.tb_tenant \
+             WHERE tenant_key = $1",
+        )
+        .bind(key)
+        .fetch_optional(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+        row
+    }
+
+    /// Every stored domain, with its tenant, sorted.
+    async fn domains(&self) -> Vec<(String, String)> {
+        let admin = self.admin().await;
+        let rows = sqlx::query_as(
+            "SELECT domain, tenant_key FROM fraiseql_control.tb_tenant_domain ORDER BY domain",
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+        rows
+    }
+
+    /// `key`'s events, newest first, as their labels.
+    async fn events(&self, key: &str) -> Vec<&'static str> {
+        self.page(key, 100, 0).await
+    }
+
+    /// One page of `key`'s events, newest first, as their labels.
+    async fn page(&self, key: &str, limit: usize, offset: usize) -> Vec<&'static str> {
+        let events = self.store.events_for(key, limit, offset).await.unwrap();
+        events.into_iter().map(|event| event.event.as_str()).collect()
+    }
+}
+
+fn actor() -> AuditActor {
+    AuditActor {
+        id:         Some("ops@example.com".to_string()),
+        actor_type: Some("human_user".to_string()),
+        acting_for: None,
+    }
+}
+
+/// A registration whose schema and quota carry `n`, so two of them differ.
+fn record(key: &str, n: u32) -> TenantRecord {
+    let connection_ref: TenantConnectionRef = serde_json::from_value(json!({
+        "secret_ref": format!("fraiseql/tenants/{key}/primary"),
+        "max_connections": n,
+    }))
+    .unwrap();
+    TenantRecord {
+        schema: json!({ "types": [], "revision": n }),
+        connection_ref,
+        quota: TenantQuota {
+            max_concurrent: Some(n),
+            ..TenantQuota::default()
+        },
+    }
+}
+
+fn created(key: &str, n: u32) -> TenantChange {
+    TenantChange::Created(Box::new(record(key, n)))
+}
+
+fn changed(key: &str, n: u32) -> TenantChange {
+    TenantChange::ConfigChanged(Box::new(record(key, n)))
+}
+
+/// What the row for `record(key, n)` holds.
+fn stored(key: &str, n: u32, suspended: bool) -> (Value, Value, Value, bool) {
+    let record = record(key, n);
+    (
+        record.schema,
+        serde_json::to_value(&record.connection_ref).unwrap(),
+        serde_json::to_value(&record.quota).unwrap(),
+        suspended,
+    )
+}
+
+#[tokio::test]
+async fn a_new_tenant_is_stored_with_its_event() {
+    let Some(rig) = Rig::new("treg_created").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
+    let events = rig.store.events_for("acme", 10, 0).await.unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event, TenantEventKind::Created);
+    assert_eq!(events[0].actor.as_deref(), Some("ops@example.com"));
+    assert_eq!(events[0].actor_type.as_deref(), Some("human_user"));
+    assert_eq!(events[0].payload, Some(json!({ "by": "test" })));
+}
+
+#[tokio::test]
+async fn a_registration_replaces_the_stored_one() {
+    let Some(rig) = Rig::new("treg_changed").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    rig.apply("acme", changed("acme", 9)).await.unwrap();
+
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 9, false)));
+    assert_eq!(rig.events("acme").await, ["config_changed", "created"]);
+}
+
+#[tokio::test]
+async fn suspend_and_resume_are_stored() {
+    let Some(rig) = Rig::new("treg_suspend").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    rig.apply("acme", TenantChange::Suspended).await.unwrap();
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 4, true)));
+    rig.apply("acme", TenantChange::Resumed).await.unwrap();
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
+    assert_eq!(rig.events("acme").await, ["resumed", "suspended", "created"]);
+}
+
+/// A change to one tenant writes that tenant's row only: another keeps its registration
+/// and its suspension, and is still stored after the deletion.
+#[tokio::test]
+async fn a_change_to_one_tenant_leaves_every_other_tenant_as_it_was() {
+    let Some(rig) = Rig::new("treg_neighbour").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    rig.apply("globex", created("globex", 5)).await.unwrap();
+
+    let replaced = rig.apply("acme", changed("acme", 9)).await;
+    assert!(replaced.is_ok(), "{replaced:?}");
+    assert_eq!(
+        rig.row("globex").await,
+        Some(stored("globex", 5, false)),
+        "after acme's registration"
+    );
+
+    let suspended = rig.apply("acme", TenantChange::Suspended).await;
+    assert!(suspended.is_ok(), "{suspended:?}");
+    assert_eq!(
+        rig.row("globex").await,
+        Some(stored("globex", 5, false)),
+        "after acme's suspension"
+    );
+
+    let removed = rig.apply("acme", TenantChange::Removed).await;
+    assert!(removed.is_ok(), "{removed:?}");
+    assert_eq!(rig.row("acme").await, None);
+    assert_eq!(
+        rig.row("globex").await,
+        Some(stored("globex", 5, false)),
+        "after acme's deletion"
+    );
+}
+
+/// A change the store cannot make writes nothing, its event included.
+#[tokio::test]
+async fn a_change_to_a_tenant_never_stored_writes_nothing() {
+    let Some(rig) = Rig::new("treg_unknown").await else {
+        return;
+    };
+    for change in [
+        changed("ghost", 1),
+        TenantChange::Suspended,
+        TenantChange::Resumed,
+        TenantChange::Removed,
+        TenantChange::DomainUnmapped("ghost.example.com".to_string()),
+        TenantChange::DomainMapped("ghost.example.com".to_string()),
+    ] {
+        let label = change.event().as_str();
+        assert!(rig.apply("ghost", change).await.is_err(), "{label} was accepted");
+    }
+    assert_eq!(rig.row("ghost").await, None);
+    assert_eq!(
+        rig.domains().await,
+        Vec::<(String, String)>::new(),
+        "a refused change maps nothing"
+    );
+    assert!(rig.events("ghost").await.is_empty(), "a refused change records no event");
+}
+
+#[tokio::test]
+async fn a_tenant_is_created_once() {
+    let Some(rig) = Rig::new("treg_twice").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    assert!(rig.apply("acme", created("acme", 9)).await.is_err());
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
+    assert_eq!(rig.events("acme").await, ["created"]);
+}
+
+#[tokio::test]
+async fn domains_are_mapped_moved_and_unmapped() {
+    let Some(rig) = Rig::new("treg_domains").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 1)).await.unwrap();
+    rig.apply("globex", created("globex", 1)).await.unwrap();
+    let mapped = |d: &str| TenantChange::DomainMapped(d.to_string());
+    let unmapped = |d: &str| TenantChange::DomainUnmapped(d.to_string());
+
+    rig.apply("acme", mapped("a.example.com")).await.unwrap();
+    rig.apply("acme", mapped("shared.example.com")).await.unwrap();
+    // Mapping a domain again moves it, as the registry in memory does.
+    rig.apply("globex", mapped("shared.example.com")).await.unwrap();
+    assert_eq!(
+        rig.domains().await,
+        [
+            ("a.example.com".to_string(), "acme".to_string()),
+            ("shared.example.com".to_string(), "globex".to_string()),
+        ]
+    );
+
+    // A tenant does not unmap another's domain.
+    assert!(rig.apply("acme", unmapped("shared.example.com")).await.is_err());
+    rig.apply("globex", unmapped("shared.example.com")).await.unwrap();
+    assert_eq!(rig.domains().await, [("a.example.com".to_string(), "acme".to_string())]);
+
+    assert_eq!(rig.events("acme").await, ["domain_mapped", "domain_mapped", "created"]);
+    assert_eq!(rig.events("globex").await, ["domain_unmapped", "domain_mapped", "created"]);
+}
+
+/// RESTRICT: a tenant with a domain is not deleted, and its domain still maps to it.
+#[tokio::test]
+async fn a_tenant_a_domain_maps_to_is_not_deleted() {
+    let Some(rig) = Rig::new("treg_restrict").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    rig.apply("acme", TenantChange::DomainMapped("a.example.com".to_string()))
+        .await
+        .unwrap();
+
+    assert!(rig.apply("acme", TenantChange::Removed).await.is_err());
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
+    assert_eq!(rig.domains().await, [("a.example.com".to_string(), "acme".to_string())]);
+    assert_eq!(rig.events("acme").await, ["domain_mapped", "created"]);
+
+    // The foreign key holds on its own, for a write that does not go through the store.
+    let control = rig.db.control_pool().await;
+    let direct = sqlx::query("DELETE FROM fraiseql_control.tb_tenant WHERE tenant_key = 'acme'")
+        .execute(&control)
+        .await;
+    control.close().await;
+    let error = direct.unwrap_err();
+    let code = error.as_database_error().and_then(|d| d.code()).map(|c| c.into_owned());
+    // 23001, restrict_violation: RESTRICT, where NO ACTION would answer 23503.
+    assert_eq!(code.as_deref(), Some("23001"), "a RESTRICT violation: {error}");
+}
+
+#[tokio::test]
+async fn a_deleted_tenant_keeps_its_events() {
+    let Some(rig) = Rig::new("treg_removed").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    rig.apply("acme", TenantChange::Removed).await.unwrap();
+    assert_eq!(rig.row("acme").await, None);
+    assert_eq!(rig.events("acme").await, ["deleted", "created"]);
+}
+
+#[tokio::test]
+async fn events_page_newest_first() {
+    let Some(rig) = Rig::new("treg_paging").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 1)).await.unwrap();
+    rig.apply("acme", TenantChange::Suspended).await.unwrap();
+    rig.apply("acme", TenantChange::Resumed).await.unwrap();
+    assert_eq!(rig.page("acme", 2, 0).await, ["resumed", "suspended"]);
+    assert_eq!(rig.page("acme", 2, 2).await, ["created"]);
+    assert!(rig.events("globex").await.is_empty(), "another tenant's events are not listed");
+}
+
+/// Every statement the engine's role could read or write a registry table with is
+/// refused.
+#[tokio::test]
+async fn the_engine_role_can_neither_read_nor_write_the_registry() {
+    let Some(rig) = Rig::new("treg_engine_dml").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    let engine = rig.db.engine_pool().await;
+    let mut allowed = Vec::new();
+    for table in TABLES {
+        let qualified = format!("fraiseql_control.{table}");
+        for sql in [
+            format!("SELECT * FROM {qualified}"),
+            format!("INSERT INTO {qualified} DEFAULT VALUES"),
+            format!("UPDATE {qualified} SET tenant_key = tenant_key"),
+            format!("DELETE FROM {qualified}"),
+            format!("TRUNCATE {qualified}"),
+        ] {
+            // Reason: test SQL built from the names this suite defines.
+            let result = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&engine).await;
+            let code = result.err().map(|e| {
+                e.as_database_error()
+                    .and_then(|d| d.code())
+                    .map_or_else(|| e.to_string(), |code| code.into_owned())
+            });
+            if code.as_deref() != Some(INSUFFICIENT_PRIVILEGE) {
+                allowed.push(format!("{sql}: {code:?}"));
+            }
+        }
+    }
+    engine.close().await;
+    assert!(
+        allowed.is_empty(),
+        "the engine's role reached the registry:\n{}",
+        allowed.join("\n")
+    );
+}
+
+/// The DDL runs again over its own tables without error, and changes nothing stored.
+#[tokio::test]
+async fn the_schema_is_created_twice_without_harm() {
+    let Some(rig) = Rig::new("treg_ddl_twice").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    fraiseql_server::migration_lock::run_migration(rig.store.pool(), TENANT_REGISTRY_SCHEMA_SQL)
+        .await
+        .unwrap();
+    assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
+}
