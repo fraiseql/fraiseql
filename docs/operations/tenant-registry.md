@@ -183,3 +183,6 @@ it. Until then a replica acts on what it loaded:
 - a suspension or a domain mapping made elsewhere is not in force on it.
 
 `…/events` lists every stored change, whichever replica received it.
+
+Replicas following each other's changes while they run, without a restart, is tracked in
+#3370.
