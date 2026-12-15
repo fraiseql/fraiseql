@@ -1154,8 +1154,13 @@ impl Server {
             .and(control_pool.as_ref())
             .map(|pool| std::sync::Arc::new(crate::api::PgAdminTokenStore::new(pool.clone())));
 
-        // The tenant registry: none is built yet.
-        let tenant_store = None;
+        // The tenant registry, on the control pool, when tenants are kept across restarts.
+        let tenant_store = control_pool
+            .as_ref()
+            .filter(|_| config.tenancy.persistence.enabled)
+            .map(|pool| {
+                std::sync::Arc::new(crate::tenancy::pg_store::PgTenantStore::new(pool.clone()))
+            });
 
         // Role assignments (#1632) are written by the RBAC API and by SCIM group sync, both
         // behind the admin token, and read on every request. The RBAC API is core: it mounts

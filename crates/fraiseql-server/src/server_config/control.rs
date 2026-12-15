@@ -220,6 +220,12 @@ pub fn control_stores(
             per_request: false,
         });
     }
+    if config.tenancy.persistence.enabled {
+        stores.push(ControlStore {
+            name:        "[tenancy.persistence] (stored tenants, their domains and their events)",
+            per_request: false,
+        });
+    }
     if crate::token_revocation::revocation_backend_is_postgres(schema) {
         stores.push(ControlStore {
             name:        "[security.token_revocation] backend = \"postgres\"",
