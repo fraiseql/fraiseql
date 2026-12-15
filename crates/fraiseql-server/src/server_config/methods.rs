@@ -565,6 +565,11 @@ impl ServerConfig {
                         under which each tenant's secrets live in the secrets backend"
                 .to_string());
         }
+        if persistence.retry_interval_secs == 0 {
+            return Err("[tenancy.persistence] retry_interval_secs must be at least 1: a held \
+                        tenant's database would be tried again without pause"
+                .to_string());
+        }
         if cfg!(not(feature = "secrets")) {
             return Err("[tenancy.persistence] enabled needs a build with the `secrets` \
                         feature: each tenant's credentials are read from the secrets backend"

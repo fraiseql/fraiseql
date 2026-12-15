@@ -17,7 +17,7 @@ use crate::{
     tenancy::{
         pg_store::{PgTenantStore, StoredTenant},
         pool_factory::TenantPoolConfig,
-        registry::{HeldTenant, HoldReason},
+        registry::{HeldTenant, HoldReason, ServedAgain},
         store::TenantRecord,
     },
 };
@@ -47,6 +47,7 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<Held
     };
 
     let (mut served, mut held) = (0_usize, 0_usize);
+    let mut pending = Vec::new();
     for tenant in stored.tenants {
         match build_executor(state, &tenant).await {
             Ok((executor, record)) => {
@@ -71,8 +72,12 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<Held
                     .as_ref()
                     .ok()
                     .and_then(|record| isolating_schema(&tenant.key, record));
+                let retried = reason.retried();
                 if registry.hold(&tenant.key, reason, schema) {
                     held += 1;
+                    if let Some(seen) = registry.held(&tenant.key).filter(|_| retried) {
+                        pending.push(HeldForRetry { tenant, seen });
+                    }
                 }
             },
         }
@@ -81,15 +86,48 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<Held
         state.domain_registry().register(domain, key);
     }
     info!(served, held, domains = stored.domains.len(), "stored tenants restored");
-    Ok(Vec::new())
+    Ok(pending)
 }
 
 /// Try the tenants in `pending` again every `interval`, until each is served, deleted,
 /// registered again or refused.
-pub async fn retry(state: AppState, pending: Vec<HeldForRetry>, interval: std::time::Duration) {
-    let _ = (state, interval);
-    for held in pending {
-        let _ = (held.tenant, held.seen);
+pub async fn retry(state: AppState, mut pending: Vec<HeldForRetry>, interval: std::time::Duration) {
+    let Some(registry) = state.tenant_registry().cloned() else {
+        return;
+    };
+    while !pending.is_empty() {
+        tokio::time::sleep(interval).await;
+        let mut again = Vec::with_capacity(pending.len());
+        for held in pending {
+            let key = held.tenant.key.as_str();
+            // Registered again or deleted since: nothing is left to retry.
+            if registry.held(key).as_ref() != Some(&held.seen) {
+                continue;
+            }
+            let outcome = match build_executor(&state, &held.tenant).await {
+                Ok((executor, record)) => Ok(ServedAgain {
+                    executor,
+                    quota: record.quota.clone(),
+                    suspended: held.tenant.suspended,
+                }),
+                // Still not answering: the hold stands as it was, and is tried again.
+                Err(reason) if reason.retried() => {
+                    again.push(held);
+                    continue;
+                },
+                Err(reason) => Err(reason),
+            };
+            let serves = outcome.is_ok();
+            if registry.settle_held(key, &held.seen, outcome) {
+                if serves {
+                    registry.measure_storage(key).await;
+                    info!(tenant_key = %key, "a held tenant is served");
+                } else {
+                    warn!(tenant_key = %key, "a held tenant is refused on retry and stays held");
+                }
+            }
+        }
+        pending = again;
     }
 }
 

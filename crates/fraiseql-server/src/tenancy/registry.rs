@@ -1058,8 +1058,40 @@ impl TenantExecutorRegistry {
         seen: &HeldTenant,
         outcome: Result<ServedAgain, HoldReason>,
     ) -> bool {
-        let _ = (key, seen, outcome);
-        false
+        match self.tenants.entry(key.to_string()) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(vacant) => {
+                // Read and released before the map is written: a held shard is not locked twice.
+                let still_held = self.held.get(vacant.key()).is_some_and(|held| *held == *seen);
+                if !still_held {
+                    return false;
+                }
+                match outcome {
+                    Ok(served) => {
+                        let entry = TenantEntry::new(served.executor)
+                            .with_quota(served.quota)
+                            .with_default_minute_budget(self.default_minute_budget);
+                        if served.suspended {
+                            entry.set_status(TenantStatus::Suspended);
+                        }
+                        self.held.remove(vacant.key());
+                        vacant.insert(entry);
+                    },
+                    Err(reason) => {
+                        self.held.insert(
+                            vacant.key().clone(),
+                            HeldTenant {
+                                reason,
+                                since: std::time::SystemTime::now(),
+                                schema: seen.schema.clone(),
+                            },
+                        );
+                    },
+                }
+                self.publish_held();
+                true
+            },
+        }
     }
 
     /// `key`'s hold, if it is held.
