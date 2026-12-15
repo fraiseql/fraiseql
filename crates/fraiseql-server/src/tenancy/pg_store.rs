@@ -269,9 +269,55 @@ impl PgTenantStore {
     ///
     /// [`FraiseQLError::Database`] when the registry cannot be read.
     pub async fn load(&self) -> fraiseql_error::Result<StoredTenants> {
-        tokio::task::yield_now().await;
-        Ok(StoredTenants::default())
+        let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database(&e))?;
+        let rows: Vec<(String, serde_json::Value, serde_json::Value, serde_json::Value, bool)> =
+            sqlx::query_as(
+                "SELECT tenant_key, schema, connection_ref, quota, suspended \
+                 FROM fraiseql_control.tb_tenant ORDER BY tenant_key COLLATE \"C\"",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| database(&e))?;
+        let domains: Vec<(String, String)> = sqlx::query_as(
+            "SELECT domain, tenant_key FROM fraiseql_control.tb_tenant_domain \
+             ORDER BY domain COLLATE \"C\"",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| database(&e))?;
+        tx.commit().await.map_err(|e| database(&e))?;
+
+        let tenants = rows
+            .into_iter()
+            .map(|(key, schema, connection_ref, quota, suspended)| StoredTenant {
+                key,
+                record: verify(schema, connection_ref, quota),
+                suspended,
+            })
+            .collect();
+        Ok(StoredTenants { tenants, domains })
     }
+}
+
+/// The registration a stored row holds, or which of its columns is out of shape.
+fn verify(
+    schema: serde_json::Value,
+    connection_ref: serde_json::Value,
+    quota: serde_json::Value,
+) -> Result<TenantRecord, String> {
+    let connection_ref = serde_json::from_value(connection_ref)
+        .map_err(|e| format!("its stored connection_ref does not verify: {e}"))?;
+    let quota = serde_json::from_value(quota)
+        .map_err(|e| format!("its stored quota does not verify: {e}"))?;
+    Ok(TenantRecord {
+        schema,
+        connection_ref,
+        quota,
+    })
 }
 
 // Reason: async_trait required for dyn compatibility (held in AppState)

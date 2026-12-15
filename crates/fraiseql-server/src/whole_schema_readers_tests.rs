@@ -157,6 +157,14 @@ const ALLOWED: &[Entry] = &[
          the boot reload of a stored tenant runs the same checks",
     ),
     (
+        "fraiseql-server/src/routes/api/tenant_reload.rs",
+        "isolating_schema",
+        "from_json_with_function_operations",
+        1,
+        "reads a held tenant's tenancy mode from its stored schema, to name the schema \
+         deleting it leaves behind",
+    ),
+    (
         "fraiseql-server/src/routes/graphql/app_state.rs",
         "AppState::reload_schema",
         "from_json_with_function_operations",
