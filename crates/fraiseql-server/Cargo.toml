@@ -224,7 +224,7 @@ totp-rs = { version = "5", features = ["gen_secret", "otpauth"] }
 sha1 = "0.11"
 # Performance testing
 criterion = { version = "0.5", features = ["async_tokio"] }
-iai-callgrind = "=0.16.1"
+iai-callgrind = "=0.16.2"
 fraiseql-auth = { workspace = true }
 # Without `run-server`: that feature depends on this crate with its default features, and
 # a dev-dependency's features apply to every test build, so a `--no-default-features`

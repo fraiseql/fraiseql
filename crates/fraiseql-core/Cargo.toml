@@ -109,7 +109,7 @@ deadpool-postgres.workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
-iai-callgrind = "=0.16.1"
+iai-callgrind = "=0.16.2"
 moka = { workspace = true }
 fraiseql-test-utils = { path = "../fraiseql-test-utils" }
 fraiseql-test-support = { path = "../fraiseql-test-support", features = [
