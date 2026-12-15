@@ -466,6 +466,16 @@ impl HoldReason {
     }
 }
 
+/// What a retried held tenant is served with.
+pub struct ServedAgain {
+    /// Its executor, built as its registration was.
+    pub executor:  Arc<Executor>,
+    /// Its quotas.
+    pub quota:     TenantQuota,
+    /// Whether it was stored suspended.
+    pub suspended: bool,
+}
+
 /// A stored tenant that is held, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldTenant {
@@ -1034,6 +1044,22 @@ impl TenantExecutorRegistry {
                 true
             },
         }
+    }
+
+    /// Settle a retry of `key`: when it is still held exactly as `seen`, serve it as
+    /// `outcome` says, suspended from its first request if it was stored suspended, or
+    /// hold it again with the reason `outcome` carries.
+    /// Returns `false`, changing nothing, when the tenant was registered again, deleted or
+    /// held anew since `seen` was read.
+    #[must_use = "a retry settles only a tenant still held as it was seen"]
+    pub fn settle_held(
+        &self,
+        key: &str,
+        seen: &HeldTenant,
+        outcome: Result<ServedAgain, HoldReason>,
+    ) -> bool {
+        let _ = (key, seen, outcome);
+        false
     }
 
     /// `key`'s hold, if it is held.

@@ -17,7 +17,7 @@ use crate::{
     tenancy::{
         pg_store::{PgTenantStore, StoredTenant},
         pool_factory::TenantPoolConfig,
-        registry::HoldReason,
+        registry::{HeldTenant, HoldReason},
         store::TenantRecord,
     },
 };
@@ -26,12 +26,20 @@ use crate::{
 /// its references resolved to.
 const UNREACHABLE: &str = "no connection could be made with the secrets its `connection_ref` names";
 
-/// Serve again every tenant `store` holds.
+/// A stored tenant held because its database did not answer at boot, and the hold the
+/// boot placed: what [`retry`] tries again.
+#[derive(Debug)]
+pub struct HeldForRetry {
+    tenant: StoredTenant,
+    seen:   HeldTenant,
+}
+
+/// Serve again every tenant `store` holds. Returns the tenants held for the retry.
 ///
 /// # Errors
 ///
 /// The reason the registry could not be read: the boot does not serve without it.
-pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<(), String> {
+pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<HeldForRetry>, String> {
     let stored = store.load().await.map_err(|e| e.to_string())?;
     let Some(registry) = state.tenant_registry() else {
         // `[tenancy.persistence]` requires `[tenancy.runtime]`: configuration refuses this.
@@ -73,7 +81,16 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<(), Stri
         state.domain_registry().register(domain, key);
     }
     info!(served, held, domains = stored.domains.len(), "stored tenants restored");
-    Ok(())
+    Ok(Vec::new())
+}
+
+/// Try the tenants in `pending` again every `interval`, until each is served, deleted,
+/// registered again or refused.
+pub async fn retry(state: AppState, pending: Vec<HeldForRetry>, interval: std::time::Duration) {
+    let _ = (state, interval);
+    for held in pending {
+        let _ = (held.tenant, held.seen);
+    }
 }
 
 /// `tenant`'s executor, built as its registration was, or why it is held.

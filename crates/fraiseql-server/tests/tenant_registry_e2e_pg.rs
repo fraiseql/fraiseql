@@ -546,8 +546,9 @@ mod boot {
         };
         config.tenancy.runtime.enabled = true;
         config.tenancy.persistence = TenancyPersistenceConfig {
-            enabled:           true,
+            enabled: true,
             secret_ref_prefix: Some("fraiseql/tenants".to_string()),
+            ..TenancyPersistenceConfig::default()
         };
         config
     }
@@ -817,6 +818,7 @@ mod boot {
 
         let mut moved = config(&db);
         moved.tenancy.persistence.secret_ref_prefix = Some("fraiseql/moved".to_string());
+        moved.tenancy.persistence.retry_interval_secs = 1;
         let second = Server::boot(moved, Some(secrets)).await.unwrap();
         let (status, acme) = tenant(&second, "acme").await;
         assert_eq!(status, StatusCode::OK, "{acme}");
@@ -825,6 +827,10 @@ mod boot {
         assert!(reason.contains("connection_ref"), "the refusing check is named: {acme}");
         let (_, list) = second.call(Method::GET, "/api/v1/admin/tenants", None).await;
         assert_eq!(list["held"], json!(["acme"]), "{list}");
+        // Only a tenant's own pool is retried: this hold is left as the boot placed it.
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        let (_, later) = tenant(&second, "acme").await;
+        assert_eq!(later["held"], acme["held"], "not tried again: {later}");
         second.shutdown().await;
     }
 
@@ -945,5 +951,88 @@ mod boot {
         assert!(refused.is_some(), "the boot must refuse");
         let refused = refused.unwrap_or_default();
         assert!(refused.contains("tenant registry"), "{refused}");
+    }
+
+    /// [`config`], trying held tenants again every second.
+    fn retrying(db: &SeparatedDatabase) -> ServerConfig {
+        let mut config = config(db);
+        config.tenancy.persistence.retry_interval_secs = 1;
+        config
+    }
+
+    /// `key` as the admin API answers it once `done` holds, or after ten seconds.
+    async fn eventually(server: &Server, key: &str, done: impl Fn(&Value) -> bool) -> Value {
+        let mut answer = Value::Null;
+        for _ in 0..100 {
+            answer = tenant(server, key).await.1;
+            if done(&answer) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        answer
+    }
+
+    /// A tenant held because its database did not answer is served once it answers, as
+    /// it was stored: still suspended.
+    #[tokio::test]
+    async fn a_held_tenant_is_served_once_its_database_answers() {
+        let Some(db) = separated_database("treg_retry").await else {
+            eprintln!("skipping treg_retry: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        let (status, body) =
+            first.call(Method::POST, "/api/v1/admin/tenants/acme/suspend", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        first.shutdown().await;
+
+        let primary = dir.path().join("fraiseql/tenants/acme/primary");
+        std::fs::write(&primary, "postgres://nobody:pw@127.0.0.1:1/nowhere").unwrap();
+        let second = Server::boot(retrying(&db), Some(secrets)).await.unwrap();
+        let (_, acme) = tenant(&second, "acme").await;
+        assert_eq!(acme["held"]["retried"], json!(true), "{acme}");
+        // Two attempts fail first: a tenant still not answering stays held for the retry.
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        let (_, acme) = tenant(&second, "acme").await;
+        assert_eq!(acme["held"]["retried"], json!(true), "{acme}");
+
+        std::fs::write(&primary, db.engine_url()).unwrap();
+        let acme = eventually(&second, "acme", |acme| acme["held"].is_null()).await;
+        assert_eq!(
+            (&acme["status"], &acme["held"]),
+            (&json!("suspended"), &Value::Null),
+            "served by the retry, still suspended: {acme}"
+        );
+        second.shutdown().await;
+    }
+
+    /// A tenant deleted while it is held stays deleted when its database answers again.
+    #[tokio::test]
+    async fn a_tenant_deleted_while_held_is_not_served_by_the_retry() {
+        let Some(db) = separated_database("treg_retry_del").await else {
+            eprintln!("skipping treg_retry_del: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+
+        let primary = dir.path().join("fraiseql/tenants/acme/primary");
+        std::fs::write(&primary, "postgres://nobody:pw@127.0.0.1:1/nowhere").unwrap();
+        let second = Server::boot(retrying(&db), Some(secrets)).await.unwrap();
+        let (status, body) = second.call(Method::DELETE, "/api/v1/admin/tenants/acme", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        std::fs::write(&primary, db.engine_url()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{acme}");
+        second.shutdown().await;
     }
 }

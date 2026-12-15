@@ -1745,16 +1745,34 @@ pub struct TenancyServerConfig {
 /// enabled = true
 /// secret_ref_prefix = "fraiseql/tenants"
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TenancyPersistenceConfig {
     /// Keep registrations across restarts. Defaults to `false`: tenants live in memory.
     #[serde(default)]
-    pub enabled:           bool,
+    pub enabled:             bool,
     /// The path under which each tenant's secrets live in the secrets backend. Required
     /// when `enabled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_ref_prefix: Option<String>,
+    pub secret_ref_prefix:   Option<String>,
+    /// Seconds between two attempts to serve a stored tenant that is held because its
+    /// database did not answer at boot. Defaults to 30.
+    #[serde(default = "default_held_retry_interval_secs")]
+    pub retry_interval_secs: u64,
+}
+
+const fn default_held_retry_interval_secs() -> u64 {
+    30
+}
+
+impl Default for TenancyPersistenceConfig {
+    fn default() -> Self {
+        Self {
+            enabled:             false,
+            secret_ref_prefix:   None,
+            retry_interval_secs: default_held_retry_interval_secs(),
+        }
+    }
 }
 
 /// Tenant storage-quota measurement (`[tenancy.storage_quota]`, #633).

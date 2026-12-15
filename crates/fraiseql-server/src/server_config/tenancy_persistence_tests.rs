@@ -85,3 +85,20 @@ fn an_unknown_key_does_not_parse() {
     let err = toml::from_str::<ServerConfig>("[tenancy.persistence]\nurl = \"x\"\n").unwrap_err();
     assert!(err.to_string().contains("unknown field `url`"), "{err}");
 }
+
+/// A held tenant is retried every 30 seconds unless the section says otherwise.
+#[test]
+fn held_tenants_are_retried_every_30_seconds_by_default() {
+    assert_eq!(config("").tenancy.persistence.retry_interval_secs, 30);
+}
+
+/// A retry with no interval between attempts would spin on a database that does not answer.
+#[cfg(feature = "secrets")]
+#[test]
+fn a_zero_retry_interval_is_refused_naming_it() {
+    let message = refusal(&format!(
+        "{RUNTIME}[tenancy.persistence]\nenabled = true\nsecret_ref_prefix = \"fraiseql/tenants\"\n\
+         retry_interval_secs = 0\n"
+    ));
+    assert!(message.contains("retry_interval_secs"), "{message}");
+}

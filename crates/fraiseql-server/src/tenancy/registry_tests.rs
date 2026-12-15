@@ -1127,7 +1127,7 @@ fn an_override_that_budgets_nothing_is_refused() {
 
 mod held {
     use super::{
-        super::registry::{HoldReason, TenantQuota},
+        super::registry::{HoldReason, ServedAgain, TenantQuota},
         *,
     };
 
@@ -1270,5 +1270,109 @@ mod held {
         assert!(registry.remove("acme").is_ok());
         assert!(registry.held("acme").is_none());
         assert!(matches!(served(&registry, "acme"), Err(FraiseQLError::Authorization { .. })));
+    }
+
+    /// Whether `key` is served by `executor`.
+    fn served_by(registry: &TenantExecutorRegistry, key: &str, executor: &Arc<Executor>) -> bool {
+        registry
+            .executor_for(Some(key))
+            .is_ok_and(|guard| Arc::ptr_eq(&*guard, executor))
+    }
+
+    fn served_now(label: &'static str) -> Result<ServedAgain, HoldReason> {
+        Ok(ServedAgain {
+            executor:  tenant_executor(label),
+            quota:     TenantQuota::default(),
+            suspended: false,
+        })
+    }
+
+    #[test]
+    fn a_retry_serves_a_tenant_still_held_as_it_was_seen() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None));
+        let seen = registry.held("acme").unwrap();
+        let executor = tenant_executor("acme");
+        let quota = TenantQuota {
+            max_concurrent: Some(3),
+            ..TenantQuota::default()
+        };
+        let served = ServedAgain {
+            executor:  executor.clone(),
+            quota:     quota.clone(),
+            suspended: false,
+        };
+        assert!(registry.settle_held("acme", &seen, Ok(served)));
+        assert!(served_by(&registry, "acme", &executor));
+        assert_eq!(registry.held("acme"), None);
+        assert_eq!(registry.held_count(), 0);
+        assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Active));
+        assert_eq!(registry.tenant_quota("acme").ok(), Some(quota));
+    }
+
+    /// A tenant stored suspended is suspended from its first request, not after it.
+    #[test]
+    fn a_retry_serves_a_stored_suspension_with_the_tenant() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None));
+        let seen = registry.held("acme").unwrap();
+        let served = ServedAgain {
+            executor:  tenant_executor("acme"),
+            quota:     TenantQuota::default(),
+            suspended: true,
+        };
+        assert!(registry.settle_held("acme", &seen, Ok(served)));
+        assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Suspended));
+    }
+
+    #[test]
+    fn a_retry_that_fails_again_holds_the_tenant_with_the_new_reason() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None));
+        let seen = registry.held("acme").unwrap();
+        let refused = HoldReason::Refused("schema refused".to_string());
+        assert!(registry.settle_held("acme", &seen, Err(refused.clone())));
+        assert_eq!(registry.held("acme").map(|held| held.reason), Some(refused));
+    }
+
+    /// A tenant registered again while its retry ran keeps the registration.
+    #[test]
+    fn a_retry_never_displaces_a_tenant_registered_again() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None));
+        let seen = registry.held("acme").unwrap();
+        let registered = tenant_executor("acme-put");
+        registry.upsert("acme", registered.clone());
+        assert!(!registry.settle_held("acme", &seen, served_now("acme-retry")));
+        assert!(served_by(&registry, "acme", &registered));
+        assert!(!registry.settle_held("acme", &seen, Err(HoldReason::Refused("x".to_string()))));
+        assert!(served_by(&registry, "acme", &registered));
+        assert_eq!(registry.held("acme"), None);
+    }
+
+    /// A tenant deleted while its retry ran stays deleted.
+    #[test]
+    fn a_retry_never_brings_back_a_deleted_tenant() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None));
+        let seen = registry.held("acme").unwrap();
+        registry.remove("acme").unwrap();
+        assert!(!registry.settle_held("acme", &seen, served_now("acme-retry")));
+        assert!(!registry.settle_held("acme", &seen, Err(unreachable())));
+        assert!(matches!(served(&registry, "acme"), Err(FraiseQLError::Authorization { .. })));
+        assert_eq!(registry.held("acme"), None);
+    }
+
+    /// A hold placed since the retry read the tenant is not the one the retry settles.
+    #[test]
+    fn a_retry_settles_only_the_hold_it_read() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None));
+        let seen = registry.held("acme").unwrap();
+        registry.remove("acme").unwrap();
+        let newer = HoldReason::Refused("held anew".to_string());
+        assert!(registry.hold("acme", newer.clone(), None));
+        assert!(!registry.settle_held("acme", &seen, served_now("acme-retry")));
+        assert_eq!(registry.held("acme").map(|held| held.reason), Some(newer));
     }
 }

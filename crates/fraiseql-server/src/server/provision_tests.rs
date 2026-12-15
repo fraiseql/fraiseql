@@ -610,8 +610,9 @@ fn persistent_tenancy() -> ServerConfig {
     };
     config.tenancy.runtime.enabled = true;
     config.tenancy.persistence = crate::server_config::TenancyPersistenceConfig {
-        enabled:           true,
+        enabled: true,
         secret_ref_prefix: Some("fraiseql/tenants".to_string()),
+        ..crate::server_config::TenancyPersistenceConfig::default()
     };
     config
 }

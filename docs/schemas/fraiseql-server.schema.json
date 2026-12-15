@@ -756,7 +756,8 @@
           "interval_secs": 300
         },
         "persistence": {
-          "enabled": false
+          "enabled": false,
+          "retry_interval_secs": 30
         }
       }
     },
@@ -3345,7 +3346,8 @@
           "description": "Whether registered tenants and domains are kept across restarts\n(`[tenancy.persistence]`, #1637).",
           "$ref": "#/$defs/TenancyPersistenceConfig",
           "default": {
-            "enabled": false
+            "enabled": false,
+            "retry_interval_secs": 30
           }
         },
         "mode": {
@@ -3402,6 +3404,13 @@
             "string",
             "null"
           ]
+        },
+        "retry_interval_secs": {
+          "description": "Seconds between two attempts to serve a stored tenant that is held because its\ndatabase did not answer at boot. Defaults to 30.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 30
         }
       },
       "additionalProperties": false
