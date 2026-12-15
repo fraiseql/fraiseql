@@ -394,6 +394,102 @@ async fn the_schema_is_created_twice_without_harm() {
     assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
 }
 
+#[tokio::test]
+async fn the_registry_loads_back_every_tenant_its_domains_and_suspension() {
+    let Some(rig) = Rig::new("treg_load").await else {
+        return;
+    };
+    rig.apply("globex", created("globex", 2)).await.unwrap();
+    rig.apply("acme", created("acme", 1)).await.unwrap();
+    rig.apply("globex", TenantChange::Suspended).await.unwrap();
+    rig.apply("globex", TenantChange::DomainMapped("globex.example".to_string()))
+        .await
+        .unwrap();
+    rig.apply("acme", TenantChange::DomainMapped("acme.example".to_string()))
+        .await
+        .unwrap();
+
+    let loaded = rig.store.load().await.unwrap();
+    let tenants: Vec<(&str, Option<&TenantRecord>, bool)> = loaded
+        .tenants
+        .iter()
+        .map(|tenant| (tenant.key.as_str(), tenant.record.as_ref().ok(), tenant.suspended))
+        .collect();
+    assert_eq!(
+        tenants,
+        [
+            ("acme", Some(&record("acme", 1)), false),
+            ("globex", Some(&record("globex", 2)), true),
+        ],
+        "every tenant, by key, with its registration and its suspension"
+    );
+    assert_eq!(
+        loaded.domains,
+        [
+            ("acme.example".to_string(), "acme".to_string()),
+            ("globex.example".to_string(), "globex".to_string()),
+        ]
+    );
+}
+
+/// A row edited out of shape is read back as a tenant that does not verify, naming the
+/// column, not as a registry that cannot be read.
+#[tokio::test]
+async fn a_stored_row_out_of_shape_loads_as_a_tenant_that_does_not_verify() {
+    let Some(rig) = Rig::new("treg_load_bad").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 1)).await.unwrap();
+    rig.apply("globex", created("globex", 2)).await.unwrap();
+    let admin = rig.admin().await;
+    sqlx::query(
+        "UPDATE fraiseql_control.tb_tenant SET quota = '{\"max_concurrent\": \"many\"}' \
+         WHERE tenant_key = 'acme'",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+
+    let loaded = rig.store.load().await.unwrap();
+    let outcomes: Vec<(&str, Result<&TenantRecord, &str>)> = loaded
+        .tenants
+        .iter()
+        .map(|tenant| (tenant.key.as_str(), tenant.record.as_ref().map_err(String::as_str)))
+        .collect();
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert_eq!(outcomes[1], ("globex", Ok(&record("globex", 2))));
+    let refusal = match outcomes[0] {
+        ("acme", Err(refusal)) => refusal,
+        other => panic!("acme does not verify: {other:?}"),
+    };
+    assert!(refusal.contains("quota"), "{refusal}");
+}
+
+/// A tenant table the control role cannot read fails the load: it is not read back as a
+/// registry with no tenants.
+#[tokio::test]
+async fn a_tenant_table_that_cannot_be_read_fails_the_load() {
+    let Some(rig) = Rig::new("treg_load_denied").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 1)).await.unwrap();
+    let admin = rig.admin().await;
+    // The table's owner is the control role.
+    sqlx::query(
+        "DO $$ BEGIN EXECUTE format('REVOKE SELECT ON fraiseql_control.tb_tenant FROM %I', \
+         (SELECT tableowner FROM pg_tables WHERE schemaname = 'fraiseql_control' \
+         AND tablename = 'tb_tenant')); END $$",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+
+    let loaded = rig.store.load().await;
+    assert!(loaded.is_err(), "{loaded:?}");
+}
+
 /// The document a stored tenant serves, compiled at registration.
 fn tenant_schema() -> Value {
     json!({
@@ -633,5 +729,221 @@ mod boot {
         assert!(refused.is_some(), "the boot must refuse");
         let refused = refused.unwrap_or_default();
         assert!(refused.contains("FRAISEQL_SECRETS_BACKEND=env"), "{refused}");
+    }
+
+    /// Register `key` on `server`, its connection named by reference.
+    async fn put(server: &Server, key: &str) {
+        let (status, body) = server
+            .call(
+                Method::PUT,
+                &format!("/api/v1/admin/tenants/{key}"),
+                Some(json!({
+                    "schema": tenant_schema(),
+                    "connection_ref": { "secret_ref": format!("fraiseql/tenants/{key}/primary") },
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// `key` as `GET /api/v1/admin/tenants/{key}` answers it.
+    async fn tenant(server: &Server, key: &str) -> (StatusCode, Value) {
+        server.call(Method::GET, &format!("/api/v1/admin/tenants/{key}"), None).await
+    }
+
+    #[tokio::test]
+    async fn a_restart_serves_the_stored_tenants_their_domains_and_suspension() {
+        let Some(db) = separated_database("treg_restart").await else {
+            eprintln!("skipping treg_restart: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        std::fs::create_dir_all(dir.path().join("fraiseql/tenants/globex")).unwrap();
+        std::fs::write(dir.path().join("fraiseql/tenants/globex/primary"), db.engine_url())
+            .unwrap();
+
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        put(&first, "globex").await;
+        let (status, body) = first
+            .call(
+                Method::PUT,
+                "/api/v1/admin/domains/acme.example",
+                Some(json!({ "tenant_key": "acme" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) =
+            first.call(Method::POST, "/api/v1/admin/tenants/globex/suspend", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        first.shutdown().await;
+
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(
+            (status, &acme["status"], &acme["held"]),
+            (StatusCode::OK, &json!("active"), &Value::Null),
+            "{acme}"
+        );
+        let (status, globex) = tenant(&second, "globex").await;
+        assert_eq!((status, &globex["status"]), (StatusCode::OK, &json!("suspended")), "{globex}");
+        let (status, domains) = second.call(Method::GET, "/api/v1/admin/domains", None).await;
+        assert_eq!(status, StatusCode::OK, "{domains}");
+        assert_eq!(
+            domains["domains"],
+            json!([{ "domain": "acme.example", "tenant_key": "acme" }]),
+            "{domains}"
+        );
+        let (status, health) =
+            second.call(Method::GET, "/api/v1/admin/tenants/acme/health", None).await;
+        assert_eq!(status, StatusCode::OK, "acme's own pool answers: {health}");
+        second.shutdown().await;
+    }
+
+    /// A stored tenant the registration checks refuse under the configuration it boots
+    /// with is held, not dropped: its reason is the check's, and it is not retried.
+    #[tokio::test]
+    async fn a_stored_tenant_refused_at_boot_is_held_with_the_refusal() {
+        let Some(db) = separated_database("treg_refused").await else {
+            eprintln!("skipping treg_refused: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+
+        let mut moved = config(&db);
+        moved.tenancy.persistence.secret_ref_prefix = Some("fraiseql/moved".to_string());
+        let second = Server::boot(moved, Some(secrets)).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(acme["held"]["retried"], json!(false), "{acme}");
+        let reason = acme["held"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("connection_ref"), "the refusing check is named: {acme}");
+        let (_, list) = second.call(Method::GET, "/api/v1/admin/tenants", None).await;
+        assert_eq!(list["held"], json!(["acme"]), "{list}");
+        second.shutdown().await;
+    }
+
+    /// Overwrite one column of `key`'s stored row with `value`, as the superuser.
+    async fn overwrite(db: &SeparatedDatabase, column: &str, value: Value) {
+        let sql = match column {
+            "quota" => "UPDATE fraiseql_control.tb_tenant SET quota = $1 WHERE tenant_key = 'acme'",
+            "connection_ref" => {
+                "UPDATE fraiseql_control.tb_tenant SET connection_ref = $1 WHERE tenant_key = 'acme'"
+            },
+            other => panic!("no such column: {other}"),
+        };
+        let admin = db.admin_pool().await;
+        sqlx::query(sql).bind(value).execute(&admin).await.unwrap();
+        admin.close().await;
+    }
+
+    /// A stored tenant is checked at boot as a registration is: a quota the checks refuse
+    /// holds it, naming the quota, and it is not retried.
+    #[tokio::test]
+    async fn a_stored_tenant_the_registration_checks_refuse_is_held() {
+        let Some(db) = separated_database("treg_checks").await else {
+            eprintln!("skipping treg_checks: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+        // Not a schema-mode tenant: its storage cannot be measured.
+        overwrite(&db, "quota", json!({ "max_storage_bytes": 1000 })).await;
+
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(acme["held"]["retried"], json!(false), "{acme}");
+        let reason = acme["held"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("max_storage_bytes"), "{acme}");
+        second.shutdown().await;
+    }
+
+    /// A stored row out of shape holds its tenant and the boot goes on.
+    #[tokio::test]
+    async fn a_stored_row_out_of_shape_is_held_and_the_boot_serves() {
+        let Some(db) = separated_database("treg_bad_row").await else {
+            eprintln!("skipping treg_bad_row: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+        overwrite(&db, "connection_ref", json!({ "connection_string": "postgres://x" })).await;
+
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(acme["held"]["retried"], json!(false), "{acme}");
+        let reason = acme["held"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("connection_ref"), "{acme}");
+        second.shutdown().await;
+    }
+
+    /// A stored tenant whose own database does not answer at boot is held for the retry,
+    /// and its reason names no URL.
+    #[tokio::test]
+    async fn a_stored_tenant_whose_database_does_not_answer_is_held_for_retry() {
+        let Some(db) = separated_database("treg_unreach").await else {
+            eprintln!("skipping treg_unreach: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+
+        let nowhere = "postgres://nobody:pw@127.0.0.1:1/nowhere";
+        std::fs::write(dir.path().join("fraiseql/tenants/acme/primary"), nowhere).unwrap();
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(acme["held"]["retried"], json!(true), "{acme}");
+        assert!(!acme.to_string().contains("127.0.0.1:1"), "no URL in the reason: {acme}");
+        let (status, _) = second.call(Method::GET, "/api/v1/admin/tenants/acme/health", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        second.shutdown().await;
+    }
+
+    /// A registry the control role cannot read refuses the boot: nothing is served.
+    #[tokio::test]
+    async fn a_registry_that_cannot_be_read_refuses_the_boot() {
+        let Some(db) = separated_database("treg_unreadable").await else {
+            eprintln!("skipping treg_unreadable: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+
+        let admin = db.admin_pool().await;
+        // The table's owner is the control role.
+        sqlx::query(
+            "DO $$ BEGIN EXECUTE format('REVOKE SELECT ON fraiseql_control.tb_tenant FROM %I', \
+             (SELECT tableowner FROM pg_tables WHERE schemaname = 'fraiseql_control' \
+             AND tablename = 'tb_tenant')); END $$",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+
+        let refused = Server::boot(config(&db), Some(secrets)).await.err();
+        assert!(refused.is_some(), "the boot must refuse");
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains("tenant registry"), "{refused}");
     }
 }

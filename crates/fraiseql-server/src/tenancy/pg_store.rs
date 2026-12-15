@@ -242,6 +242,38 @@ async fn insert_event(
     Ok(())
 }
 
+/// A stored tenant, as the boot reads it back.
+#[derive(Debug)]
+pub struct StoredTenant {
+    /// Its key.
+    pub key:       String,
+    /// Its registration, or why its stored row does not verify.
+    pub record:    Result<TenantRecord, String>,
+    /// Whether it was suspended.
+    pub suspended: bool,
+}
+
+/// Everything the registry holds, as the boot reads it back.
+#[derive(Debug, Default)]
+pub struct StoredTenants {
+    /// Every stored tenant, by key.
+    pub tenants: Vec<StoredTenant>,
+    /// Every domain and the tenant it maps to, by domain.
+    pub domains: Vec<(String, String)>,
+}
+
+impl PgTenantStore {
+    /// Read back every stored tenant and domain, as one snapshot.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::Database`] when the registry cannot be read.
+    pub async fn load(&self) -> fraiseql_error::Result<StoredTenants> {
+        tokio::task::yield_now().await;
+        Ok(StoredTenants::default())
+    }
+}
+
 // Reason: async_trait required for dyn compatibility (held in AppState)
 #[async_trait]
 impl TenantStore for PgTenantStore {

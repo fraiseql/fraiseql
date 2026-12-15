@@ -28,6 +28,13 @@ impl Server {
         // After every table is in place, so a boot that fails provisioning starts nothing.
         self.start_provisioned_tasks()?;
         let state = self.assemble_app_state();
+        // The stored tenants serve again before the listener opens. A registry that cannot
+        // be read refuses the boot.
+        if let Some(store) = self.tenant_store.as_ref() {
+            crate::routes::api::tenant_reload::restore(&state, store).await.map_err(|e| {
+                crate::ServerError::Database(format!("the tenant registry could not be read: {e}"))
+            })?;
+        }
         // The dispatched functions' query bridge runs against the executor this state
         // serves, so the observer learns it here, the one place every entry point's state
         // is made.
