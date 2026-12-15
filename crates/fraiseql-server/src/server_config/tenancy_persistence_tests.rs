@@ -18,12 +18,24 @@ fn refusal(tail: &str) -> String {
 
 const RUNTIME: &str = "[tenancy.runtime]\nenabled = true\n";
 
+#[cfg(feature = "secrets")]
 #[test]
 fn persistence_with_a_prefix_passes() {
     let tail = format!(
         "{RUNTIME}[tenancy.persistence]\nenabled = true\nsecret_ref_prefix = \"fraiseql/tenants\"\n"
     );
     assert_eq!(config(&tail).validate(), Ok(()));
+}
+
+/// Each tenant's credentials are read from the secrets backend, which a build without
+/// `secrets` does not have.
+#[cfg(not(feature = "secrets"))]
+#[test]
+fn persistence_without_the_secrets_feature_is_refused() {
+    let message = refusal(&format!(
+        "{RUNTIME}[tenancy.persistence]\nenabled = true\nsecret_ref_prefix = \"fraiseql/tenants\"\n"
+    ));
+    assert!(message.contains("`secrets` feature"), "{message}");
 }
 
 #[test]

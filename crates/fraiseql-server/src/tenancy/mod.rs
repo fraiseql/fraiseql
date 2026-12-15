@@ -1,6 +1,9 @@
 //! Multi-tenancy infrastructure: pool factory, executor construction, health monitoring.
 
 pub mod audit;
+pub mod connection_ref;
+#[cfg(feature = "secrets")]
+pub mod credentials;
 pub(crate) mod dispatch;
 pub mod key;
 pub mod pool_factory;

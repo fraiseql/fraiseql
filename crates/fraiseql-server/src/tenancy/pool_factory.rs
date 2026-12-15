@@ -139,13 +139,13 @@ impl std::fmt::Debug for TenantPoolConfig {
     }
 }
 
-const fn default_max_connections() -> u32 {
+pub(super) const fn default_max_connections() -> u32 {
     10
 }
-const fn default_connect_timeout() -> u64 {
+pub(super) const fn default_connect_timeout() -> u64 {
     5
 }
-const fn default_idle_timeout() -> u64 {
+pub(super) const fn default_idle_timeout() -> u64 {
     300
 }
 
