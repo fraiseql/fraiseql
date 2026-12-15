@@ -2,10 +2,16 @@
 
 With `[tenancy.runtime] enabled = true`, the server routes each request to a per-tenant
 executor. The tenants and custom domains it knows are registered at run time through the
-admin API, and **they are held in the server process's memory only**. Nothing writes
-them to the database, and nothing reloads them at boot. Persisting them is tracked in
-#1637; until then, whatever registers your tenants must register them again after
-every start, on every replica.
+admin API. Where they are kept depends on `[tenancy.persistence]`:
+
+- **Off (the default):** they are held in the server process's memory only. Nothing
+  writes them to the database and nothing reloads them at boot: whatever registers your
+  tenants must register them again after every start, on every replica
+  ([What a restart loses](#what-a-restart-loses)).
+- **On:** every registration, domain mapping, suspension and deletion is written to the
+  tenant registry in schema `fraiseql_control` before it takes effect, with its event. A
+  starting server serves every stored tenant again before it accepts a request
+  ([Kept tenants](#kept-tenants)).
 
 ## The routes
 
@@ -26,10 +32,114 @@ The request bodies are described with the features that use them:
 [tenant storage quota](tenant-storage-quota.md), [actor cost budgets](actor-policies.md),
 [read replicas](read-replicas.md).
 
+### The tenant's connection
+
+A registration names the tenant's database in one of two ways, and each mode accepts
+exactly one:
+
+- **`connection`**, without `[tenancy.persistence]`: the pool configuration itself, its
+  URL included. A body that sends `connection_ref` instead is refused: nothing would read
+  it.
+
+  ```json
+  { "schema": { "…": "…" },
+    "connection": { "connection_string": "postgres://app:…@acme-db/app" } }
+  ```
+
+- **`connection_ref`**, with `[tenancy.persistence]`: references into the server's secrets
+  backend, never a URL. Each names one of the tenant's own slots under
+  `secret_ref_prefix`: `<prefix>/<key>/primary` holds the URL of its primary, and
+  `<prefix>/<key>/replica/<n>` the URL of read replica `n`, listed from 0 in order. A
+  reference to any other path, another tenant's slot included, is refused before the
+  backend is asked. A body that sends `connection` is refused: its URL would be stored.
+
+  ```json
+  { "schema": { "…": "…" },
+    "connection_ref": {
+      "secret_ref": "fraiseql/tenants/acme/primary",
+      "read_replica_secret_refs": ["fraiseql/tenants/acme/replica/0"],
+      "max_connections": 10
+    } }
+  ```
+
+  `max_connections`, `connect_timeout_secs` and `idle_timeout_secs` are accepted beside the
+  references, with the defaults `connection` has. A reference that cannot be read
+  answers 503; an answer never carries the URL a reference resolved to.
+
+## Kept tenants
+
+```toml
+# server.toml
+[tenancy.runtime]
+enabled = true
+
+[tenancy.persistence]
+enabled = true
+secret_ref_prefix = "fraiseql/tenants"
+```
+
+Persistence needs:
+
+- **`[control.database]`**: the registry's tables live in schema `fraiseql_control` and are
+  created at boot on the control role, which the engine's role cannot reach. A server
+  with `[tenancy.persistence]` and no `[control.database]` refuses to start, naming both.
+- **A secrets backend with paths**: `FRAISEQL_SECRETS_BACKEND=vault` or `file`. With no
+  backend, or with `env` (whose names cannot be confined to a tenant's slots), the server
+  refuses to start.
+- **A build with the `secrets` feature**; configuration refuses persistence without it.
+
+Every change the admin API makes is written to the registry, with its lifecycle event, in
+one transaction, and only then applied to the running server. A change the registry
+refuses is not applied, and the answer is 503. The events route reads the events back
+from the registry, newest first, and a deleted tenant's events stay.
+
+A domain maps to a stored tenant through a foreign key: the registry refuses to delete a
+tenant while a domain maps to it, as the API does.
+
+### At boot
+
+Before the server accepts a request, it reads the registry. A registry the control role
+cannot read refuses the boot: the server does not serve a partial list.
+
+Each stored tenant is registered again as its registration was: the same schema gates,
+quota checks and pool build, its references resolved through the secrets backend. Its
+domains map to it again and a suspended tenant stays suspended.
+
+### Held tenants
+
+A stored tenant that cannot be served is **held**, not dropped. Its own requests answer 503
+with `Retry-After: 30`, naming the tenant and nothing of the reason. Every other tenant is
+served. While a tenant is held:
+
+- `GET /api/v1/admin/tenants/{key}` answers with `"status": "held"` and a `held` object:
+  the `reason`, whether it is `retried`, and `since_unix_secs`. The reason names what
+  failed, never a connection URL or a credential.
+- `GET /api/v1/admin/tenants` lists it under `held`; `…/{key}/health` answers 503 with the
+  reason.
+- `/health` answers `degraded`, with the number of held tenants under `tenants.held`, and the
+  gauge `fraiseql_tenants_held` counts them. The status code stays 200.
+- It can be registered again (`PUT`), which serves it if the registration succeeds, or
+  deleted. It cannot be suspended or resumed, and no domain can be mapped to it.
+
+Why it is held decides what happens next:
+
+| Reason | Example | Retried |
+|---|---|---|
+| Its own database does not answer | the pool cannot connect | Yes, every `retry_interval_secs` (default 30) |
+| A check refuses it under the configuration the server boots with | a moved `secret_ref_prefix`, a quota or schema gate the server now refuses | No |
+| A secret it names cannot be read | the backend does not return it | No |
+| Its stored row does not verify | a column edited out of shape | No |
+
+A retried tenant is served as soon as its database answers, suspended from its first
+request if it was stored suspended. A retry never overrides what the admin API did in the
+meantime: a tenant registered again or deleted while it was held keeps that change. A
+tenant that is not retried stays held until it is registered again or deleted.
+
 ## What a restart loses
 
-The server starts with an empty registry, holding only the default executor, and an empty
-domain map. After a restart, or a crash, or a rolling deploy:
+Without `[tenancy.persistence]`, the server starts with an empty registry, holding only the
+default executor, and an empty domain map. After a restart, or a crash, or a rolling
+deploy:
 
 - every tenant registered with `PUT /api/v1/admin/tenants/{key}` is gone, and so is its
   suspended state, quota and budget;
@@ -41,15 +151,32 @@ or by `X-Tenant-ID`) is refused as not authorized: the tenant is not registered.
 names no tenant, including an anonymous one whose `Host` is no longer mapped, is served by
 the default executor, as it would be for any domain the server does not know.
 
+With `[tenancy.persistence]`, nothing of this is lost: a restart serves the stored tenants
+again, or holds them with the reason.
+
 ## More than one replica
 
-Each server process has its own registry and its own domain map, and nothing keeps them in
-step. A `PUT` sent through a load balancer registers the tenant on the one replica that
-received it; the others still refuse the tenant, or serve its domain with the default
-executor. The same holds for `DELETE`, `suspend` and `resume`, and each replica's
-`…/events` lists only the operations it received.
+Each server process has its own registry and its own domain map in memory, and nothing
+keeps them in step while they run. A `PUT` sent through a load balancer registers the
+tenant on the one replica that received it; the others still refuse the tenant, or serve
+its domain with the default executor. The same holds for `DELETE`, `suspend` and `resume`.
 
-Address every replica's admin API directly, not through the load balancer, and treat the
-registrations as configuration your own provisioning owns: keep the list outside FraiseQL,
-and apply it to each replica when it starts and whenever it changes. A replica that serves
-traffic before it has been given the list refuses those tenants' requests in the meantime.
+Without `[tenancy.persistence]`, address every replica's admin API directly, not through
+the load balancer, and treat the registrations as configuration your own provisioning
+owns: keep the list outside FraiseQL, and apply it to each replica when it starts and
+whenever it changes. A replica that serves traffic before it has been given the list
+refuses those tenants' requests in the meantime. Each replica's `…/events` lists only the
+operations it received.
+
+With `[tenancy.persistence]`, every replica sharing the control database writes to and
+reads from one registry, and a replica that starts serves every stored tenant. A change
+made on one running replica reaches the others only when they restart: restart them after
+it. Until then a replica acts on what it loaded:
+
+- it refuses a tenant registered elsewhere since it started, and a `PUT` of that tenant
+  sent to it answers 503: it would create a tenant the registry already holds;
+- it still serves a tenant deleted elsewhere, and a `PUT`, `DELETE`, suspension or
+  resumption of that tenant sent to it answers 503: the registry no longer holds it;
+- a suspension or a domain mapping made elsewhere is not in force on it.
+
+`…/events` lists every stored change, whichever replica received it.

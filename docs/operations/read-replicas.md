@@ -141,8 +141,9 @@ including the per-tenant `search_path` lowered into the PostgreSQL startup
 every pool, verified by an integration test that inspects
 `pg_settings.reset_val` through a replica-routed connection.
 
-Tenants may register replicas of their own (the registration lives in the server's
-memory only; see [Tenant and domain registration](tenant-registry.md)):
+Tenants may register replicas of their own ([Tenant and domain
+registration](tenant-registry.md)). Without `[tenancy.persistence]` the registration names
+their URLs:
 
 ```json
 PUT /api/v1/admin/tenants/acme
@@ -153,6 +154,10 @@ PUT /api/v1/admin/tenants/acme
   }
 }
 ```
+
+With `[tenancy.persistence]` it names the secrets holding them, one slot per replica:
+`"connection_ref": {"secret_ref": "fraiseql/tenants/acme/primary",
+"read_replica_secret_refs": ["fraiseql/tenants/acme/replica/0"]}`.
 
 The registration names the *topology*; the server names the *policy*. Pin window,
 staleness budget and probe cadence are stamped onto every tenant pool from the

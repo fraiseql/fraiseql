@@ -42,6 +42,21 @@ disagreed, and the promise was the part that was wrong.
   are re-exported from `tenancy` and no longer from `routes::graphql`. Nothing else
   changes: an import names the new path.
 
+- **Deleting a tenant that domains map to answers 409 (#1637).**
+  `DELETE /api/v1/admin/tenants/{key}` used to remove the tenant and leave each domain
+  mapped to a key that no longer existed. It now answers 409 naming every such domain,
+  before `?purge=true` is considered, and changes nothing: remove each mapping first.
+
+- **A tenant registration names its connection in one of two fields (#1637).** The
+  `PUT /api/v1/admin/tenants/{key}` body takes `connection`, as before, or `connection_ref`,
+  references into the secrets backend. Without `[tenancy.persistence]` a body sending
+  `connection_ref` is refused; with it, a body sending `connection` is refused, so no URL
+  is stored. A body sending neither answers 400 with `` `connection` is required ``, where
+  the JSON layer used to answer 422. For embedders, `TenantRegistrationRequest::connection`
+  is an `Option<TenantPoolConfig>` beside `connection_ref`, `TenantStatus` gains `Held`,
+  `TenantMetadata` and `TenantListResponse` gain `held`, and `TenancyServerConfig` gains
+  `persistence`: a struct literal or an exhaustive match names the new members.
+
 - **Declared input rules are enforced, and the rule set is the one the input walk holds
   (#1635).** A compiled schema whose input field declares `validation_rules` used to be
   refused at load; it now loads and the server holds every written value to them. A rule
@@ -2236,6 +2251,25 @@ disagreed, and the promise was the part that was wrong.
   the admin SQL console. It used to be a `500 DATABASE_ERROR` whose message the sanitizer
   replaced. Any other `42501` stays a sanitized server fault, and the error's `DETAIL` and
   `HINT` never reach the client. See `docs/features/sql-refusals.md`.
+
+- **Registered tenants can be kept across restarts (#1637).** With
+  `[tenancy.persistence] enabled = true` and a `secret_ref_prefix`, every tenant
+  registration, domain mapping, suspension and deletion is written to a registry in schema
+  `fraiseql_control`, on the control role, with its lifecycle event, before it takes
+  effect; a change the registry refuses is not applied and answers 503. A registration
+  names its database by `connection_ref`, references to its own slots in the secrets
+  backend (`<prefix>/<key>/primary`, `<prefix>/<key>/replica/<n>`), never by URL. It needs
+  `[control.database]`, a `vault` or `file` secrets backend and the `secrets` feature, and
+  the server refuses to start without each. A starting server reads the registry before it
+  serves, and refuses to start when it cannot. Each stored tenant is registered again
+  through the checks and the pool build a registration takes, with its domains and its
+  suspension. One that cannot be served is held: its requests answer 503 with
+  `Retry-After`, the admin API names the reason, `/health` answers `degraded` with
+  `tenants.held`, and `fraiseql_tenants_held` counts them. A tenant held because its own
+  database did not answer is tried again every `retry_interval_secs` (default 30) and
+  served once it answers; one a check refuses stays held until it is registered again or
+  deleted. Replicas share the registry but learn of each other's changes only when they
+  restart; see `docs/operations/tenant-registry.md`.
 
 - **An input field's rules hold every value written at it (#1635).** A field of an input
   type declares rules, with `fraiseql.field(rules=[...])` and `fraiseql.rule` in Python or

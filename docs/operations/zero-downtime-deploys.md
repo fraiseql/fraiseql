@@ -98,9 +98,11 @@ Requirements:
   mid-drain.
 - Readiness probe points at the readiness path so the LB never routes to a pod whose schema
   has not finished loading.
-- With `[tenancy.runtime]`, every new pod starts with no tenants and no domain mappings: the
-  readiness path does not wait for them. Register them on each new pod before it takes
-  their traffic ([Tenant and domain registration](tenant-registry.md)).
+- With `[tenancy.runtime]` and no `[tenancy.persistence]`, every new pod starts with no
+  tenants and no domain mappings: the readiness path does not wait for them. Register them
+  on each new pod before it takes their traffic. With `[tenancy.persistence]`, a pod serves
+  the stored tenants before it answers at all, and holds any it cannot serve
+  ([Tenant and domain registration](tenant-registry.md)).
 
 ---
 
