@@ -2233,3 +2233,41 @@ pub(crate) fn changelog_contract_drift(live: &[LiveColumn]) -> Vec<DoctorCheck> 
 
     checks
 }
+
+// ─── Held tenants ─────────────────────────────────────────────────────────────
+
+/// The name of the checks `doctor --server` reports.
+pub const HELD_TENANTS_NAME: &str = "Held tenants";
+
+/// `GET /api/v1/admin/tenants`, as far as `doctor` reads it.
+#[derive(Debug, Deserialize)]
+pub struct TenantList {
+    /// The tenants the server holds: stored, and not served.
+    pub held: Vec<HeldTenant>,
+}
+
+/// One tenant a server holds, and why.
+#[derive(Debug, Deserialize)]
+pub struct HeldTenant {
+    /// The tenant key.
+    pub key:     String,
+    /// What failed when the server restored it.
+    pub reason:  String,
+    /// Whether the server retries it in the background.
+    pub retried: bool,
+}
+
+/// One check per tenant `list` holds; one passing check when it holds none.
+#[must_use]
+pub fn held_tenant_report(list: &TenantList) -> Vec<DoctorCheck> {
+    let _ = list;
+    Vec::new()
+}
+
+/// The tenants the server at `server` holds, read through its admin API with
+/// `admin_token`.
+pub async fn held_tenant_checks(server: &str, admin_token: Option<&str>) -> Vec<DoctorCheck> {
+    let _ = (server, admin_token);
+    tokio::task::yield_now().await;
+    Vec::new()
+}

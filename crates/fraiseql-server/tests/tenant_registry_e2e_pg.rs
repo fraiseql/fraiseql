@@ -826,7 +826,9 @@ mod boot {
         let reason = acme["held"]["reason"].as_str().unwrap_or_default();
         assert!(reason.contains("connection_ref"), "the refusing check is named: {acme}");
         let (_, list) = second.call(Method::GET, "/api/v1/admin/tenants", None).await;
-        assert_eq!(list["held"], json!(["acme"]), "{list}");
+        assert_eq!(list["held"][0]["key"], "acme", "{list}");
+        assert_eq!(list["held"][0]["reason"], acme["held"]["reason"], "{list}");
+        assert_eq!(list["held"][0]["retried"], json!(false), "{list}");
         // Only a tenant's own pool is retried: this hold is left as the boot placed it.
         tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
         let (_, later) = tenant(&second, "acme").await;

@@ -2129,6 +2129,127 @@ mod doctor_tests {
         let hint = check.hint.as_deref().unwrap_or_default();
         assert!(hint.contains("ssl_mode") && hint.contains("skipped"), "{check:?}");
     }
+
+    /// `doctor --server`: the tenants a running server holds, read through its admin API.
+    mod held_tenants {
+        use std::{
+            io::{Read, Write},
+            sync::mpsc,
+            time::Duration,
+        };
+
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        /// Answer one request at a local address with `status` and `body`; the request's
+        /// text arrives on the receiver.
+        fn serve_once(status: &'static str, body: String) -> (String, mpsc::Receiver<String>) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (sent, received) = mpsc::channel();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0_u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let _ = sent.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            (url, received)
+        }
+
+        fn list(held: Value) -> TenantList {
+            serde_json::from_value(json!({ "tenants": [], "count": 0, "held": held })).unwrap()
+        }
+
+        fn refused() -> Value {
+            json!([{ "key": "acme", "reason": "its stored quota does not verify",
+                     "retried": false, "since_unix_secs": 1_700_000_000_u64 }])
+        }
+
+        #[test]
+        fn a_server_holding_no_tenant_is_one_pass() {
+            let checks = held_tenant_report(&list(json!([])));
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].name, HELD_TENANTS_NAME);
+            assert_eq!(checks[0].status, CheckStatus::Pass, "{checks:?}");
+        }
+
+        #[test]
+        fn a_tenant_a_check_refused_fails_naming_it_and_the_check() {
+            let checks = held_tenant_report(&list(refused()));
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Fail, "{checks:?}");
+            assert!(checks[0].detail.contains("acme"), "{checks:?}");
+            assert!(checks[0].detail.contains("its stored quota does not verify"), "{checks:?}");
+            let hint = checks[0].hint.as_deref().unwrap_or_default();
+            assert!(hint.contains("PUT /api/v1/admin/tenants/acme"), "{checks:?}");
+        }
+
+        #[test]
+        fn a_tenant_held_for_retry_warns_naming_it_and_the_reason() {
+            let checks = held_tenant_report(&list(json!([
+                { "key": "globex", "reason": "no connection could be made",
+                  "retried": true, "since_unix_secs": 1_700_000_000_u64 }
+            ])));
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Warn, "{checks:?}");
+            assert!(checks[0].detail.contains("globex"), "{checks:?}");
+            assert!(checks[0].detail.contains("no connection could be made"), "{checks:?}");
+        }
+
+        #[tokio::test]
+        async fn the_list_is_read_from_the_admin_api_with_the_token() {
+            let body = json!({ "tenants": ["acme"], "count": 1, "held": refused() });
+            let (url, request) = serve_once("200 OK", body.to_string());
+            let checks = held_tenant_checks(&url, Some("ro-token")).await;
+            let request = request.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+            assert!(request.starts_with("GET /api/v1/admin/tenants "), "{request}");
+            assert!(
+                request.to_ascii_lowercase().contains("authorization: bearer ro-token"),
+                "{request}"
+            );
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Fail, "{checks:?}");
+            assert!(checks[0].detail.contains("acme"), "{checks:?}");
+        }
+
+        #[tokio::test]
+        async fn a_token_the_admin_api_refuses_fails_naming_the_status() {
+            let (url, _request) = serve_once("401 Unauthorized", "{}".to_string());
+            let checks = held_tenant_checks(&url, Some("wrong")).await;
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Fail, "{checks:?}");
+            assert!(checks[0].detail.contains("401"), "{checks:?}");
+        }
+
+        /// An answer with no list of held tenants is not read as holding none.
+        #[tokio::test]
+        async fn an_answer_without_the_held_list_fails() {
+            let body = json!({ "tenants": ["acme"], "count": 1 });
+            let (url, _request) = serve_once("200 OK", body.to_string());
+            let checks = held_tenant_checks(&url, None).await;
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Fail, "{checks:?}");
+        }
+
+        #[tokio::test]
+        async fn a_server_that_does_not_answer_fails_naming_it() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            drop(listener);
+            let checks = held_tenant_checks(&url, None).await;
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].status, CheckStatus::Fail, "{checks:?}");
+            assert!(checks[0].detail.contains(&url), "{checks:?}");
+        }
+    }
 }
 
 mod explain_tests {

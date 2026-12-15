@@ -1560,7 +1560,13 @@ mod tenant_admin_tests {
             tenants.sort();
             assert_eq!(tenants, ["acme", "globex"]);
             assert_eq!(answer.count, 2);
-            assert_eq!(answer.held, ["acme"]);
+            // Each held tenant comes with its hold, as its own route reports it.
+            let list = serde_json::to_value(&answer.0).unwrap();
+            assert_eq!(list["held"][0]["key"], "acme", "{list}");
+            assert_eq!(list["held"][0]["reason"], "connection refused", "{list}");
+            assert_eq!(list["held"][0]["retried"], true, "{list}");
+            assert!(list["held"][0]["since_unix_secs"].as_u64().is_some_and(|s| s > 0), "{list}");
+            assert_eq!(list["held"].as_array().map(Vec::len), Some(1), "{list}");
         }
 
         #[tokio::test]
