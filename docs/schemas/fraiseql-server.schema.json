@@ -337,7 +337,7 @@
       "default": null
     },
     "vector_hnsw_iterative_scan": {
-      "description": "`hnsw.iterative_scan` for every database connection (#1116).\n\n`strict_order` (the default) makes a filtered similarity search keep\nscanning until `k` rows survive the filter, in exact distance order.\npgvector's own default is `off`, which hands the filter one bounded\ncandidate list: once the filter is selective, that list is exhausted\nfirst and the query **succeeds with fewer rows than asked for** —\nmeasured at 100 000 documents and a 1%-selective filter, two rows out of\nten and a recall of 0.20.\n\n`relaxed_order` skips the ordering guarantee for a cheaper scan; `off`\nsets nothing at all, leaving whatever the server or `ALTER DATABASE`\nestablished.",
+      "description": "`hnsw.iterative_scan` for every database connection (#1116).\n\n`strict_order` (the default) makes a filtered similarity search keep\nscanning until `k` rows survive the filter, in exact distance order.\npgvector's own default before 1.0 is `off`, which hands the filter one bounded\ncandidate list: once the filter is selective, that list is exhausted\nfirst and the query **succeeds with fewer rows than asked for** —\nmeasured at 100 000 documents and a 1%-selective filter, two rows out of\nten and a recall of 0.20.\n\n`relaxed_order` skips the ordering guarantee for a cheaper scan; `off`\nsets nothing at all, leaving whatever the server or `ALTER DATABASE`\nestablished.",
       "$ref": "#/$defs/HnswIterativeScan",
       "default": "strict_order"
     },
@@ -966,10 +966,10 @@
       "additionalProperties": false
     },
     "HnswIterativeScan": {
-      "description": "How pgvector's HNSW index behaves when a filter eliminates the candidates it\nhanded up (#1116).\n\nWith pgvector's own default — `off` — an HNSW scan produces one bounded\ncandidate list and the filter is applied to it. Once the filter is selective\nthe list is exhausted before `k` survivors exist, and the query **succeeds**\nwith fewer rows: measured at 100 000 documents, `k = 10` and a 1%-selective\nfilter, three rows and a recall of 0.20, with nothing to distinguish that\nfrom \"only three matched\". That is why FraiseQL names a value here instead\nof inheriting the server's.\n\n⚠ An invalid value is **not** an error. pgvector's GUC is defined when its\nlibrary loads, after the startup packet has been accepted, so a bad value\nproduces `WARNING: invalid value for parameter \"hnsw.iterative_scan\"` and\nsilently falls back to `off` — the failure this setting exists to prevent.\nBeing an enum is what keeps an unrepresentable value from reaching the wire.",
+      "description": "How pgvector's HNSW index behaves when a filter eliminates the candidates it\nhanded up (#1116).\n\nWith `off` — pgvector's own default before 1.0, which defaults to\n`strict_order` — an HNSW scan produces one bounded candidate list and the\nfilter is applied to it. Once the filter is selective the list is exhausted\nbefore `k` survivors exist, and the query **succeeds** with fewer rows:\nmeasured at 100 000 documents, `k = 10` and a 1%-selective filter, three\nrows and a recall of 0.20, with nothing to distinguish that\nfrom \"only three matched\". That is why FraiseQL names a value here instead\nof inheriting the server's.\n\n⚠ An invalid value is **not** an error. pgvector's GUC is defined when its\nlibrary loads, after the startup packet has been accepted, so a bad value\nproduces `WARNING: invalid value for parameter \"hnsw.iterative_scan\"` and\nsilently falls back to `off` — the failure this setting exists to prevent.\nBeing an enum is what keeps an unrepresentable value from reaching the wire.",
       "oneOf": [
         {
-          "description": "pgvector's own default: one bounded candidate list, no continuation.\nFiltered searches may silently return fewer than `k` rows.",
+          "description": "pgvector's own default before 1.0: one bounded candidate list, no\ncontinuation.\nFiltered searches may silently return fewer than `k` rows.",
           "type": "string",
           "const": "off"
         },

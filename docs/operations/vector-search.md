@@ -175,13 +175,13 @@ with the embedding (a tenant or status predicate, not a topic):
 |---|---|---|---|---|
 | all (no filter) | any            | 10 | 1.00 | 0.11 ms |
 | 50%             | any            | 10 | 1.00 | 0.24 ms |
-| 5%              | `off` (default)| **3** | **0.30** | 0.43 ms |
+| 5%              | `off` (default before 1.0)| **3** | **0.30** | 0.43 ms |
 | 5%              | `relaxed_order`| 10 | 1.00 | 1.9 ms |
-| 1% and below    | `off` (default)| **2** | **0.20** | 0.43 ms |
+| 1% and below    | `off` (default before 1.0)| **2** | **0.20** | 0.43 ms |
 | 1% and below    | `relaxed_order`| 10 | 1.00 | 3.1 ms |
 
-**The failure mode is not slowness.** With pgvector's default
-`hnsw.iterative_scan = off`, the index scan hands up a bounded candidate list and
+**The failure mode is not slowness.** With `hnsw.iterative_scan = off`, pgvector's
+default before 1.0 (1.0 defaults to `strict_order`), the index scan hands up a bounded candidate list and
 the filter is applied to it; once the filter is selective the list is exhausted
 before ten survivors exist, and the query returns two rows and succeeds. A client
 asking for the ten nearest gets two, with nothing to distinguish that from "only
@@ -252,7 +252,7 @@ matching 1%, `k = 10`, three **independently generated** datasets:
 
 | configuration | rows returned |
 |---|---|
-| `iterative_scan=off` (pgvector's default) | 2, 3, 4 |
+| `iterative_scan=off` (pgvector's default before 1.0) | 2, 3, 4 |
 | `iterative_scan=strict_order` | 10, 5, 4 |
 | …plus `max_scan_tuples` raised 100× | 10, 5, 4 — **no effect** |
 | …plus `ef_search=1000` instead | **10, 10, 10** |

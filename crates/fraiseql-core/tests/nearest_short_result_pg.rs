@@ -14,14 +14,16 @@
 //!
 //! **The corpus truncates on purpose.** 5 000 uniform-random 16-dimension vectors under an
 //! HNSW index, 1% of them `cat = 1`, searched with `hnsw.iterative_scan = off`: pgvector's
-//! own default, what `vector_hnsw_iterative_scan = "off"` sets, and how a pgvector older than
-//! 0.8 behaves. The filter `cat <> 0` is the realistic trap: the planner estimates an
-//! inequality on a JSONB expression to keep 99.5% of rows, so it walks the index, and the 40
-//! candidates it keeps hold almost none of the 50 matches. Each truncation test first asserts
-//! the search came back short, so a planner or pgvector change that stops it truncating fails
-//! here rather than passing vacuously. (FraiseQL's default, `strict_order`, scans on until
-//! `k` rows survive, up to `hnsw.max_scan_tuples`: on this corpus it completes the search, and
-//! the last test holds that it then says nothing.)
+//! default before 1.0 (1.0 defaults to `strict_order`), and how a pgvector older than 0.8
+//! behaves. The suite sets `off` itself, in its pool's connection string: FraiseQL's
+//! `vector_hnsw_iterative_scan = "off"` writes nothing and leaves the database's own value,
+//! which on pgvector 1.0 completes the search. The filter `cat <> 0` is the realistic trap:
+//! the planner estimates an inequality on a JSONB expression to keep 99.5% of rows, so it
+//! walks the index, and the 40 candidates it keeps hold almost none of the 50 matches. Each
+//! truncation test first asserts the search came back short, so a planner or pgvector change
+//! that stops it truncating fails here rather than passing vacuously. (FraiseQL's default,
+//! `strict_order`, scans on until `k` rows survive, up to `hnsw.max_scan_tuples`: on this
+//! corpus it completes the search, and the last test holds that it then says nothing.)
 //!
 //! **Execution engine:** `PostgreSQL` + pgvector · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** drops and recreates its own `p1314_near` schema → run `--test-threads=1`.
@@ -111,9 +113,20 @@ async fn adapter() -> Option<PostgresAdapter> {
     Some(adapter)
 }
 
-/// A pool whose every connection runs `hnsw.iterative_scan = hnsw`.
+/// `url` with `-c hnsw.iterative_scan=off` in its startup options.
+///
+/// [`HnswIterativeScan::Off`] writes nothing, so without this a pool would read with
+/// whatever the database defaults to, and pgvector 1.0 defaults to `strict_order`. The
+/// pool's own `-c` settings come after the URL's, so any other value still wins.
+fn with_scan_off(url: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}options=-c%20hnsw.iterative_scan%3Doff")
+}
+
+/// A pool whose every connection runs `hnsw.iterative_scan = hnsw`, or `off` for
+/// [`HnswIterativeScan::Off`].
 async fn scanning(hnsw: HnswIterativeScan) -> Option<PostgresAdapter> {
-    let url = try_database_url()?;
+    let url = with_scan_off(&try_database_url()?);
     let config = PoolPrewarmConfig {
         min_size:            0,
         max_size:            2,

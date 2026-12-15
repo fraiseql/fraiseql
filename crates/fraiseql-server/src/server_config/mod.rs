@@ -613,7 +613,7 @@ pub struct ServerConfig {
     ///
     /// `strict_order` (the default) makes a filtered similarity search keep
     /// scanning until `k` rows survive the filter, in exact distance order.
-    /// pgvector's own default is `off`, which hands the filter one bounded
+    /// pgvector's own default before 1.0 is `off`, which hands the filter one bounded
     /// candidate list: once the filter is selective, that list is exhausted
     /// first and the query **succeeds with fewer rows than asked for** —
     /// measured at 100 000 documents and a 1%-selective filter, two rows out of

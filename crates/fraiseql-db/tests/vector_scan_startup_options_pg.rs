@@ -98,6 +98,32 @@ fn url() -> Option<String> {
     fraiseql_test_support::try_database_url()
 }
 
+/// pgvector's own defaults for the two GUCs (`boot_val`), as the server's pgvector
+/// defines them.
+///
+/// Read, not written down: pgvector 1.0 changed `hnsw.iterative_scan` from `off` to
+/// `strict_order`. The same one-statement load as `observed_settings`: the folded
+/// cast loads the library before `pg_settings` is read.
+async fn pgvector_defaults(url: &str) -> (String, String) {
+    let adapter = PostgresAdapter::new(url).await.expect("connect to the test database");
+    let rows: Vec<std::collections::HashMap<String, serde_json::Value>> = adapter
+        .execute_raw_query(
+            "SELECT ('[1,0,0]'::vector <=> '[0,1,0]'::vector)::text AS forces_pgvector_to_load, \
+             (SELECT boot_val FROM pg_settings WHERE name = 'hnsw.iterative_scan') AS hnsw, \
+             (SELECT boot_val FROM pg_settings WHERE name = 'ivfflat.iterative_scan') AS ivfflat",
+        )
+        .await
+        .expect("the defaults query (needs pgvector)");
+    let row = rows.first().expect("one row");
+    let get = |key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("{key} is not a pgvector setting here: {row:?}"))
+            .to_string()
+    };
+    (get("hnsw"), get("ivfflat"))
+}
+
 #[tokio::test]
 async fn the_default_settings_reach_the_server() {
     let Some(url) = url() else {
@@ -134,18 +160,23 @@ async fn a_different_configuration_is_observably_different() {
     .await;
     assert_eq!(hnsw, "relaxed_order", "the operator's choice, not the default");
     // `Off` writes no fragment, so pgvector's own default stands.
-    assert_eq!(ivfflat, "off", "an unset ivfflat setting leaves pgvector's default");
+    let (_, ivfflat_default) = pgvector_defaults(&url).await;
+    assert_eq!(ivfflat, ivfflat_default, "an unset ivfflat setting leaves pgvector's default");
 }
 
 /// Turning both off leaves the server on its own defaults.
 ///
-/// ⚠ On a rig with no `ALTER DATABASE … SET hnsw.iterative_scan`, "we wrote
-/// nothing" and "we wrote `off`" are indistinguishable from here — both read back
-/// as `off`. The distinction is what `turning_the_settings_off_writes_nothing_
-/// rather_than_forcing_off` asserts, in the unit tests, where the composed
-/// options string is visible. What this test adds is that the off path still
-/// produces a **working pool**: a startup packet with no `-c` fragments at all is
-/// its own case, and it used to be the only one that existed.
+/// The expected values are pgvector's own (`pgvector_defaults`), not `off`: since
+/// pgvector 1.0, `hnsw.iterative_scan` defaults to `strict_order`.
+///
+/// ⚠ On a rig with no `ALTER DATABASE … SET hnsw.iterative_scan` and a pgvector
+/// before 1.0, "we wrote nothing" and "we wrote `off`" are indistinguishable from
+/// here — both read back as `off`. On 1.0 they differ for `hnsw`. The distinction
+/// is what `turning_the_settings_off_writes_nothing_rather_than_forcing_off`
+/// asserts, in the unit tests, where the composed options string is visible. What
+/// this test adds is that the off path still produces a **working pool**: a
+/// startup packet with no `-c` fragments at all is its own case, and it used to
+/// be the only one that existed.
 #[tokio::test]
 async fn turning_both_off_leaves_pgvectors_own_defaults() {
     let Some(url) = url() else {
@@ -162,6 +193,7 @@ async fn turning_both_off_leaves_pgvectors_own_defaults() {
         },
     )
     .await;
-    assert_eq!(hnsw, "off", "pgvector's own default for hnsw");
-    assert_eq!(ivfflat, "off", "pgvector's own default for ivfflat");
+    let (hnsw_default, ivfflat_default) = pgvector_defaults(&url).await;
+    assert_eq!(hnsw, hnsw_default, "pgvector's own default for hnsw");
+    assert_eq!(ivfflat, ivfflat_default, "pgvector's own default for ivfflat");
 }

@@ -643,11 +643,12 @@ const MAX_PG_IDENTIFIER_LEN: usize = 63;
 /// How pgvector's HNSW index behaves when a filter eliminates the candidates it
 /// handed up (#1116).
 ///
-/// With pgvector's own default — `off` — an HNSW scan produces one bounded
-/// candidate list and the filter is applied to it. Once the filter is selective
-/// the list is exhausted before `k` survivors exist, and the query **succeeds**
-/// with fewer rows: measured at 100 000 documents, `k = 10` and a 1%-selective
-/// filter, three rows and a recall of 0.20, with nothing to distinguish that
+/// With `off` — pgvector's own default before 1.0, which defaults to
+/// `strict_order` — an HNSW scan produces one bounded candidate list and the
+/// filter is applied to it. Once the filter is selective the list is exhausted
+/// before `k` survivors exist, and the query **succeeds** with fewer rows:
+/// measured at 100 000 documents, `k = 10` and a 1%-selective filter, three
+/// rows and a recall of 0.20, with nothing to distinguish that
 /// from "only three matched". That is why FraiseQL names a value here instead
 /// of inheriting the server's.
 ///
@@ -660,7 +661,8 @@ const MAX_PG_IDENTIFIER_LEN: usize = 63;
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HnswIterativeScan {
-    /// pgvector's own default: one bounded candidate list, no continuation.
+    /// pgvector's own default before 1.0: one bounded candidate list, no
+    /// continuation.
     /// Filtered searches may silently return fewer than `k` rows.
     Off,
     /// Continue scanning until `k` rows survive the filter, without buffering
@@ -736,7 +738,7 @@ pub struct VectorScanConfig {
     ///
     /// | configuration | rows returned |
     /// |---|---|
-    /// | `iterative_scan=off` (pgvector's default) | 2, 3, 4 |
+    /// | `iterative_scan=off` (pgvector's default before 1.0) | 2, 3, 4 |
     /// | `iterative_scan=strict_order`, other GUCs default | 10, 5, 4 |
     /// | …plus `max_scan_tuples` raised 100× | 10, 5, 4 — **no change** |
     /// | …plus `ef_search=1000` instead | **10, 10, 10** |
