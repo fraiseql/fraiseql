@@ -442,7 +442,8 @@ async fn measure_storage(key: &str, executor: &Executor, storage: &StorageQuota)
 /// so whoever builds one names what failed, never a connection URL or a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
-    /// Its own pool could not reach its database. Retried in the background.
+    /// Its own pool could not reach its database, or the secrets backend did not return a
+    /// secret its `connection_ref` names. Retried in the background.
     Unreachable(String),
     /// The registration checks refuse it under the current configuration, or its stored
     /// record does not verify. Held until it is registered again or deleted.

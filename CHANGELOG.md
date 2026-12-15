@@ -2266,9 +2266,9 @@ disagreed, and the promise was the part that was wrong.
   suspension. One that cannot be served is held: its requests answer 503 with
   `Retry-After`, the admin API names the reason, `/health` answers `degraded` with
   `tenants.held`, and `fraiseql_tenants_held` counts them. A tenant held because its own
-  database did not answer is tried again every `retry_interval_secs` (default 30) and
-  served once it answers; one a check refuses stays held until it is registered again or
-  deleted. Replicas share the registry but learn of each other's changes only when they
+  database did not answer, or because the secrets backend did not return a secret it
+  names, is tried again every `retry_interval_secs` (default 30) and served once both
+  answer; one a check refuses stays held until it is registered again or deleted. Replicas share the registry but learn of each other's changes only when they
   restart; see `docs/operations/tenant-registry.md`.
 
 - **An input field's rules hold every value written at it (#1635).** A field of an input

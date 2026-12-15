@@ -126,11 +126,11 @@ Why it is held decides what happens next:
 | Reason | Example | Retried |
 |---|---|---|
 | Its own database does not answer | the pool cannot connect | Yes, every `retry_interval_secs` (default 30) |
-| A check refuses it under the configuration the server boots with | a moved `secret_ref_prefix`, a quota or schema gate the server now refuses | No |
-| A secret it names cannot be read | the backend does not return it | No |
+| A secret it names cannot be read | the backend does not return it, or cannot be reached | Yes, every `retry_interval_secs` |
+| A check refuses it under the configuration the server boots with | a moved `secret_ref_prefix` (a reference outside the tenant's own slot), a quota or schema gate the server now refuses | No |
 | Its stored row does not verify | a column edited out of shape | No |
 
-A retried tenant is served as soon as its database answers, suspended from its first
+A retried tenant is served as soon as its database answers and its secrets are read, suspended from its first
 request if it was stored suspended. A retry never overrides what the admin API did in the
 meantime: a tenant registered again or deleted while it was held keeps that change. A
 tenant that is not retried stays held until it is registered again or deleted.

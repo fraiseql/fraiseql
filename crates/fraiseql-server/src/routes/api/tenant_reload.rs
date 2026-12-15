@@ -174,10 +174,11 @@ async fn resolve(
     let resolver = state.tenant_secrets().ok_or_else(|| {
         HoldReason::Refused("this server has no tenant secrets resolver".to_string())
     })?;
+    // A secret the backend did not return may be there on a later attempt; a reference
+    // outside the tenant's own slot will not be.
     resolver.resolve(key, &record.connection_ref).await.map_err(|e| match e {
-        ResolveError::Refused(message) | ResolveError::Unavailable(message) => {
-            HoldReason::Refused(message)
-        },
+        ResolveError::Refused(message) => HoldReason::Refused(message),
+        ResolveError::Unavailable(message) => HoldReason::Unreachable(message),
     })
 }
 
