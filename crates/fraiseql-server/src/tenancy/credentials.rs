@@ -34,7 +34,12 @@ impl TenantSecretResolver {
     /// Refuses the `env` backend: an environment variable name has no path, so a
     /// tenant's references could not be confined to its own slot.
     pub fn new(scope: SecretRefScope, secrets: Arc<SecretsManager>) -> Result<Self, String> {
-        let _ = secrets.backend_name();
+        if secrets.backend_name() == "env" {
+            return Err("[tenancy.persistence] needs a secrets backend with paths (vault or \
+                        file): FRAISEQL_SECRETS_BACKEND=env names environment variables, \
+                        which secret_ref_prefix cannot scope"
+                .to_string());
+        }
         Ok(Self { scope, secrets })
     }
 
@@ -47,16 +52,36 @@ impl TenantSecretResolver {
     /// one.
     pub async fn resolve(
         &self,
-        _key: &str,
+        key: &str,
         connection: &TenantConnectionRef,
     ) -> Result<TenantPoolConfig, ResolveError> {
-        let _ = &self.scope;
-        let primary = self
-            .secrets
-            .get_secret(&connection.secret_ref)
-            .await
-            .map_err(|e| ResolveError::Unavailable(e.to_string()))?;
-        Ok(connection.pool_config(primary.expose().to_string(), Vec::new()))
+        connection.check(&self.scope, key).map_err(ResolveError::Refused)?;
+        let primary = self.read(key, "connection_ref.secret_ref", &connection.secret_ref).await?;
+        let mut replicas = Vec::with_capacity(connection.read_replica_secret_refs.len());
+        for (n, reference) in connection.read_replica_secret_refs.iter().enumerate() {
+            let field = format!("connection_ref.read_replica_secret_refs[{n}]");
+            replicas.push(self.read(key, &field, reference).await?);
+        }
+        Ok(connection.pool_config(primary, replicas))
+    }
+
+    /// The value of `reference`, which `field` names.
+    async fn read(&self, key: &str, field: &str, reference: &str) -> Result<String, ResolveError> {
+        match self.secrets.get_secret(reference).await {
+            Ok(secret) => Ok(secret.expose().to_string()),
+            Err(e) => {
+                tracing::warn!(
+                    tenant_key = %key,
+                    field,
+                    secret_ref = %reference,
+                    error = %e,
+                    "a tenant's secret could not be read"
+                );
+                Err(ResolveError::Unavailable(format!(
+                    "the secret `{field}` names could not be read from the secrets backend"
+                )))
+            },
+        }
     }
 }
 

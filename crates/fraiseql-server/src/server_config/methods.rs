@@ -565,6 +565,11 @@ impl ServerConfig {
                         under which each tenant's secrets live in the secrets backend"
                 .to_string());
         }
+        if cfg!(not(feature = "secrets")) {
+            return Err("[tenancy.persistence] enabled needs a build with the `secrets` \
+                        feature: each tenant's credentials are read from the secrets backend"
+                .to_string());
+        }
         Ok(())
     }
 

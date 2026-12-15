@@ -15,11 +15,14 @@ use super::{
     pool_factory::{
         TenantPoolConfig, default_connect_timeout, default_idle_timeout, default_max_connections,
     },
-    secret_ref::SecretRefScope,
+    secret_ref::{SecretRefScope, SecretSlot},
 };
 
 /// `connection_ref` in a tenant registration.
+///
+/// `deny_unknown_fields`: a URL sent here as `connection_string` is refused, not ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TenantConnectionRef {
     /// `<secret_ref_prefix>/<key>/primary`: the secret holding the tenant's primary connection
     /// URL.
@@ -47,7 +50,19 @@ impl TenantConnectionRef {
     ///
     /// A message naming the first field refused and why.
     pub fn check(&self, scope: &SecretRefScope, key: &str) -> Result<(), String> {
-        let _ = scope.slot(key, &self.secret_ref);
+        expect_slot(
+            scope,
+            key,
+            "connection_ref.secret_ref",
+            &self.secret_ref,
+            SecretSlot::Primary,
+        )?;
+        for (n, reference) in self.read_replica_secret_refs.iter().enumerate() {
+            let field = format!("connection_ref.read_replica_secret_refs[{n}]");
+            let n = u32::try_from(n)
+                .map_err(|_| format!("`{field}` is refused: too many read replicas"))?;
+            expect_slot(scope, key, &field, reference, SecretSlot::Replica(n))?;
+        }
         Ok(())
     }
 
@@ -68,5 +83,28 @@ impl TenantConnectionRef {
             read_replica_urls:    replicas,
             read_replica_policy:  ReadReplicaPolicy::default(),
         }
+    }
+}
+
+/// Refuse `reference` unless it names `want`.
+fn expect_slot(
+    scope: &SecretRefScope,
+    key: &str,
+    field: &str,
+    reference: &str,
+    want: SecretSlot,
+) -> Result<(), String> {
+    match scope.slot(key, reference) {
+        Ok(slot) if slot == want => Ok(()),
+        Ok(_) => Err(match want {
+            SecretSlot::Primary => format!(
+                "`{field}` is refused: it must name the tenant's primary slot, \
+                 `<secret_ref_prefix>/{key}/primary`"
+            ),
+            SecretSlot::Replica(n) => format!(
+                "`{field}` is refused: it must name `<secret_ref_prefix>/{key}/replica/{n}`"
+            ),
+        }),
+        Err(refusal) => Err(format!("`{field}` is refused: {refusal}")),
     }
 }
