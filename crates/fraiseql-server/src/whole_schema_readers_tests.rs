@@ -150,10 +150,11 @@ const ALLOWED: &[Entry] = &[
     ),
     (
         "fraiseql-server/src/routes/api/tenant_admin.rs",
-        "upsert_tenant_handler",
+        "check_registration",
         "from_json_with_function_operations",
-        2,
-        "registration runs the schema gates on the whole schema, and reads its tenancy mode",
+        1,
+        "registration runs the schema gates on the whole schema, and reads its tenancy mode; \
+         the boot reload of a stored tenant runs the same checks",
     ),
     (
         "fraiseql-server/src/routes/graphql/app_state.rs",

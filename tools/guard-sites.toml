@@ -2860,9 +2860,9 @@ shard = "server-lib-no-auth"
 [[site]]
 id = "enrichment.no-auth.tenant-registration"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
-function = "upsert_tenant_handler"
-anchor = "crate::server::schema_gates::check_static(&schema, &registration_gates(&state))\n        .map_err(ApiError::validation_error)?;"
-mutant = "let _ = (&schema, registration_gates(&state));"
+function = "check_registration"
+anchor = "crate::server::schema_gates::check_static(&compiled, &registration_gates(state))\n        .map_err(ApiError::validation_error)?;"
+mutant = "let _ = (&compiled, registration_gates(state));"
 killers = [
   "a_tenant_registration_with_a_schema_reading_the_enriched_identity_is_refused",
 ]
@@ -5131,9 +5131,9 @@ shard = "server-lib-boot"
 [[site]]
 id = "schema-gates.registration.static"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
-function = "upsert_tenant_handler"
-anchor = "crate::server::schema_gates::check_static(&schema, &registration_gates(&state))\n        .map_err(ApiError::validation_error)?;"
-mutant = "let _ = (&schema, registration_gates(&state));"
+function = "check_registration"
+anchor = "crate::server::schema_gates::check_static(&compiled, &registration_gates(state))\n        .map_err(ApiError::validation_error)?;"
+mutant = "let _ = (&compiled, registration_gates(state));"
 killers = [
   "a_tenant_schema_marking_a_field_for_encryption_is_refused_and_not_registered",
   "a_refused_update_keeps_the_previous_executor_and_leaves_no_pool",
@@ -5256,9 +5256,9 @@ shard = "bridge"
 [[site]]
 id = "audience.gate.tenant-registration-enrichment"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
-function = "upsert_tenant_handler"
-anchor = "crate::server::schema_gates::check_static(&schema, &registration_gates(&state))"
-mutant = "crate::server::schema_gates::check_static(&schema.public_view(), &registration_gates(&state))"
+function = "check_registration"
+anchor = "crate::server::schema_gates::check_static(&compiled, &registration_gates(state))"
+mutant = "crate::server::schema_gates::check_static(&compiled.public_view(), &registration_gates(state))"
 killers = [
   "a_tenant_schema_reading_the_enriched_identity_is_refused_without_a_resolver",
 ]

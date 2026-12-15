@@ -336,31 +336,6 @@ pub async fn upsert_tenant_handler(
         .tenant_executor_factory()
         .ok_or_else(|| ApiError::internal_error("tenant executor factory not configured"))?;
 
-    let schema_json = serde_json::to_string(&body.schema)
-        .map_err(|e| ApiError::validation_error(format!("invalid schema JSON: {e}")))?;
-
-    // The static half of the schema gates boot and reload run, under what this tenant is
-    // served with: checked before the factory runs, so a refused schema leaves no pool
-    // behind. The factory runs the live half, against the tenant's own database.
-    //
-    // The boot-only subsystem checks (explain, state encryption, PKCE, OIDC, the rate
-    // limiter, the client address, inbound webhooks, revocation, trusted documents) are not
-    // run: each builds a server subsystem once, from the server's own schema, and a
-    // registration builds none.
-    let schema = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(
-        &schema_json,
-        false,
-    )
-    .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
-    crate::server::schema_gates::check_static(&schema, &registration_gates(&state))
-        .map_err(ApiError::validation_error)?;
-
-    // Refuse a quota that cannot enforce anything *before* provisioning the
-    // executor (#966). Tenants are registered here rather than from a config
-    // file, so this endpoint is where "a configured-but-unconsumed budget is an
-    // error, not a silent no-op" lands — the registration-time analogue of a boot
-    // refusal. Checked ahead of the factory call so a rejected registration does
-    // not leave a connection pool behind.
     let quota = TenantQuota {
         max_requests_per_sec:         body.max_requests_per_sec,
         max_concurrent:               body.max_concurrent,
@@ -370,26 +345,7 @@ pub async fn upsert_tenant_handler(
         cost_budget_per_actor:        body.cost_budget_per_actor.clone(),
         max_subscription_connections: body.max_subscription_connections,
     };
-    quota.validate().map_err(ApiError::validation_error)?;
-
-    // #633: a storage quota is measured on the tenant's schema, which exists only in
-    // schema-mode tenancy. A row-mode tenant shares its tables, so nothing could be
-    // measured and the quota would never bind: refused, not stored.
-    if quota.max_storage_bytes.is_some() {
-        let mode = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(
-            &schema_json,
-            false,
-        )
-        .map(|schema| schema.tenancy_mode())
-        .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
-        if mode != fraiseql_core::schema::TenancyMode::Schema {
-            return Err(ApiError::validation_error(
-                "`max_storage_bytes` needs schema-mode tenancy (`[tenancy] mode = \
-                 \"schema\"`): it is measured on the tenant's own schema, and this tenant's \
-                 schema is not in schema mode",
-            ));
-        }
-    }
+    let schema_json = check_registration(&state, &body.schema, &quota)?;
 
     // One body shape per mode. A stored registration names its credentials by reference,
     // resolved here before any pool is built; a URL sent to a server that stores tenants
@@ -405,33 +361,17 @@ pub async fn upsert_tenant_handler(
         Vec::new()
     };
 
-    // #1333: the config a tenant runs under is read here, from the executor the server
-    // is serving with *now* — not captured when the factory was built, which is before
-    // `prepare_functions_runtime` rebuilds the executor to install the before:mutation
-    // gate.
-    let runtime_config = state.executor().config().clone();
-    // Whether this server's writes record their function dispatches.
-    let records_dispatches = runtime_config
-        .after_mutation_observer
-        .as_deref()
-        .and_then(fraiseql_core::runtime::AfterMutationObserver::ledger_lease)
-        .is_some();
-
-    let executor = factory(key.clone(), schema_json, pool_config, runtime_config)
+    let executor = open_tenant(&state, factory, &key, schema_json, pool_config)
         .await
-        .map_err(|e| factory_error(&key, &e, &resolved))?;
-
-    // A tenant's writes record their function dispatches where its connections
-    // resolve the ledger (its own schema, in schema mode). Created before the tenant serves,
-    // or its first triggering write would fail on a missing table.
-    if records_dispatches {
-        executor.provision_dispatch_ledger().await.map_err(|e| {
-            ApiError::new(
-                format!("Function dispatch ledger (_fraiseql_function_dispatch) could not be created: {e}"),
+        .map_err(|failure| match failure {
+            OpenFailure::Factory(e) => factory_error(&key, &e, &resolved),
+            OpenFailure::Ledger(e) => ApiError::new(
+                format!(
+                    "Function dispatch ledger (_fraiseql_function_dispatch) could not be created: {e}"
+                ),
                 "SERVICE_UNAVAILABLE",
-            )
+            ),
         })?;
-    }
 
     if let Some(connection_ref) = connection_ref {
         let record = Box::new(TenantRecord {
@@ -480,6 +420,107 @@ pub async fn upsert_tenant_handler(
     }
 
     Ok(Json(TenantResponse::status_only(key, status)))
+}
+
+/// The checks a registration passes before any pool is built: its schema loads, the static
+/// schema gates accept it, and its quota can enforce something. The boot runs the same
+/// checks on each stored tenant. Returns the schema as the factory takes it.
+///
+/// # Errors
+///
+/// A validation error naming the check that refused.
+pub(crate) fn check_registration(
+    state: &AppState,
+    schema: &serde_json::Value,
+    quota: &TenantQuota,
+) -> Result<String, ApiError> {
+    let schema_json = serde_json::to_string(schema)
+        .map_err(|e| ApiError::validation_error(format!("invalid schema JSON: {e}")))?;
+
+    // The static half of the schema gates boot and reload run, under what this tenant is
+    // served with: checked before the factory runs, so a refused schema leaves no pool
+    // behind. The factory runs the live half, against the tenant's own database.
+    //
+    // The boot-only subsystem checks (explain, state encryption, PKCE, OIDC, the rate
+    // limiter, the client address, inbound webhooks, revocation, trusted documents) are not
+    // run: each builds a server subsystem once, from the server's own schema, and a
+    // registration builds none.
+    let compiled = fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(
+        &schema_json,
+        false,
+    )
+    .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
+    crate::server::schema_gates::check_static(&compiled, &registration_gates(state))
+        .map_err(ApiError::validation_error)?;
+
+    // Refuse a quota that cannot enforce anything *before* provisioning the
+    // executor (#966). Tenants are registered here rather than from a config
+    // file, so this endpoint is where "a configured-but-unconsumed budget is an
+    // error, not a silent no-op" lands — the registration-time analogue of a boot
+    // refusal. Checked ahead of the factory call so a rejected registration does
+    // not leave a connection pool behind.
+    quota.validate().map_err(ApiError::validation_error)?;
+
+    // #633: a storage quota is measured on the tenant's schema, which exists only in
+    // schema-mode tenancy. A row-mode tenant shares its tables, so nothing could be
+    // measured and the quota would never bind: refused, not stored.
+    if quota.max_storage_bytes.is_some() && compiled.tenancy_mode() != TenancyMode::Schema {
+        return Err(ApiError::validation_error(
+            "`max_storage_bytes` needs schema-mode tenancy (`[tenancy] mode = \
+             \"schema\"`): it is measured on the tenant's own schema, and this tenant's \
+             schema is not in schema mode",
+        ));
+    }
+    Ok(schema_json)
+}
+
+/// Why a tenant's executor could not be built.
+pub(crate) enum OpenFailure {
+    /// The factory refused the tenant, or could not reach its database.
+    Factory(fraiseql_error::FraiseQLError),
+    /// Its function-dispatch ledger could not be created in its database.
+    Ledger(String),
+}
+
+/// Build `key`'s executor from a checked schema and its pool, as a registration and the
+/// boot both do.
+///
+/// # Errors
+///
+/// [`OpenFailure`] naming the step that failed.
+pub(crate) async fn open_tenant(
+    state: &AppState,
+    factory: &crate::tenancy::TenantExecutorFactory,
+    key: &str,
+    schema_json: String,
+    pool_config: TenantPoolConfig,
+) -> Result<std::sync::Arc<fraiseql_core::runtime::Executor>, OpenFailure> {
+    // #1333: the config a tenant runs under is read here, from the executor the server
+    // is serving with *now* — not captured when the factory was built, which is before
+    // `prepare_functions_runtime` rebuilds the executor to install the before:mutation
+    // gate.
+    let runtime_config = state.executor().config().clone();
+    // Whether this server's writes record their function dispatches.
+    let records_dispatches = runtime_config
+        .after_mutation_observer
+        .as_deref()
+        .and_then(fraiseql_core::runtime::AfterMutationObserver::ledger_lease)
+        .is_some();
+
+    let executor = factory(key.to_string(), schema_json, pool_config, runtime_config)
+        .await
+        .map_err(OpenFailure::Factory)?;
+
+    // A tenant's writes record their function dispatches where its connections
+    // resolve the ledger (its own schema, in schema mode). Created before the tenant serves,
+    // or its first triggering write would fail on a missing table.
+    if records_dispatches {
+        executor
+            .provision_dispatch_ledger()
+            .await
+            .map_err(|e| OpenFailure::Ledger(e.to_string()))?;
+    }
+    Ok(executor)
 }
 
 /// The pool a registration names, and its `connection_ref` when it is to be stored.
