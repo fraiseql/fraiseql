@@ -9,11 +9,31 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use super::audit::{AuditActor, TenantEventKind};
+use super::{
+    audit::{AuditActor, TenantEventKind},
+    connection_ref::TenantConnectionRef,
+    registry::TenantQuota,
+};
+
+/// What a stored tenant is restored from: its registration, with references in place of
+/// credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantRecord {
+    /// The compiled schema, as the registration sent it.
+    pub schema:         serde_json::Value,
+    /// The secrets its pool resolves from.
+    pub connection_ref: TenantConnectionRef,
+    /// Its quotas.
+    pub quota:          TenantQuota,
+}
 
 /// One change to a stored tenant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TenantChange {
+    /// The tenant is registered for the first time.
+    Created(Box<TenantRecord>),
+    /// A registered or held tenant is registered again.
+    ConfigChanged(Box<TenantRecord>),
     /// The tenant is suspended.
     Suspended,
     /// The tenant is resumed.
@@ -31,6 +51,8 @@ impl TenantChange {
     #[must_use]
     pub const fn event(&self) -> TenantEventKind {
         match self {
+            Self::Created(_) => TenantEventKind::Created,
+            Self::ConfigChanged(_) => TenantEventKind::ConfigChanged,
             Self::Suspended => TenantEventKind::Suspended,
             Self::Resumed => TenantEventKind::Resumed,
             Self::Removed => TenantEventKind::Deleted,

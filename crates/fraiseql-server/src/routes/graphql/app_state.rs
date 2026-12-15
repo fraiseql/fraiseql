@@ -175,6 +175,9 @@ pub struct AppState {
     /// Where tenant changes are written before they are served (`[tenancy.persistence]`).
     /// `None` keeps tenants in memory only.
     pub tenant_store: Option<crate::tenancy::store::TenantStoreHandle>,
+    /// What a stored tenant's `connection_ref` resolves through (`[tenancy.persistence]`).
+    #[cfg(feature = "secrets")]
+    pub tenant_secrets: Option<Arc<crate::tenancy::credentials::TenantSecretResolver>>,
     /// Usage aggregator — shared with the `MutationAuditLayer` tracing subscriber.
     ///
     /// Always present (never `Option`): when audit logging is disabled the
@@ -304,6 +307,8 @@ impl AppState {
             domain_registry: Arc::new(DomainRegistry::new()),
             tenant_audit_log: None,
             tenant_store: None,
+            #[cfg(feature = "secrets")]
+            tenant_secrets: None,
             usage: Arc::clone(crate::usage::aggregator::global_aggregator()),
             before_mutation_hooks: None,
             #[cfg(feature = "auth")]
@@ -502,6 +507,26 @@ impl AppState {
     #[must_use]
     pub const fn tenant_store(&self) -> Option<&crate::tenancy::store::TenantStoreHandle> {
         self.tenant_store.as_ref()
+    }
+
+    /// Resolve stored tenants' `connection_ref` through `resolver`.
+    #[cfg(feature = "secrets")]
+    #[must_use]
+    pub fn with_tenant_secrets(
+        mut self,
+        resolver: Arc<crate::tenancy::credentials::TenantSecretResolver>,
+    ) -> Self {
+        self.tenant_secrets = Some(resolver);
+        self
+    }
+
+    /// What stored tenants' `connection_ref` resolves through, when tenants are stored.
+    #[cfg(feature = "secrets")]
+    #[must_use]
+    pub const fn tenant_secrets(
+        &self,
+    ) -> Option<&Arc<crate::tenancy::credentials::TenantSecretResolver>> {
+        self.tenant_secrets.as_ref()
     }
 
     /// Attach before-mutation hooks from the functions subsystem.

@@ -66,7 +66,8 @@ fn registration(url: &str) -> TenantRegistrationRequest {
         cost_budget_per_actor: std::collections::HashMap::new(),
         max_subscription_connections: None,
         schema: tenancy_schema_json(),
-        connection: TenantPoolConfig {
+        connection_ref: None,
+        connection: Some(TenantPoolConfig {
             connection_string:    url.to_string(),
             max_connections:      2,
             connect_timeout_secs: 10,
@@ -80,7 +81,7 @@ fn registration(url: &str) -> TenantRegistrationRequest {
             read_replica_policy:  ReadReplicaPolicy::default(),
             vector_scan:          fraiseql_core::db::postgres::VectorScanConfig::default(),
             transaction_retry:    fraiseql_core::db::postgres::TransactionRetry::off(),
-        },
+        }),
         max_requests_per_sec: None,
         max_concurrent: None,
         max_storage_bytes: None,
@@ -254,7 +255,12 @@ async fn a_failed_purge_leaves_the_tenant_registered() {
     let sep = if url.contains('?') { '&' } else { '?' };
     let timeout_url = format!("{url}{sep}options=-c%20lock_timeout%3D400");
     let mut request = registration(&timeout_url);
-    request.connection.connection_string.clone_from(&timeout_url);
+    request
+        .connection
+        .as_mut()
+        .expect("a registration with a URL")
+        .connection_string
+        .clone_from(&timeout_url);
     let _ = upsert_tenant_handler(
         State(state.clone()),
         Path(TENANT_KEY.to_string()),

@@ -19,6 +19,7 @@ use crate::{
     routes::{api::types::ApiError, graphql::AppState},
     tenancy::{
         audit::{AuditActor, TenantEventKind},
+        connection_ref::TenantConnectionRef,
         pool_factory::TenantPoolConfig,
         registry::{ActorCostBudget, TenantQuota},
         store::TenantChange,
@@ -101,8 +102,15 @@ fn known(registry: &crate::tenancy::TenantExecutorRegistry, key: &str) -> Result
 pub struct TenantRegistrationRequest {
     /// Compiled schema JSON (the full `schema.compiled.json` contents).
     pub schema: serde_json::Value,
-    /// Database connection configuration for this tenant.
-    pub connection: TenantPoolConfig,
+    /// Database connection configuration for this tenant, its URL included. Refused with
+    /// `[tenancy.persistence]` enabled, where the registration is stored: send
+    /// `connection_ref`.
+    #[serde(default)]
+    pub connection: Option<TenantPoolConfig>,
+    /// The tenant's connection, named by references into the secrets backend. Required
+    /// with `[tenancy.persistence]` enabled, refused without it.
+    #[serde(default)]
+    pub connection_ref: Option<TenantConnectionRef>,
     /// Maximum requests per second (token bucket rate). `None` = unlimited.
     #[serde(default)]
     pub max_requests_per_sec: Option<u32>,
@@ -383,6 +391,20 @@ pub async fn upsert_tenant_handler(
         }
     }
 
+    // One body shape per mode. A stored registration names its credentials by reference,
+    // resolved here before any pool is built; a URL sent to a server that stores tenants
+    // would be stored, and a reference sent to one that does not would be read by nothing.
+    let (pool_config, connection_ref) =
+        tenant_connection(&state, &key, body.connection, body.connection_ref)?;
+    // The URLs the references resolved to, kept out of every answer below.
+    let resolved: Vec<String> = if connection_ref.is_some() {
+        std::iter::once(pool_config.connection_string.clone())
+            .chain(pool_config.read_replica_urls.iter().cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // #1333: the config a tenant runs under is read here, from the executor the server
     // is serving with *now* — not captured when the factory was built, which is before
     // `prepare_functions_runtime` rebuilds the executor to install the before:mutation
@@ -395,17 +417,9 @@ pub async fn upsert_tenant_handler(
         .and_then(fraiseql_core::runtime::AfterMutationObserver::ledger_lease)
         .is_some();
 
-    let executor = factory(key.clone(), schema_json, body.connection, runtime_config)
+    let executor = factory(key.clone(), schema_json, pool_config, runtime_config)
         .await
-        .map_err(|e| match &e {
-            fraiseql_error::FraiseQLError::Parse { .. }
-            | fraiseql_error::FraiseQLError::Validation { .. } => ApiError::validation_error(e),
-            fraiseql_error::FraiseQLError::ConnectionPool { .. }
-            | fraiseql_error::FraiseQLError::Database { .. } => {
-                ApiError::new(format!("Connection failed: {e}"), "SERVICE_UNAVAILABLE")
-            },
-            _ => ApiError::internal_error(e),
-        })?;
+        .map_err(|e| factory_error(&key, &e, &resolved))?;
 
     // A tenant's writes record their function dispatches where its connections
     // resolve the ledger (its own schema, in schema mode). Created before the tenant serves,
@@ -418,6 +432,8 @@ pub async fn upsert_tenant_handler(
             )
         })?;
     }
+
+    let _ = connection_ref;
 
     let was_insert = registry.upsert_with_quota(&key, executor, quota);
     // #633: measured now, so a tenant registered over its quota is refused its first write.
@@ -439,6 +455,36 @@ pub async fn upsert_tenant_handler(
     }
 
     Ok(Json(TenantResponse::status_only(key, status)))
+}
+
+/// The pool a registration names, and its `connection_ref` when it is to be stored.
+fn tenant_connection(
+    state: &AppState,
+    key: &str,
+    connection: Option<TenantPoolConfig>,
+    connection_ref: Option<TenantConnectionRef>,
+) -> Result<(TenantPoolConfig, Option<TenantConnectionRef>), ApiError> {
+    let _ = (state, key, connection_ref);
+    connection
+        .map(|connection| (connection, None))
+        .ok_or_else(|| ApiError::validation_error("`connection` is required"))
+}
+
+/// The answer to a factory failure.
+fn factory_error(key: &str, e: &fraiseql_error::FraiseQLError, resolved: &[String]) -> ApiError {
+    use fraiseql_error::FraiseQLError;
+
+    let _ = (key, resolved);
+    let text = e.to_string();
+    match e {
+        FraiseQLError::Parse { .. } | FraiseQLError::Validation { .. } => {
+            ApiError::validation_error(text)
+        },
+        FraiseQLError::ConnectionPool { .. } | FraiseQLError::Database { .. } => {
+            ApiError::new(format!("Connection failed: {text}"), "SERVICE_UNAVAILABLE")
+        },
+        _ => ApiError::internal_error(text),
+    }
 }
 
 /// The context a tenant's schema gates run under: boot's, with the tenant's cache

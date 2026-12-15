@@ -208,7 +208,8 @@ fn registration(url: &str) -> TenantRegistrationRequest {
         cost_budget_per_actor: HashMap::new(),
         max_subscription_connections: None,
         schema: serde_json::to_value(schema()).unwrap(),
-        connection: TenantPoolConfig {
+        connection_ref: None,
+        connection: Some(TenantPoolConfig {
             connection_string:    url.to_string(),
             max_connections:      2,
             connect_timeout_secs: 10,
@@ -219,7 +220,7 @@ fn registration(url: &str) -> TenantRegistrationRequest {
             read_replica_policy:  ReadReplicaPolicy::default(),
             vector_scan:          fraiseql_core::db::postgres::VectorScanConfig::default(),
             transaction_retry:    fraiseql_core::db::postgres::TransactionRetry::off(),
-        },
+        }),
         max_requests_per_sec: None,
         max_concurrent: None,
         max_storage_bytes: None,

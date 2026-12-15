@@ -1984,6 +1984,368 @@ mod tenant_admin_tests {
             );
             assert_eq!(events.events_for("acme", 100, 0).await.unwrap().len(), 1);
         }
+
+        /// `PUT /api/v1/admin/tenants/{key}`: with a store, a registration names its
+        /// credentials by `connection_ref`, resolved before any pool is built and stored as
+        /// references; without one, it sends `connection`, as before.
+        #[cfg(feature = "secrets")]
+        mod register {
+            #![allow(clippy::panic)] // Reason: test code
+
+            use fraiseql_error::FraiseQLError;
+
+            use super::*;
+            use crate::{
+                routes::api::types::ApiError,
+                secrets_manager::{Secret, SecretsBackend, SecretsError, SecretsManager},
+                tenancy::{
+                    credentials::TenantSecretResolver, pool_factory::TenantPoolConfig,
+                    secret_ref::SecretRefScope, store::TenantRecord,
+                },
+            };
+
+            const PRIMARY: &str = "postgres://hooli:hunter2@db.internal/hooli";
+            const REPLICA: &str = "postgres://hooli:hunter2@replica0.internal/hooli";
+
+            /// A path-style backend holding hooli's, acme's and globex's primaries and
+            /// hooli's replica 0, under `fraiseql/tenants`.
+            struct Vault;
+
+            #[async_trait]
+            impl SecretsBackend for Vault {
+                fn name(&self) -> &'static str {
+                    "vault"
+                }
+
+                async fn health_check(&self) -> Result<(), SecretsError> {
+                    Ok(())
+                }
+
+                async fn get_secret(&self, name: &str) -> Result<Secret, SecretsError> {
+                    match name {
+                        "fraiseql/tenants/hooli/primary" => Ok(Secret::new(PRIMARY.to_string())),
+                        "fraiseql/tenants/hooli/replica/0" => Ok(Secret::new(REPLICA.to_string())),
+                        "fraiseql/tenants/acme/primary" | "fraiseql/tenants/globex/primary" => {
+                            Ok(Secret::new(format!("postgres://x:hunter2@db.internal/{name}")))
+                        },
+                        _ => Err(SecretsError::NotFound(name.to_string())),
+                    }
+                }
+
+                async fn get_secret_with_expiry(
+                    &self,
+                    name: &str,
+                ) -> Result<(Secret, fraiseql_time::Timestamp), SecretsError> {
+                    Ok((self.get_secret(name).await?, fraiseql_time::Timestamp::now()))
+                }
+
+                async fn rotate_secret(&self, name: &str) -> Result<Secret, SecretsError> {
+                    self.get_secret(name).await
+                }
+            }
+
+            /// What the factory was asked to build, and how it fails when it does.
+            #[derive(Default)]
+            struct Factory {
+                pools: Mutex<Vec<TenantPoolConfig>>,
+                /// `(connection, message)`: a pool error when `connection`, else a
+                /// validation error.
+                fail:  Mutex<Option<(bool, String)>>,
+            }
+
+            impl Factory {
+                fn install(self: &Arc<Self>, state: AppState) -> AppState {
+                    let factory = self.clone();
+                    state.with_tenant_executor_factory(Arc::new(move |_, _, pool, _| {
+                        factory.pools.lock().unwrap().push(pool);
+                        let fail = factory.fail.lock().unwrap().clone();
+                        Box::pin(async move {
+                            match fail {
+                                Some((true, message)) => {
+                                    Err(FraiseQLError::ConnectionPool { message })
+                                },
+                                Some((false, message)) => Err(FraiseQLError::validation(message)),
+                                None => Ok(Arc::new(Executor::read_only(
+                                    CompiledSchema::default(),
+                                    Arc::new(StubAdapter),
+                                ))),
+                            }
+                        })
+                    }))
+                }
+
+                fn built(&self) -> Vec<TenantPoolConfig> {
+                    self.pools.lock().unwrap().clone()
+                }
+            }
+
+            fn resolver() -> Arc<TenantSecretResolver> {
+                Arc::new(
+                    TenantSecretResolver::new(
+                        SecretRefScope::new("fraiseql/tenants").unwrap(),
+                        Arc::new(SecretsManager::new(Arc::new(Vault))),
+                    )
+                    .unwrap(),
+                )
+            }
+
+            /// The store rig, registering through `factory` and resolving through `Vault`.
+            fn stored(refuse: bool) -> (Rig, Arc<Factory>) {
+                let rig = Rig::new(refuse);
+                let factory = Arc::new(Factory::default());
+                let state = factory.install(rig.state.clone()).with_tenant_secrets(resolver());
+                (Rig { state, ..rig }, factory)
+            }
+
+            fn schema() -> serde_json::Value {
+                serde_json::to_value(CompiledSchema::default()).unwrap()
+            }
+
+            fn by_ref(key: &str) -> serde_json::Value {
+                serde_json::json!({
+                    "schema": schema(),
+                    "connection_ref": { "secret_ref": format!("fraiseql/tenants/{key}/primary") },
+                })
+            }
+
+            async fn put(
+                state: &AppState,
+                key: &str,
+                body: serde_json::Value,
+            ) -> Result<&'static str, ApiError> {
+                let body = serde_json::from_value(body).unwrap();
+                admin::upsert_tenant_handler(
+                    State(state.clone()),
+                    Path(key.to_string()),
+                    OptionalSecurityContext(None),
+                    axum::Json(body),
+                )
+                .await
+                .map(|answer| answer.0.status)
+            }
+
+            fn record(change: &TenantChange) -> &TenantRecord {
+                match change {
+                    TenantChange::Created(record) | TenantChange::ConfigChanged(record) => record,
+                    other => panic!("expected a registration, got {other:?}"),
+                }
+            }
+
+            fn refused(answer: Result<&'static str, ApiError>, code: &str) -> ApiError {
+                let refused = answer.expect_err("the registration is refused");
+                assert_eq!(refused.code, code, "{refused}");
+                assert!(!refused.error.contains("hunter2"), "{refused}");
+                refused
+            }
+
+            #[tokio::test]
+            async fn a_new_tenant_is_stored_with_its_references_only() {
+                let (rig, factory) = stored(false);
+                let body = serde_json::json!({
+                    "schema": schema(),
+                    "connection_ref": {
+                        "secret_ref": "fraiseql/tenants/hooli/primary",
+                        "read_replica_secret_refs": ["fraiseql/tenants/hooli/replica/0"],
+                        "max_connections": 3,
+                    },
+                    "max_concurrent": 4,
+                });
+
+                assert_eq!(put(&rig.state, "hooli", body).await.unwrap(), "created");
+
+                let writes = rig.writes();
+                assert_eq!(writes.len(), 1, "{writes:?}");
+                assert_eq!(writes[0].0, "hooli");
+                assert!(matches!(writes[0].1, TenantChange::Created(_)), "{writes:?}");
+                let stored = record(&writes[0].1);
+                assert_eq!(stored.schema, schema());
+                assert_eq!(stored.connection_ref.secret_ref, "fraiseql/tenants/hooli/primary");
+                assert_eq!(
+                    stored.connection_ref.read_replica_secret_refs,
+                    ["fraiseql/tenants/hooli/replica/0"]
+                );
+                assert_eq!(stored.connection_ref.max_connections, 3);
+                assert_eq!(stored.quota.max_concurrent, Some(4));
+                assert!(!format!("{writes:?}").contains("hunter2"), "{writes:?}");
+
+                let built = factory.built();
+                assert_eq!(built.len(), 1);
+                assert_eq!(built[0].connection_string, PRIMARY);
+                assert_eq!(built[0].read_replica_urls, [REPLICA]);
+                assert_eq!(built[0].max_connections, 3);
+                assert_eq!(rig.status("hooli"), Some(TenantStatus::Active));
+            }
+
+            #[tokio::test]
+            async fn a_registered_tenant_registered_again_is_a_config_change() {
+                let (rig, _) = stored(false);
+                assert_eq!(put(&rig.state, "acme", by_ref("acme")).await.unwrap(), "updated");
+                let writes = rig.writes();
+                assert_eq!(writes.len(), 1, "{writes:?}");
+                assert!(matches!(writes[0].1, TenantChange::ConfigChanged(_)), "{writes:?}");
+            }
+
+            #[tokio::test]
+            async fn a_held_tenant_registered_again_is_served() {
+                let (rig, _) = stored(false);
+                assert_eq!(put(&rig.state, "globex", by_ref("globex")).await.unwrap(), "updated");
+                let writes = rig.writes();
+                assert_eq!(writes.len(), 1, "{writes:?}");
+                assert!(matches!(writes[0].1, TenantChange::ConfigChanged(_)), "{writes:?}");
+                assert_eq!(rig.status("globex"), Some(TenantStatus::Active));
+                assert_eq!(rig.state.tenant_registry().unwrap().held_count(), 0);
+            }
+
+            #[tokio::test]
+            async fn a_registration_the_store_refuses_registers_nothing() {
+                let (rig, _) = stored(true);
+                unwritten(&put(&rig.state, "hooli", by_ref("hooli")).await.unwrap_err());
+                assert_eq!(rig.status("hooli"), None);
+            }
+
+            /// Each refusal is answered before a pool is built, and writes nothing.
+            #[tokio::test]
+            async fn a_refused_registration_builds_and_writes_nothing() {
+                let (rig, factory) = stored(false);
+                let url = serde_json::json!({
+                    "schema": schema(),
+                    "connection": { "connection_string": PRIMARY },
+                });
+                let message = refused(put(&rig.state, "hooli", url).await, "VALIDATION_ERROR");
+                assert!(message.error.contains("`connection` is refused"), "{message}");
+
+                let neither = serde_json::json!({ "schema": schema() });
+                let message = refused(put(&rig.state, "hooli", neither).await, "VALIDATION_ERROR");
+                assert!(message.error.contains("`connection_ref` is required"), "{message}");
+
+                let both = serde_json::json!({
+                    "schema": schema(),
+                    "connection": { "connection_string": PRIMARY },
+                    "connection_ref": { "secret_ref": "fraiseql/tenants/hooli/primary" },
+                });
+                refused(put(&rig.state, "hooli", both).await, "VALIDATION_ERROR");
+
+                let message =
+                    refused(put(&rig.state, "hooli", by_ref("acme")).await, "VALIDATION_ERROR");
+                assert!(
+                    message.error.contains("`connection_ref.secret_ref` is refused"),
+                    "{message}"
+                );
+
+                let missing = serde_json::json!({
+                    "schema": schema(),
+                    "connection_ref": {
+                        "secret_ref": "fraiseql/tenants/hooli/primary",
+                        "read_replica_secret_refs": [
+                            "fraiseql/tenants/hooli/replica/0",
+                            "fraiseql/tenants/hooli/replica/1",
+                        ],
+                    },
+                });
+                let message =
+                    refused(put(&rig.state, "hooli", missing).await, "SERVICE_UNAVAILABLE");
+                assert!(message.error.contains("read_replica_secret_refs[1]"), "{message}");
+
+                assert!(factory.built().is_empty(), "{:?}", factory.built());
+                assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+                assert_eq!(rig.status("hooli"), None);
+            }
+
+            /// A driver's error can name the host or the password without the whole URL,
+            /// so a pool error is never repeated.
+            #[tokio::test]
+            async fn a_pool_that_cannot_connect_repeats_no_resolved_url() {
+                let (rig, factory) = stored(false);
+                *factory.fail.lock().unwrap() =
+                    Some((true, "db.internal: password hunter2 refused for hooli".to_string()));
+                let message =
+                    refused(put(&rig.state, "hooli", by_ref("hooli")).await, "SERVICE_UNAVAILABLE");
+                assert!(!message.error.contains("db.internal"), "{message}");
+                assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+            }
+
+            #[tokio::test]
+            async fn a_refusal_naming_a_resolved_url_repeats_none_of_it() {
+                let with_replica = serde_json::json!({
+                    "schema": schema(),
+                    "connection_ref": {
+                        "secret_ref": "fraiseql/tenants/hooli/primary",
+                        "read_replica_secret_refs": ["fraiseql/tenants/hooli/replica/0"],
+                    },
+                });
+                for url in [PRIMARY, REPLICA] {
+                    let (rig, factory) = stored(false);
+                    *factory.fail.lock().unwrap() =
+                        Some((false, format!("{url} names no database the schema reads")));
+                    let message = refused(
+                        put(&rig.state, "hooli", with_replica.clone()).await,
+                        "SERVICE_UNAVAILABLE",
+                    );
+                    assert!(!message.error.contains(".internal"), "{message}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_schema_refusal_naming_no_url_is_answered_as_it_is() {
+                let (rig, factory) = stored(false);
+                *factory.fail.lock().unwrap() =
+                    Some((false, "Incompatible compiled schema: no tb_tenant".to_string()));
+                let message =
+                    refused(put(&rig.state, "hooli", by_ref("hooli")).await, "VALIDATION_ERROR");
+                assert!(message.error.contains("no tb_tenant"), "{message}");
+            }
+
+            #[tokio::test]
+            async fn a_store_without_a_resolver_registers_nothing() {
+                let rig = Rig::new(false);
+                let factory = Arc::new(Factory::default());
+                let state = factory.install(rig.state.clone());
+                refused(put(&state, "hooli", by_ref("hooli")).await, "INTERNAL_ERROR");
+                assert!(factory.built().is_empty());
+            }
+
+            /// Without a store, `connection` is the shape, and `connection_ref` is refused.
+            #[tokio::test]
+            async fn without_a_store_a_registration_sends_a_url() {
+                let events = Arc::new(InMemoryAuditLog::new());
+                let factory = Arc::new(Factory::default());
+                let state = factory
+                    .install(make_multitenant_state())
+                    .with_tenant_audit_log(events.clone())
+                    .with_tenant_secrets(resolver());
+
+                let message =
+                    refused(put(&state, "hooli", by_ref("hooli")).await, "VALIDATION_ERROR");
+                assert!(message.error.contains("needs [tenancy.persistence]"), "{message}");
+                let neither = serde_json::json!({ "schema": schema() });
+                let message = refused(put(&state, "hooli", neither).await, "VALIDATION_ERROR");
+                assert!(message.error.contains("`connection` is required"), "{message}");
+                assert!(factory.built().is_empty(), "{:?}", factory.built());
+
+                let url = serde_json::json!({
+                    "schema": schema(),
+                    "connection": { "connection_string": PRIMARY },
+                });
+                assert_eq!(put(&state, "hooli", url).await.unwrap(), "created");
+                assert_eq!(factory.built()[0].connection_string, PRIMARY);
+                let logged = events.events_for("hooli", 100, 0).await.unwrap();
+                assert_eq!(logged.len(), 1, "{logged:?}");
+            }
+
+            /// Without a store, a pool error is answered with its text, as before.
+            #[tokio::test]
+            async fn without_a_store_a_pool_error_is_answered_as_it_is() {
+                let factory = Arc::new(Factory::default());
+                let state = factory.install(make_multitenant_state());
+                *factory.fail.lock().unwrap() = Some((true, "pool timed out".to_string()));
+                let url = serde_json::json!({
+                    "schema": schema(),
+                    "connection": { "connection_string": "postgres://unused" },
+                });
+                let refused = put(&state, "hooli", url).await.unwrap_err();
+                assert!(refused.error.contains("pool timed out"), "{refused}");
+            }
+        }
     }
 
     #[test]

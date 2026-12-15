@@ -82,7 +82,7 @@ impl TenantStatusSource for TenantExecutorRegistry {
 /// Per-tenant quota configuration.
 ///
 /// All fields are optional — `None` means unlimited (no enforcement).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantQuota {
     /// Maximum requests per second (token bucket rate).
     #[serde(default)]
