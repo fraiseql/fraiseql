@@ -35,9 +35,8 @@ impl TenantKeyResolver {
     /// `X-Tenant-ID` and `Host` headers are client-controlled: for an authenticated caller
     /// they may only agree with the token. One that names a different tenant is refused,
     /// and so is one sent with a token that binds no tenant at all — otherwise a header
-    /// would choose which tenant's executor a principal runs against
-    /// (GHSA-24pq-hx78-766q). With no header, a token binding no tenant is served by the
-    /// default executor.
+    /// would choose which tenant's executor a principal runs against. With no header, a
+    /// token binding no tenant is served by the default executor.
     ///
     /// **An anonymous request** is addressed by its client hints alone: `X-Tenant-ID`,
     /// then `Host` through the domain registry (public per-tenant surfaces). When

@@ -42,7 +42,7 @@ fn ctx_with_tenant(tenant_id: &str) -> SecurityContext {
     }
 }
 
-// ── An authenticated request's tenant is its token's (GHSA-24pq-hx78-766q) ──
+// ── An authenticated request's tenant is its token's ──
 //
 // Client headers address a tenant; for an authenticated caller they may only agree
 // with the token. Before, the token won a disagreement only in strict mode, and a
