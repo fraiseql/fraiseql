@@ -1010,6 +1010,44 @@ mod boot {
         second.shutdown().await;
     }
 
+    /// A tenant whose secret the backend does not return at boot is held for the retry,
+    /// named by the reference that could not be read, and served once the backend returns
+    /// it.
+    #[tokio::test]
+    async fn a_tenant_whose_secret_cannot_be_read_is_served_once_it_can() {
+        let Some(db) = separated_database("treg_secret_retry").await else {
+            eprintln!("skipping treg_secret_retry: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+
+        let primary = dir.path().join("fraiseql/tenants/acme/primary");
+        std::fs::remove_file(&primary).unwrap();
+        let second = Server::boot(retrying(&db), Some(secrets)).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(acme["held"]["retried"], json!(true), "{acme}");
+        let reason = acme["held"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("connection_ref.secret_ref"), "the reference is named: {acme}");
+        // Two attempts fail first: a secret still not returned keeps the tenant held.
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        let (_, acme) = tenant(&second, "acme").await;
+        assert_eq!(acme["held"]["retried"], json!(true), "{acme}");
+
+        std::fs::write(&primary, db.engine_url()).unwrap();
+        let acme = eventually(&second, "acme", |acme| acme["held"].is_null()).await;
+        assert_eq!(
+            (&acme["status"], &acme["held"]),
+            (&json!("active"), &Value::Null),
+            "served by the retry: {acme}"
+        );
+        second.shutdown().await;
+    }
+
     /// A tenant deleted while it is held stays deleted when its database answers again.
     #[tokio::test]
     async fn a_tenant_deleted_while_held_is_not_served_by_the_retry() {
