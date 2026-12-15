@@ -11,11 +11,12 @@
 //! role can neither register a tenant nor map a domain.
 
 use async_trait::async_trait;
-use sqlx::PgPool;
+use fraiseql_error::FraiseQLError;
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::{
     audit::{AuditActor, TenantAuditLog, TenantEvent, TenantEventKind},
-    store::{TenantChange, TenantStore},
+    store::{TenantChange, TenantRecord, TenantStore},
 };
 
 /// DDL for the tenant registry.
@@ -97,6 +98,150 @@ impl PgTenantStore {
     }
 }
 
+/// A database error as the registry reports it.
+fn database(e: &sqlx::Error) -> FraiseQLError {
+    FraiseQLError::database(format!("tenant registry: {e}"))
+}
+
+/// `record` as stored: the schema, the references and the quota, as JSON.
+fn columns(
+    record: &TenantRecord,
+) -> fraiseql_error::Result<(serde_json::Value, serde_json::Value, serde_json::Value)> {
+    let json = |what: &str, e: serde_json::Error| {
+        FraiseQLError::internal(format!("tenant registry: the {what} does not serialize: {e}"))
+    };
+    Ok((
+        record.schema.clone(),
+        serde_json::to_value(&record.connection_ref).map_err(|e| json("connection_ref", e))?,
+        serde_json::to_value(&record.quota).map_err(|e| json("quota", e))?,
+    ))
+}
+
+/// Fail unless the statement changed exactly one row.
+fn one_row(
+    result: &sqlx::postgres::PgQueryResult,
+    key: &str,
+    what: &str,
+) -> fraiseql_error::Result<()> {
+    if result.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(FraiseQLError::database(format!(
+            "tenant registry: {what} for tenant '{key}' changed {} rows",
+            result.rows_affected()
+        )))
+    }
+}
+
+/// Write `change` to `key`'s rows inside `tx`.
+async fn write_change(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    change: &TenantChange,
+) -> fraiseql_error::Result<()> {
+    match change {
+        TenantChange::Created(record) => {
+            let (schema, connection_ref, quota) = columns(record)?;
+            sqlx::query(
+                "INSERT INTO fraiseql_control.tb_tenant \
+                 (tenant_key, schema, connection_ref, quota) VALUES ($1, $2, $3, $4)",
+            )
+            .bind(key)
+            .bind(schema)
+            .bind(connection_ref)
+            .bind(quota)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| database(&e))?;
+        },
+        TenantChange::ConfigChanged(record) => {
+            let (schema, connection_ref, quota) = columns(record)?;
+            let result = sqlx::query(
+                "UPDATE fraiseql_control.tb_tenant SET schema = $2, connection_ref = $3, \
+                 quota = $4, updated_at = now() WHERE tenant_key = $1",
+            )
+            .bind(key)
+            .bind(schema)
+            .bind(connection_ref)
+            .bind(quota)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| database(&e))?;
+            one_row(&result, key, "the registration")?;
+        },
+        TenantChange::Suspended | TenantChange::Resumed => {
+            let result = sqlx::query(
+                "UPDATE fraiseql_control.tb_tenant SET suspended = $2, updated_at = now() \
+                 WHERE tenant_key = $1",
+            )
+            .bind(key)
+            .bind(matches!(change, TenantChange::Suspended))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| database(&e))?;
+            one_row(&result, key, "the suspension")?;
+        },
+        TenantChange::Removed => {
+            let result =
+                sqlx::query("DELETE FROM fraiseql_control.tb_tenant WHERE tenant_key = $1")
+                    .bind(key)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| database(&e))?;
+            one_row(&result, key, "the deletion")?;
+        },
+        TenantChange::DomainMapped(domain) => {
+            sqlx::query(
+                "INSERT INTO fraiseql_control.tb_tenant_domain (domain, tenant_key) \
+                 VALUES ($1, $2) ON CONFLICT (domain) DO UPDATE SET tenant_key = $2",
+            )
+            .bind(domain)
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| database(&e))?;
+        },
+        TenantChange::DomainUnmapped(domain) => {
+            let result = sqlx::query(
+                "DELETE FROM fraiseql_control.tb_tenant_domain \
+                 WHERE domain = $1 AND tenant_key = $2",
+            )
+            .bind(domain)
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| database(&e))?;
+            one_row(&result, key, "the domain removal")?;
+        },
+    }
+    Ok(())
+}
+
+/// Insert `event` for `key` inside `tx`.
+async fn insert_event(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    event: &TenantEventKind,
+    actor: Option<&AuditActor>,
+    payload: Option<serde_json::Value>,
+) -> fraiseql_error::Result<()> {
+    sqlx::query(
+        "INSERT INTO fraiseql_control.tb_tenant_event \
+         (tenant_key, event, actor, actor_type, acting_for_user_id, payload) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(key)
+    .bind(event.as_str())
+    .bind(actor.and_then(|a| a.id.clone()))
+    .bind(actor.and_then(|a| a.actor_type.clone()))
+    .bind(actor.and_then(|a| a.acting_for))
+    .bind(payload)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| database(&e))?;
+    Ok(())
+}
+
 // Reason: async_trait required for dyn compatibility (held in AppState)
 #[async_trait]
 impl TenantStore for PgTenantStore {
@@ -107,9 +252,29 @@ impl TenantStore for PgTenantStore {
         actor: &AuditActor,
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()> {
-        let _ = (&self.pool, key, change.event(), actor, payload);
-        Ok(())
+        let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
+        write_change(&mut tx, key, &change).await?;
+        insert_event(&mut tx, key, &change.event(), Some(actor), payload).await?;
+        tx.commit().await.map_err(|e| database(&e))
     }
+}
+
+/// The event kind `label` names, as [`TenantEventKind::as_str`] spells it.
+fn event_kind(label: &str) -> fraiseql_error::Result<TenantEventKind> {
+    Ok(match label {
+        "created" => TenantEventKind::Created,
+        "config_changed" => TenantEventKind::ConfigChanged,
+        "suspended" => TenantEventKind::Suspended,
+        "resumed" => TenantEventKind::Resumed,
+        "deleted" => TenantEventKind::Deleted,
+        "domain_mapped" => TenantEventKind::DomainMapped,
+        "domain_unmapped" => TenantEventKind::DomainUnmapped,
+        other => {
+            return Err(FraiseQLError::database(format!(
+                "tenant registry: an event names the unknown kind '{other}'"
+            )));
+        },
+    })
 }
 
 // Reason: async_trait required for dyn compatibility (held in AppState)
@@ -122,8 +287,9 @@ impl TenantAuditLog for PgTenantStore {
         actor: Option<&AuditActor>,
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()> {
-        let _ = (tenant_key, event, actor, payload);
-        Ok(())
+        let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
+        insert_event(&mut tx, tenant_key, &event, actor, payload).await?;
+        tx.commit().await.map_err(|e| database(&e))
     }
 
     async fn events_for(
@@ -132,7 +298,30 @@ impl TenantAuditLog for PgTenantStore {
         limit: usize,
         offset: usize,
     ) -> fraiseql_error::Result<Vec<TenantEvent>> {
-        let _ = (tenant_key, limit, offset);
-        Ok(Vec::new())
+        let rows = sqlx::query(
+            "SELECT tenant_key, event, actor, actor_type, acting_for_user_id, payload, \
+             occurred_at FROM fraiseql_control.tb_tenant_event WHERE tenant_key = $1 \
+             ORDER BY pk_tenant_event DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(tenant_key)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database(&e))?;
+        rows.iter()
+            .map(|row| {
+                let occurred_at: fraiseql_time::Timestamp = row.get("occurred_at");
+                Ok(TenantEvent {
+                    tenant_key:         row.get("tenant_key"),
+                    event:              event_kind(row.get("event"))?,
+                    actor:              row.get("actor"),
+                    actor_type:         row.get("actor_type"),
+                    acting_for_user_id: row.get("acting_for_user_id"),
+                    payload:            row.get("payload"),
+                    occurred_at:        occurred_at.to_rfc3339(),
+                })
+            })
+            .collect()
     }
 }

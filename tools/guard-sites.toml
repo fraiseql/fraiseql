@@ -249,6 +249,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- tenant_admin_tests"
 
 [[shard]]
+name = "tenant-registry"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test tenant_registry_e2e_pg -- --test-threads=1"
+
+[[shard]]
 name = "rest-relay-embed"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test rest_pagination_stability_e2e_pg relay_embed -- --test-threads=1"
@@ -503,6 +508,12 @@ path = "crates/fraiseql-storage"
 file = "crates/fraiseql-server/src/routes/after_mutation/mod.rs"
 function = "record_and_run_capture"
 reason = "an externally captured write has no request and no tenant: the call names the default executor, it does not choose one from the caller"
+
+[[exempt]]
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "ON CONFLICT (domain) DO UPDATE SET tenant_key = $2"
+reason = "an assignment, not a predicate: a domain mapped again moves to the tenant the change names, and the domain is the row's key"
 
 # An open policy, `USING (true)` or `WITH CHECK (true)` (family `rls-open-policy`): the
 # grants guard its table, and each table's statement taking PUBLIC's privileges away is a
@@ -947,6 +958,51 @@ anchor = "tenant_id IS NOT DISTINCT FROM $2"
 mutant = "(tenant_id IS NOT DISTINCT FROM $2 OR TRUE)"
 killers = ["the_same_verified_email_is_one_account_per_tenant"]
 shard = "auth-pg"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.write_change.registration"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "quota = $4, updated_at = now() WHERE tenant_key = $1"
+mutant = "quota = $4, updated_at = now() WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_change_to_one_tenant_leaves_every_other_tenant_as_it_was"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.write_change.suspension"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "SET suspended = $2, updated_at = now() \\\n                 WHERE tenant_key = $1"
+mutant = "SET suspended = $2, updated_at = now() \\\n                 WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_change_to_one_tenant_leaves_every_other_tenant_as_it_was"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.write_change.deletion"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "DELETE FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
+mutant = "DELETE FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_change_to_one_tenant_leaves_every_other_tenant_as_it_was"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.write_change.domain_removal"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "WHERE domain = $1 AND tenant_key = $2"
+mutant = "WHERE domain = $1 AND (tenant_key = $2 OR TRUE)"
+killers = ["domains_are_mapped_moved_and_unmapped"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.events_for"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "events_for"
+anchor = "FROM fraiseql_control.tb_tenant_event WHERE tenant_key = $1"
+mutant = "FROM fraiseql_control.tb_tenant_event WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_deleted_tenant_keeps_its_events", "events_page_newest_first"]
+shard = "tenant-registry"
 
 [[site]]
 id = "tenant-sql.local_password.reset.start_password_reset"
