@@ -22,7 +22,7 @@ use crate::{
         connection_ref::TenantConnectionRef,
         pool_factory::TenantPoolConfig,
         registry::{ActorCostBudget, TenantQuota},
-        store::TenantChange,
+        store::{TenantChange, TenantRecord},
     },
 };
 
@@ -395,7 +395,7 @@ pub async fn upsert_tenant_handler(
     // resolved here before any pool is built; a URL sent to a server that stores tenants
     // would be stored, and a reference sent to one that does not would be read by nothing.
     let (pool_config, connection_ref) =
-        tenant_connection(&state, &key, body.connection, body.connection_ref)?;
+        tenant_connection(&state, &key, body.connection, body.connection_ref).await?;
     // The URLs the references resolved to, kept out of every answer below.
     let resolved: Vec<String> = if connection_ref.is_some() {
         std::iter::once(pool_config.connection_string.clone())
@@ -433,7 +433,32 @@ pub async fn upsert_tenant_handler(
         })?;
     }
 
-    let _ = connection_ref;
+    if let Some(connection_ref) = connection_ref {
+        let record = Box::new(TenantRecord {
+            schema: body.schema,
+            connection_ref,
+            quota: quota.clone(),
+        });
+        // A held tenant is stored, so registering it again changes it.
+        let change = if registry.tenant_status(&key).is_ok() {
+            TenantChange::ConfigChanged(record)
+        } else {
+            TenantChange::Created(record)
+        };
+        let status = if matches!(change, TenantChange::Created(_)) {
+            "created"
+        } else {
+            "updated"
+        };
+        write_through(&state, &key, change, &ctx, None, || {
+            registry.upsert_with_quota(&key, executor, quota);
+            Ok(())
+        })
+        .await?;
+        registry.measure_storage(&key).await;
+        info!(tenant_key = %key, status, "tenant executor registered and stored");
+        return Ok(Json(TenantResponse::status_only(key, status)));
+    }
 
     let was_insert = registry.upsert_with_quota(&key, executor, quota);
     // #633: measured now, so a tenant registered over its quota is refused its first write.
@@ -458,24 +483,93 @@ pub async fn upsert_tenant_handler(
 }
 
 /// The pool a registration names, and its `connection_ref` when it is to be stored.
-fn tenant_connection(
+async fn tenant_connection(
     state: &AppState,
     key: &str,
     connection: Option<TenantPoolConfig>,
     connection_ref: Option<TenantConnectionRef>,
 ) -> Result<(TenantPoolConfig, Option<TenantConnectionRef>), ApiError> {
-    let _ = (state, key, connection_ref);
-    connection
-        .map(|connection| (connection, None))
-        .ok_or_else(|| ApiError::validation_error("`connection` is required"))
+    if state.tenant_store().is_none() {
+        return match (connection, connection_ref) {
+            (_, Some(_)) => Err(ApiError::validation_error(
+                "`connection_ref` needs [tenancy.persistence] enabled: this server keeps \
+                 tenants in memory only, so send `connection`",
+            )),
+            (Some(connection), None) => Ok((connection, None)),
+            (None, None) => Err(ApiError::validation_error("`connection` is required")),
+        };
+    }
+    if connection.is_some() {
+        return Err(ApiError::validation_error(
+            "`connection` is refused with [tenancy.persistence] enabled: a registration is \
+             stored, so it names its credentials by `connection_ref`, never by URL",
+        ));
+    }
+    let connection_ref = connection_ref.ok_or_else(|| {
+        ApiError::validation_error(
+            "`connection_ref` is required with [tenancy.persistence] enabled",
+        )
+    })?;
+    let pool_config = resolve_connection_ref(state, key, &connection_ref).await?;
+    Ok((pool_config, Some(connection_ref)))
 }
 
-/// The answer to a factory failure.
+/// `connection_ref` resolved through the server's secrets backend.
+#[cfg(feature = "secrets")]
+async fn resolve_connection_ref(
+    state: &AppState,
+    key: &str,
+    connection_ref: &TenantConnectionRef,
+) -> Result<TenantPoolConfig, ApiError> {
+    use crate::tenancy::credentials::ResolveError;
+
+    let resolver = state
+        .tenant_secrets()
+        .ok_or_else(|| ApiError::internal_error("tenant secrets resolver not configured"))?;
+    resolver.resolve(key, connection_ref).await.map_err(|e| match e {
+        ResolveError::Refused(message) => ApiError::validation_error(message),
+        ResolveError::Unavailable(message) => ApiError::new(
+            format!("tenant '{key}' was not registered: {message}"),
+            "SERVICE_UNAVAILABLE",
+        ),
+    })
+}
+
+/// Without `secrets` there is nothing to resolve through; configuration refuses
+/// `[tenancy.persistence]` in such a build.
+#[cfg(not(feature = "secrets"))]
+async fn resolve_connection_ref(
+    _state: &AppState,
+    _key: &str,
+    _connection_ref: &TenantConnectionRef,
+) -> Result<TenantPoolConfig, ApiError> {
+    Err(ApiError::internal_error("[tenancy.persistence] needs the `secrets` feature"))
+}
+
+/// The answer to a factory failure. When the pool's URLs were resolved from references
+/// (`resolved` is not empty), a connection failure says only that it failed, and any other
+/// failure whose text carries one of those URLs is answered the same way.
 fn factory_error(key: &str, e: &fraiseql_error::FraiseQLError, resolved: &[String]) -> ApiError {
     use fraiseql_error::FraiseQLError;
 
-    let _ = (key, resolved);
+    let connection =
+        matches!(e, FraiseQLError::ConnectionPool { .. } | FraiseQLError::Database { .. });
     let text = e.to_string();
+    if !resolved.is_empty()
+        && (connection || resolved.iter().any(|url| text.contains(url.as_str())))
+    {
+        let scrubbed = resolved
+            .iter()
+            .fold(text, |text, url| text.replace(url.as_str(), "<resolved from connection_ref>"));
+        tracing::warn!(tenant_key = %key, error = %scrubbed, "a stored tenant's pool could not be built");
+        return ApiError::new(
+            format!(
+                "tenant '{key}' was not registered: no connection could be made with the \
+                 secrets its `connection_ref` names"
+            ),
+            "SERVICE_UNAVAILABLE",
+        );
+    }
     match e {
         FraiseQLError::Parse { .. } | FraiseQLError::Validation { .. } => {
             ApiError::validation_error(text)
