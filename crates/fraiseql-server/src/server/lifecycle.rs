@@ -31,6 +31,43 @@ impl Server {
         self.serve_with_shutdown(Self::shutdown_signal())
     }
 
+    /// Build the resolver a stored tenant's `connection_ref` reads through, when there is a
+    /// tenant registry (#1637).
+    ///
+    /// # Errors
+    ///
+    /// [`ServerError::ConfigError`] when no secrets manager is installed, or the installed
+    /// one cannot confine a tenant to its own slots.
+    #[cfg(feature = "secrets")]
+    fn resolve_tenant_secrets(&mut self) -> Result<()> {
+        if self.tenant_store.is_none() {
+            return Ok(());
+        }
+        let Some(secrets) = self.secrets_manager.clone() else {
+            return Err(ServerError::ConfigError(
+                "[tenancy.persistence] enabled needs a secrets backend: set \
+                 FRAISEQL_SECRETS_BACKEND to vault or file, where each tenant's credentials \
+                 live under secret_ref_prefix"
+                    .to_string(),
+            ));
+        };
+        let prefix =
+            self.config.tenancy.persistence.secret_ref_prefix.as_deref().unwrap_or_default();
+        let scope = crate::tenancy::secret_ref::SecretRefScope::new(prefix)
+            .map_err(ServerError::ConfigError)?;
+        let resolver = crate::tenancy::credentials::TenantSecretResolver::new(scope, secrets)
+            .map_err(ServerError::ConfigError)?;
+        self.tenant_secrets = Some(std::sync::Arc::new(resolver));
+        Ok(())
+    }
+
+    /// No tenant registry without the `secrets` feature: the configuration refuses one.
+    #[cfg(not(feature = "secrets"))]
+    #[allow(clippy::unnecessary_wraps)] // Reason: the same signature as the `secrets` build, so the call site has no cfg
+    const fn resolve_tenant_secrets(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Refuse to serve when the role the executor runs as can reach schema
     /// `fraiseql_control` other than through the control role.
     ///
@@ -136,6 +173,10 @@ impl Server {
         if let Some(control) = self.pools.control() {
             self.refuse_unseparated_control(control.pool()).await?;
         }
+
+        // A stored tenant's credentials are read through the secrets manager, which the
+        // binary installs after construction: resolved here, before anything is served.
+        self.resolve_tenant_secrets()?;
 
         // [auth_issuer]: the ring's first read, now that its table exists. A ring
         // that cannot be read refuses the boot: every sign-in would fail.

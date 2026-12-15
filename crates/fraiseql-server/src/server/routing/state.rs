@@ -368,9 +368,17 @@ impl Server {
             // one `AppState` holds), so requests with no/unknown tenant fall back
             // to it exactly as the GraphQL handler expects.
             let registry = TenantExecutorRegistry::new(state.executor.clone());
-            state = state
-                .with_tenant_registry(std::sync::Arc::new(registry))
-                .with_tenant_audit_log(std::sync::Arc::new(InMemoryAuditLog::new()));
+            state = state.with_tenant_registry(std::sync::Arc::new(registry));
+            // With `[tenancy.persistence]`, every change is written through the tenant
+            // registry with its event, and the events are read back from it.
+            state = match self.tenant_store.clone() {
+                Some(store) => state.with_tenant_store(store.clone()).with_tenant_audit_log(store),
+                None => state.with_tenant_audit_log(std::sync::Arc::new(InMemoryAuditLog::new())),
+            };
+            #[cfg(feature = "secrets")]
+            if let Some(resolver) = self.tenant_secrets.clone() {
+                state = state.with_tenant_secrets(resolver);
+            }
 
             if let Some(ref factory) = self.tenant_executor_factory {
                 state = state.with_tenant_executor_factory(factory.clone());

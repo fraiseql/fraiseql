@@ -141,6 +141,16 @@ impl Server {
             ));
         }
 
+        // The tenant registry: read at boot before the listener opens, and written by the
+        // tenant admin routes.
+        if let Some(store) = self.tenant_store.as_ref() {
+            steps.push(ProvisionStep::new(
+                "tenant registry",
+                store.pool(),
+                &[crate::tenancy::pg_store::TENANT_REGISTRY_SCHEMA_SQL],
+            ));
+        }
+
         #[cfg(feature = "auth")]
         self.push_auth_steps(&mut steps);
 

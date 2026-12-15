@@ -393,3 +393,245 @@ async fn the_schema_is_created_twice_without_harm() {
         .unwrap();
     assert_eq!(rig.row("acme").await, Some(stored("acme", 4, false)));
 }
+
+/// The document a stored tenant serves, compiled at registration.
+fn tenant_schema() -> Value {
+    json!({
+        "fraiseql_version": fraiseql_core::schema::CURRENT_FRAISEQL_VERSION,
+        "types": [],
+        "queries": [],
+        "mutations": [],
+    })
+}
+
+#[test]
+fn the_document_loads_without_a_database() {
+    // As the registration loads it.
+    fraiseql_core::schema::CompiledSchema::from_json_with_function_operations(
+        &tenant_schema().to_string(),
+        false,
+    )
+    .expect("the tenant's document loads");
+}
+
+/// A server on the binary's boot path with `[tenancy.persistence]` on: the boot provisions
+/// the registry on the control role, and the admin routes write through it.
+#[cfg(feature = "secrets")]
+mod boot {
+    use std::sync::Arc;
+
+    use fraiseql_server::{
+        secrets_manager::{EnvBackend, FileBackend, SecretsBackend, SecretsManager},
+        server_config::{
+            ControlDatabaseConfig, ControlServerConfig, ServerConfig, TenancyPersistenceConfig,
+        },
+    };
+    use reqwest::{Method, StatusCode};
+
+    use super::*;
+
+    /// The variable `[control.database]` names in this suite.
+    const CONTROL_URL_ENV: &str = "FRAISEQL_TEST_TENANT_REGISTRY_CONTROL_URL";
+    const ADMIN_TOKEN: &str = "tenant-registry-admin-token-at-least-32-chars";
+
+    /// Persistent tenancy on `db`, its control role reached through `CONTROL_URL_ENV`.
+    fn config(db: &SeparatedDatabase) -> ServerConfig {
+        // Each test sets the variable it reads; the leg runs the suite single-threaded.
+        std::env::set_var(CONTROL_URL_ENV, db.control_url());
+        let mut config = ServerConfig {
+            cors_enabled: false,
+            database_url: db.engine_url(),
+            admin_api_enabled: true,
+            admin_token: Some(ADMIN_TOKEN.to_string()),
+            control: ControlServerConfig {
+                database: Some(ControlDatabaseConfig::new(CONTROL_URL_ENV)),
+            },
+            ..ServerConfig::default()
+        };
+        config.tenancy.runtime.enabled = true;
+        config.tenancy.persistence = TenancyPersistenceConfig {
+            enabled:           true,
+            secret_ref_prefix: Some("fraiseql/tenants".to_string()),
+        };
+        config
+    }
+
+    /// A file backend holding `key`'s primary: the engine's own database.
+    fn secrets(dir: &std::path::Path, db: &SeparatedDatabase, key: &str) -> Arc<SecretsManager> {
+        let slot = dir.join("fraiseql/tenants").join(key);
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("primary"), db.engine_url()).unwrap();
+        Arc::new(SecretsManager::new(Arc::new(FileBackend::new(dir))))
+    }
+
+    struct Server {
+        base:   String,
+        client: reqwest::Client,
+        stop:   tokio::sync::oneshot::Sender<()>,
+        handle: tokio::task::JoinHandle<Result<(), fraiseql_server::ServerError>>,
+    }
+
+    impl Server {
+        /// Build `config` as the binary does, install `secrets`, and serve; `Err` carries
+        /// the refusal of a boot that does not serve.
+        async fn boot(
+            config: ServerConfig,
+            secrets: Option<Arc<SecretsManager>>,
+        ) -> Result<Self, String> {
+            let schema = fraiseql_core::schema::CompiledSchema::new();
+            let mut server = Box::pin(fraiseql_server::build_server(config, schema.into()))
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if let Some(secrets) = secrets {
+                server.set_secrets_manager(secrets);
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+            let handle = tokio::spawn(async move {
+                server
+                    .serve_on_listener(listener, async {
+                        let _ = rx.await;
+                    })
+                    .await
+            });
+            let client = reqwest::Client::new();
+            for _ in 0..200 {
+                if handle.is_finished() {
+                    return Err(match handle.await.unwrap() {
+                        Err(e) => e.to_string(),
+                        Ok(()) => "the server stopped without an error".to_string(),
+                    });
+                }
+                if client.get(format!("{base}/health")).send().await.is_ok() {
+                    return Ok(Self {
+                        base,
+                        client,
+                        stop,
+                        handle,
+                    });
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("the server neither served nor stopped");
+        }
+
+        async fn call(
+            &self,
+            method: Method,
+            path: &str,
+            body: Option<Value>,
+        ) -> (StatusCode, Value) {
+            let request = self
+                .client
+                .request(method, format!("{}{path}", self.base))
+                .bearer_auth(ADMIN_TOKEN);
+            let request = match body {
+                Some(body) => request.json(&body),
+                None => request,
+            };
+            let response = request.send().await.unwrap();
+            let status = response.status();
+            (status, response.json().await.unwrap_or(Value::Null))
+        }
+
+        async fn shutdown(self) {
+            let _ = self.stop.send(());
+            let _ = self.handle.await;
+        }
+    }
+
+    /// The registry's tables and their owners, as the superuser sees them.
+    async fn registry_owners(db: &SeparatedDatabase) -> Vec<(String, String)> {
+        let admin = db.admin_pool().await;
+        let owners = sqlx::query_as(
+            "SELECT c.relname::text, pg_get_userbyid(c.relowner)::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'fraiseql_control' AND c.relkind = 'r' \
+             AND c.relname::text LIKE 'tb_tenant%' ORDER BY c.relname::text COLLATE \"C\"",
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+        owners
+    }
+
+    #[tokio::test]
+    async fn the_boot_provisions_the_registry_and_a_registration_is_stored() {
+        let Some(db) = separated_database("treg_boot").await else {
+            eprintln!("skipping treg_boot: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            Server::boot(config(&db), Some(secrets(dir.path(), &db, "acme"))).await.unwrap();
+
+        let owners = registry_owners(&db).await;
+        let tables: Vec<&str> = owners.iter().map(|(table, _)| table.as_str()).collect();
+        assert_eq!(tables, TABLES, "the registry's tables, in schema fraiseql_control");
+        for (table, owner) in &owners {
+            assert_eq!(owner, db.control_role(), "{table} belongs to the control role");
+        }
+
+        let (status, body) = server
+            .call(
+                Method::PUT,
+                "/api/v1/admin/tenants/acme",
+                Some(json!({
+                    "schema": tenant_schema(),
+                    "connection_ref": { "secret_ref": "fraiseql/tenants/acme/primary" },
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) =
+            server.call(Method::GET, "/api/v1/admin/tenants/acme/events", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        server.shutdown().await;
+
+        let store = PgTenantStore::new(db.control_pool().await);
+        let events = store.events_for("acme", 10, 0).await.unwrap();
+        let kinds: Vec<&str> = events.iter().map(|event| event.event.as_str()).collect();
+        assert_eq!(kinds, ["created"], "the registration's event is in the registry");
+        assert_eq!(body["events"][0]["event"], json!("created"), "and the route lists it: {body}");
+
+        let admin = db.admin_pool().await;
+        let stored: (Value,) = sqlx::query_as(
+            "SELECT connection_ref FROM fraiseql_control.tb_tenant WHERE tenant_key = 'acme'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+        assert_eq!(stored.0["secret_ref"], json!("fraiseql/tenants/acme/primary"));
+        assert!(!stored.0.to_string().contains(&db.engine_url()), "no URL is stored");
+    }
+
+    #[tokio::test]
+    async fn kept_tenants_without_a_secrets_backend_refuse_to_serve() {
+        let Some(db) = separated_database("treg_no_secrets").await else {
+            eprintln!("skipping treg_no_secrets: DATABASE_URL not set");
+            return;
+        };
+        let refused = Server::boot(config(&db), None).await.err();
+        assert!(refused.is_some(), "the boot must refuse");
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains("[tenancy.persistence]"), "{refused}");
+        assert!(refused.contains("FRAISEQL_SECRETS_BACKEND"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn kept_tenants_on_the_env_backend_refuse_to_serve() {
+        let Some(db) = separated_database("treg_env_secrets").await else {
+            eprintln!("skipping treg_env_secrets: DATABASE_URL not set");
+            return;
+        };
+        let env: Arc<dyn SecretsBackend> = Arc::new(EnvBackend::new());
+        let refused =
+            Server::boot(config(&db), Some(Arc::new(SecretsManager::new(env)))).await.err();
+        assert!(refused.is_some(), "the boot must refuse");
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains("FRAISEQL_SECRETS_BACKEND=env"), "{refused}");
+    }
+}

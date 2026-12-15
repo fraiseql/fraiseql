@@ -512,7 +512,7 @@ async fn without_an_after_write_function_or_a_database_nothing_is_recorded() {
 
 /// A pool on `database` that never connects: told apart from another by the database it
 /// names.
-#[cfg(feature = "observers")]
+#[cfg(any(feature = "observers", feature = "secrets"))]
 fn pool_on(database: &str) -> sqlx::PgPool {
     PgPoolOptions::new()
         .connect_lazy(&format!("postgres://fraiseql@127.0.0.1:1/{database}"))
@@ -599,4 +599,65 @@ async fn one_pool_given_to_a_constructor_serves_both_roles() {
     assert_eq!(database(pools.application().unwrap().pool()).as_deref(), Some("shared_db"));
     assert_eq!(database(pools.observer().unwrap().pool()).as_deref(), Some("shared_db"));
     assert!(crate::ServerPools::from(None).application().is_none());
+}
+
+/// `[tenancy.runtime]` and `[tenancy.persistence]` on, with a secret prefix.
+#[cfg(feature = "secrets")]
+fn persistent_tenancy() -> ServerConfig {
+    let mut config = ServerConfig {
+        cors_enabled: false,
+        ..ServerConfig::default()
+    };
+    config.tenancy.runtime.enabled = true;
+    config.tenancy.persistence = crate::server_config::TenancyPersistenceConfig {
+        enabled:           true,
+        secret_ref_prefix: Some("fraiseql/tenants".to_string()),
+    };
+    config
+}
+
+/// #1637: the tenant registry's tables are created on the control pool, by one step, and
+/// on no other pool.
+#[cfg(feature = "secrets")]
+#[tokio::test]
+async fn the_tenant_registry_is_provisioned_on_the_control_pool() {
+    let server = Box::pin(Server::new(
+        persistent_tenancy(),
+        CompiledSchema::new(),
+        Arc::new(FailingAdapter::new()),
+        crate::ServerPools::new(Some(crate::ApplicationPool::new(pool_on("application_db"))), None)
+            .with_control(Some(crate::ControlPool::new(pool_on("control_db")))),
+    ))
+    .await
+    .unwrap();
+
+    let registry: Vec<(&'static str, String)> = server
+        .provision_steps()
+        .into_iter()
+        .filter(|step| step.scripts.contains(&crate::tenancy::pg_store::TENANT_REGISTRY_SCHEMA_SQL))
+        .map(|step| {
+            let database = step.pool.connect_options().get_database().unwrap_or("").to_string();
+            (step.name, database)
+        })
+        .collect();
+    assert_eq!(registry, [("tenant registry", "control_db".to_string())]);
+}
+
+/// #1637: kept tenants with no control pool refuse the construction, naming the section
+/// that keeps them and the one that is missing.
+#[cfg(feature = "secrets")]
+#[tokio::test]
+async fn kept_tenants_without_a_control_pool_are_refused_at_construction() {
+    let error = Box::pin(Server::new(
+        persistent_tenancy(),
+        CompiledSchema::new(),
+        Arc::new(FailingAdapter::new()),
+        crate::ServerPools::from(Some(unreachable_pool())),
+    ))
+    .await
+    .err();
+    assert!(error.is_some(), "construction must refuse");
+    let message = error.map_or_else(String::new, |e| e.to_string());
+    assert!(message.contains("[tenancy.persistence]"), "{message}");
+    assert!(message.contains("[control.database]"), "{message}");
 }

@@ -290,6 +290,16 @@ pub struct Server {
     /// database pool.
     pub(super) admin_tokens: Option<std::sync::Arc<crate::api::PgAdminTokenStore>>,
 
+    /// The tenant registry (#1637): `Some` when `[tenancy.persistence]` is enabled and the
+    /// server has a control pool.
+    pub(super) tenant_store: Option<std::sync::Arc<crate::tenancy::pg_store::PgTenantStore>>,
+
+    /// What a stored tenant's `connection_ref` resolves through (#1637): set at provisioning,
+    /// from the secrets manager, when there is a tenant registry.
+    #[cfg(feature = "secrets")]
+    pub(super) tenant_secrets:
+        Option<std::sync::Arc<crate::tenancy::credentials::TenantSecretResolver>>,
+
     /// The one per-client failure budget against the admin credentials (#1760): every admin
     /// router's auth state holds a handle to it, so a client refused on one is refused on
     /// all. Each router used to build its own, which gave a client the configured

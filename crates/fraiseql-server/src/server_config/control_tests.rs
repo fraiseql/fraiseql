@@ -180,6 +180,35 @@ fn a_section_with_nothing_to_hold_is_refused_at_the_open() {
     assert!(message.contains("nothing would use it"), "{message}");
 }
 
+/// #1637: kept tenants live in schema `fraiseql_control`. The admin routes and the boot
+/// read them, no request does, so they leave the pool at its smaller default.
+#[test]
+fn kept_tenants_are_a_control_store_off_the_request_path() {
+    let kept = config(
+        "[tenancy.runtime]\nenabled = true\n\
+         [tenancy.persistence]\nenabled = true\nsecret_ref_prefix = \"fraiseql/tenants\"\n",
+    );
+    let stores = control_stores(&kept, &CompiledSchema::new());
+    let names: Vec<&str> = stores.iter().map(|store| store.name).collect();
+    assert_eq!(stores.len(), 1, "{names:?}");
+    assert!(stores[0].name.contains("[tenancy.persistence]"), "{names:?}");
+    assert!(!stores[0].per_request, "the boot and the admin routes read it, no request does");
+
+    let message = match open_for_control_stores(&kept, &CompiledSchema::new()) {
+        Err(message) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("[tenancy.persistence]"), "{message}");
+    assert!(message.contains("[control.database]"), "{message}");
+
+    let in_memory = config("[tenancy.runtime]\nenabled = true\n");
+    let names: Vec<&str> = control_stores(&in_memory, &CompiledSchema::new())
+        .iter()
+        .map(|store| store.name)
+        .collect();
+    assert_eq!(names, Vec::<&str>::new(), "tenants kept in memory need no control store");
+}
+
 #[test]
 fn no_store_and_no_section_open_nothing() {
     assert!(matches!(open_for_control_stores(&config(""), &CompiledSchema::new()), Ok(None)));
