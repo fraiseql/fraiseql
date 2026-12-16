@@ -38,11 +38,14 @@ fn compile(section: &str) -> (bool, String, Value) {
 
 /// [`compile`], of `document`.
 fn compile_document(document: &Value, section: &str) -> (bool, String, Value) {
-    compile_with(document, section, &[])
+    let (ok, log, _, schema) = compile_with(document, section, &[]);
+    (ok, log, schema)
 }
 
 /// [`compile_document`], with `extra` arguments to `compile`.
-fn compile_with(document: &Value, section: &str, extra: &[&str]) -> (bool, String, Value) {
+/// Compiles `document` under `section`: whether it compiled, its stdout and stderr together,
+/// its stdout alone, and the compiled schema.
+fn compile_with(document: &Value, section: &str, extra: &[&str]) -> (bool, String, String, Value) {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("schema.json"), document.to_string()).unwrap();
     fs::write(
@@ -66,7 +69,12 @@ fn compile_with(document: &Value, section: &str, extra: &[&str]) -> (bool, Strin
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null);
-    (result.status.success(), log, schema)
+    (
+        result.status.success(),
+        log,
+        String::from_utf8_lossy(&result.stdout).into_owned(),
+        schema,
+    )
 }
 
 #[test]
@@ -117,13 +125,15 @@ fn a_cache_ttl_on_a_read_with_period_flags_is_refused() {
 
 /// No index serves a `where` on a period flag: today is each row's own date, and the
 /// stored dates' cast is not immutable. `compile`, and `compile --check`, say so for each
-/// period, name the stored dates an indexed filter reads, and print no index for it.
+/// period, name the stored dates an indexed filter reads, and print no index for it. The
+/// report ends compile's stdout.
 #[test]
 fn compile_says_no_index_serves_a_filter_on_a_period_flag() {
     for extra in [&[][..], &["--check"][..]] {
-        let (ok, log, _) = compile_with(&document(), "[periods]\ndefault_zone = \"UTC\"\n", extra);
+        let (ok, log, stdout, _) =
+            compile_with(&document(), "[periods]\ndefault_zone = \"UTC\"\n", extra);
         assert!(ok, "{extra:?}: {log}");
-        let Some((_, tail)) = log.split_once("\nPeriod flags (") else {
+        let Some((_, tail)) = stdout.split_once("\nPeriod flags (") else {
             panic!("{extra:?}: no period report: {log}");
         };
         let report = format!("Period flags ({tail}");

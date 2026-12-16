@@ -19,6 +19,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod connection;
+pub mod diagnostic;
 pub mod introspection;
 pub mod output;
 pub mod output_schemas;

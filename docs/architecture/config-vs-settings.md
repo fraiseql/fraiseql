@@ -175,26 +175,50 @@ not the line's text, which may hold a secret. Every quoted span of the reason is
 `<value>` (`invalid type: string <value>, expected u32`), and a reason that still holds an
 expanded value is replaced whole. A file with nothing expanded keeps the whole error.
 
-## Refused Configuration
+## Refused Input
 
-A configuration `fraiseql` refuses exits with code 2, as a schema that does not validate
-does. Under `--json` the error carries a `diagnostic`, so a tool can tell which kind of
-refusal it is and find the key without reading the message:
+A schema document that does not validate and a configuration `fraiseql` refuses are both
+refused input: the command exits with code 2. Under `--json`, stdout holds one JSON
+document and nothing else (any text goes to stderr), and its `error.diagnostics` lists
+every finding, so a tool can tell what is wrong and where without reading the message:
 
 ```json
-{"error": {"message": "Failed to parse fraiseql.toml; …", "code": 2,
-           "diagnostic": {"code": "E-CONFIG-RETIRED", "file": "fraiseql.toml",
-                          "table": "schema", "key": null, "replacement": "`[project]`",
-                          "belongs_in": null, "also_in": null}}}
+{"error": {"message": "Schema validation failed with 2 error(s): …", "causes": [], "code": 2,
+           "diagnostics": [
+             {"code": "E-SCHEMA-DUPLICATE-NAME", "severity": "error",
+              "path": "queries[1].name", "message": "Duplicate query name: 'orders'",
+              "suggestion": "Query names must be unique", "config": null},
+             {"code": "E-SCHEMA-UNKNOWN-TYPE", "severity": "error",
+              "path": "queries[2].return_type",
+              "message": "Query 'order' references unknown type 'Ordr'",
+              "suggestion": "Did you mean: Order?", "config": null}]}}
 ```
 
-`table` is dotted (`security.rate_limiting`) and empty for a top-level key; `key` is `null`
-when the whole table is refused; `replacement` is what to write instead, when there is
-something; `belongs_in` names the file a misplaced setting belongs in, when it is another
-file; `also_in` is `{"file": …, "key": …}` for a setting made twice, the other file and the
-key as that file spells it, and `null` otherwise. `fraiseql doctor --json` puts the same diagnostic on its config check, and `fraiseql
-run` gives it for the server's configuration file too. The standalone `fraiseql-server`
-keeps its own exit status.
+Each diagnostic has a `code` from the table below, a `severity` (`error` or `warning`), a
+`path`, a `message` and a `suggestion` (`null` when there is nothing to suggest). A
+failure that is not refused input exits 1, with the same document and no diagnostics. In
+text, the error and a `diagnostic:` line for each finding, with its hint, go to stderr.
+
+The `path` of a schema finding points into the schema document. A refused configuration's
+`path` is its table and key, dotted (`project.nmae`), and its `suggestion` is what to
+write instead. Its `config` keeps the whole refusal:
+
+```json
+{"code": "E-CONFIG-RETIRED", "severity": "error", "path": "schema",
+ "message": "`[schema]` is no longer accepted; …", "suggestion": "`[project]`",
+ "config": {"code": "E-CONFIG-RETIRED", "file": "fraiseql.toml", "table": "schema",
+            "key": null, "replacement": "`[project]`", "belongs_in": null,
+            "also_in": null}}
+```
+
+In `config`, `table` is dotted (`security.rate_limiting`) and empty for a top-level key;
+`key` is `null` when the whole table is refused; `replacement` is what to write instead,
+when there is something; `belongs_in` names the file a misplaced setting belongs in, when
+it is another file; `also_in` is `{"file": …, "key": …}` for a setting made twice, the
+other file and the key as that file spells it, and `null` otherwise. `fraiseql doctor
+--json` puts the same refusal on its config check, as `diagnostic`, and `fraiseql run`
+gives it for the server's configuration file too. The standalone `fraiseql-server` keeps
+its own exit status.
 
 ### Diagnostic Codes
 
@@ -207,6 +231,16 @@ keeps its own exit status.
 | `E-CONFIG-DISAGREES` | A setting `fraiseql.toml` and the schema document both declare, differently |
 | `E-CONFIG-UNKNOWN-KEY` | A key the table it is written in does not take; the replacement names the nearest accepted spelling, if one is near |
 | `E-CONFIG-SET-TWICE` | A setting `fraiseql run` reads from `fraiseql.toml` and from the server's configuration file, made in both, whether or not the two values agree; `also_in` names the server file and its key |
+| `E-SCHEMA-DUPLICATE-NAME` | Two declarations of one kind share a name, or two sources share a cursor |
+| `E-SCHEMA-UNKNOWN-TYPE` | A reference to a type, enum or scalar nobody declared; the suggestion names the nearest declared type |
+| `E-SCHEMA-UNKNOWN-FIELD` | A reference to a field the type does not have |
+| `E-SCHEMA-INVALID-IDENTIFIER` | A name that is not a usable SQL identifier, or a reserved character in a name |
+| `E-SCHEMA-INVALID-VALUE` | A value outside what its key takes |
+| `E-SCHEMA-MISSING` | A declaration lacks something it cannot work without |
+| `W-SCHEMA-NO-SOURCE` | A warning: a list query names no view to read from |
+| `W-SCHEMA-INJECT-ORDER` | A warning: a mutation injects parameters, which its function must declare last |
+| `W-SCHEMA-RETRY` | A warning: an observer's retry settings make it never run, or retry at once |
+| `W-SCHEMA-RUN-AS` | A warning: a source or function runs with more authority than it may need |
 
 ### Exit Codes
 

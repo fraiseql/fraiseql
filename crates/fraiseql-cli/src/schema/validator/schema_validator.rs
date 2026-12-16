@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
+use fraiseql_core::utils::config_diagnostic::DiagnosticCode;
 use tracing::{debug, info};
 
 use super::{
@@ -51,6 +52,7 @@ impl SchemaValidator {
         for (idx, type_def) in schema.types.iter().enumerate() {
             if type_names.contains(&type_def.name) {
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::DuplicateName,
                     message:    format!("Duplicate type name: '{}'", type_def.name),
                     path:       format!("types[{idx}].name"),
                     severity:   ErrorSeverity::Error,
@@ -69,6 +71,7 @@ impl SchemaValidator {
             let path = format!("types[{idx}].subscription_policy");
             if let Err(reason) = policy.validate() {
                 report.errors.push(ValidationError {
+                    code: DiagnosticCode::InvalidValue,
                     message: format!("Type '{}': {reason}", type_def.name),
                     path,
                     severity: ErrorSeverity::Error,
@@ -78,6 +81,7 @@ impl SchemaValidator {
             }
             if !type_def.fields.iter().any(|field| policy.owner_is_stored_key_of(&field.name)) {
                 report.errors.push(ValidationError {
+                    code: DiagnosticCode::UnknownField,
                     message: format!(
                         "Type '{}': subscription_policy.owner_path `{}` names no field of the type",
                         type_def.name, policy.owner_path
@@ -159,6 +163,7 @@ impl SchemaValidator {
                     continue;
                 }
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::UnknownType,
                     message:    format!(
                         "Field '{}.{}' has type '{base}', which is not a declared type, enum, \
                          interface, union, input type, built-in scalar or custom scalar",
@@ -186,6 +191,7 @@ impl SchemaValidator {
                         &field.field_type,
                     ) {
                         report.errors.push(ValidationError {
+                            code:       DiagnosticCode::InvalidValue,
                             message:    format!(
                                 "Input field '{}.{}' declares {reason}",
                                 input_def.name, field.name
@@ -203,6 +209,7 @@ impl SchemaValidator {
                     continue;
                 }
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::UnknownType,
                     message:    format!(
                         "Input field '{}.{}' has type '{base}', which is not a declared type, \
                          enum, interface, union, input type, built-in scalar or custom scalar",
@@ -226,6 +233,7 @@ impl SchemaValidator {
             // Check for duplicate query names
             if query_names.contains(&query.name) {
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::DuplicateName,
                     message:    format!("Duplicate query name: '{}'", query.name),
                     path:       format!("queries[{idx}].name"),
                     severity:   ErrorSeverity::Error,
@@ -238,6 +246,7 @@ impl SchemaValidator {
             let base_return = extract_base_type(&query.return_type);
             if !type_names.contains(base_return) {
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::UnknownType,
                     message:    format!(
                         "Query '{}' references unknown type '{}'",
                         query.name, base_return
@@ -253,6 +262,7 @@ impl SchemaValidator {
                 let base_arg = extract_base_type(&arg.arg_type);
                 if !type_names.contains(base_arg) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::UnknownType,
                         message:    format!(
                             "Query '{}' argument '{}' references unknown type '{}'",
                             query.name, arg.name, base_arg
@@ -282,6 +292,7 @@ impl SchemaValidator {
             // warning that still matters for the SQL-backed case.
             if query.sql_source.is_none() && query.function.is_none() && query.returns_list {
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::NoSource,
                     message:    format!(
                         "Query '{}' returns a list but has no sql_source",
                         query.name
@@ -301,6 +312,7 @@ impl SchemaValidator {
             // Check for duplicate mutation names
             if mutation_names.contains(&mutation.name) {
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::DuplicateName,
                     message:    format!("Duplicate mutation name: '{}'", mutation.name),
                     path:       format!("mutations[{idx}].name"),
                     severity:   ErrorSeverity::Error,
@@ -331,6 +343,7 @@ impl SchemaValidator {
                 // type has no field list to find a gated field in.
                 if !composite_type_names.contains(base_return) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::InvalidValue,
                         message:    format!(
                             "Mutation '{}' returns '{}', which is not a composite type. A                              mutation's return type must be an object, interface or union.",
                             mutation.name, base_return
@@ -345,6 +358,7 @@ impl SchemaValidator {
                 }
             } else {
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::UnknownType,
                     message:    format!(
                         "Mutation '{}' references unknown type '{}'",
                         mutation.name, base_return
@@ -360,6 +374,7 @@ impl SchemaValidator {
                 let base_arg = extract_base_type(&arg.arg_type);
                 if !type_names.contains(base_arg) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::UnknownType,
                         message:    format!(
                             "Mutation '{}' argument '{}' references unknown type '{}'",
                             mutation.name, arg.name, base_arg
@@ -387,6 +402,7 @@ impl SchemaValidator {
                 let inject_names: Vec<&str> = mutation.inject.keys().map(String::as_str).collect();
                 let fn_name = mutation.sql_source.as_deref().unwrap_or("<unknown>");
                 report.errors.push(ValidationError {
+                    code:       DiagnosticCode::InjectOrder,
                     message:    format!(
                         "Mutation '{}' has inject params {:?}. \
                          These are appended as the LAST positional arguments to \
@@ -410,6 +426,7 @@ impl SchemaValidator {
                 // Check for duplicate observer names
                 if observer_names.contains(&observer.name) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::DuplicateName,
                         message:    format!("Duplicate observer name: '{}'", observer.name),
                         path:       format!("observers[{idx}].name"),
                         severity:   ErrorSeverity::Error,
@@ -421,6 +438,7 @@ impl SchemaValidator {
                 // Validate entity type exists
                 if !type_names.contains(&observer.entity) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::UnknownType,
                         message:    format!(
                             "Observer '{}' references unknown entity '{}'",
                             observer.name, observer.entity
@@ -435,6 +453,7 @@ impl SchemaValidator {
                 let valid_events = ["INSERT", "UPDATE", "DELETE"];
                 if !valid_events.contains(&observer.event.as_str()) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::InvalidValue,
                         message:    format!(
                             "Observer '{}' has invalid event '{}'. Must be INSERT, UPDATE, or DELETE",
                             observer.name, observer.event
@@ -448,6 +467,7 @@ impl SchemaValidator {
                 // Validate at least one action exists
                 if observer.actions.is_empty() {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::Missing,
                         message:    format!(
                             "Observer '{}' must have at least one action",
                             observer.name
@@ -467,6 +487,7 @@ impl SchemaValidator {
                 let valid_backoff_strategies = ["exponential", "linear", "fixed"];
                 if !valid_backoff_strategies.contains(&retry.backoff_strategy.as_str()) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::InvalidValue,
                         message:    format!(
                             "Observer '{}' has invalid backoff_strategy '{}'",
                             observer.name, retry.backoff_strategy
@@ -481,6 +502,7 @@ impl SchemaValidator {
 
                 if retry.max_attempts == 0 {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::Retry,
                         message:    format!(
                             "Observer '{}' has max_attempts=0, actions will never execute",
                             observer.name
@@ -493,6 +515,7 @@ impl SchemaValidator {
 
                 if retry.initial_delay_ms == 0 {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::Retry,
                         message:    format!(
                             "Observer '{}' has initial_delay_ms=0, retries will be immediate",
                             observer.name
@@ -505,6 +528,7 @@ impl SchemaValidator {
 
                 if retry.max_delay_ms < retry.initial_delay_ms {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::InvalidValue,
                         message:    format!(
                             "Observer '{}' has max_delay_ms < initial_delay_ms",
                             observer.name
@@ -525,6 +549,7 @@ impl SchemaValidator {
                 // Names key the durable cursor and the advisory lease — they must be unique.
                 if !source_names.insert(source.name.clone()) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::DuplicateName,
                         message:    format!("Duplicate source name: '{}'", source.name),
                         path:       format!("sources[{idx}].name"),
                         severity:   ErrorSeverity::Error,
@@ -536,6 +561,7 @@ impl SchemaValidator {
                 // share the lease of the cron function `x`, and one would starve the other.
                 if source.name.contains(':') {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::InvalidIdentifier,
                         message:    format!(
                             "Source '{}' has a ':' in its name, which the scheduler reserves",
                             source.name
@@ -550,6 +576,7 @@ impl SchemaValidator {
                 let cursor = source.cursor_name().to_string();
                 if !cursor_names.insert(cursor.clone()) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::DuplicateName,
                         message:    format!(
                             "Source '{}' reuses cursor '{cursor}' already claimed by another source",
                             source.name
@@ -570,6 +597,7 @@ impl SchemaValidator {
                     source.timezone.as_deref(),
                 ) {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::InvalidValue,
                         message:    format!(
                             "Source '{}' has an invalid schedule '{}': {error}",
                             source.name, source.schedule
@@ -587,6 +615,7 @@ impl SchemaValidator {
                 // The bound handler must be named.
                 if source.function.trim().is_empty() {
                     report.errors.push(ValidationError {
+                        code:       DiagnosticCode::Missing,
                         message:    format!("Source '{}' has no function", source.name),
                         path:       format!("sources[{idx}].function"),
                         severity:   ErrorSeverity::Error,
@@ -608,6 +637,7 @@ impl SchemaValidator {
                             .any(|v| v.as_ref().is_some_and(|v| v.trim().is_empty()));
                     if has_blank {
                         report.errors.push(ValidationError {
+                            code:       DiagnosticCode::InvalidValue,
                             message:    format!(
                                 "Source '{}' has a blank role, scope, tenant, or user_id in run_as",
                                 source.name
@@ -623,6 +653,7 @@ impl SchemaValidator {
                     // A blank field name answers no session variable or inject param.
                     if run_as.static_enriched.keys().any(|field| field.trim().is_empty()) {
                         report.errors.push(ValidationError {
+                            code:       DiagnosticCode::InvalidValue,
                             message:    format!(
                                 "Source '{}' has a blank field name in run_as.static_enriched",
                                 source.name
@@ -636,6 +667,7 @@ impl SchemaValidator {
                     }
                     if run_as.roles.is_empty() && run_as.scopes.is_empty() {
                         report.errors.push(ValidationError {
+                            code:       DiagnosticCode::RunAs,
                             message:    format!(
                                 "Source '{}' declares run_as with no authority (no roles or \
                                  scopes): its mutations will be denied (fail-closed)",

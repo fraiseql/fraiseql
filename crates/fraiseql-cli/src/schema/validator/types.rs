@@ -1,8 +1,12 @@
 //! Validation error types and the validation report.
 
+use fraiseql_core::utils::config_diagnostic::DiagnosticCode;
+
 /// Detailed validation error
 #[derive(Debug, Clone)]
 pub struct ValidationError {
+    /// The error's stable code, from the one registry of diagnostic codes
+    pub code:       DiagnosticCode,
     /// Error message
     pub message:    String,
     /// JSON path to the error (e.g., `"queries[0].return_type"`)
@@ -51,13 +55,14 @@ impl ValidationReport {
         self.errors.iter().filter(|e| e.severity == ErrorSeverity::Warning).count()
     }
 
-    /// Print formatted report
+    /// Print the report on stderr, so stdout stays free for the command's output (under
+    /// `--json`, the one JSON document).
     pub fn print(&self) {
         if self.errors.is_empty() {
             return;
         }
 
-        println!("\nValidation Report:");
+        eprintln!("\nValidation Report:");
 
         let errors: Vec<_> =
             self.errors.iter().filter(|e| e.severity == ErrorSeverity::Error).collect();
@@ -66,26 +71,26 @@ impl ValidationReport {
             self.errors.iter().filter(|e| e.severity == ErrorSeverity::Warning).collect();
 
         if !errors.is_empty() {
-            println!("\n  err: Errors ({}):", errors.len());
+            eprintln!("\n  err: Errors ({}):", errors.len());
             for error in errors {
-                println!("     {}", error.message);
-                println!("     at: {}", error.path);
+                eprintln!("     {}", error.message);
+                eprintln!("     at: {}", error.path);
                 if let Some(suggestion) = &error.suggestion {
-                    println!("     hint: {suggestion}");
+                    eprintln!("     hint: {suggestion}");
                 }
-                println!();
+                eprintln!();
             }
         }
 
         if !warnings.is_empty() {
-            println!("\n  warn: Warnings ({}):", warnings.len());
+            eprintln!("\n  warn: Warnings ({}):", warnings.len());
             for warning in warnings {
-                println!("     {}", warning.message);
-                println!("     at: {}", warning.path);
+                eprintln!("     {}", warning.message);
+                eprintln!("     at: {}", warning.path);
                 if let Some(suggestion) = &warning.suggestion {
-                    println!("     hint: {suggestion}");
+                    eprintln!("     hint: {suggestion}");
                 }
-                println!();
+                eprintln!();
             }
         }
     }
