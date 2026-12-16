@@ -130,12 +130,19 @@ pub struct UnknownKey {
     pub accepted: Vec<String>,
 }
 
-/// The first key in `file` that no table of `schema` takes, if any.
+/// The first key in `file` that no table of `schema` takes, if any: the first of
+/// [`unknown_keys`].
+#[must_use]
+pub fn unknown_key(schema: &Value, file: &toml::Table) -> Option<UnknownKey> {
+    unknown_keys(schema, file).into_iter().next()
+}
+
+/// Every key in `file` that no table of `schema` takes, in the order the file is walked.
 ///
 /// The walk is a second reader of the file, so it refuses only where the schema says a table
 /// is closed; a shape it cannot judge is left to serde, which refuses it in prose.
 #[must_use]
-pub fn unknown_key(schema: &Value, file: &toml::Table) -> Option<UnknownKey> {
+pub fn unknown_keys(schema: &Value, file: &toml::Table) -> Vec<UnknownKey> {
     walk_table(schema, schema, file, &mut Vec::new())
 }
 
@@ -187,7 +194,7 @@ fn walk(
     node: &Value,
     value: &toml::Value,
     path: &mut Vec<String>,
-) -> Option<UnknownKey> {
+) -> Vec<UnknownKey> {
     let node = follow(root, node);
     for combinator in ["anyOf", "oneOf"] {
         if let Some(arms) = node.get(combinator).and_then(Value::as_array) {
@@ -196,20 +203,20 @@ fn walk(
     }
     if node.get("allOf").is_some() {
         // Not a shape this grammar generates today; serde judges it.
-        return None;
+        return Vec::new();
     }
     match value {
         toml::Value::Table(table) => walk_table(root, node, table, path),
-        toml::Value::Array(items) => {
-            let item_schema = node.get("items")?;
-            items.iter().find_map(|item| walk(root, item_schema, item, path))
-        },
-        _ => None,
+        toml::Value::Array(items) => node.get("items").map_or_default(|item_schema| {
+            items.iter().flat_map(|item| walk(root, item_schema, item, path)).collect()
+        }),
+        _ => Vec::new(),
     }
 }
 
 /// A value under `anyOf` / `oneOf` is refused only when every arm that could hold it refuses
-/// it; the refusal then names every key any of those arms takes.
+/// it; the refusals are then the first arm's, each naming every key any of those arms takes
+/// in its table.
 ///
 /// An arm of an internally tagged enum names its tag as a `const` (`source = "jwt"`). A table
 /// writing another tag cannot be that arm, as serde reads it, so the arm is not consulted:
@@ -220,26 +227,33 @@ fn walk_arms(
     arms: &[Value],
     value: &toml::Value,
     path: &mut Vec<String>,
-) -> Option<UnknownKey> {
+) -> Vec<UnknownKey> {
     let arms = arms
         .iter()
         .filter(|arm| follow(root, arm).get("type").and_then(Value::as_str) != Some("null"))
         .filter(|arm| tag_admits(root, arm, value));
-    let mut refused: Option<UnknownKey> = None;
+    let mut refused: Option<Vec<UnknownKey>> = None;
     for arm in arms {
-        let unknown = walk(root, arm, value, path)?;
+        let unknown = walk(root, arm, value, path);
+        if unknown.is_empty() {
+            // An arm takes the value.
+            return Vec::new();
+        }
         match &mut refused {
             None => refused = Some(unknown),
             Some(first) => {
-                for key in unknown.accepted {
-                    if !first.accepted.contains(&key) {
-                        first.accepted.push(key);
+                for found in first.iter_mut() {
+                    let in_table = unknown.iter().filter(|other| other.table == found.table);
+                    for key in in_table.flat_map(|other| &other.accepted) {
+                        if !found.accepted.contains(key) {
+                            found.accepted.push(key.clone());
+                        }
                     }
                 }
             },
         }
     }
-    refused
+    refused.unwrap_or_default()
 }
 
 /// Whether `value` could be `arm`: false when the arm's tag (a property with a string
@@ -263,15 +277,16 @@ fn walk_table(
     node: &Value,
     table: &toml::Table,
     path: &mut Vec<String>,
-) -> Option<UnknownKey> {
+) -> Vec<UnknownKey> {
     let node = follow(root, node);
     let properties = node.get("properties").and_then(Value::as_object);
     let additional = node.get("additionalProperties");
+    let mut found = Vec::new();
     for (key, value) in table {
         let schema = match (properties.and_then(|p| p.get(key)), additional) {
             (Some(schema), _) | (None, Some(schema @ Value::Object(_))) => schema,
             (None, Some(Value::Bool(false))) => {
-                return Some(UnknownKey {
+                found.push(UnknownKey {
                     table:    path.join("."),
                     key:      key.clone(),
                     accepted: properties.map_or_default(|p| {
@@ -281,18 +296,16 @@ fn walk_table(
                             .collect()
                     }),
                 });
+                continue;
             },
             // An open table, or one this walk cannot judge: serde reads it.
             (None, _) => continue,
         };
         path.push(key.clone());
-        let unknown = walk(root, schema, value, path);
+        found.extend(walk(root, schema, value, path));
         path.pop();
-        if unknown.is_some() {
-            return unknown;
-        }
     }
-    None
+    found
 }
 
 #[cfg(test)]

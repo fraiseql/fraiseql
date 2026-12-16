@@ -211,6 +211,11 @@ write instead. Its `config` keeps the whole refusal:
             "also_in": null}}
 ```
 
+A refused `fraiseql.toml` is refused for every key at once: one run lists each spelling it
+no longer takes, each key never applied, each spelling of the server's file, each schema
+table beside a document and each key the grammar does not take. A key under a table
+already refused by name is not listed again as unknown.
+
 In `config`, `table` is dotted (`security.rate_limiting`) and empty for a top-level key;
 `key` is `null` when the whole table is refused; `replacement` is what to write instead,
 when there is something; `belongs_in` names the file a misplaced setting belongs in, when
