@@ -299,6 +299,20 @@ pub(crate) fn refusal_hint(diagnostic: &ConfigDiagnostic) -> String {
         (DiagnosticCode::SetTwice, _) => {
             format!("{spelling} is set in a second file too; keep one of the two")
         },
+        // A schema document's codes: no configuration refusal carries one.
+        (
+            DiagnosticCode::DuplicateName
+            | DiagnosticCode::UnknownType
+            | DiagnosticCode::UnknownField
+            | DiagnosticCode::InvalidIdentifier
+            | DiagnosticCode::InvalidValue
+            | DiagnosticCode::Missing
+            | DiagnosticCode::NoSource
+            | DiagnosticCode::InjectOrder
+            | DiagnosticCode::Retry
+            | DiagnosticCode::RunAs,
+            _,
+        ) => format!("{spelling} was refused; see the detail"),
     }
 }
 

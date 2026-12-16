@@ -4,12 +4,17 @@
 //! The project configuration (`fraiseql.toml`) and the server's configuration file refuse
 //! a spelling with the same codes, so a tool driving `fraiseql` can tell a refused
 //! configuration from any other failure, and find the key, without parsing the message.
+//!
+//! [`DiagnosticCode`] is the one registry of diagnostic codes: those of a refused
+//! configuration (`E-CONFIG-*`) and those `fraiseql compile` gives a schema document
+//! (`E-SCHEMA-*` for an error, `W-SCHEMA-*` for a warning).
 
 use std::fmt;
 
 use serde::Serialize;
 
-/// The kind of a configuration refusal. Stable: tools match on [`Self::as_str`].
+/// The kind of a diagnostic: a configuration refusal, or an error or warning in a schema
+/// document. Stable: tools match on [`Self::as_str`], and a code is never renamed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum DiagnosticCode {
     /// A spelling the file no longer takes; the replacement names the one it takes.
@@ -35,11 +40,41 @@ pub enum DiagnosticCode {
     /// agree: neither could win without a rule nobody wrote down. `also_in` names the other.
     #[serde(rename = "E-CONFIG-SET-TWICE")]
     SetTwice,
+    /// Two declarations of one kind share a name, or two sources share a cursor.
+    #[serde(rename = "E-SCHEMA-DUPLICATE-NAME")]
+    DuplicateName,
+    /// A reference to a type, enum or scalar nobody declared.
+    #[serde(rename = "E-SCHEMA-UNKNOWN-TYPE")]
+    UnknownType,
+    /// A reference to a field the type does not have.
+    #[serde(rename = "E-SCHEMA-UNKNOWN-FIELD")]
+    UnknownField,
+    /// A name that is not a usable SQL identifier, or a reserved character in a name.
+    #[serde(rename = "E-SCHEMA-INVALID-IDENTIFIER")]
+    InvalidIdentifier,
+    /// A value outside what its key takes.
+    #[serde(rename = "E-SCHEMA-INVALID-VALUE")]
+    InvalidValue,
+    /// A declaration lacks something it cannot work without.
+    #[serde(rename = "E-SCHEMA-MISSING")]
+    Missing,
+    /// A list query names no view to read from.
+    #[serde(rename = "W-SCHEMA-NO-SOURCE")]
+    NoSource,
+    /// A mutation injects parameters, which its function must declare last.
+    #[serde(rename = "W-SCHEMA-INJECT-ORDER")]
+    InjectOrder,
+    /// An observer's retry settings make it never run, or retry at once.
+    #[serde(rename = "W-SCHEMA-RETRY")]
+    Retry,
+    /// A source or function runs with more authority than it may need.
+    #[serde(rename = "W-SCHEMA-RUN-AS")]
+    RunAs,
 }
 
 impl DiagnosticCode {
     /// Every code, in the order the documentation lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 17] = [
         Self::Retired,
         Self::Unread,
         Self::Unapplied,
@@ -47,6 +82,16 @@ impl DiagnosticCode {
         Self::Disagrees,
         Self::UnknownKey,
         Self::SetTwice,
+        Self::DuplicateName,
+        Self::UnknownType,
+        Self::UnknownField,
+        Self::InvalidIdentifier,
+        Self::InvalidValue,
+        Self::Missing,
+        Self::NoSource,
+        Self::InjectOrder,
+        Self::Retry,
+        Self::RunAs,
     ];
 
     /// The code as tools see it, such as `E-CONFIG-RETIRED`.
@@ -60,6 +105,16 @@ impl DiagnosticCode {
             Self::Disagrees => "E-CONFIG-DISAGREES",
             Self::UnknownKey => "E-CONFIG-UNKNOWN-KEY",
             Self::SetTwice => "E-CONFIG-SET-TWICE",
+            Self::DuplicateName => "E-SCHEMA-DUPLICATE-NAME",
+            Self::UnknownType => "E-SCHEMA-UNKNOWN-TYPE",
+            Self::UnknownField => "E-SCHEMA-UNKNOWN-FIELD",
+            Self::InvalidIdentifier => "E-SCHEMA-INVALID-IDENTIFIER",
+            Self::InvalidValue => "E-SCHEMA-INVALID-VALUE",
+            Self::Missing => "E-SCHEMA-MISSING",
+            Self::NoSource => "W-SCHEMA-NO-SOURCE",
+            Self::InjectOrder => "W-SCHEMA-INJECT-ORDER",
+            Self::Retry => "W-SCHEMA-RETRY",
+            Self::RunAs => "W-SCHEMA-RUN-AS",
         }
     }
 }

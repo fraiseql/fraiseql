@@ -49,6 +49,20 @@ disagreed, and the promise was the part that was wrong.
   `with_tenant_registry` and read it with `tenant_registry()`. See
   `docs/architecture/grpc.md`.
 
+- **A schema document that does not validate exits 2, and `--json` failures print on
+  stdout with every diagnostic (#1647).** `fraiseql compile` reports every error the
+  validator finds in one run, each with a stable code (`E-SCHEMA-*`, `W-SCHEMA-*` for a
+  warning), a path, a message and a suggestion. A refused schema exits 2 where it exited 1,
+  as a refused configuration already did. Under `--json`, the error document of any failed
+  command goes to stdout, where it went to stderr, and stdout holds nothing else: the
+  validation report and the line naming the config are on stderr. Its
+  `error.diagnostics` replaces `error.diagnostic`: a refused configuration is one
+  diagnostic whose `config` is what `error.diagnostic` was, with `path` (`table.key`) and
+  `suggestion` (its replacement) beside it. A script that read the error from stderr reads
+  stdout; one that read `error.diagnostic.X` reads `error.diagnostics[0].config.X`; one that
+  took exit 1 for a refused schema takes 2. Embedders: `ValidationError` has a `code`
+  field. The codes are listed in `docs/architecture/config-vs-settings.md`.
+
 - **`fraiseql_server::error::ErrorExtensions` has an `identifier` field (#3173);
   embedders only.** A literal that builds one adds `identifier: None`.
 

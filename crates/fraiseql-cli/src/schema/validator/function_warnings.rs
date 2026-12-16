@@ -11,6 +11,7 @@
 //! `after:mutation`, `after:ingest` and `after:capture`. A request-path function runs
 //! as its caller, and a scheduled source re-scopes each write to its message's tenant.
 
+use fraiseql_core::utils::config_diagnostic::DiagnosticCode;
 use fraiseql_functions::triggers::registry::ParsedTrigger;
 
 use super::types::{ErrorSeverity, ValidationError};
@@ -78,6 +79,7 @@ fn dispatched_through_the_bridge(trigger: &str) -> bool {
 
 const fn warning(message: String, path: String) -> ValidationError {
     ValidationError {
+        code: DiagnosticCode::RunAs,
         message,
         path,
         severity: ErrorSeverity::Warning,

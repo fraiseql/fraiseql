@@ -409,19 +409,15 @@ pub async fn compile_to_schema(
 
     if !validation_report.is_valid() {
         validation_report.print();
-        // The errors themselves, not only their count: a caller of `compile_to_schema` that
-        // is not a terminal (an embedder, `fraiseql run`) has nothing else to read (#1530).
-        let errors: Vec<String> = validation_report
-            .errors
-            .iter()
-            .filter(|e| e.severity == crate::schema::validator::ErrorSeverity::Error)
-            .map(|e| format!("{} ({})", e.message, e.path))
-            .collect();
-        anyhow::bail!(
-            "Schema validation failed with {} error(s):\n  - {}",
-            validation_report.error_count(),
-            errors.join("\n  - ")
-        );
+        // Every error and warning, each with its code: the runner reports them as refused
+        // input (exit 2). The message lists the errors too, for a caller of
+        // `compile_to_schema` that is not a terminal (an embedder, `fraiseql run`) and reads
+        // nothing else (#1530).
+        return Err(crate::diagnostic::Refused {
+            what:        "Schema validation",
+            diagnostics: validation_report.errors.iter().map(Into::into).collect(),
+        }
+        .into());
     }
 
     // Print warnings if any
@@ -1045,9 +1041,10 @@ pub async fn run(
     }
 
     // Which config an artifact was compiled with is not answerable from the artifact,
-    // so every compile says it, before the work that could fail (#1387).
+    // so every compile says it, before the work that could fail (#1387). On stderr, so a
+    // refused compile's stdout is left to its `--json` document.
     let config = ConfigSource::resolve(Path::new(input), config.map(Path::new))?;
-    println!("Config: {config}");
+    eprintln!("Config: {config}");
 
     let opts = CompileOptions {
         input,
