@@ -3056,6 +3056,18 @@ disagreed, and the promise was the part that was wrong.
   name is not reported again as unknown, and the catch-all `[fraiseql]` refusal is given
   only for what no other refusal names. One refusal keeps its message.
 
+- **A drifted schema key and a row isolation gap are each a coded diagnostic, every one
+  in one run (#1647).** A schema document's key under a spelling the compiler does not
+  read is `E-SCHEMA-RETIRED`, with the key it reads as the suggestion, and a key where the
+  document does not take it is `E-SCHEMA-MISPLACED`. Under `[tenancy] mode = "row"`, an
+  optional tenant claim, an injection that leaves the tenant out, a type both shared and
+  per tenant, and each type a root returns that is neither are `E-TENANCY-*`
+  diagnostics. Each was a first-only refusal exiting 1; it is now refused input, exiting 2,
+  with every diagnostic under `--json`. Row isolation that scopes nothing is reported once,
+  not again as each undeclared type. An undeclared type is now its own diagnostic, where
+  the types were one bulleted message. `reject_drifted_keys` and
+  `validate_tenant_annotations` return a `Refused`; `drifted_keys` lists the diagnostics.
+
 - **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
   resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`
   renders it (`message`, `code`, `extensions`), where it returned the bare message. The

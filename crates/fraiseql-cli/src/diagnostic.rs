@@ -43,6 +43,32 @@ pub struct Diagnostic {
     pub config:     Option<ConfigDiagnostic>,
 }
 
+impl Diagnostic {
+    /// An error at `path`, with no suggestion yet.
+    #[must_use]
+    pub fn error(
+        code: DiagnosticCode,
+        path: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            severity: Severity::Error,
+            path: path.into(),
+            message: message.into(),
+            suggestion: None,
+            config: None,
+        }
+    }
+
+    /// The same diagnostic, suggesting `suggestion`.
+    #[must_use]
+    pub fn suggesting(mut self, suggestion: impl Into<String>) -> Self {
+        self.suggestion = Some(suggestion.into());
+        self
+    }
+}
+
 impl From<&ConfigDiagnostic> for Diagnostic {
     fn from(refusal: &ConfigDiagnostic) -> Self {
         let path = match (refusal.table.as_str(), refusal.key.as_deref()) {
@@ -102,6 +128,21 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+impl Refused {
+    /// `Ok` when `diagnostics` is empty, else the input refused with every one of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Refused`] when there is a diagnostic.
+    pub fn unless_empty(what: &'static str, diagnostics: Vec<Diagnostic>) -> Result<(), Self> {
+        if diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(Self { what, diagnostics })
+        }
+    }
+}
 
 /// The diagnostics `error` carries at any depth of its chain: a [`Refused`]'s, or the one a
 /// [`ConfigDiagnostic`] makes. Empty when the error is not refused input.

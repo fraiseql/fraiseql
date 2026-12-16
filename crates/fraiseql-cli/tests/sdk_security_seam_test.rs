@@ -40,7 +40,7 @@ use serde_json::json;
 /// The ordering is the point. The guard has to see the raw JSON, because after
 /// deserialization a drifted key is indistinguishable from an absent one.
 fn compile(raw: &serde_json::Value) -> Result<fraiseql_core::schema::CompiledSchema, String> {
-    reject_drifted_keys(raw)?;
+    reject_drifted_keys(raw).map_err(|e| e.to_string())?;
     let intermediate: IntermediateSchema =
         serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
     SchemaConverter::convert(intermediate).map_err(|e| e.to_string())

@@ -299,7 +299,8 @@ pub(crate) fn refusal_hint(diagnostic: &ConfigDiagnostic) -> String {
         (DiagnosticCode::SetTwice, _) => {
             format!("{spelling} is set in a second file too; keep one of the two")
         },
-        // A schema document's codes: no configuration refusal carries one.
+        // A schema document's codes, and row isolation's: no configuration refusal carries
+        // one.
         (
             DiagnosticCode::DuplicateName
             | DiagnosticCode::UnknownType
@@ -310,7 +311,14 @@ pub(crate) fn refusal_hint(diagnostic: &ConfigDiagnostic) -> String {
             | DiagnosticCode::NoSource
             | DiagnosticCode::InjectOrder
             | DiagnosticCode::Retry
-            | DiagnosticCode::RunAs,
+            | DiagnosticCode::RunAs
+            | DiagnosticCode::SchemaRetired
+            | DiagnosticCode::SchemaMisplaced
+            | DiagnosticCode::OptionalTenantClaim
+            | DiagnosticCode::NothingScoped
+            | DiagnosticCode::MissingTenantInject
+            | DiagnosticCode::SharedAndScoped
+            | DiagnosticCode::UndeclaredTenancy,
             _,
         ) => format!("{spelling} was refused; see the detail"),
     }

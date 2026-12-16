@@ -16,12 +16,19 @@
 //!    tenant claim to its function is scoped by it. Anything else is a compile error: an
 //!    unannotated type is either shared or a per-tenant type its author forgot to annotate, and
 //!    only the author can say which.
+//!
+//! Every refusal is reported in one run, each as a coded [`Diagnostic`]. One stops the
+//! rest: when no type is annotated, the checks that read which types are scoped would each
+//! report every root again, so they do not run.
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Result, bail};
+use fraiseql_core::utils::config_diagnostic::DiagnosticCode;
 
-use crate::schema::intermediate::{IntermediateSchema, IntermediateType};
+use crate::{
+    diagnostic::{Diagnostic, Refused},
+    schema::intermediate::{IntermediateSchema, IntermediateType},
+};
 
 /// Index of types annotated with `@tenant_id` and their annotated field names.
 ///
@@ -76,28 +83,42 @@ impl AnnotatedTypeIndex {
 ///
 /// # Errors
 ///
-/// Returns an error if no type carries a `@tenant_id` annotation, if a query or mutation
-/// explicitly sets `inject` without including the annotated field, or if a type a root
-/// returns is neither annotated nor listed in `shared_types` (or is both).
+/// Returns every refusal found: an operation that makes the tenant claim optional, no type
+/// carrying a `@tenant_id` annotation, a query or mutation that explicitly sets `inject`
+/// without including the annotated field, or a type a root returns that is neither
+/// annotated nor listed in `shared_types` (or is both).
 pub fn validate_tenant_annotations(
     schema: &mut IntermediateSchema,
     tenant_claim: &str,
     shared_types: &[String],
-) -> Result<()> {
+) -> Result<(), Refused> {
+    let mut found = Vec::new();
     // #1418: an optional claim passes NULL when the token lacks it, and a function must
     // never receive a NULL tenant. Checked on every operation, annotated or not.
     let optional_tenant = format!("jwt_optional:{tenant_claim}");
-    let operations = schema
+    let queries = schema
         .queries
         .iter()
-        .map(|q| ("Query", &q.name, &q.inject))
-        .chain(schema.mutations.iter().map(|m| ("Mutation", &m.name, &m.inject)));
-    for (kind, name, inject) in operations {
-        if let Some((param, _)) = inject.iter().find(|(_, source)| **source == optional_tenant) {
-            bail!(
-                "{kind} '{name}': inject param '{param}' makes the tenant claim \
-                 '{tenant_claim}' optional. The tenant claim is never optional; use \
-                 'jwt:{tenant_claim}'."
+        .enumerate()
+        .map(|(i, q)| ("Query", format!("queries[{i}]"), &q.name, &q.inject));
+    let mutations = schema
+        .mutations
+        .iter()
+        .enumerate()
+        .map(|(i, m)| ("Mutation", format!("mutations[{i}]"), &m.name, &m.inject));
+    for (kind, at, name, inject) in queries.chain(mutations) {
+        for (param, _) in inject.iter().filter(|(_, source)| **source == optional_tenant) {
+            found.push(
+                Diagnostic::error(
+                    DiagnosticCode::OptionalTenantClaim,
+                    format!("{at}.inject_params.{param}"),
+                    format!(
+                        "{kind} '{name}': inject param '{param}' makes the tenant claim \
+                         '{tenant_claim}' optional. The tenant claim is never optional; use \
+                         'jwt:{tenant_claim}'."
+                    ),
+                )
+                .suggesting(format!("`jwt:{tenant_claim}`")),
             );
         }
     }
@@ -109,37 +130,45 @@ pub fn validate_tenant_annotations(
     // that matches nothing is a security control configured to do nothing; say so, with
     // the scope of the no-op, and name the setting for isolation enforced elsewhere.
     if !index.has_annotations() {
-        bail!(
-            "[tenancy] mode = \"row\" matched 0 of {} types: no field carries the \
-             @tenant_id directive, so no query would be scoped to the caller's tenant. Mark \
-             the field that holds the tenant on each per-tenant type with @tenant_id. If row \
-             isolation is enforced by database RLS instead, remove `mode = \"row\"` and \
-             declare `[security] multi_tenant = true` with \
-             `[security.rls] enabled = true`.",
-            schema.types.len()
-        );
+        found.push(Diagnostic::error(
+            DiagnosticCode::NothingScoped,
+            "types",
+            format!(
+                "[tenancy] mode = \"row\" matched 0 of {} types: no field carries the \
+                 @tenant_id directive, so no query would be scoped to the caller's tenant. \
+                 Mark the field that holds the tenant on each per-tenant type with @tenant_id. \
+                 If row isolation is enforced by database RLS instead, remove `mode = \"row\"` \
+                 and declare `[security] multi_tenant = true` with \
+                 `[security.rls] enabled = true`.",
+                schema.types.len()
+            ),
+        ));
+        return Refused::unless_empty(WHAT, found);
     }
 
+    let inject_source = format!("jwt:{tenant_claim}");
+
     // Validate and auto-inject on queries
-    for query in &mut schema.queries {
+    for (i, query) in schema.queries.iter_mut().enumerate() {
         if let Some(fields) = index.fields_for_type(&query.return_type) {
-            for field_name in fields {
-                let inject_source = format!("jwt:{tenant_claim}");
+            for field_name in sorted(fields) {
                 if query.inject.is_empty() {
                     // Auto-inject: no explicit inject → safe to add
-                    query.inject.insert(field_name.clone(), inject_source);
+                    query.inject.insert(field_name.clone(), inject_source.clone());
                 } else if !query.inject.contains_key(field_name) {
                     // Explicit inject exists but missing tenant field → error
-                    bail!(
-                        "Query '{}' references @tenant_id-annotated type '{}' but \
-                         lacks inject_params for '{}'. Add `inject.{} = \"{}\"` or \
-                         remove the explicit inject to use auto-injection.",
-                        query.name,
-                        query.return_type,
+                    found.push(missing_inject(
+                        format!("queries[{i}].inject_params"),
+                        format!(
+                            "Query '{}' references @tenant_id-annotated type '{}' but lacks \
+                             inject_params for '{field_name}'. Add `inject.{field_name} = \
+                             \"{inject_source}\"` or remove the explicit inject to use \
+                             auto-injection.",
+                            query.name, query.return_type,
+                        ),
                         field_name,
-                        field_name,
-                        inject_source,
-                    );
+                        &inject_source,
+                    ));
                 }
                 // If inject already contains the field → ok, no action needed
             }
@@ -153,28 +182,29 @@ pub fn validate_tenant_annotations(
     // the writer receives it. So a mutation that already passes the tenant claim — under
     // any parameter name — is scoped, and adding a second argument for the annotated field
     // would only break its function's arity (#1386). One that passes it nowhere is refused.
-    for mutation in &mut schema.mutations {
+    for (i, mutation) in schema.mutations.iter_mut().enumerate() {
         if let Some(fields) = index.fields_for_type(&mutation.return_type) {
-            let inject_source = format!("jwt:{tenant_claim}");
             if mutation.inject.values().any(|source| *source == inject_source) {
                 continue;
             }
-            for field_name in fields {
+            for field_name in sorted(fields) {
                 if mutation.inject.is_empty() {
                     mutation.inject.insert(field_name.clone(), inject_source.clone());
                 } else if !mutation.inject.contains_key(field_name) {
-                    bail!(
-                        "Mutation '{}' returns @tenant_id-annotated type '{}' but passes the \
-                         tenant to its function under no parameter: none of its inject_params \
-                         reads '{}'. Add one (for example `inject.{} = \"{}\"`, named after the \
-                         function's tenant parameter), or remove the explicit inject to use \
-                         auto-injection.",
-                        mutation.name,
-                        mutation.return_type,
-                        inject_source,
+                    found.push(missing_inject(
+                        format!("mutations[{i}].inject_params"),
+                        format!(
+                            "Mutation '{}' returns @tenant_id-annotated type '{}' but passes \
+                             the tenant to its function under no parameter: none of its \
+                             inject_params reads '{inject_source}'. Add one (for example \
+                             `inject.{field_name} = \"{inject_source}\"`, named after the \
+                             function's tenant parameter), or remove the explicit inject to use \
+                             auto-injection.",
+                            mutation.name, mutation.return_type,
+                        ),
                         field_name,
-                        inject_source,
-                    );
+                        &inject_source,
+                    ));
                 }
             }
         }
@@ -193,60 +223,81 @@ pub fn validate_tenant_annotations(
     // returned only by a mutation still needs its own declaration.
     let queried_types: HashSet<String> =
         schema.queries.iter().map(|q| q.return_type.clone()).collect();
-    for typ in &mut schema.types {
+    for (i, typ) in schema.types.iter_mut().enumerate() {
         if queried_types.contains(&typ.name) {
             continue;
         }
         let Some(fields) = index.fields_for_type(&typ.name) else {
             continue;
         };
-        for field_name in fields {
-            let inject_source = format!("jwt:{tenant_claim}");
+        for field_name in sorted(fields) {
             if typ.inject_params.is_empty() {
-                typ.inject_params.insert(field_name.clone(), inject_source);
+                typ.inject_params.insert(field_name.clone(), inject_source.clone());
             } else if !typ.inject_params.contains_key(field_name) {
-                bail!(
-                    "Type '{}' is @tenant_id-annotated on field '{}' and no query returns \
-                     it, so its scoping has to live on the type — but its explicit \
-                     inject_params lack '{}'. Add `inject_params.{} = \"{}\"`, or remove \
-                     the explicit inject_params to use auto-injection.",
-                    typ.name,
+                found.push(missing_inject(
+                    format!("types[{i}].inject_params"),
+                    format!(
+                        "Type '{}' is @tenant_id-annotated on field '{field_name}' and no query \
+                         returns it, so its scoping has to live on the type — but its explicit \
+                         inject_params lack '{field_name}'. Add `inject_params.{field_name} = \
+                         \"{inject_source}\"`, or remove the explicit inject_params to use \
+                         auto-injection.",
+                        typ.name,
+                    ),
                     field_name,
-                    field_name,
-                    field_name,
-                    inject_source,
-                );
+                    &inject_source,
+                ));
             }
         }
     }
 
-    refuse_undeclared_root_types(schema, &index, tenant_claim, shared_types)
+    found.extend(undeclared_root_types(schema, &index, tenant_claim, shared_types));
+    Refused::unless_empty(WHAT, found)
 }
 
-/// Refuse a type a root returns that carries no `@tenant_id` and is not declared shared, and a
+/// What a refused row isolation is, for the prose.
+const WHAT: &str = "@tenant_id validation";
+
+/// `fields` in name order, so a type with two annotated fields reports them alike each run.
+fn sorted(fields: &HashSet<String>) -> Vec<&String> {
+    let mut fields: Vec<&String> = fields.iter().collect();
+    fields.sort();
+    fields
+}
+
+fn missing_inject(path: String, message: String, field: &str, source: &str) -> Diagnostic {
+    Diagnostic::error(DiagnosticCode::MissingTenantInject, path, message)
+        .suggesting(format!("`inject_params.{field} = \"{source}\"`"))
+}
+
+/// A type a root returns that carries no `@tenant_id` and is not declared shared, and a
 /// type declared shared that carries one.
-fn refuse_undeclared_root_types(
+fn undeclared_root_types(
     schema: &IntermediateSchema,
     index: &AnnotatedTypeIndex,
     tenant_claim: &str,
     shared_types: &[String],
-) -> Result<()> {
+) -> Vec<Diagnostic> {
     let is_shared = |name: &str| shared_types.iter().any(|shared| shared == name);
-    let mut contradictions: Vec<String> = schema
+    let type_index = |name: &str| schema.types.iter().position(|typ| typ.name == name);
+    let mut found: Vec<Diagnostic> = schema
         .types
         .iter()
-        .filter(|typ| is_shared(&typ.name) && index.fields_for_type(&typ.name).is_some())
-        .map(|typ| format!("'{}'", typ.name))
+        .enumerate()
+        .filter(|(_, typ)| is_shared(&typ.name) && index.fields_for_type(&typ.name).is_some())
+        .map(|(i, typ)| {
+            Diagnostic::error(
+                DiagnosticCode::SharedAndScoped,
+                format!("types[{i}]"),
+                format!(
+                    "type '{}' is listed in [tenancy] shared_types and carries a @tenant_id \
+                     field: a type cannot be both per-tenant and shared. Remove the type from \
+                     shared_types, or the @tenant_id directive from its field.",
+                    typ.name
+                ),
+            )
+        })
         .collect();
-    if !contradictions.is_empty() {
-        contradictions.sort();
-        bail!(
-            "type(s) {} are listed in [tenancy] shared_types and carry a @tenant_id \
-             field: a type cannot be both per-tenant and shared. Remove the type from \
-             shared_types, or the @tenant_id directive from its field.",
-            contradictions.join(", ")
-        );
-    }
 
     let tenant_source = format!("jwt:{tenant_claim}");
     let mut roots: Vec<(String, &str)> = Vec::new();
@@ -273,22 +324,26 @@ fn refuse_undeclared_root_types(
         for type_name in object_types_returned(schema, return_type) {
             if index.fields_for_type(type_name).is_none() && !is_shared(type_name) {
                 let entry = format!("'{type_name}' (returned by {root})");
-                if !undeclared.contains(&entry) {
-                    undeclared.push(entry);
+                if undeclared.contains(&entry) {
+                    continue;
                 }
+                found.push(Diagnostic::error(
+                    DiagnosticCode::UndeclaredTenancy,
+                    type_index(type_name)
+                        .map_or_else(|| "types".to_string(), |i| format!("types[{i}]")),
+                    format!(
+                        "[tenancy] mode = \"row\" scopes a root by the @tenant_id field of the \
+                         type it returns, and {entry} has none and is not declared shared. Mark \
+                         the field that holds the tenant on each per-tenant type with \
+                         @tenant_id. If every tenant reads the same rows of a type, list it in \
+                         [tenancy] shared_types."
+                    ),
+                ));
+                undeclared.push(entry);
             }
         }
     }
-    if undeclared.is_empty() {
-        return Ok(());
-    }
-    bail!(
-        "[tenancy] mode = \"row\" scopes a root by the @tenant_id field of the type it \
-         returns, and these types have none and are not declared shared:\n  - {}\n\
-         Mark the field that holds the tenant on each per-tenant type with @tenant_id. If every \
-         tenant reads the same rows of a type, list it in [tenancy] shared_types.",
-        undeclared.join("\n  - ")
-    )
+    found
 }
 
 /// The object types a root returning `return_type` serves: the type itself, a union's

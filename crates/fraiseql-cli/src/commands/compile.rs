@@ -248,8 +248,7 @@ pub async fn compile_to_schema(
         // Must run on the raw JSON: after deserialization the evidence is gone, which is
         // precisely the defect — an unread key becomes an empty default and nothing
         // downstream can distinguish "no scope declared" from "scope declared and lost".
-        crate::schema::intermediate::reject_drifted_keys(&raw)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::schema::intermediate::reject_drifted_keys(&raw)?;
 
         document_declares_naming = raw.get("naming_convention").is_some();
         // A runtime section the document carries is held to the checks its TOML table is.

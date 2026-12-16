@@ -6,8 +6,9 @@
 //! configuration from any other failure, and find the key, without parsing the message.
 //!
 //! [`DiagnosticCode`] is the one registry of diagnostic codes: those of a refused
-//! configuration (`E-CONFIG-*`) and those `fraiseql compile` gives a schema document
-//! (`E-SCHEMA-*` for an error, `W-SCHEMA-*` for a warning).
+//! configuration (`E-CONFIG-*`), those `fraiseql compile` gives a schema document
+//! (`E-SCHEMA-*` for an error, `W-SCHEMA-*` for a warning), and those of a row-isolated
+//! schema that leaves a root unscoped (`E-TENANCY-*`).
 
 use std::fmt;
 
@@ -70,11 +71,33 @@ pub enum DiagnosticCode {
     /// A source or function runs with more authority than it may need.
     #[serde(rename = "W-SCHEMA-RUN-AS")]
     RunAs,
+    /// A schema document key under a spelling the compiler does not read: another SDK's,
+    /// the other authoring surface's, or one removed. The suggestion names the key it reads.
+    #[serde(rename = "E-SCHEMA-RETIRED")]
+    SchemaRetired,
+    /// A schema document key where the document does not take it.
+    #[serde(rename = "E-SCHEMA-MISPLACED")]
+    SchemaMisplaced,
+    /// Row isolation's tenant claim made optional: a caller without it would read unscoped.
+    #[serde(rename = "E-TENANCY-OPTIONAL-CLAIM")]
+    OptionalTenantClaim,
+    /// Row isolation is configured and no type carries `@tenant_id`: nothing is scoped.
+    #[serde(rename = "E-TENANCY-NOTHING-SCOPED")]
+    NothingScoped,
+    /// An explicit injection that leaves out the tenant a returned type is scoped by.
+    #[serde(rename = "E-TENANCY-MISSING-INJECT")]
+    MissingTenantInject,
+    /// A type listed as shared by every tenant that also carries `@tenant_id`.
+    #[serde(rename = "E-TENANCY-SHARED-AND-SCOPED")]
+    SharedAndScoped,
+    /// A type a root returns that carries no `@tenant_id` and is not listed as shared.
+    #[serde(rename = "E-TENANCY-UNDECLARED-TYPE")]
+    UndeclaredTenancy,
 }
 
 impl DiagnosticCode {
     /// Every code, in the order the documentation lists them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 24] = [
         Self::Retired,
         Self::Unread,
         Self::Unapplied,
@@ -92,6 +115,13 @@ impl DiagnosticCode {
         Self::InjectOrder,
         Self::Retry,
         Self::RunAs,
+        Self::SchemaRetired,
+        Self::SchemaMisplaced,
+        Self::OptionalTenantClaim,
+        Self::NothingScoped,
+        Self::MissingTenantInject,
+        Self::SharedAndScoped,
+        Self::UndeclaredTenancy,
     ];
 
     /// The code as tools see it, such as `E-CONFIG-RETIRED`.
@@ -115,6 +145,13 @@ impl DiagnosticCode {
             Self::InjectOrder => "W-SCHEMA-INJECT-ORDER",
             Self::Retry => "W-SCHEMA-RETRY",
             Self::RunAs => "W-SCHEMA-RUN-AS",
+            Self::SchemaRetired => "E-SCHEMA-RETIRED",
+            Self::SchemaMisplaced => "E-SCHEMA-MISPLACED",
+            Self::OptionalTenantClaim => "E-TENANCY-OPTIONAL-CLAIM",
+            Self::NothingScoped => "E-TENANCY-NOTHING-SCOPED",
+            Self::MissingTenantInject => "E-TENANCY-MISSING-INJECT",
+            Self::SharedAndScoped => "E-TENANCY-SHARED-AND-SCOPED",
+            Self::UndeclaredTenancy => "E-TENANCY-UNDECLARED-TYPE",
         }
     }
 }

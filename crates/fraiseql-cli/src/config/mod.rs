@@ -543,6 +543,10 @@ pub(crate) fn unapplied_keys(table: &toml::Table) -> Vec<ConfigDiagnostic> {
 /// Every key `[grpc]` no longer takes that `table` writes, by name rather than as the
 /// `unknown field` the section's `deny_unknown_fields` would report, each with what decides
 /// the served surface instead.
+/// What replaces a key `[grpc]` no longer takes, in `fraiseql.toml` and in a schema document.
+pub(crate) const GRPC_REMOVED_KEY_REPLACEMENT: &str =
+    "the methods of the descriptor set (`protoc --descriptor_set_out`)";
+
 pub(crate) fn removed_grpc_keys(table: &toml::Table) -> Vec<ConfigDiagnostic> {
     let Some(grpc) = table.get("grpc").and_then(toml::Value::as_table) else {
         return Vec::new();
@@ -557,7 +561,7 @@ pub(crate) fn removed_grpc_keys(table: &toml::Table) -> Vec<ConfigDiagnostic> {
                 key,
                 fraiseql_core::schema::grpc_removed_key_refusal(key),
             )
-            .with_replacement("the methods of the descriptor set (`protoc --descriptor_set_out`)")
+            .with_replacement(GRPC_REMOVED_KEY_REPLACEMENT)
         })
         .collect()
 }

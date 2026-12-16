@@ -223,6 +223,13 @@ no longer takes, each key never applied, each spelling of the server's file, eac
 table beside a document and each key the grammar does not take. A key under a table
 already refused by name is not listed again as unknown.
 
+A schema document is held to the same rule: one run lists each key it declares under a
+spelling the compiler does not read, or where the document does not take it. Under
+`[tenancy] mode = "row"`, one run lists each root the schema leaves unscoped: an optional
+tenant claim, an injection that leaves the tenant out, a type both shared and per tenant,
+and each type a root returns that is neither. When no type carries `@tenant_id` at all,
+that is said once, and the types are not each listed again as undeclared.
+
 In `config`, `table` is dotted (`security.rate_limiting`) and empty for a top-level key;
 `key` is `null` when the whole table is refused; `replacement` is what to write instead,
 when there is something; `belongs_in` names the file a misplaced setting belongs in, when
@@ -253,6 +260,13 @@ its own exit status.
 | `W-SCHEMA-INJECT-ORDER` | A warning: a mutation injects parameters, which its function must declare last |
 | `W-SCHEMA-RETRY` | A warning: an observer's retry settings make it never run, or retry at once |
 | `W-SCHEMA-RUN-AS` | A warning: a source or function runs with more authority than it may need |
+| `E-SCHEMA-RETIRED` | A schema document key under a spelling the compiler does not read (another SDK's, the TOML surface's, or a removed key); the suggestion names the key it reads |
+| `E-SCHEMA-MISPLACED` | A schema document key where the document does not take it, such as `expose` on a subscription or `validation_rules` on an argument |
+| `E-TENANCY-OPTIONAL-CLAIM` | Row isolation's tenant claim injected as optional (`jwt_optional:`); the suggestion is the required form |
+| `E-TENANCY-NOTHING-SCOPED` | `[tenancy] mode = "row"` and no type carries `@tenant_id` |
+| `E-TENANCY-MISSING-INJECT` | An explicit `inject_params` that leaves out the tenant of the `@tenant_id` type it returns |
+| `E-TENANCY-SHARED-AND-SCOPED` | A type listed in `[tenancy] shared_types` that also carries `@tenant_id` |
+| `E-TENANCY-UNDECLARED-TYPE` | A type a root returns that carries no `@tenant_id` and is not listed in `[tenancy] shared_types` |
 
 ### Exit Codes
 

@@ -83,3 +83,16 @@ fn the_diagnostics_are_found_under_any_context() {
     assert_eq!(diagnostics_of(&error), vec![Diagnostic::from(&config)]);
     assert_eq!(diagnostics_of(&anyhow::anyhow!("file not found")), Vec::<Diagnostic>::new());
 }
+
+#[test]
+fn nothing_found_is_not_refused_and_anything_found_is() {
+    assert_eq!(Refused::unless_empty("Schema validation", Vec::new()), Ok(()));
+    let found = refused().diagnostics;
+    assert_eq!(
+        Refused::unless_empty("Schema validation", found.clone()),
+        Err(Refused {
+            what:        "Schema validation",
+            diagnostics: found,
+        })
+    );
+}

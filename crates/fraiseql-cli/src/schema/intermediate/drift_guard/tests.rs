@@ -34,7 +34,7 @@ fn an_empty_schema_passes() {
 fn the_legacy_inject_key_is_named_with_its_replacement() {
     let raw = json!({"queries": [{"name": "orders", "inject": {"tenant_id": "jwt:org_id"}}]});
 
-    let err = reject_drifted_keys(&raw).expect_err("`inject` must be refused");
+    let err = reject_drifted_keys(&raw).expect_err("`inject` must be refused").to_string();
 
     assert!(err.contains("orders"), "must name the operation: {err}");
     assert!(err.contains("`inject`"), "must name the key found: {err}");
@@ -45,7 +45,9 @@ fn the_legacy_inject_key_is_named_with_its_replacement() {
 fn a_drifted_inject_key_on_a_mutation_is_refused() {
     let raw = json!({"mutations": [{"name": "createOrder", "inject": {"t": "jwt:org_id"}}]});
 
-    let err = reject_drifted_keys(&raw).expect_err("mutations must be checked too");
+    let err = reject_drifted_keys(&raw)
+        .expect_err("mutations must be checked too")
+        .to_string();
     assert!(err.contains("createOrder"), "{err}");
 }
 
@@ -62,7 +64,9 @@ fn every_drifted_scope_spelling_is_refused_and_named() {
             "types": [{"name": "Order", "fields": [{"name": "ssn", key: "hr:view_pii"}]}]
         });
 
-        let err = reject_drifted_keys(&raw).expect_err(&format!("`{key}` must be refused"));
+        let err = reject_drifted_keys(&raw)
+            .expect_err(&format!("`{key}` must be refused"))
+            .to_string();
 
         assert!(err.contains("Order.ssn"), "`{key}`: must name the field: {err}");
         assert!(err.contains(key), "`{key}`: must name the key found: {err}");
@@ -82,7 +86,8 @@ fn the_toml_return_array_spelling_is_named_with_its_replacement() {
         let raw = json!({collection: [{"name": "listTenants", "return_array": true}]});
 
         let err = reject_drifted_keys(&raw)
-            .expect_err(&format!("`return_array` must be refused in {collection}"));
+            .expect_err(&format!("`return_array` must be refused in {collection}"))
+            .to_string();
 
         assert!(err.contains("listTenants"), "must name the operation: {err}");
         assert!(err.contains("`return_array`"), "must name the key found: {err}");
@@ -120,7 +125,9 @@ fn an_unrelated_unknown_key_is_ignored() {
 /// A rule declared where the compiled schema has no slot for it names where it sits, which
 /// rule, and `instead`: serde's own `unknown field` message says none of that.
 fn assert_rules_refused(raw: &serde_json::Value, site: &str, instead: &str) {
-    let err = reject_drifted_keys(raw).expect_err("these validation rules must be refused");
+    let err = reject_drifted_keys(raw)
+        .expect_err("these validation rules must be refused")
+        .to_string();
 
     assert!(err.contains(site), "must name {site}: {err}");
     assert!(err.contains("`email`"), "must name the rule: {err}");
@@ -161,7 +168,9 @@ fn every_declared_rule_is_named() {
     let raw = json!({"mutations": [{"name": "op", "arguments": [{"name": "code", "type": "String",
         "validation_rules": [{"type": "email"}, {"type": "pattern", "value": {"pattern": "^a"}}]}]}]});
 
-    let err = reject_drifted_keys(&raw).expect_err("argument validation rules must be refused");
+    let err = reject_drifted_keys(&raw)
+        .expect_err("argument validation rules must be refused")
+        .to_string();
 
     assert!(err.contains("`email`") && err.contains("`pattern`"), "must name both: {err}");
 }
@@ -174,7 +183,9 @@ fn an_empty_validation_rules_list_is_refused_by_name_too() {
         {"name": "email", "type": "String", "validation_rules": []}
     ]}]});
 
-    let err = reject_drifted_keys(&raw).expect_err("the key does not bind on an argument");
+    let err = reject_drifted_keys(&raw)
+        .expect_err("the key does not bind on an argument")
+        .to_string();
 
     assert!(err.contains("'op(email)'") && err.contains("#3336"), "{err}");
 }
@@ -195,6 +206,6 @@ fn a_subscription_declaring_expose_is_refused_naming_it() {
     let raw = json!({
         "subscriptions": [{"name": "dueChanged", "return_type": "Item", "expose": "functions"}]
     });
-    let refused = reject_drifted_keys(&raw).expect_err("expose on a subscription");
+    let refused = reject_drifted_keys(&raw).expect_err("expose on a subscription").to_string();
     assert!(refused.contains("'dueChanged'") && refused.contains("`expose`"), "{refused}");
 }

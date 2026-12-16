@@ -3050,6 +3050,42 @@ mod tenancy_tests {
         assert!(err.to_string().contains("createUser"));
     }
 
+    /// A type annotated on two fields, under an injection that reads neither: one
+    /// diagnostic per field, in name order every run, though the index holds them in a set.
+    #[test]
+    fn two_annotated_fields_left_out_are_two_diagnostics_in_name_order() {
+        for _ in 0..16 {
+            let mut inject = IndexMap::new();
+            inject.insert("user_id".to_string(), "jwt:sub".to_string());
+            let mut schema = make_schema(
+                vec![make_type(
+                    "User",
+                    vec![
+                        make_tenant_id_field("org_id"),
+                        make_tenant_id_field("account_id"),
+                    ],
+                )],
+                vec![IntermediateQuery {
+                    name: "getUser".to_string(),
+                    return_type: "User".to_string(),
+                    inject,
+                    ..Default::default()
+                }],
+                vec![],
+            );
+            let refused = validate_tenant_annotations(&mut schema, "tenant_id", &[]).unwrap_err();
+            let suggestions: Vec<Option<&str>> =
+                refused.diagnostics.iter().map(|d| d.suggestion.as_deref()).collect();
+            assert_eq!(
+                suggestions,
+                [
+                    Some("`inject_params.account_id = \"jwt:tenant_id\"`"),
+                    Some("`inject_params.org_id = \"jwt:tenant_id\"`"),
+                ]
+            );
+        }
+    }
+
     // ── A type without @tenant_id is shared, or refused ─────────────────
 
     fn schema_querying_an_unannotated_type() -> IntermediateSchema {
