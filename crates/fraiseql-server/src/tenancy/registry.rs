@@ -13,7 +13,10 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use dashmap::{DashMap, mapref::entry::Entry};
+use dashmap::{
+    DashMap,
+    mapref::entry::{Entry, VacantEntry},
+};
 use fraiseql_core::{runtime::Executor, security::ActorType};
 use fraiseql_error::FraiseQLError;
 use serde::{Deserialize, Serialize};
@@ -470,23 +473,24 @@ impl HoldReason {
 /// What a retried held tenant is served with.
 pub struct ServedAgain {
     /// Its executor, built as its registration was.
-    pub executor:  Arc<Executor>,
+    pub executor: Arc<Executor>,
     /// Its quotas.
-    pub quota:     TenantQuota,
-    /// Whether it was stored suspended.
-    pub suspended: bool,
+    pub quota:    TenantQuota,
 }
 
 /// A stored tenant that is held, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldTenant {
     /// Why it is held.
-    pub reason: HoldReason,
+    pub reason:    HoldReason,
     /// When it was held.
-    pub since:  std::time::SystemTime,
+    pub since:     std::time::SystemTime,
     /// The schema its stored registration isolates it in, when it has one: what deleting
     /// it leaves behind.
-    pub schema: Option<String>,
+    pub schema:    Option<String>,
+    /// Whether its stored registration is suspended. Served again, by the retry or by a
+    /// registration, it is served suspended.
+    pub suspended: bool,
 }
 
 /// Retry hint (seconds) for a held tenant's data requests.
@@ -714,10 +718,7 @@ impl TenantExecutorRegistry {
             Entry::Vacant(vacant) => {
                 #[cfg(test)]
                 self.paused_before_replacing_an_entry(vacant.key());
-                if self.held.remove(vacant.key()).is_some() {
-                    self.publish_held();
-                }
-                vacant.insert(entry);
+                self.serve_in_place_of_hold(vacant, entry);
                 true
             },
         }
@@ -1025,11 +1026,35 @@ impl TenantExecutorRegistry {
         self.tenants.iter().map(|e| e.key().clone()).collect()
     }
 
+    /// Serve `entry` at `vacant`'s key in place of the key's hold, if it has one, in the
+    /// status the hold was stored in. The retry and a registration both serve a held tenant
+    /// through here, so a tenant stored suspended is served suspended either way.
+    fn serve_in_place_of_hold(
+        &self,
+        vacant: VacantEntry<'_, String, TenantEntry>,
+        entry: TenantEntry,
+    ) {
+        if let Some((_, held)) = self.held.remove(vacant.key()) {
+            if held.suspended {
+                entry.set_status(TenantStatus::Suspended);
+            }
+            self.publish_held();
+        }
+        vacant.insert(entry);
+    }
+
     /// Hold `key`: its data requests answer 503 with `Retry-After` until it is registered
-    /// again or removed. Returns `false`, holding nothing, when `key` is registered and
-    /// served.
+    /// again or removed. `suspended` is whether its stored registration is suspended: the
+    /// status it is served in again. Returns `false`, holding nothing, when `key` is
+    /// registered and served.
     #[must_use = "a hold on a served tenant is refused"]
-    pub fn hold(&self, key: &str, reason: HoldReason, schema: Option<String>) -> bool {
+    pub fn hold(
+        &self,
+        key: &str,
+        reason: HoldReason,
+        schema: Option<String>,
+        suspended: bool,
+    ) -> bool {
         match self.tenants.entry(key.to_string()) {
             Entry::Occupied(_) => false,
             Entry::Vacant(vacant) => {
@@ -1039,6 +1064,7 @@ impl TenantExecutorRegistry {
                         reason,
                         since: std::time::SystemTime::now(),
                         schema,
+                        suspended,
                     },
                 );
                 self.publish_held();
@@ -1072,11 +1098,7 @@ impl TenantExecutorRegistry {
                         let entry = TenantEntry::new(served.executor)
                             .with_quota(served.quota)
                             .with_default_minute_budget(self.default_minute_budget);
-                        if served.suspended {
-                            entry.set_status(TenantStatus::Suspended);
-                        }
-                        self.held.remove(vacant.key());
-                        vacant.insert(entry);
+                        self.serve_in_place_of_hold(vacant, entry);
                     },
                     Err(reason) => {
                         self.held.insert(
@@ -1085,6 +1107,7 @@ impl TenantExecutorRegistry {
                                 reason,
                                 since: std::time::SystemTime::now(),
                                 schema: seen.schema.clone(),
+                                suspended: seen.suspended,
                             },
                         );
                     },

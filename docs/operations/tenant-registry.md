@@ -122,7 +122,8 @@ served. While a tenant is held:
 - `/health` answers `degraded`, with the number of held tenants under `tenants.held`, and the
   gauge `fraiseql_tenants_held` counts them. The status code stays 200.
 - It can be registered again (`PUT`), which serves it if the registration succeeds, or
-  deleted. It cannot be suspended or resumed, and no domain can be mapped to it.
+  deleted. It cannot be suspended or resumed, and no domain can be mapped to it. Registered
+  again, it is served as it was stored: suspended, if it was stored suspended.
 
 Why it is held decides what happens next:
 

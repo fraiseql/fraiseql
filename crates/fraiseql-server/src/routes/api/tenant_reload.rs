@@ -73,7 +73,7 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<Held
                     .ok()
                     .and_then(|record| isolating_schema(&tenant.key, record));
                 let retried = reason.retried();
-                if registry.hold(&tenant.key, reason, schema) {
+                if registry.hold(&tenant.key, reason, schema, tenant.suspended) {
                     held += 1;
                     if let Some(seen) = registry.held(&tenant.key).filter(|_| retried) {
                         pending.push(HeldForRetry { tenant, seen });
@@ -108,7 +108,6 @@ pub async fn retry(state: AppState, mut pending: Vec<HeldForRetry>, interval: st
                 Ok((executor, record)) => Ok(ServedAgain {
                     executor,
                     quota: record.quota.clone(),
-                    suspended: held.tenant.suspended,
                 }),
                 // Still not answering: the hold stands as it was, and is tried again.
                 Err(reason) if reason.retried() => {

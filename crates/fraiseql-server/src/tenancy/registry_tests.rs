@@ -1147,7 +1147,7 @@ mod held {
     #[test]
     fn a_held_tenant_answers_503_with_retry_after_and_no_detail() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         match served(&registry, "acme") {
             Err(FraiseQLError::ServiceUnavailable {
                 message,
@@ -1163,7 +1163,7 @@ mod held {
     #[test]
     fn a_held_tenant_reports_held() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Held));
         assert_eq!(TenantStatus::Held.as_str(), "held");
     }
@@ -1171,16 +1171,21 @@ mod held {
     #[test]
     fn an_unknown_key_is_still_unauthorized() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         assert!(matches!(served(&registry, "globex"), Err(FraiseQLError::Authorization { .. })));
     }
 
     #[test]
     fn held_tenants_are_listed_by_key_with_their_reasons() {
         let registry = registry();
-        assert!(registry.hold("globex", HoldReason::Refused("schema refused".to_string()), None));
+        assert!(registry.hold(
+            "globex",
+            HoldReason::Refused("schema refused".to_string()),
+            None,
+            false
+        ));
         for key in ["initech", "acme", "umbrella"] {
-            assert!(registry.hold(key, unreachable(), None));
+            assert!(registry.hold(key, unreachable(), None, false));
         }
         let held = registry.held_tenants();
         let keys: Vec<&str> = held.iter().map(|(key, _)| key.as_str()).collect();
@@ -1200,7 +1205,7 @@ mod held {
     fn a_hold_never_displaces_a_served_tenant() {
         let registry = registry();
         registry.upsert("acme", tenant_executor("acme"));
-        assert!(!registry.hold("acme", unreachable(), None));
+        assert!(!registry.hold("acme", unreachable(), None, false));
         assert!(served(&registry, "acme").is_ok());
         assert!(registry.held("acme").is_none());
     }
@@ -1208,7 +1213,7 @@ mod held {
     #[test]
     fn registering_a_held_tenant_again_serves_it() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         registry.upsert("acme", tenant_executor("acme"));
         assert!(served(&registry, "acme").is_ok());
         assert!(registry.held("acme").is_none());
@@ -1218,7 +1223,7 @@ mod held {
     #[test]
     fn registering_a_held_tenant_again_with_a_quota_serves_it() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         registry.upsert_with_quota("acme", tenant_executor("acme"), TenantQuota::default());
         assert!(served(&registry, "acme").is_ok());
         assert!(registry.held("acme").is_none());
@@ -1239,8 +1244,8 @@ mod held {
         };
         let registry = registry();
         metrics::with_local_recorder(&recorder, || {
-            assert!(registry.hold("acme", unreachable(), None));
-            assert!(registry.hold("globex", unreachable(), None));
+            assert!(registry.hold("acme", unreachable(), None, false));
+            assert!(registry.hold("globex", unreachable(), None, false));
         });
         assert_eq!(gauge().as_deref(), Some("2"));
         metrics::with_local_recorder(&recorder, || registry.remove("acme").unwrap());
@@ -1250,7 +1255,7 @@ mod held {
         });
         assert_eq!(gauge().as_deref(), Some("0"));
         metrics::with_local_recorder(&recorder, || {
-            assert!(registry.hold("initech", unreachable(), None));
+            assert!(registry.hold("initech", unreachable(), None, false));
         });
         assert_eq!(gauge().as_deref(), Some("1"));
         metrics::with_local_recorder(&recorder, || {
@@ -1266,7 +1271,7 @@ mod held {
     #[test]
     fn removing_a_held_tenant_forgets_it() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         assert!(registry.remove("acme").is_ok());
         assert!(registry.held("acme").is_none());
         assert!(matches!(served(&registry, "acme"), Err(FraiseQLError::Authorization { .. })));
@@ -1281,16 +1286,15 @@ mod held {
 
     fn served_now(label: &'static str) -> Result<ServedAgain, HoldReason> {
         Ok(ServedAgain {
-            executor:  tenant_executor(label),
-            quota:     TenantQuota::default(),
-            suspended: false,
+            executor: tenant_executor(label),
+            quota:    TenantQuota::default(),
         })
     }
 
     #[test]
     fn a_retry_serves_a_tenant_still_held_as_it_was_seen() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         let seen = registry.held("acme").unwrap();
         let executor = tenant_executor("acme");
         let quota = TenantQuota {
@@ -1298,9 +1302,8 @@ mod held {
             ..TenantQuota::default()
         };
         let served = ServedAgain {
-            executor:  executor.clone(),
-            quota:     quota.clone(),
-            suspended: false,
+            executor: executor.clone(),
+            quota:    quota.clone(),
         };
         assert!(registry.settle_held("acme", &seen, Ok(served)));
         assert!(served_by(&registry, "acme", &executor));
@@ -1314,21 +1317,57 @@ mod held {
     #[test]
     fn a_retry_serves_a_stored_suspension_with_the_tenant() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, true));
         let seen = registry.held("acme").unwrap();
-        let served = ServedAgain {
-            executor:  tenant_executor("acme"),
-            quota:     TenantQuota::default(),
-            suspended: true,
-        };
-        assert!(registry.settle_held("acme", &seen, Ok(served)));
+        assert!(registry.settle_held("acme", &seen, served_now("acme")));
+        assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Suspended));
+    }
+
+    /// A held tenant registered again is served as it was stored, as a served one
+    /// registered again keeps its status.
+    #[test]
+    fn a_registration_serves_a_stored_suspension_with_the_tenant() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None, true));
+        assert!(registry.upsert_with_quota(
+            "acme",
+            tenant_executor("acme"),
+            TenantQuota::default()
+        ));
+        assert_eq!(registry.held("acme"), None);
+        assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Suspended));
+    }
+
+    /// A tenant stored active and held is served active.
+    #[test]
+    fn a_registration_serves_a_tenant_held_active_as_active() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None, false));
+        assert!(registry.upsert_with_quota(
+            "acme",
+            tenant_executor("acme"),
+            TenantQuota::default()
+        ));
+        assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Active));
+    }
+
+    /// A retry that fails again keeps the stored suspension for the next one.
+    #[test]
+    fn a_retry_that_fails_again_keeps_the_stored_suspension() {
+        let registry = registry();
+        assert!(registry.hold("acme", unreachable(), None, true));
+        let seen = registry.held("acme").unwrap();
+        assert!(registry.settle_held("acme", &seen, Err(unreachable())));
+        let seen = registry.held("acme").unwrap();
+        assert!(seen.suspended, "{seen:?}");
+        assert!(registry.settle_held("acme", &seen, served_now("acme")));
         assert_eq!(registry.tenant_status("acme").ok(), Some(TenantStatus::Suspended));
     }
 
     #[test]
     fn a_retry_that_fails_again_holds_the_tenant_with_the_new_reason() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         let seen = registry.held("acme").unwrap();
         let refused = HoldReason::Refused("schema refused".to_string());
         assert!(registry.settle_held("acme", &seen, Err(refused.clone())));
@@ -1339,7 +1378,7 @@ mod held {
     #[test]
     fn a_retry_never_displaces_a_tenant_registered_again() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         let seen = registry.held("acme").unwrap();
         let registered = tenant_executor("acme-put");
         registry.upsert("acme", registered.clone());
@@ -1354,7 +1393,7 @@ mod held {
     #[test]
     fn a_retry_never_brings_back_a_deleted_tenant() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         let seen = registry.held("acme").unwrap();
         registry.remove("acme").unwrap();
         assert!(!registry.settle_held("acme", &seen, served_now("acme-retry")));
@@ -1367,11 +1406,11 @@ mod held {
     #[test]
     fn a_retry_settles_only_the_hold_it_read() {
         let registry = registry();
-        assert!(registry.hold("acme", unreachable(), None));
+        assert!(registry.hold("acme", unreachable(), None, false));
         let seen = registry.held("acme").unwrap();
         registry.remove("acme").unwrap();
         let newer = HoldReason::Refused("held anew".to_string());
-        assert!(registry.hold("acme", newer.clone(), None));
+        assert!(registry.hold("acme", newer.clone(), None, false));
         assert!(!registry.settle_held("acme", &seen, served_now("acme-retry")));
         assert_eq!(registry.held("acme").map(|held| held.reason), Some(newer));
     }

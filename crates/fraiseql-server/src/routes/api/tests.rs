@@ -1462,6 +1462,7 @@ mod tenant_admin_tests {
                 "acme",
                 HoldReason::Unreachable("connection refused".to_string()),
                 Some("tenant_acme".to_string()),
+                false,
             ));
             state
         }
@@ -1483,7 +1484,7 @@ mod tenant_admin_tests {
         async fn deleting_a_held_tenant_without_a_schema_answers_removed() {
             let state = make_multitenant_state();
             let registry = state.tenant_registry().unwrap();
-            assert!(registry.hold("acme", HoldReason::Refused("x".to_string()), None));
+            assert!(registry.hold("acme", HoldReason::Refused("x".to_string()), None, false));
             let answer = answer(delete_tenant(&state, "acme", false).await);
             assert_eq!(answer.status, "removed");
             assert_eq!(answer.schema_retained, None);
@@ -1709,7 +1710,8 @@ mod tenant_admin_tests {
                 assert!(registry.hold(
                     "globex",
                     HoldReason::Unreachable("connection refused".to_string()),
-                    None
+                    None,
+                    false
                 ));
                 Self {
                     state,
@@ -2553,7 +2555,8 @@ mod tenant_admin_tests {
                     assert!(registry.hold(
                         "globex",
                         HoldReason::Unreachable("connection refused".to_string()),
-                        None
+                        None,
+                        false
                     ));
 
                     let (registered, deleted) = forced(
