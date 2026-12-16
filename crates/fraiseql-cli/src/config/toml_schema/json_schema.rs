@@ -63,5 +63,11 @@ pub fn unknown_key(file: &toml::Table) -> Option<UnknownKey> {
     config_schema::unknown_key(schema(), file)
 }
 
+/// Every key in `file` that no table of `fraiseql.toml` takes.
+#[must_use]
+pub fn unknown_keys(file: &toml::Table) -> Vec<UnknownKey> {
+    config_schema::unknown_keys(schema(), file)
+}
+
 #[cfg(test)]
 mod tests;

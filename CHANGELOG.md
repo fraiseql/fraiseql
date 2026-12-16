@@ -3032,6 +3032,13 @@ disagreed, and the promise was the part that was wrong.
   that is not a host name is answered `400`. With `[tenancy.persistence]`, the registry
   keeps it in that form, and `DELETE` removes it under any spelling.
 
+- **A refused `fraiseql.toml` lists every refused key in one run (#1647).** Each spelling
+  the file no longer takes, each key never applied, each server-file spelling, each schema
+  table beside a document and each key the grammar does not take is a diagnostic of the
+  same run, where the first one alone was reported. A key under a table already refused by
+  name is not reported again as unknown, and the catch-all `[fraiseql]` refusal is given
+  only for what no other refusal names. One refusal keeps its message.
+
 - **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
   resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`
   renders it (`message`, `code`, `extensions`), where it returned the bare message. The

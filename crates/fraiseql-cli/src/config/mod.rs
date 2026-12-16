@@ -71,28 +71,28 @@ const AUTHORING_SECTIONS: &[&str] = &[
     "analytics",
 ];
 
-/// Refuse the first top-level key of [`AUTHORING_SECTIONS`] that `table` sets.
-///
-/// # Errors
-///
-/// Returns an error naming the table and where it belongs.
-pub(crate) fn refuse_misplaced_sections(table: &toml::Table) -> Result<()> {
-    if let Some(name) = AUTHORING_SECTIONS.iter().find(|name| table.contains_key(**name)) {
-        return Err(ConfigDiagnostic::new(
-            DiagnosticCode::Misplaced,
-            name,
-            "",
-            format!(
-                "fraiseql.toml: `{name}` does not belong in a project configuration, the \
-                 fraiseql.toml read beside a schema document: it authors the schema, which the \
-                 schema document does here. Declare it there, or author the schema in TOML and \
-                 pass that file as the compile input (`fraiseql compile <schema>.toml`)."
-            ),
-        )
-        .with_belongs_in(SCHEMA_DOCUMENT)
-        .into());
-    }
-    Ok(())
+/// Every top-level key of [`AUTHORING_SECTIONS`] that `table` sets, each refused with where
+/// it belongs.
+pub(crate) fn misplaced_sections(table: &toml::Table) -> Vec<ConfigDiagnostic> {
+    AUTHORING_SECTIONS
+        .iter()
+        .filter(|name| table.contains_key(**name))
+        .map(|name| {
+            ConfigDiagnostic::new(
+                DiagnosticCode::Misplaced,
+                name,
+                "",
+                format!(
+                    "fraiseql.toml: `{name}` does not belong in a project configuration, the \
+                     fraiseql.toml read beside a schema document: it authors the schema, which \
+                     the schema document does here. Declare it there, or author the schema in \
+                     TOML and pass that file as the compile input (`fraiseql compile \
+                     <schema>.toml`)."
+                ),
+            )
+            .with_belongs_in(SCHEMA_DOCUMENT)
+        })
+        .collect()
 }
 
 /// Keys `fraiseql.toml` once accepted that `fraiseql run` never applied: the section, the
@@ -240,7 +240,7 @@ pub(crate) fn refusal(
     ConfigDiagnostic::new(code, table, key, message).into()
 }
 
-/// `error`, its configuration diagnostic (if it carries one) naming the file `path`.
+/// `error`, its configuration diagnostics (if it carries any) naming the file `path`.
 ///
 /// A refusal is raised where the table is read, which does not know the path; the loader
 /// that read the file names it on the way out.
@@ -248,30 +248,113 @@ pub(crate) fn name_the_file(mut error: anyhow::Error, path: &str) -> anyhow::Err
     if let Some(diagnostic) = error.downcast_mut::<ConfigDiagnostic>() {
         diagnostic.file.get_or_insert_with(|| path.to_owned());
     }
+    if let Some(refused) = error.downcast_mut::<crate::diagnostic::Refused>() {
+        for config in refused.diagnostics.iter_mut().filter_map(|d| d.config.as_mut()) {
+            config.file.get_or_insert_with(|| path.to_owned());
+        }
+    }
     error
 }
 
-/// Refuse the first spelling of [`RETIRED_SPELLINGS`] that `table` writes.
+/// Every refusal of `table` by name, after `prior` (refusals of the file the caller made
+/// first), in the order the walks run: keys never applied, retired spellings, removed
+/// `[grpc]` keys, server-file spellings, then the keys the grammar does not take. A key under
+/// a table or key already refused by name is not reported again as unknown: the refusal by
+/// name says what to write instead.
+pub(crate) fn refusals(prior: Vec<ConfigDiagnostic>, table: &toml::Table) -> Vec<ConfigDiagnostic> {
+    let mut found = prior;
+    found.extend(unapplied_keys(table));
+    found.extend(retired_spellings(table));
+    found.extend(removed_grpc_keys(table));
+    found.extend(server_file_spellings(table));
+    let refused: Vec<String> = found.iter().map(dotted).collect();
+    found.extend(unknown_keys(table).into_iter().filter(|unknown| {
+        let path = dotted(unknown);
+        !refused.iter().any(|r| path == *r || path.starts_with(&format!("{r}.")))
+    }));
+    found
+}
+
+/// Where `diagnostic` refuses: its table and key, dotted.
+fn dotted(diagnostic: &ConfigDiagnostic) -> String {
+    match (diagnostic.table.as_str(), diagnostic.key.as_deref()) {
+        (table, None) => table.to_owned(),
+        ("", Some(key)) => key.to_owned(),
+        (table, Some(key)) => format!("{table}.{key}"),
+    }
+}
+
+/// Refuse `found`: nothing when it is empty, the one refusal itself when there is one, and
+/// every one of them, as one refused input, when there are more.
 ///
 /// # Errors
 ///
-/// Returns an error naming the retired spelling and what replaced it.
-pub(crate) fn refuse_retired_spellings(table: &toml::Table) -> Result<()> {
-    for (section, key, retired) in RETIRED_SPELLINGS {
-        let Some(spelling) = written_spelling(table, section, key) else {
-            continue;
-        };
-        let message = retired.message(&spelling);
-        return Err(match retired {
-            Retired::Write(instead) | Retired::SpelledAs(instead) => {
-                ConfigDiagnostic::new(DiagnosticCode::Retired, section, key, message)
-                    .with_replacement(instead)
-                    .into()
-            },
-            Retired::Unread => refusal(DiagnosticCode::Unread, section, key, message),
-        });
+/// Returns the refusals `found` holds.
+pub(crate) fn refuse(found: Vec<ConfigDiagnostic>) -> Result<()> {
+    match <[ConfigDiagnostic; 1]>::try_from(found) {
+        Ok([one]) => Err(one.into()),
+        Err(found) if found.is_empty() => Ok(()),
+        Err(found) => Err(crate::diagnostic::Refused {
+            what:        "fraiseql.toml validation",
+            diagnostics: found.iter().map(Into::into).collect(),
+        }
+        .into()),
     }
-    Ok(())
+}
+
+/// Every spelling of [`RETIRED_SPELLINGS`] that `table` writes, each with what replaced it.
+///
+/// A retired table is refused only for what no other written spelling names: the catch-all
+/// `[fraiseql]`, written with only `[fraiseql.tenancy]` and `[fraiseql] schema_file`, is
+/// refused through those two alone.
+pub(crate) fn retired_spellings(table: &toml::Table) -> Vec<ConfigDiagnostic> {
+    let written: Vec<(&str, &str, &Retired, String)> = RETIRED_SPELLINGS
+        .iter()
+        .filter_map(|(section, key, retired)| {
+            written_spelling(table, section, key)
+                .map(|spelling| (*section, *key, retired, spelling))
+        })
+        .collect();
+    written
+        .iter()
+        .filter(|(section, key, ..)| !key.is_empty() || !named_elsewhere(table, section, &written))
+        .map(|(section, key, retired, spelling)| {
+            let message = retired.message(spelling);
+            match retired {
+                Retired::Write(instead) | Retired::SpelledAs(instead) => {
+                    ConfigDiagnostic::new(DiagnosticCode::Retired, section, key, message)
+                        .with_replacement(instead)
+                },
+                Retired::Unread => {
+                    ConfigDiagnostic::new(DiagnosticCode::Unread, section, key, message)
+                },
+            }
+        })
+        .collect()
+}
+
+/// Whether every entry of the table at `section` is named by another written spelling: a
+/// key of it (`section`, key), or a table under it (`section.entry`, or deeper).
+fn named_elsewhere(
+    table: &toml::Table,
+    section: &str,
+    written: &[(&str, &str, &Retired, String)],
+) -> bool {
+    let mut found = Some(table);
+    for part in section.split('.').filter(|part| !part.is_empty()) {
+        found = found.and_then(|t| t.get(part)).and_then(toml::Value::as_table);
+    }
+    found.is_some_and(|entries| {
+        !entries.is_empty()
+            && entries.keys().all(|entry| {
+                let under = format!("{section}.{entry}");
+                written.iter().any(|(other, key, ..)| {
+                    (*other == section && key == entry)
+                        || *other == under
+                        || other.starts_with(&format!("{under}."))
+                })
+            })
+    })
 }
 
 /// Where a spelling of the server's configuration file belongs instead.
@@ -327,47 +410,43 @@ const SERVER_FILE_SPELLINGS: &[(&str, &str, ServerFile)] = &[
     ("tenancy", "storage_quota", ServerFile::ReadThere),
 ];
 
-/// Refuse the first spelling of [`SERVER_FILE_SPELLINGS`] that `table` writes.
-///
-/// # Errors
-///
-/// Returns an error naming the spelling, the server's configuration file, and what
-/// `fraiseql.toml` writes instead.
-pub(crate) fn refuse_server_file_spellings(table: &toml::Table) -> Result<()> {
-    for (section, key, belongs) in SERVER_FILE_SPELLINGS {
-        let Some(spelling) = written_spelling(table, section, key) else {
-            continue;
-        };
-        let diagnostic = ConfigDiagnostic::new(
-            DiagnosticCode::Misplaced,
-            section,
-            key,
-            belongs.message(&spelling),
-        )
-        .with_belongs_in(SERVER_FILE);
-        return Err(match belongs {
-            ServerFile::SpelledHere(instead) => diagnostic.with_replacement(instead),
-            ServerFile::ReadThere => diagnostic,
-        }
-        .into());
-    }
-    Ok(())
+/// Every spelling of [`SERVER_FILE_SPELLINGS`] that `table` writes, each naming the server's
+/// configuration file and what `fraiseql.toml` writes instead.
+pub(crate) fn server_file_spellings(table: &toml::Table) -> Vec<ConfigDiagnostic> {
+    SERVER_FILE_SPELLINGS
+        .iter()
+        .filter_map(|(section, key, belongs)| {
+            let spelling = written_spelling(table, section, key)?;
+            let diagnostic = ConfigDiagnostic::new(
+                DiagnosticCode::Misplaced,
+                section,
+                key,
+                belongs.message(&spelling),
+            )
+            .with_belongs_in(SERVER_FILE);
+            Some(match belongs {
+                ServerFile::SpelledHere(instead) => diagnostic.with_replacement(instead),
+                ServerFile::ReadThere => diagnostic,
+            })
+        })
+        .collect()
 }
 
-/// Refuse the first key `fraiseql.toml`'s grammar does not take, naming where it was written
-/// and the accepted spelling nearest to it.
+/// Every key `fraiseql.toml`'s grammar does not take, each naming where it was written and
+/// the accepted spelling nearest to it.
 ///
-/// Runs after the refusals that know a key by name (retired, never applied, misplaced), so a
-/// key one of them names keeps its own advice.
-pub(crate) fn refuse_unknown_keys(table: &toml::Table) -> Result<()> {
-    let Some(unknown) = toml_schema::json_schema::unknown_key(table) else {
-        return Ok(());
-    };
-    Err(fraiseql_core::utils::config_diagnostic::schema::unknown_key_diagnostic(
-        "fraiseql.toml",
-        &unknown,
-    )
-    .into())
+/// [`refusals`] runs it after the refusals that know a key by name (retired, never applied,
+/// misplaced), and drops what they name, so such a key keeps its own advice.
+pub(crate) fn unknown_keys(table: &toml::Table) -> Vec<ConfigDiagnostic> {
+    toml_schema::json_schema::unknown_keys(table)
+        .iter()
+        .map(|unknown| {
+            fraiseql_core::utils::config_diagnostic::schema::unknown_key_diagnostic(
+                "fraiseql.toml",
+                unknown,
+            )
+        })
+        .collect()
 }
 
 /// What a key of [`UNAPPLIED_KEYS`] is told.
@@ -439,53 +518,48 @@ pub(crate) fn refused_keys() -> Vec<RefusedKey> {
     retired.chain(server_file).chain(unapplied).chain(section).collect()
 }
 
-/// Refuse the first key of [`UNAPPLIED_KEYS`] that `table` sets.
-///
-/// # Errors
-///
-/// Returns an error naming the key and what to do instead.
-pub(crate) fn refuse_unapplied_keys(table: &toml::Table) -> Result<()> {
-    for (section, key, instead) in UNAPPLIED_KEYS {
-        let mut found = Some(table);
-        for part in section.split('.') {
-            found = found.and_then(|t| t.get(part)).and_then(toml::Value::as_table);
-        }
-        if found.is_some_and(|t| t.contains_key(*key)) {
-            return Err(refusal(
+/// Every key of [`UNAPPLIED_KEYS`] that `table` sets, each with what to do instead.
+pub(crate) fn unapplied_keys(table: &toml::Table) -> Vec<ConfigDiagnostic> {
+    UNAPPLIED_KEYS
+        .iter()
+        .filter(|(section, key, _)| {
+            let mut found = Some(table);
+            for part in section.split('.') {
+                found = found.and_then(|t| t.get(part)).and_then(toml::Value::as_table);
+            }
+            found.is_some_and(|t| t.contains_key(*key))
+        })
+        .map(|(section, key, instead)| {
+            ConfigDiagnostic::new(
                 DiagnosticCode::Unapplied,
                 section,
                 key,
                 unapplied_message(section, key, instead),
-            ));
-        }
-    }
-    Ok(())
+            )
+        })
+        .collect()
 }
 
-/// Refuse a key `[grpc]` no longer takes, by name rather than as the `unknown field` the
-/// section's `deny_unknown_fields` would report.
-///
-/// # Errors
-///
-/// Returns an error naming the key and what decides the served surface instead.
-pub(crate) fn refuse_removed_grpc_keys(table: &toml::Table) -> Result<()> {
+/// Every key `[grpc]` no longer takes that `table` writes, by name rather than as the
+/// `unknown field` the section's `deny_unknown_fields` would report, each with what decides
+/// the served surface instead.
+pub(crate) fn removed_grpc_keys(table: &toml::Table) -> Vec<ConfigDiagnostic> {
     let Some(grpc) = table.get("grpc").and_then(toml::Value::as_table) else {
-        return Ok(());
+        return Vec::new();
     };
-    match fraiseql_core::schema::GRPC_REMOVED_KEYS
+    fraiseql_core::schema::GRPC_REMOVED_KEYS
         .iter()
-        .find(|key| grpc.contains_key(**key))
-    {
-        Some(key) => Err(ConfigDiagnostic::new(
-            DiagnosticCode::Retired,
-            "grpc",
-            key,
-            fraiseql_core::schema::grpc_removed_key_refusal(key),
-        )
-        .with_replacement("the methods of the descriptor set (`protoc --descriptor_set_out`)")
-        .into()),
-        None => Ok(()),
-    }
+        .filter(|key| grpc.contains_key(**key))
+        .map(|key| {
+            ConfigDiagnostic::new(
+                DiagnosticCode::Retired,
+                "grpc",
+                key,
+                fraiseql_core::schema::grpc_removed_key_refusal(key),
+            )
+            .with_replacement("the methods of the descriptor set (`protoc --descriptor_set_out`)")
+        })
+        .collect()
 }
 
 /// Refuse a `database_target` other than `postgresql` (compared case-insensitively).
