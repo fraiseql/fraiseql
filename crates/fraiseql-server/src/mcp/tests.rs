@@ -1382,3 +1382,45 @@ mod credential_tests {
         assert_ne!(result.is_error, Some(true), "{}", text(&result));
     }
 }
+
+/// An engine error reaches an agent as `/graphql` renders it, an `errors` array, so a
+/// refusal by rule names its identifier, and a server fault still carries none of the
+/// database's text under an enabled sanitizer.
+mod engine_error_tests {
+    #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+
+    use fraiseql_error::FraiseQLError;
+    use serde_json::{Value, json};
+
+    use crate::config::error_sanitization::{ErrorSanitizationConfig, ErrorSanitizer};
+
+    fn rendered(error: &FraiseQLError) -> Value {
+        let sanitizer = ErrorSanitizer::new(ErrorSanitizationConfig {
+            enabled: true,
+            ..ErrorSanitizationConfig::default()
+        });
+        serde_json::from_str(&super::super::handler::sanitize(&sanitizer, error)).unwrap()
+    }
+
+    #[test]
+    fn a_refusal_by_rule_names_its_identifier() {
+        let body = rendered(&FraiseQLError::Refused {
+            identifier: "region".into(),
+        });
+        assert_eq!(body.pointer("/errors/0/code"), Some(&json!("FORBIDDEN")), "{body}");
+        assert_eq!(body.pointer("/errors/0/message"), Some(&json!("Access denied")), "{body}");
+        assert_eq!(body.pointer("/errors/0/extensions/identifier"), Some(&json!("region")));
+    }
+
+    #[test]
+    fn a_server_fault_keeps_the_database_text_on_the_server() {
+        let body = rendered(&FraiseQLError::Database {
+            message:    "relation app.tb_secret does not exist".into(),
+            sql_state:  Some("42P01".into()),
+            constraint: None,
+        });
+        assert_eq!(body.pointer("/errors/0/code"), Some(&json!("DATABASE_ERROR")), "{body}");
+        assert!(!body.to_string().contains("tb_secret"), "{body}");
+        assert!(!body.to_string().contains("42P01"), "{body}");
+    }
+}

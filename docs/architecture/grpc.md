@@ -129,13 +129,14 @@ Errors map to status codes as follows, with sanitized messages:
 |--------------|-------------|
 | validation | `INVALID_ARGUMENT` |
 | unsupported | `UNIMPLEMENTED` |
-| authorization | `PERMISSION_DENIED` |
+| authorization, a [refusal written in SQL](../features/sql-refusals.md) | `PERMISSION_DENIED` |
 | service unavailable | `UNAVAILABLE` |
 | cost, rate limit, response size, storage quota | `RESOURCE_EXHAUSTED` |
 | anything else | `INTERNAL` |
 
 A server-streaming call refused before its first message answers with the same code, in
-its one trailers frame.
+its one trailers frame. A refusal written in SQL names its identifier in the metadata
+`x-fraiseql-identifier`, on a unary response and in a stream's trailers.
 
 A refusal that names a wait (the rate limit, or a spent per-minute cost window) carries
 it as `retry-after-ms` metadata: the wait HTTP sends in `Retry-After`, in milliseconds.

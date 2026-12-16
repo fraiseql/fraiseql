@@ -16,6 +16,7 @@
 | Serve text in several languages (localized fields, request locale) | [`docs/guides/localization.md`](guides/localization.md) |
 | Hold an input field's values to rules (email, pattern, length, range, …) | [`docs/features/input-rules.md`](features/input-rules.md) |
 | Understand what a missing non-null value returns | [`docs/features/non-null-completion.md`](features/non-null-completion.md) |
+| Refuse a request from SQL with an identifier the client maps (`forbidden:<identifier>`) | [`docs/features/sql-refusals.md`](features/sql-refusals.md) |
 | Write a `DateTime`, `LocalDateTime`, `Date` or `Time` value | [`docs/features/temporal-values.md`](features/temporal-values.md) |
 | Give SQL per-request values (claims, headers, literals) | [`docs/features/session-variables.md`](features/session-variables.md) |
 | Understand how paginated reads are ordered | [`docs/features/pagination.md`](features/pagination.md) |

@@ -661,7 +661,10 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
         FraiseQLError::Unsupported { .. } => tonic::Code::Unimplemented,
         // A refused caller must not be told the server broke, and a client cannot
         // retry its way out of a 403.
-        FraiseQLError::Authorization { .. } => tonic::Code::PermissionDenied,
+        // A rule written in SQL refused the request: a refusal too.
+        FraiseQLError::Authorization { .. } | FraiseQLError::Refused { .. } => {
+            tonic::Code::PermissionDenied
+        },
         // A policy backend that could not decide (#1374): retryable, and not a refusal.
         FraiseQLError::ServiceUnavailable { .. } => tonic::Code::Unavailable,
         // A read over `max_response_bytes` or `per_request_max` asked for more than the
@@ -727,9 +730,30 @@ pub(crate) fn engine_error_response(
 ) -> http::Response<TonicBody> {
     let code = grpc_code_for(&error);
     let wait = wait_secs(&error);
+    let identifier = refusal_identifier(&error);
     let mut response = grpc_error_response(code, &sanitizer.sanitize_error(error).to_string());
     insert_wait(response.headers_mut(), wait);
+    insert_identifier(response.headers_mut(), identifier.as_deref());
     response
+}
+
+/// The metadata key a refusal by a rule written in SQL names its identifier in,
+/// as Arrow Flight names it.
+pub(crate) const IDENTIFIER: &str = fraiseql_error::REFUSAL_IDENTIFIER_METADATA;
+
+/// The identifier `error` names, when a rule written in SQL refused the request.
+pub(crate) fn refusal_identifier(error: &FraiseQLError) -> Option<String> {
+    match error {
+        FraiseQLError::Refused { identifier } => Some(identifier.clone()),
+        _ => None,
+    }
+}
+
+/// Name a refusal's `identifier` in `metadata` as [`IDENTIFIER`]. No identifier sends nothing.
+pub(crate) fn insert_identifier(metadata: &mut http::HeaderMap, identifier: Option<&str>) {
+    if let Some(value) = identifier.and_then(|id| http::HeaderValue::from_str(id).ok()) {
+        metadata.insert(IDENTIFIER, value);
+    }
 }
 
 /// The metadata key a refusal names its wait in, in milliseconds: the wait HTTP sends in

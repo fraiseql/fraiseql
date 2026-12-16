@@ -90,7 +90,8 @@ with `meta` carrying `limit`/`offset` or `hasNextPage`/`hasPreviousPage`. Errors
 FORBIDDEN`, `404 NOT_FOUND`, `406 NOT_ACCEPTABLE`, `409 CONFLICT`, `413
 RESPONSE_TOO_LARGE`, `422 UNPROCESSABLE_ENTITY`, `429 RATE_LIMITED`, `503
 SERVICE_UNAVAILABLE`, `500 INTERNAL_SERVER_ERROR`. Database text never reaches the
-client.
+client. A rule written in SQL that refuses the request answers `403 FORBIDDEN` with
+`details.identifier` ([refusals written in SQL](../features/sql-refusals.md)).
 
 ### Stored values and their published types
 

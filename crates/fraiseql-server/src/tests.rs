@@ -623,6 +623,31 @@ mod error_tests {
         assert_eq!(graphql_err.code, ErrorCode::Forbidden);
     }
 
+    /// A rule written in SQL that refused the request is a refusal, naming the
+    /// rule's identifier, and an enabled sanitizer keeps both: neither is database text.
+    #[test]
+    fn test_from_fraiseql_error_refused_is_forbidden_naming_its_identifier() {
+        use fraiseql_core::error::FraiseQLError;
+
+        use crate::config::error_sanitization::{ErrorSanitizationConfig, ErrorSanitizer};
+        let err = FraiseQLError::Refused {
+            identifier: "region".into(),
+        };
+        let sanitizer = ErrorSanitizer::new(ErrorSanitizationConfig {
+            enabled: true,
+            ..ErrorSanitizationConfig::default()
+        });
+        let graphql_err = sanitizer.sanitize(GraphQLError::from_fraiseql_error(&err));
+        assert_eq!(graphql_err.code, ErrorCode::Forbidden);
+        assert_eq!(graphql_err.code.status_code(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(graphql_err.message, "Access denied");
+        assert_eq!(graphql_err.extensions.and_then(|e| e.identifier).as_deref(), Some("region"));
+        assert!(matches!(
+            sanitizer.sanitize_error(err),
+            FraiseQLError::Refused { identifier } if identifier == "region"
+        ));
+    }
+
     #[test]
     fn test_from_fraiseql_error_authentication_maps_to_unauthenticated() {
         use fraiseql_core::error::FraiseQLError;
@@ -640,6 +665,7 @@ mod error_tests {
             status:           Some(400),
             request_id:       Some("req-123".to_string()),
             retry_after_secs: None,
+            identifier:       None,
         };
 
         let error = GraphQLError::validation("Invalid").with_extensions(extensions);

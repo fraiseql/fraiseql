@@ -131,6 +131,16 @@ impl RestError {
         }
     }
 
+    /// 403 Forbidden by a rule written in SQL: [`forbidden`](Self::forbidden), naming
+    /// the rule's identifier in `details.identifier`.
+    #[must_use]
+    pub fn refused(identifier: &str) -> Self {
+        Self {
+            details: Some(json!({ "identifier": identifier })),
+            ..Self::forbidden()
+        }
+    }
+
     /// 503 Service Unavailable.
     ///
     /// Distinct from [`forbidden`](Self::forbidden) because the two say different
@@ -271,6 +281,7 @@ impl From<FraiseQLError> for RestError {
             | FraiseQLError::UnknownField { .. }
             | FraiseQLError::UnknownType { .. } => Self::bad_request(err.to_string()),
             FraiseQLError::Authorization { .. } => Self::forbidden(),
+            FraiseQLError::Refused { identifier } => Self::refused(identifier),
             FraiseQLError::Authentication { .. } => Self {
                 status:           StatusCode::UNAUTHORIZED,
                 code:             "UNAUTHENTICATED",

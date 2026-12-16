@@ -104,6 +104,10 @@ refusal `/graphql` gives raw text (`PERMISSION_DENIED`, "Raw queries are not per
   listed. Each descriptor's path is the view's `OptimizedView` ticket, so a listed
   descriptor can be passed back to `GetFlightInfo` or `GetSchema` unchanged.
 
+A `GraphQLQuery` ticket a [rule written in SQL](../features/sql-refusals.md) refuses
+answers `PERMISSION_DENIED`, naming the rule's identifier in the metadata
+`x-fraiseql-identifier`, as the gRPC transport does.
+
 How a column is typed depends on where its rows come from.
 
 A `GraphQLQuery` ticket's result is typed from its JSON values:

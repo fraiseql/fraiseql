@@ -18,6 +18,9 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`fraiseql_server::error::ErrorExtensions` has an `identifier` field (#3173);
+  embedders only.** A literal that builds one adds `identifier: None`.
+
 - **`fraiseql-storage` no longer creates the bucket policy table with its migration;
   embedders only.** `migrations::storage_migration_sql` and `run_storage_migration` create
   the object and upload tables alone. The policy table lives in schema `fraiseql_control`
@@ -2224,6 +2227,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **A request refused by a rule written in SQL answers 403 with the rule's identifier
+  (#3173).** A view, a function root or a mutation function that raises
+  `insufficient_privilege` (SQLSTATE `42501`) with the message `forbidden:<identifier>`
+  (a translation key, at most 63 bytes) is answered `FORBIDDEN`: HTTP `403` on `/graphql`
+  with `extensions.identifier`, `403` on REST with `details.identifier`, `PERMISSION_DENIED`
+  on gRPC and Arrow Flight with the metadata `x-fraiseql-identifier`, and `FORBIDDEN` on
+  the admin SQL console. It used to be a `500 DATABASE_ERROR` whose message the sanitizer
+  replaced. Any other `42501` stays a sanitized server fault, and the error's `DETAIL` and
+  `HINT` never reach the client. See `docs/features/sql-refusals.md`.
+
 - **An input field's rules hold every value written at it (#1635).** A field of an input
   type declares rules, with `fraiseql.field(rules=[...])` and `fraiseql.rule` in Python or
   the field's `rules` option and `rule` in TypeScript, compiled to its `validation_rules`.
@@ -2936,6 +2949,12 @@ disagreed, and the promise was the part that was wrong.
   see "Roles from the actor row" in `docs/architecture/enriched-identity-rls.md`.
 
 ### Changed
+
+- **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
+  resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`
+  renders it (`message`, `code`, `extensions`), where it returned the bare message. The
+  sanitizer applies as before. Admission refusals (an invalid token) keep their
+  plain text.
 
 - **Tenant administrator tokens and the RBAC tables are kept in schema `fraiseql_control`,
   owned by a control role of their own.** `tb_admin_token`, `fraiseql_roles`,

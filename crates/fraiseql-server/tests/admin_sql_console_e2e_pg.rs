@@ -13,6 +13,7 @@
 //! | a read-only token that can write | `a_readonly_token_cannot_update` |
 //! | a read-only token refused a read too | `a_readonly_token_can_select` |
 //! | a commit smuggled past the read-only mode | `a_readonly_token_cannot_ask_for_a_commit` |
+//! | a rule's refusal (`42501`, `forbidden:<identifier>`) told as a server fault | `a_refusal_by_rule_is_forbidden_naming_its_identifier` |
 //! | a row cap that silently returns everything | `the_row_cap_truncates_and_says_so` |
 //! | a request that raises the server's ceilings | `a_request_may_lower_a_bound_but_never_raise_it` |
 //! | a timeout that never fires | `the_statement_timeout_cancels_a_long_statement` |
@@ -453,6 +454,31 @@ async fn a_readonly_token_cannot_update() {
         .await
         .unwrap();
     assert_eq!(hijacked[0]["n"].as_i64(), Some(0), "no row may have been touched");
+}
+
+/// A statement a rule written in SQL refuses answers as every transport answers it,
+/// `FORBIDDEN`, and the console, which shows the operator what the database said, names
+/// the rule.
+#[tokio::test]
+async fn a_refusal_by_rule_is_forbidden_naming_its_identifier() {
+    if database_url_or_skip("a_refusal_by_rule_is_forbidden_naming_its_identifier").is_none() {
+        return;
+    }
+    let rig = Box::pin(boot_console()).await.unwrap();
+
+    let (status, body) = run_sql(
+        &rig.server,
+        WRITE_TOKEN,
+        json!({ "sql": "DO $$ BEGIN RAISE EXCEPTION 'forbidden:region' USING ERRCODE = '42501'; END $$" }),
+    )
+    .await;
+
+    assert_eq!(status, 403, "a rule's refusal is not a server fault: {body}");
+    assert_eq!(body["code"], json!("FORBIDDEN"), "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or_default().contains("forbidden:region"),
+        "the console names the rule: {body}"
+    );
 }
 
 /// The other half of the same gate: a read-only token must still be able to

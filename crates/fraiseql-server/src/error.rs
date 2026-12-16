@@ -252,6 +252,11 @@ pub struct ErrorExtensions {
     /// Seconds until the client may retry (set for `CircuitBreakerOpen` errors).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_secs: Option<u64>,
+
+    /// The identifier of the rule written in SQL that refused the request: a
+    /// translation key the client maps to a message of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
 }
 
 /// GraphQL response with errors.
@@ -303,6 +308,7 @@ impl GraphQLError {
             status:           None,
             request_id:       None,
             retry_after_secs: None,
+            identifier:       None,
         });
 
         self.extensions = Some(ErrorExtensions {
@@ -375,6 +381,19 @@ impl GraphQLError {
         Self::new("Access denied", ErrorCode::Forbidden)
     }
 
+    /// A refusal by a rule written in SQL: [`forbidden`](Self::forbidden), naming
+    /// the rule's identifier in `extensions.identifier`.
+    #[must_use]
+    pub fn refused(identifier: impl Into<String>) -> Self {
+        Self::forbidden().with_extensions(ErrorExtensions {
+            category:         None,
+            status:           None,
+            request_id:       None,
+            retry_after_secs: None,
+            identifier:       Some(identifier.into()),
+        })
+    }
+
     /// Not found error - requested resource does not exist.
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(message, ErrorCode::NotFound)
@@ -411,6 +430,7 @@ impl GraphQLError {
             status:           Some(429),
             request_id:       None,
             retry_after_secs: Some(retry_after_secs),
+            identifier:       None,
         })
     }
 
@@ -452,6 +472,9 @@ impl GraphQLError {
             E::NotFound { .. } => Self::not_found(err.to_string()),
             E::Conflict { .. } => Self::new(err.to_string(), ErrorCode::Conflict),
             E::Authorization { .. } => Self::forbidden(),
+            // A rule written in SQL refused the request: the caller's answer, with
+            // the identifier its author wrote for the client.
+            E::Refused { identifier } => Self::refused(identifier),
             E::Authentication { .. } => Self::unauthenticated(),
             E::Timeout { .. } => Self::new(err.to_string(), ErrorCode::Timeout),
             E::RateLimited { message, .. } => Self::rate_limited(message.clone()),
@@ -531,6 +554,7 @@ impl GraphQLError {
             status:           Some(503),
             request_id:       None,
             retry_after_secs: Some(retry_after_secs),
+            identifier:       None,
         })
     }
 
@@ -545,6 +569,7 @@ impl GraphQLError {
             status: Some(503),
             request_id: None,
             retry_after_secs,
+            identifier: None,
         })
     }
 }

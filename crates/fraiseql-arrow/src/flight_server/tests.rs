@@ -387,6 +387,34 @@ mod grpc_error_classification {
         }
     }
 
+    /// A rule written in SQL that refused the request is `PermissionDenied`, and
+    /// names the rule's identifier in the metadata, as the gRPC transport does.
+    #[test]
+    fn a_refusal_by_rule_is_permission_denied_naming_its_identifier() {
+        let status = crate::flight_server::grpc_status(
+            "Query execution failed",
+            &FraiseQLError::Refused {
+                identifier: "region".to_string(),
+            },
+        );
+        assert_eq!(status.code(), Code::PermissionDenied);
+        assert_eq!(status.message(), "Query execution failed: Access denied");
+        assert_eq!(
+            status
+                .metadata()
+                .get(fraiseql_core::error::REFUSAL_IDENTIFIER_METADATA)
+                .and_then(|v| v.to_str().ok()),
+            Some("region")
+        );
+        let other = crate::flight_server::grpc_status("x", &parse());
+        assert!(
+            other
+                .metadata()
+                .get(fraiseql_core::error::REFUSAL_IDENTIFIER_METADATA)
+                .is_none()
+        );
+    }
+
     /// The issue's own reproduction: a query naming a field the schema no longer
     /// has is the client's mistake.
     #[test]

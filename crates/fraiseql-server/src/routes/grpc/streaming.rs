@@ -81,9 +81,11 @@ pub(super) fn refusal_trailers(
 ) -> Frame<Bytes> {
     let code = super::grpc_code_for(&error);
     let wait = super::wait_secs(&error);
+    let identifier = super::refusal_identifier(&error);
     let mut frame = error_trailers_coded(code, &sanitizer.sanitize_error(error).to_string());
     if let Some(trailers) = frame.trailers_mut() {
         super::insert_wait(trailers, wait);
+        super::insert_identifier(trailers, identifier.as_deref());
     }
     frame
 }

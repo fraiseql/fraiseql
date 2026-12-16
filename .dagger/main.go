@@ -2157,6 +2157,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// #1915 — an omitted input field reaches the function as its default (variable, literal,
 		// nested, jsonb input, REST); a sent null is kept, or refused on a non-null field.
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test input_field_defaults_e2e_pg -- --test-threads=1",
+		// #3173 — a read, a function root and a mutation refused by a rule written in SQL
+		// (42501, forbidden:<identifier>) answer 403 naming it on /graphql, REST and MCP; any
+		// other shape stays a sanitized 500.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test sql_refusal_e2e_pg -- --test-threads=1",
 		// #1522 — a stored value missing from a non-null field, on `_entities`, a mutation
 		// payload, REST (refused) and MCP (an error result).
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test non_null_completion_transports_e2e_pg -- --test-threads=1",

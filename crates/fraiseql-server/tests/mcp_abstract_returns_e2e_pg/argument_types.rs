@@ -3,7 +3,7 @@
 //! own name before the document is built, not under the variable MCP carries it in.
 
 use fraiseql_core::{db::postgres::PostgresAdapter, prelude::DatabaseAdapter as _};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{SCHEMA, call, provisioned, schema};
 
@@ -34,11 +34,11 @@ async fn a_required_argument_is_called_and_a_null_for_it_is_refused_by_its_name(
     assert!(refused, "{message}");
     assert_eq!(
         message,
-        Value::String(
-            "Validation error: Argument `email` on Mutation.createUser has type `String!`, and \
-             may not be null"
-                .to_string()
-        )
+        json!({ "errors": [{
+            "message": "Validation error: Argument `email` on Mutation.createUser has type \
+                        `String!`, and may not be null",
+            "code": "VALIDATION_ERROR",
+        }] })
     );
     assert_eq!(users_with_email(&url, "NULL").await, 0, "a null email was written");
 }
@@ -89,7 +89,7 @@ async fn a_list_argument_with_non_null_items_is_called_and_a_null_item_refused_b
     assert!(served["data"]["usersByEmails"].is_array(), "{served}");
     assert!(served.get("errors").is_none(), "{served}");
     assert!(refused, "{message}");
-    let message = message.as_str().unwrap_or_default();
+    let message = message["errors"][0]["message"].as_str().unwrap_or_default();
     assert!(
         message.contains("emails[1]") && !message.contains('$'),
         "the null item is named by the argument, not a variable: {message}"

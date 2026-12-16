@@ -65,10 +65,22 @@ pub(crate) fn pg_detail(e: &tokio_postgres::Error) -> String {
 /// violation (a unique index under its index name; a not-null violation names its column
 /// only); they are schema identifiers, never row values.
 /// The `DETAIL` (which carries the row's values) is not read.
+///
+/// A rule written in SQL that refuses the request becomes
+/// [`FraiseQLError::Refused`](fraiseql_error::FraiseQLError::Refused) instead: SQLSTATE
+/// `42501` whose own `MESSAGE` is [`refusal_identifier`]'s shape. Read from the error's
+/// fields, never from `message`, which a call site may have prefixed.
 pub(crate) fn database_error(
     message: String,
     e: &tokio_postgres::Error,
 ) -> fraiseql_error::FraiseQLError {
+    if let Some(identifier) = e
+        .as_db_error()
+        .filter(|d| *d.code() == tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+        .and_then(|d| refusal_identifier(d.message()))
+    {
+        return fraiseql_error::FraiseQLError::Refused { identifier };
+    }
     let constraint = e.as_db_error().and_then(|d| {
         (d.constraint().is_some() || d.column().is_some()).then(|| {
             Box::new(fraiseql_error::ConstraintViolation {
@@ -85,3 +97,20 @@ pub(crate) fn database_error(
         constraint,
     }
 }
+
+/// The longest identifier a refusal names: PostgreSQL's identifier length.
+const MAX_REFUSAL_IDENTIFIER: usize = 63;
+
+/// The identifier of a refusal written in SQL: `message` is exactly `forbidden:<identifier>`,
+/// the identifier a translation key of at most [`MAX_REFUSAL_IDENTIFIER`] bytes. `None` for
+/// any other text, so the error stays the server fault it was.
+fn refusal_identifier(message: &str) -> Option<String> {
+    message
+        .strip_prefix("forbidden:")
+        .filter(|id| id.len() <= MAX_REFUSAL_IDENTIFIER && fraiseql_error::is_translation_key(id))
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+#[path = "refusal_tests.rs"]
+mod refusal_tests;

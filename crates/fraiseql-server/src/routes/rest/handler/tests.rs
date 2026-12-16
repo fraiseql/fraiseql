@@ -588,6 +588,23 @@ mod response {
         }
     }
 
+    /// A rule written in SQL that refused the request answers 403, naming the rule.
+    #[test]
+    fn rest_error_from_a_refusal_by_rule_is_forbidden_naming_its_identifier() {
+        let err = RestError::from(fraiseql_error::FraiseQLError::Refused {
+            identifier: "region".into(),
+        });
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            err.to_json(),
+            serde_json::json!({ "error": {
+                "code": "FORBIDDEN",
+                "message": "Access denied",
+                "details": { "identifier": "region" },
+            }})
+        );
+    }
+
     #[test]
     fn rest_error_from_non_client_database_stays_500() {
         for sql_state in [Some("08006".to_string()), None] {

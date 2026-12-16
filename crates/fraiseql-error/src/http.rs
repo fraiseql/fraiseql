@@ -99,7 +99,7 @@ impl IntoResponse for FraiseQLError {
             FraiseQLError::Authentication { .. } | FraiseQLError::Auth(_) => {
                 ("authentication_error", "Authentication failed".to_string(), None)
             },
-            FraiseQLError::Authorization { .. } => {
+            FraiseQLError::Authorization { .. } | FraiseQLError::Refused { .. } => {
                 ("authorization_error", "Insufficient permissions".to_string(), None)
             },
             FraiseQLError::NotFound { .. } => ("not_found", "Resource not found".to_string(), None),

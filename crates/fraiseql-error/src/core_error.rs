@@ -51,6 +51,7 @@ pub struct ConstraintViolation {
 ///
 /// ## Authorization/Security Errors
 /// - `Authorization` — User lacks permission for operation
+/// - `Refused` — A rule written in SQL refused the request, naming its identifier
 /// - `Authentication` — Invalid/expired JWT token
 /// - `RateLimited` — Too many requests (includes retry-after)
 ///
@@ -197,6 +198,19 @@ pub enum FraiseQLError {
         action:   Option<String>,
         /// The resource that was being accessed.
         resource: Option<String>,
+    },
+
+    /// A rule written in SQL refused the request: the database raised
+    /// `insufficient_privilege` (SQLSTATE `42501`) with the message `forbidden:<identifier>`.
+    ///
+    /// The SQL author wrote the identifier for the client, which maps it to a message of its
+    /// own, as it maps a failed mutation's `errors[].identifier`. It is a translation key
+    /// ([`is_translation_key`]), and nothing else of the database's error is kept: not its
+    /// `DETAIL`, not its `HINT`. Any other `42501` stays a [`Database`](Self::Database) error.
+    #[error("Access denied")]
+    Refused {
+        /// The rule's identifier, as the SQL author wrote it after `forbidden:`.
+        identifier: String,
     },
 
     /// Authentication error.
@@ -581,6 +595,7 @@ impl FraiseQLError {
             | Self::ResponseTooLarge { .. }
             | Self::StorageQuotaExceeded { .. }
             | Self::NotFound { .. }
+            | Self::Refused { .. }
             | Self::Auth(_)
             | Self::Webhook(_)
             | Self::Observer(_)
@@ -653,7 +668,7 @@ impl FraiseQLError {
             // `FraiseQLError::Storage` which F050 replaces).
             Self::File(e) => e.status_code(),
             Self::Authentication { .. } | Self::Auth(_) => 401,
-            Self::Authorization { .. } => 403,
+            Self::Authorization { .. } | Self::Refused { .. } => 403,
             Self::NotFound { .. } => 404,
             Self::Conflict { .. } => 409,
             Self::RateLimited { .. } => 429,
@@ -715,7 +730,7 @@ impl FraiseQLError {
             Self::ConnectionPool { .. } => "CONNECTION_POOL_ERROR",
             Self::Timeout { .. } => "TIMEOUT",
             Self::Cancelled { .. } => "CANCELLED",
-            Self::Authorization { .. } => "FORBIDDEN",
+            Self::Authorization { .. } | Self::Refused { .. } => "FORBIDDEN",
             Self::Authentication { .. } => "UNAUTHENTICATED",
             Self::Auth(_) => "AUTH_ERROR",
             Self::Webhook(_) => "WEBHOOK_ERROR",
@@ -973,6 +988,23 @@ impl std::fmt::Display for ValidationFieldError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} ({}): {}", self.field, self.rule_type, self.message)
     }
+}
+
+/// The gRPC metadata key (and Arrow Flight's) a [`FraiseQLError::Refused`] names its
+/// identifier in: gRPC has no `extensions`, and a status carries only a code and a message.
+pub const REFUSAL_IDENTIFIER_METADATA: &str = "x-fraiseql-identifier";
+
+/// Whether `identifier` is a translation key, `^[a-z][a-z0-9_]*$`.
+///
+/// It is the shape a client maps to a message of its own, and the one
+/// `fraiseql.error_entry` normalises an identifier into. A failed mutation's
+/// `errors[].identifier` is one, and so is the identifier of a
+/// [`FraiseQLError::Refused`].
+#[must_use]
+pub fn is_translation_key(identifier: &str) -> bool {
+    let mut chars = identifier.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 #[cfg(test)]

@@ -355,6 +355,12 @@ fn classify_database_error(e: fraiseql_core::error::FraiseQLError) -> ApiError {
             format!("Statement cancelled by statement_timeout ({message})"),
             "TIMEOUT",
         ),
+        // A rule written in SQL refused the statement: the same answer every
+        // transport gives, naming the rule.
+        fraiseql_core::error::FraiseQLError::Refused { identifier } => ApiError::new(
+            format!("Refused by a rule in the database (forbidden:{identifier})"),
+            "FORBIDDEN",
+        ),
         other => ApiError::internal_error(other.to_string()),
     }
 }

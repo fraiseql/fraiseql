@@ -510,13 +510,16 @@ fn first_text(result: &CallToolResult) -> Option<String> {
 /// path returned `e.to_string()` raw, so a `FraiseQLError::Database` handed an AI
 /// agent the driver message and SQLSTATE verbatim, internal view names included
 /// (#875, item 1).
+///
+/// The text is `{"errors": [<the error>]}`, the shape of a response that carries
+/// `errors`: an agent reads an engine error's `code` and `extensions` (a refusal's
+/// `identifier`) as a `/graphql` client does, not only its message.
 pub(crate) fn sanitize(
     sanitizer: &crate::config::error_sanitization::ErrorSanitizer,
     error: &fraiseql_error::FraiseQLError,
 ) -> String {
-    sanitizer
-        .sanitize(crate::error::GraphQLError::from_fraiseql_error(error))
-        .message
+    let error = sanitizer.sanitize(crate::error::GraphQLError::from_fraiseql_error(error));
+    serde_json::json!({ "errors": [error] }).to_string()
 }
 
 impl ServerHandler for FraiseQLMcpService {

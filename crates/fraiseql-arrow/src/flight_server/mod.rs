@@ -229,9 +229,21 @@ pub const fn grpc_code_for(error: &fraiseql_core::error::FraiseQLError) -> Code 
 }
 
 /// Render a typed failure as the gRPC `Status` a client should act on (#1201).
+///
+/// A refusal by a rule written in SQL names its identifier in the metadata, under
+/// [`REFUSAL_IDENTIFIER_METADATA`](fraiseql_core::error::REFUSAL_IDENTIFIER_METADATA), as
+/// the gRPC transport names it.
 #[must_use]
 pub fn grpc_status(context: &str, error: &fraiseql_core::error::FraiseQLError) -> Status {
-    Status::new(grpc_code_for(error), format!("{context}: {error}"))
+    let mut status = Status::new(grpc_code_for(error), format!("{context}: {error}"));
+    if let fraiseql_core::error::FraiseQLError::Refused { identifier } = error {
+        if let Ok(value) = identifier.parse() {
+            status
+                .metadata_mut()
+                .insert(fraiseql_core::error::REFUSAL_IDENTIFIER_METADATA, value);
+        }
+    }
+    status
 }
 
 pub(crate) type HandshakeStream =

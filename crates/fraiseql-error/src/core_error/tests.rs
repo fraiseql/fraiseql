@@ -17,6 +17,31 @@ fn test_database_error() {
     assert_eq!(err.status_code(), 500);
 }
 
+/// A refusal written in SQL is the caller's: 403 `FORBIDDEN`, with the generic
+/// message, and a batch item that raised it keeps it.
+#[test]
+fn test_refused_error() {
+    let err = FraiseQLError::Refused {
+        identifier: "region".to_string(),
+    };
+    assert!(err.is_client_error());
+    assert_eq!(err.status_code(), 403);
+    assert_eq!(err.error_code(), "FORBIDDEN");
+    assert_eq!(err.to_string(), "Access denied");
+    assert!(matches!(
+        err.in_batch_item(0, 2),
+        FraiseQLError::Refused { identifier } if identifier == "region"
+    ));
+}
+
+#[test]
+fn test_translation_key() {
+    assert!(is_translation_key("order_list_2"));
+    for not_one in ["", "Order", "2order", "order-list", "order list"] {
+        assert!(!is_translation_key(not_one), "{not_one:?}");
+    }
+}
+
 #[test]
 fn test_not_found_error() {
     let err = FraiseQLError::not_found("User", "123");

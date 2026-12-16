@@ -1259,6 +1259,42 @@ mod status_mapping {
         );
     }
 
+    /// A rule written in SQL that refused the request is `PermissionDenied`, with
+    /// the generic message and the rule's identifier in the metadata, on the unary arm and
+    /// on a stream's trailers, under an enabled sanitizer.
+    #[test]
+    fn a_refusal_by_rule_is_permission_denied_naming_its_identifier() {
+        use crate::config::error_sanitization::{ErrorSanitizationConfig, ErrorSanitizer};
+        let refused = || FraiseQLError::Refused {
+            identifier: "region".into(),
+        };
+        assert_eq!(grpc_code_for(&refused()), tonic::Code::PermissionDenied);
+        let sanitizer = ErrorSanitizer::new(ErrorSanitizationConfig {
+            enabled: true,
+            ..ErrorSanitizationConfig::default()
+        });
+        let response = super::super::engine_error_response(&sanitizer, refused());
+        let trailers = super::super::streaming::refusal_trailers(refused(), &sanitizer)
+            .into_trailers()
+            .expect("a trailers frame");
+        for headers in [response.headers(), &trailers] {
+            assert_eq!(
+                headers.get("grpc-status").and_then(|v| v.to_str().ok()),
+                Some((tonic::Code::PermissionDenied as i32).to_string().as_str())
+            );
+            assert_eq!(
+                headers.get("grpc-message").and_then(|v| v.to_str().ok()),
+                Some("Access denied")
+            );
+            assert_eq!(
+                headers.get("x-fraiseql-identifier").and_then(|v| v.to_str().ok()),
+                Some("region")
+            );
+        }
+        let fault = super::super::engine_error_response(&sanitizer, FraiseQLError::database("x"));
+        assert!(fault.headers().get("x-fraiseql-identifier").is_none());
+    }
+
     /// A tenant over its storage quota (#633) is refused for a quota, as a cost or size
     /// limit is: `ResourceExhausted`, never `Internal`.
     #[test]

@@ -45,7 +45,8 @@ pub mod graphql_error;
 mod http;
 
 pub use core_error::{
-    ConstraintViolation, ErrorContext, FraiseQLError, Result, ValidationFieldError,
+    ConstraintViolation, ErrorContext, FraiseQLError, REFUSAL_IDENTIFIER_METADATA, Result,
+    ValidationFieldError, is_translation_key,
 };
 pub use file::FileError;
 pub use graphql_error::{GraphQLError, GraphQLErrorLocation};

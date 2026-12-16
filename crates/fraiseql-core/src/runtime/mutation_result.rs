@@ -10,6 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use fraiseql_error::is_translation_key;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
@@ -127,13 +128,6 @@ pub fn error_shape_problems(error_detail: &JsonValue) -> Vec<String> {
             Some(_) => None,
         })
         .collect()
-}
-
-/// `^[a-z][a-z0-9_]*$`: the shape `fraiseql.error_entry` normalises an identifier into.
-fn is_translation_key(identifier: &str) -> bool {
-    let mut chars = identifier.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Outcome of parsing a single `mutation_response` row.
