@@ -524,7 +524,16 @@ mod admission {
                 ..TenantQuota::default()
             },
         );
-        let state = state.with_tenant_registry(Arc::new(registry));
+        // The anonymous control carries no host: the default tenant answers it, so the
+        // refusal it gets is the authentication one, where the runtime's own answer would
+        // be 421.
+        let domains = crate::tenancy::key::DomainRegistry::with_default_hosts(
+            crate::server_config::UnmappedHost::Default,
+            std::collections::HashSet::new(),
+        );
+        let state = state
+            .with_domain_registry(Arc::new(domains))
+            .with_tenant_registry(Arc::new(registry));
         rest_router(&state, &RestMountConfig::default()).unwrap()
     }
 

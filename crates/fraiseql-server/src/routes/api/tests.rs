@@ -1311,16 +1311,26 @@ mod tenant_admin_tests {
         assert!(state.domain_registry().is_empty());
     }
 
-    /// `PUT /api/v1/admin/domains/{domain}` as the handler answers it for `tenant_key`.
+    /// `PUT /api/v1/admin/domains/api.acme.com` as the handler answers it for `tenant_key`.
     async fn upsert_domain(
         state: &AppState,
+        tenant_key: &str,
+    ) -> Result<axum::Json<super::super::tenant_admin::DomainResponse>, super::super::types::ApiError>
+    {
+        upsert_domain_at(state, "api.acme.com", tenant_key).await
+    }
+
+    /// `PUT /api/v1/admin/domains/{domain}` as the handler answers it for `tenant_key`.
+    async fn upsert_domain_at(
+        state: &AppState,
+        domain: &str,
         tenant_key: &str,
     ) -> Result<axum::Json<super::super::tenant_admin::DomainResponse>, super::super::types::ApiError>
     {
         let body = serde_json::from_value(serde_json::json!({ "tenant_key": tenant_key })).unwrap();
         super::super::tenant_admin::upsert_domain_handler(
             axum::extract::State(state.clone()),
-            axum::extract::Path("api.acme.com".to_string()),
+            axum::extract::Path(domain.to_string()),
             crate::extractors::OptionalSecurityContext(None),
             axum::Json(body),
         )
@@ -1890,6 +1900,24 @@ mod tenant_admin_tests {
             assert_eq!(rig.logged("acme").await, 0, "the store records the event");
         }
 
+        /// A domain is written as a request's `Host` is compared, so the row a mapping
+        /// writes is the row a removal under another spelling deletes.
+        #[tokio::test]
+        async fn a_domain_is_written_as_host_is_compared_whatever_its_spelling() {
+            let rig = Rig::new(false);
+            answer(rig.map("Acme.COM.:8443", "acme").await);
+            answer(rig.unmap("ACME.com:443").await);
+            let changes: Vec<TenantChange> = rig.writes().into_iter().map(|w| w.1).collect();
+            assert_eq!(
+                changes,
+                [
+                    TenantChange::DomainMapped("acme.com".to_string()),
+                    TenantChange::DomainUnmapped("acme.com".to_string()),
+                ]
+            );
+            assert_eq!(rig.route("acme.com"), None);
+        }
+
         #[tokio::test]
         async fn a_mapping_the_store_refuses_maps_nothing() {
             let rig = Rig::new(true);
@@ -1969,8 +1997,8 @@ mod tenant_admin_tests {
             assert_eq!(refusal(rig.resume("gone").await).code, "NOT_FOUND");
             assert_eq!(refusal(rig.map("acme.com", "gone").await).code, "NOT_FOUND");
             assert_eq!(refusal(rig.unmap("nowhere.com").await).code, "NOT_FOUND");
-            // A domain is removed by its registered name, not read like a `Host` header.
-            assert_eq!(refusal(rig.unmap("acme.com:8080").await).code, "NOT_FOUND");
+            // What is not a host name maps nothing, so there is nothing to remove.
+            assert_eq!(refusal(rig.unmap("acme.com:x:y").await).code, "NOT_FOUND");
             assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         }
 
@@ -2607,6 +2635,36 @@ mod tenant_admin_tests {
         use axum::response::IntoResponse;
         let response = super::super::types::ApiError::conflict("x").into_response();
         assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    }
+
+    /// A domain mapped again under another spelling replaces its mapping, as an exact
+    /// repeat does: the registry holds one mapping per host as `Host` is compared.
+    #[tokio::test]
+    async fn a_domain_mapped_under_another_spelling_replaces_its_mapping() {
+        let state = make_multitenant_state();
+        for key in ["tenant-abc", "tenant-def"] {
+            let executor =
+                Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter)));
+            state.tenant_registry().unwrap().upsert(key, executor);
+        }
+        let _ = upsert_domain_at(&state, "api.acme.com", "tenant-abc").await.unwrap();
+        let _ = upsert_domain_at(&state, "API.Acme.com.:443", "tenant-def").await.unwrap();
+        assert_eq!(state.domain_registry().len(), 1);
+        assert_eq!(state.domain_registry().lookup("api.acme.com"), Some("tenant-def".to_string()));
+    }
+
+    /// A domain that is not a host name is refused, and maps nothing.
+    #[tokio::test]
+    async fn a_domain_that_is_not_a_host_name_is_refused() {
+        let state = make_multitenant_state();
+        let executor =
+            Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter)));
+        state.tenant_registry().unwrap().upsert("tenant-abc", executor);
+        for domain in ["a:b:c", "[]", ":443"] {
+            let refused = upsert_domain_at(&state, domain, "tenant-abc").await.err().unwrap();
+            assert_eq!(refused.code, "VALIDATION_ERROR", "{domain}");
+        }
+        assert!(state.domain_registry().is_empty());
     }
 
     /// The tenant caches and the gates a registration runs read one flag, so the gates

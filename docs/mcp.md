@@ -344,6 +344,11 @@ domain. With `require_auth = false` (development only) it answers only `localhos
 `127.0.0.1` and `::1` and refuses any other `Host` with 403. That stops a web page
 from reaching an unauthenticated local server through DNS rebinding.
 
+Under `[tenancy.runtime]`, an anonymous tool call that names no tenant is answered by
+the default tenant only on one of `default_hosts`. On any other host the call is refused
+as a tool error, as a call refused for its tenant is
+([A host no tenant is served on](operations/tenant-registry.md#a-host-no-tenant-is-served-on)).
+
 ### Behaviour hints (tool annotations)
 
 Every advertised tool carries MCP `annotations` so agent clients can behave

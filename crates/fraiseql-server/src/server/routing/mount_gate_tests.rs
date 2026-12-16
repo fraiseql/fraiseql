@@ -247,13 +247,14 @@ mod unmounted_without_its_credential {
             config.metrics_enabled,
             config.admin_api_enabled,
         );
-        let mut server = server(ServerConfig {
+        // Boxed: the build's future trips `clippy::large_futures` when awaited inline.
+        let mut server = Box::pin(server(ServerConfig {
             introspection_enabled: false,
             playground_enabled: false,
             metrics_enabled: config.metrics_enabled && config.metrics_token.is_some(),
             admin_api_enabled: config.admin_api_enabled && config.admin_token.is_some(),
             ..config
-        })
+        }))
         .await;
         (
             server.config.introspection_enabled,

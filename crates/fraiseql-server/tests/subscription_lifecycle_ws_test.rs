@@ -753,7 +753,15 @@ async fn tenant_fail_closed_gate_activates_on_the_live_ws_path() {
     let default = executor();
     let state = SubscriptionState::new(manager.clone())
         .with_live_executor(Some(Arc::new(move || Arc::clone(&default))))
-        .with_app(app.with_tenant_registry(Arc::new(registry)));
+        .with_app(
+            app.with_domain_registry(Arc::new(
+                fraiseql_server::tenancy::key::DomainRegistry::with_default_hosts(
+                    fraiseql_server::server_config::UnmappedHost::Default,
+                    std::collections::HashSet::new(),
+                ),
+            ))
+            .with_tenant_registry(Arc::new(registry)),
+        );
     let url = spawn_ws_server(state).await;
 
     let (mut sink_a, mut stream_a) = connect_ws_with_tenant(&url, Some("tenant_a")).await;

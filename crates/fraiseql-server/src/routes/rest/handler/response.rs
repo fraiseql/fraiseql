@@ -282,6 +282,13 @@ impl From<FraiseQLError> for RestError {
             | FraiseQLError::UnknownType { .. } => Self::bad_request(err.to_string()),
             FraiseQLError::Authorization { .. } => Self::forbidden(),
             FraiseQLError::Refused { identifier } => Self::refused(identifier),
+            FraiseQLError::Misdirected => Self {
+                status:           StatusCode::MISDIRECTED_REQUEST,
+                code:             err.error_code(),
+                message:          err.to_string(),
+                details:          None,
+                retry_after_secs: None,
+            },
             FraiseQLError::Authentication { .. } => Self {
                 status:           StatusCode::UNAUTHORIZED,
                 code:             "UNAUTHENTICATED",

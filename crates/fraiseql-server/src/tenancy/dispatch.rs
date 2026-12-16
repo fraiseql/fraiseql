@@ -50,7 +50,14 @@ pub fn resolve_tenant_key(
     headers: &HeaderMap,
 ) -> fraiseql_error::Result<Option<String>> {
     let strict = state.executor().public_schema().has_rls_configured();
-    TenantKeyResolver::resolve(security_context, headers, Some(state.domain_registry()), strict)
+    let runtime = state.tenant_registry().is_some();
+    TenantKeyResolver::resolve(
+        security_context,
+        headers,
+        Some(state.domain_registry()),
+        strict,
+        runtime,
+    )
 }
 
 /// Dispatch to the resolved tenant's executor and charge its quotas.

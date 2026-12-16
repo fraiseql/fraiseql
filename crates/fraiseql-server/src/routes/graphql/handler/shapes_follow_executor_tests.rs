@@ -125,7 +125,15 @@ fn tenant_state(default: &Arc<Executor>, tenant: &Arc<Executor>) -> AppState {
     let state = state(default);
     let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
     registry.upsert(TENANT, Arc::clone(tenant));
-    state.with_tenant_registry(Arc::new(registry))
+    // The request this compares against carries no host: the default tenant answers it,
+    // where the runtime's own answer would be 421.
+    let domains = crate::tenancy::key::DomainRegistry::with_default_hosts(
+        crate::server_config::UnmappedHost::Default,
+        std::collections::HashSet::new(),
+    );
+    state
+        .with_domain_registry(Arc::new(domains))
+        .with_tenant_registry(Arc::new(registry))
 }
 
 /// The body [`DOCUMENT`] is answered with, sent as tenant [`TENANT`] when `as_tenant`.

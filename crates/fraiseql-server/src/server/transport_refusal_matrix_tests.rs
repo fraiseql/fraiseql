@@ -1153,6 +1153,8 @@ async fn rig(shape: Shape) -> Option<Rig> {
     }
     if !rls {
         config.tenancy.runtime.enabled = true;
+        // The rig's requests are sent to 127.0.0.1, which the default tenant answers on.
+        config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
         config.storage = storage(dir.path());
         config.async_operations = Some(AsyncOperationsConfig {
             operations: vec!["items".to_string(), "secrets".to_string()],
@@ -2639,6 +2641,7 @@ async fn surface(with_function_only: bool, tenants: bool) -> Option<Surface> {
     };
     let mut config = on_separated(&db, config);
     config.tenancy.runtime.enabled = tenants;
+    config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
     #[cfg(feature = "arrow")]
     {
         config.flight_bind_addr = any_port;

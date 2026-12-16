@@ -378,8 +378,9 @@ impl Server {
         // registry (seeded with the default executor), an in-memory audit log,
         // and — when the binary's PostgreSQL boot path supplied one — the executor
         // factory that `PUT /api/v1/admin/tenants/{key}` uses to provision tenants.
-        // The domain registry is already present (an empty default) and is
-        // populated at runtime via `PUT /api/v1/admin/domains/{domain}`.
+        // The domain registry is replaced by one with the configured answer for a host
+        // no tenant is served on, and is populated at runtime via
+        // `PUT /api/v1/admin/domains/{domain}`.
         if self.config.tenancy.runtime.enabled {
             use crate::tenancy::{audit::InMemoryAuditLog, registry::TenantExecutorRegistry};
 
@@ -387,7 +388,17 @@ impl Server {
             // one `AppState` holds), so requests with no/unknown tenant fall back
             // to it exactly as the GraphQL handler expects.
             let registry = TenantExecutorRegistry::new(state.executor.clone());
-            state = state.with_tenant_registry(std::sync::Arc::new(registry));
+            // Validated with the rest of the config before the server is built.
+            let default_hosts =
+                self.config.tenancy.runtime.normalised_default_hosts().unwrap_or_default();
+            let domains = crate::tenancy::key::DomainRegistry::with_default_hosts(
+                self.config.tenancy.runtime.unmapped_host,
+                default_hosts,
+            );
+            domains.report_policy();
+            state = state
+                .with_domain_registry(std::sync::Arc::new(domains))
+                .with_tenant_registry(std::sync::Arc::new(registry));
             // With `[tenancy.persistence]`, every change is written through the tenant
             // registry with its event, and the events are read back from it.
             state = match self.tenant_store.clone() {

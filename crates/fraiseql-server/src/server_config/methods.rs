@@ -593,6 +593,7 @@ impl ServerConfig {
     /// - In production mode: `playground_enabled` is true
     /// - `cors_enabled` is true and `cors_origins` contains `"*"`
     /// - In production mode: `cors_enabled` is true but `cors_origins` is empty
+    /// - `[tenancy.runtime] default_hosts` holds an entry that is not a bare host name
     pub fn validate(&self) -> Result<(), String> {
         // A Flight view name reaches SQL as a quoted identifier; only a plain identifier
         // names the view an operator meant.
@@ -628,6 +629,8 @@ impl ServerConfig {
                         there"
                 .to_string());
         }
+
+        self.tenancy.runtime.normalised_default_hosts()?;
 
         // #633: a zero interval would measure in a busy loop.
         if self.tenancy.storage_quota.interval_secs == 0 {

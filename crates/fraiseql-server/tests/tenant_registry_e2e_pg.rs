@@ -1111,4 +1111,125 @@ mod boot {
         assert_eq!(status, StatusCode::NOT_FOUND, "{acme}");
         second.shutdown().await;
     }
+
+    /// The stored domains, as the superuser reads the registry.
+    async fn stored_domains(db: &SeparatedDatabase) -> Vec<(String, String)> {
+        let admin = db.admin_pool().await;
+        let rows = sqlx::query_as(
+            "SELECT domain, tenant_key FROM fraiseql_control.tb_tenant_domain \
+             ORDER BY domain COLLATE \"C\"",
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+        rows
+    }
+
+    /// A domain is stored as a request's `Host` is compared: mapped under one spelling, it
+    /// is mapped again and removed under others, and no row is left behind to come back
+    /// at the next boot.
+    #[tokio::test]
+    async fn a_domain_is_stored_and_removed_whatever_its_spelling() {
+        let Some(db) = separated_database("treg_spelling").await else {
+            eprintln!("skipping treg_spelling: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        let map = |domain: &'static str| {
+            let first = &first;
+            async move {
+                first
+                    .call(
+                        Method::PUT,
+                        &format!("/api/v1/admin/domains/{domain}"),
+                        Some(json!({ "tenant_key": "acme" })),
+                    )
+                    .await
+            }
+        };
+
+        let (status, body) = map("Acme.Example.:8443").await;
+        assert_eq!((status, &body["domain"]), (StatusCode::OK, &json!("acme.example")), "{body}");
+        let (status, body) = map("ACME.EXAMPLE").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let one = vec![("acme.example".to_string(), "acme".to_string())];
+        assert_eq!(stored_domains(&db).await, one, "one row, under the compared spelling");
+
+        let (status, body) =
+            first.call(Method::DELETE, "/api/v1/admin/domains/acme.EXAMPLE.", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(stored_domains(&db).await, Vec::new(), "the row is removed");
+        first.shutdown().await;
+
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let (status, domains) = second.call(Method::GET, "/api/v1/admin/domains", None).await;
+        assert_eq!((status, &domains["domains"]), (StatusCode::OK, &json!([])), "{domains}");
+        second.shutdown().await;
+    }
+
+    /// A stored domain that is not a host name, which the admin API never writes, is not
+    /// mapped at boot, and the boot says so.
+    #[tokio::test]
+    async fn a_stored_domain_that_is_not_a_host_name_is_reported_and_not_mapped() {
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct Captured(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let Some(db) = separated_database("treg_bad_domain").await else {
+            eprintln!("skipping treg_bad_domain: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        first.shutdown().await;
+        let admin = db.admin_pool().await;
+        sqlx::query(
+            "INSERT INTO fraiseql_control.tb_tenant_domain (domain, tenant_key) \
+             VALUES ('a:b:c', 'acme')",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber =
+            tracing_subscriber::fmt().json().with_writer(move || writer.clone()).finish();
+        // The test's runtime runs on this thread, so the restore is recorded here.
+        let guard = fraiseql_test_support::tracing_capture::set_default(subscriber);
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        drop(guard);
+        let (status, domains) = second.call(Method::GET, "/api/v1/admin/domains", None).await;
+        assert_eq!((status, &domains["domains"]), (StatusCode::OK, &json!([])), "{domains}");
+        second.shutdown().await;
+
+        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let reported: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["fields"]["message"] == "a stored domain is not a host name")
+            .collect();
+        let [event] = reported.as_slice() else {
+            panic!("one report of the stored domain: {reported:?}")
+        };
+        assert_eq!(event["fields"]["domain"], "\"a:b:c\"", "{event}");
+    }
 }

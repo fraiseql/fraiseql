@@ -212,7 +212,9 @@ pub const fn grpc_code_for(error: &fraiseql_core::error::FraiseQLError) -> Code 
         400 => Code::InvalidArgument,
         401 => Code::Unauthenticated,
         403 => Code::PermissionDenied,
-        404 => Code::NotFound,
+        // 421, a host this server does not serve: gRPC has no misdirected status, and
+        // `NotFound` says what is true for the caller: nothing is served there.
+        404 | 421 => Code::NotFound,
         // A timeout and a cancellation are both "the deadline ran out".
         408 => Code::DeadlineExceeded,
         // `Aborted`, not `AlreadyExists`: the latter is specifically a creation

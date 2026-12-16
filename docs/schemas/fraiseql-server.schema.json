@@ -750,7 +750,9 @@
       "$ref": "#/$defs/TenancyServerConfig",
       "default": {
         "runtime": {
-          "enabled": false
+          "enabled": false,
+          "unmapped_host": "refuse",
+          "default_hosts": []
         },
         "storage_quota": {
           "interval_secs": 300
@@ -3332,7 +3334,9 @@
           "description": "Per-tenant executor runtime settings (`[tenancy.runtime]`).",
           "$ref": "#/$defs/TenancyRuntimeConfig",
           "default": {
-            "enabled": false
+            "enabled": false,
+            "unmapped_host": "refuse",
+            "default_hosts": []
           }
         },
         "storage_quota": {
@@ -3371,9 +3375,37 @@
           "description": "Mount the multi-tenant executor runtime (registry + admin tenant API +\n`X-Tenant-ID` / JWT / Host dispatch). Defaults to `false`.",
           "type": "boolean",
           "default": false
+        },
+        "unmapped_host": {
+          "description": "What an anonymous request is answered when it names no tenant and its host is not\nserved: no `X-Tenant-ID`, and a `Host` (or HTTP/2 `:authority`) that no tenant's\ndomain maps and that is not in `default_hosts`, or no host\nat all. `\"refuse\"` (the default) answers `421 Misdirected Request`; `\"default\"`\nserves it from the default tenant. Read only when the runtime is enabled.",
+          "$ref": "#/$defs/UnmappedHost",
+          "default": "refuse"
+        },
+        "default_hosts": {
+          "description": "The hosts the default tenant answers an anonymous request on, such as the apex or\nAPI host. Each is a bare host name, with no scheme, port or path; matching ignores\ncase, one trailing dot and the request's port.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
         }
       },
       "additionalProperties": false
+    },
+    "UnmappedHost": {
+      "description": "What the tenancy runtime answers a request whose host it does not serve\n(`[tenancy.runtime] unmapped_host`).",
+      "oneOf": [
+        {
+          "description": "`421 Misdirected Request`: the default tenant is never reached.",
+          "type": "string",
+          "const": "refuse"
+        },
+        {
+          "description": "Serve the request from the default tenant.",
+          "type": "string",
+          "const": "default"
+        }
+      ]
     },
     "TenancyStorageQuotaConfig": {
       "description": "Tenant storage-quota measurement (`[tenancy.storage_quota]`, #633).",

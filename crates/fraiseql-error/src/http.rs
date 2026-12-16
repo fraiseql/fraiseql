@@ -103,6 +103,7 @@ impl IntoResponse for FraiseQLError {
                 ("authorization_error", "Insufficient permissions".to_string(), None)
             },
             FraiseQLError::NotFound { .. } => ("not_found", "Resource not found".to_string(), None),
+            FraiseQLError::Misdirected => ("misdirected_request", self.to_string(), None),
             FraiseQLError::Conflict { .. } => ("conflict", self.to_string(), None),
             FraiseQLError::RateLimited {
                 retry_after_secs, ..

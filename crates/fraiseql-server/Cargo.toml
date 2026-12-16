@@ -196,6 +196,10 @@ xxhash-rust = { workspace = true }
 zeroize = "1.8"
 
 [dev-dependencies]
+# Test-only: a prior-knowledge HTTP/2 client over a real socket, so the h2c path the server
+# binary serves is driven as a client speaks it. Already in the tree through axum.
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # Test-only: the capability manifest tests read `ServerConfig`/`CompiledSchema` from source
 # to find every feature-gated field. Already in the tree through the derive macros.
 syn = { version = "2", features = ["full", "visit"] }

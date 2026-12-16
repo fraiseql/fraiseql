@@ -185,6 +185,8 @@ async fn rig() -> Option<Rig> {
     };
     let mut config = common::control::on(&db, config);
     config.tenancy.runtime.enabled = true;
+    // Its requests are sent to 127.0.0.1, which the default tenant answers on.
+    config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
     let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .expect("the server builds with runtime tenancy and storage");

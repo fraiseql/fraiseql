@@ -45,6 +45,8 @@ pub enum ErrorCode {
     NotFound,
     /// Conflict.
     Conflict,
+    /// The request names a host the tenancy runtime does not serve (HTTP 421).
+    MisdirectedRequest,
     /// Circuit breaker open — federation entity temporarily unavailable.
     CircuitBreakerOpen,
     /// Service temporarily unavailable (e.g. a suspended tenant). Maps to HTTP
@@ -157,6 +159,7 @@ impl ErrorCode {
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict => StatusCode::CONFLICT,
+            Self::MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,
             Self::RateLimitExceeded
             | Self::CostBudgetExhausted
             | Self::SubscriptionConnectionsExhausted => StatusCode::TOO_MANY_REQUESTS,
@@ -475,6 +478,7 @@ impl GraphQLError {
             // A rule written in SQL refused the request: the caller's answer, with
             // the identifier its author wrote for the client.
             E::Refused { identifier } => Self::refused(identifier),
+            E::Misdirected => Self::new(err.to_string(), ErrorCode::MisdirectedRequest),
             E::Authentication { .. } => Self::unauthenticated(),
             E::Timeout { .. } => Self::new(err.to_string(), ErrorCode::Timeout),
             E::RateLimited { message, .. } => Self::rate_limited(message.clone()),

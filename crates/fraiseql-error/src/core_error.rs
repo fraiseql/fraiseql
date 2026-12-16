@@ -52,6 +52,7 @@ pub struct ConstraintViolation {
 /// ## Authorization/Security Errors
 /// - `Authorization` — User lacks permission for operation
 /// - `Refused` — A rule written in SQL refused the request, naming its identifier
+/// - `Misdirected` — The request names a host the tenancy runtime does not serve (421)
 /// - `Authentication` — Invalid/expired JWT token
 /// - `RateLimited` — Too many requests (includes retry-after)
 ///
@@ -212,6 +213,14 @@ pub enum FraiseQLError {
         /// The rule's identifier, as the SQL author wrote it after `forbidden:`.
         identifier: String,
     },
+
+    /// The request names a host this server does not serve: under the tenancy runtime, a
+    /// `Host` (or HTTP/2 `:authority`) that no tenant's domain maps and that is not one of
+    /// the hosts the default tenant answers, or no host at all.
+    ///
+    /// Answered `421 Misdirected Request` with a fixed message that never repeats the host.
+    #[error("{MISDIRECTED_MESSAGE}")]
+    Misdirected,
 
     /// Authentication error.
     #[error("Authentication error: {message}")]
@@ -596,6 +605,7 @@ impl FraiseQLError {
             | Self::StorageQuotaExceeded { .. }
             | Self::NotFound { .. }
             | Self::Refused { .. }
+            | Self::Misdirected
             | Self::Auth(_)
             | Self::Webhook(_)
             | Self::Observer(_)
@@ -671,6 +681,7 @@ impl FraiseQLError {
             Self::Authorization { .. } | Self::Refused { .. } => 403,
             Self::NotFound { .. } => 404,
             Self::Conflict { .. } => 409,
+            Self::Misdirected => 421,
             Self::RateLimited { .. } => 429,
             // #1201: a cost ceiling is the caller asking for too much, never a
             // server fault. Which 4xx depends on whether asking again can ever
@@ -740,6 +751,7 @@ impl FraiseQLError {
             Self::StorageQuotaExceeded { .. } => "INSUFFICIENT_STORAGE",
             Self::NotFound { .. } => "NOT_FOUND",
             Self::Conflict { .. } => "CONFLICT",
+            Self::Misdirected => "MISDIRECTED_REQUEST",
             Self::Configuration { .. } => "CONFIGURATION_ERROR",
             Self::Unsupported { .. } => "UNSUPPORTED_OPERATION",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
@@ -989,6 +1001,9 @@ impl std::fmt::Display for ValidationFieldError {
         write!(f, "{} ({}): {}", self.field, self.rule_type, self.message)
     }
 }
+
+/// The message a [`FraiseQLError::Misdirected`] is answered with, on every transport.
+pub const MISDIRECTED_MESSAGE: &str = "This server does not serve the requested host";
 
 /// The gRPC metadata key (and Arrow Flight's) a [`FraiseQLError::Refused`] names its
 /// identifier in: gRPC has no `extensions`, and a status carries only a code and a message.

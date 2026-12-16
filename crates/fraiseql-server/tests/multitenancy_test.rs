@@ -163,7 +163,7 @@ fn test_unregistered_tenant_via_header() {
     let mut headers = HeaderMap::new();
     headers.insert("X-Tenant-ID", HeaderValue::from_static("ghost_tenant"));
 
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, Some("ghost_tenant".to_string()));
 
     // The resolver returns the key — it's the registry that rejects it.
@@ -183,7 +183,8 @@ fn test_host_resolves_to_unregistered_tenant_returns_error() {
     let mut headers = HeaderMap::new();
     headers.insert("Host", HeaderValue::from_static("api.ghost.com"));
 
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false).unwrap();
+    let key =
+        TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false, false).unwrap();
     assert_eq!(key, Some("ghost-tenant".to_string()));
 
     // ghost-tenant is not in the executor registry → must fail
@@ -218,7 +219,8 @@ fn test_request_without_tenant_headers_resolves_none() {
     let headers = HeaderMap::new();
     let domain_registry = DomainRegistry::new();
 
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false).unwrap();
+    let key =
+        TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false, false).unwrap();
     assert_eq!(key, None, "no JWT, no header, no host match → None");
 }
 
@@ -255,7 +257,7 @@ fn test_x_tenant_id_invalid_chars_rejected() {
     let mut headers = HeaderMap::new();
     headers.insert("X-Tenant-ID", HeaderValue::from_static("../../../etc/passwd"));
 
-    let result = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false);
+    let result = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false, false);
     assert!(result.is_err(), "path traversal chars must be rejected");
 }
 
@@ -268,7 +270,7 @@ fn test_x_tenant_id_too_long_rejected() {
     let mut headers = HeaderMap::new();
     headers.insert("X-Tenant-ID", HeaderValue::from_str(&long_key).unwrap());
 
-    let result = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false);
+    let result = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false, false);
     assert!(result.is_err(), "oversized tenant key must be rejected");
 }
 
@@ -298,7 +300,8 @@ fn test_valid_tenant_key_formats() {
         let mut headers = HeaderMap::new();
         headers.insert("X-Tenant-ID", HeaderValue::from_str(key).unwrap());
 
-        let result = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false);
+        let result =
+            TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false, false);
         assert!(result.is_ok(), "key '{key}' should be valid");
         assert_eq!(result.unwrap(), Some((*key).to_string()));
     }
@@ -309,7 +312,8 @@ fn test_valid_tenant_key_formats() {
         let mut headers = HeaderMap::new();
         headers.insert("X-Tenant-ID", HeaderValue::from_str(key).unwrap());
 
-        let result = TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false);
+        let result =
+            TenantKeyResolver::resolve(None, &headers, Some(&domain_registry), false, false);
         assert!(result.is_err(), "hyphenated key '{key}' must now be rejected (#333)");
     }
 }
@@ -457,27 +461,29 @@ fn test_tenant_key_token_binds_then_header_then_host() {
 
     // An authenticated request whose headers name other tenants is refused: its tenant
     // is the token's, and client hints may only agree (GHSA-24pq-hx78-766q).
-    let refused = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&domain_reg), false);
+    let refused = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&domain_reg), false, false);
     assert!(matches!(refused, Err(FraiseQLError::Authorization { .. })), "{refused:?}");
 
     // With no client hint it is served the token's tenant.
-    let key = TenantKeyResolver::resolve(Some(&ctx), &HeaderMap::new(), Some(&domain_reg), false)
-        .unwrap();
+    let key =
+        TenantKeyResolver::resolve(Some(&ctx), &HeaderMap::new(), Some(&domain_reg), false, false)
+            .unwrap();
     assert_eq!(key, Some("from_jwt".to_string()));
 
     // No JWT → header wins
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&domain_reg), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&domain_reg), false, false).unwrap();
     assert_eq!(key, Some("from_header".to_string()));
 
     // No JWT, no header → host wins
     let mut host_only = HeaderMap::new();
     host_only.insert("Host", HeaderValue::from_static("api.acme.com"));
-    let key = TenantKeyResolver::resolve(None, &host_only, Some(&domain_reg), false).unwrap();
+    let key =
+        TenantKeyResolver::resolve(None, &host_only, Some(&domain_reg), false, false).unwrap();
     assert_eq!(key, Some("from_host".to_string()));
 
     // Nothing → None
-    let key =
-        TenantKeyResolver::resolve(None, &HeaderMap::new(), Some(&domain_reg), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &HeaderMap::new(), Some(&domain_reg), false, false)
+        .unwrap();
     assert_eq!(key, None);
 }
 

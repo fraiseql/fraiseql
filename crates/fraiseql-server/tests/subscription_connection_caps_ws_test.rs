@@ -108,7 +108,15 @@ fn state(caps: ConnectionCaps) -> SubscriptionState {
     );
     let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
     SubscriptionState::new(manager)
-        .with_app(app.with_tenant_registry(Arc::new(registry)))
+        .with_app(
+            app.with_domain_registry(Arc::new(
+                fraiseql_server::tenancy::key::DomainRegistry::with_default_hosts(
+                    fraiseql_server::server_config::UnmappedHost::Default,
+                    std::collections::HashSet::new(),
+                ),
+            ))
+            .with_tenant_registry(Arc::new(registry)),
+        )
         .with_open_connections(OpenConnections::new(caps))
         .with_client_address(ClientAddress::new(true, &["127.0.0.1/32".parse().unwrap()]))
 }

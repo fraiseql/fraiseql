@@ -1807,6 +1807,55 @@ pub struct TenancyRuntimeConfig {
     /// `X-Tenant-ID` / JWT / Host dispatch). Defaults to `false`.
     #[serde(default)]
     pub enabled: bool,
+
+    /// What an anonymous request is answered when it names no tenant and its host is not
+    /// served: no `X-Tenant-ID`, and a `Host` (or HTTP/2 `:authority`) that no tenant's
+    /// domain maps and that is not in `default_hosts`, or no host
+    /// at all. `"refuse"` (the default) answers `421 Misdirected Request`; `"default"`
+    /// serves it from the default tenant. Read only when the runtime is enabled.
+    #[serde(default)]
+    pub unmapped_host: UnmappedHost,
+
+    /// The hosts the default tenant answers an anonymous request on, such as the apex or
+    /// API host. Each is a bare host name, with no scheme, port or path; matching ignores
+    /// case, one trailing dot and the request's port.
+    #[serde(default)]
+    pub default_hosts: Vec<String>,
+}
+
+/// What the tenancy runtime answers a request whose host it does not serve
+/// (`[tenancy.runtime] unmapped_host`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum UnmappedHost {
+    /// `421 Misdirected Request`: the default tenant is never reached.
+    #[default]
+    Refuse,
+    /// Serve the request from the default tenant.
+    Default,
+}
+
+impl TenancyRuntimeConfig {
+    /// [`default_hosts`](Self::default_hosts), each normalised as a request's host is.
+    ///
+    /// # Errors
+    ///
+    /// Names the first entry that is not a bare host name.
+    pub fn normalised_default_hosts(&self) -> Result<std::collections::HashSet<String>, String> {
+        self.default_hosts
+            .iter()
+            .map(|entry| {
+                crate::tenancy::key::normalise_bare_host(entry).ok_or_else(|| {
+                    format!(
+                        "[tenancy.runtime] default_hosts: {entry:?} is not a bare host name \
+                         (no scheme, port or path)"
+                    )
+                })
+            })
+            .collect()
+    }
 }
 
 impl Default for ServerConfig {

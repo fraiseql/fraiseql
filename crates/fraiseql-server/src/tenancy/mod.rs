@@ -14,6 +14,8 @@ pub mod secret_ref;
 pub mod store;
 
 #[cfg(test)]
+mod host_tests;
+#[cfg(test)]
 mod key_tests;
 #[cfg(test)]
 mod registry_tests;

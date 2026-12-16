@@ -470,9 +470,13 @@ enum Check {
     /// A read delivered in batches is charged each batch after the first, as the page it
     /// is, to the request's one budget, before the batch is delivered.
     StreamDeliveryCost,
+    /// The request's tenant is resolved from its headers by admission (`.tenant` or
+    /// `Tenant::of`), the one place the tenancy runtime answers an anonymous request on a
+    /// host no tenant is served on.
+    HostRouting,
 }
 
-const CHECKS: [Check; 9] = [
+const CHECKS: [Check; 10] = [
     Check::TrustedDocuments,
     Check::StructuralLimits,
     Check::SingleRootField,
@@ -482,6 +486,7 @@ const CHECKS: [Check; 9] = [
     Check::HookReadCost,
     Check::FunctionQueryReadCost,
     Check::StreamDeliveryCost,
+    Check::HostRouting,
 ];
 
 /// Where a call is made: `function` in `file` (under `crates/`), calling `callee`. A callee
@@ -522,8 +527,8 @@ const ANSWERED_WHOLE: &str = "the result is answered whole, never delivered in b
 fn cell(surface: Surface, check: Check) -> Cell {
     use Cell::{Applied, Different, NotApplicable};
     use Check::{
-        ExecutionRecheck, FunctionQueryReadCost, HookReadCost, ResultRead, SingleRootField,
-        StreamDeliveryCost, StructuralLimits, TenantCostBudget, TrustedDocuments,
+        ExecutionRecheck, FunctionQueryReadCost, HookReadCost, HostRouting, ResultRead,
+        SingleRootField, StreamDeliveryCost, StructuralLimits, TenantCostBudget, TrustedDocuments,
     };
 
     const STAGES: &str = "fraiseql-server/src/routes/graphql/handler/stages.rs";
@@ -535,6 +540,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
 
     match surface {
         Surface::GraphQl => match check {
+            // An `@stream` response resolves its own, in `handle_sse`: pinned by
+            // `an_sse_response_resolves_its_tenant_through_admission`.
+            HostRouting => Applied(at(
+                "fraiseql-server/src/routes/graphql/handler.rs",
+                "execute_admitted",
+                ".tenant",
+            )),
             TrustedDocuments => Applied(at(STAGES, "resolve_document", "trusted_documents::admit")),
             StructuralLimits => Applied(at(STAGES, "validate_request", "document_refusal")),
             SingleRootField => {
@@ -568,6 +580,7 @@ fn cell(surface: Surface, check: Check) -> Cell {
             )),
         },
         Surface::Subscriptions => match check {
+            HostRouting => Applied(at(WS, "admit_upgrade", "Tenant::of")),
             TrustedDocuments => {
                 Applied(at(WS, "handle_client_message", "trusted_documents::admit"))
             },
@@ -589,6 +602,8 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::AsyncOperations => match check {
+            // A result is read through the same resolution (`lookup_tenant`).
+            HostRouting => Applied(at(ASYNC, "submit", ".tenant")),
             TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
             StructuralLimits => Applied(at(ASYNC, "submit", "document_refusal")),
             // Introspection fields count as root fields: beside the operation they are a
@@ -609,6 +624,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::Rest => match check {
+            HostRouting => Applied(at(
+                "fraiseql-server/src/routes/rest/router/mod.rs",
+                "from_request_parts",
+                ".tenant",
+            )),
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
                 "the client sends no GraphQL document: a read resolves its root without one \
                  and a write calls its mutation by name; page size, response bytes, cost \
@@ -650,6 +670,9 @@ fn cell(surface: Surface, check: Check) -> Cell {
             )),
         },
         Surface::Mcp => match check {
+            HostRouting => {
+                Applied(at("fraiseql-server/src/mcp/handler.rs", "call_tool_from", ".tenant"))
+            },
             TrustedDocuments | SingleRootField => NotApplicable(
                 "the server builds each document from the tool name and its declared \
                  arguments; the client sends no GraphQL text",
@@ -672,6 +695,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
         Surface::Storage => match check {
+            HostRouting => Applied(at(
+                "fraiseql-server/src/server/routing/extensions.rs",
+                "admit_storage_request",
+                ".tenant",
+            )),
             TrustedDocuments | StructuralLimits | SingleRootField | ExecutionRecheck => {
                 NotApplicable(NO_DOCUMENT)
             },
@@ -682,6 +710,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost | FunctionQueryReadCost | StreamDeliveryCost => NotApplicable(NO_DOCUMENT),
         },
         Surface::Flight => match check {
+            // Pinned by `flights_tenant_is_resolved_from_its_session_alone`.
+            HostRouting => Different(
+                Some(at(FLIGHT, "execute_with_security", ".tenant")),
+                "a Flight call is authenticated by its session and resolves its tenant from \
+                 that alone, through `Tenant::of` with no headers: it names no host, and the \
+                 host rule, which is for anonymous requests, never applies to it",
+            ),
             TrustedDocuments => {
                 Applied(at(FLIGHT, "execute_with_security", "trusted_documents::admit"))
             },
@@ -709,6 +744,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::Grpc => match check {
+            HostRouting => Different(
+                Some(at("fraiseql-server/src/routes/grpc/mod.rs", "handle_request", ".tenant")),
+                "the gRPC service does not dispatch tenants: it serves the one executor it is \
+                 built with, and never resolves a tenant from `:authority`",
+            ),
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
                 "the client sends no GraphQL document: a call names its method, which the \
                  descriptor maps to one query or mutation; the compiled page ceiling, \
@@ -745,6 +785,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             )),
         },
         Surface::FunctionsBridge => match check {
+            HostRouting => NotApplicable(
+                "a function's queries run in the tenant its stored identity or triggering \
+                 write names; no client host is read",
+            ),
             TrustedDocuments => {
                 NotApplicable("the document is the deployed function's code, not a client's text")
             },
@@ -776,6 +820,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
         Surface::Explain => match check {
+            HostRouting => NotApplicable(
+                "an operator surface behind the admin read token: it plans against the \
+                 default schema and runs nothing for a tenant",
+            ),
             TrustedDocuments => Different(
                 Some(at(EXPLAIN, "explain_handler", "trusted_documents::admit")),
                 "an operator surface behind the admin read token, outside the trusted-document \
@@ -1192,4 +1240,21 @@ fn flights_graphql_ticket_is_executed_whole_before_it_streams() {
         matches!((executed, streamed), (Some(executed), Some(streamed)) if executed < streamed),
         "{calls:?}"
     );
+}
+
+/// An `@stream` response is admitted by its own handler, which resolves the tenant as
+/// `/graphql` does, so the host rule holds for it too.
+#[test]
+fn an_sse_response_resolves_its_tenant_through_admission() {
+    let calls = calls_in("fraiseql-server/src/routes/graphql/handler/sse.rs", "handle_sse");
+    assert!(makes_call(&calls, ".tenant"), "{calls:?}");
+}
+
+/// A Flight call resolves its tenant from its session alone: `Tenant::of` is given no
+/// headers, so no host reaches the resolver, and the host rule cannot apply to it.
+#[test]
+fn flights_tenant_is_resolved_from_its_session_alone() {
+    let calls = calls_in("fraiseql-server/src/arrow/policy_seam.rs", "execute_with_security");
+    assert!(makes_call(&calls, "Tenant::of"), "{calls:?}");
+    assert!(makes_call(&calls, "HeaderMap::new"), "{calls:?}");
 }

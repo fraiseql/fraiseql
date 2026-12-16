@@ -269,6 +269,15 @@ async fn setup_with(
         Arc::clone(&default_executor),
     ))));
     let state = AppState::new(default_executor)
+        // The tenancy runtime as it was before an unmapped host was refused: the requests here
+        // name no host, and what this suite reads is the tenant dispatch, not the host rule
+        // (unmapped_host_e2e_pg).
+        .with_domain_registry(Arc::new(
+            fraiseql_server::tenancy::key::DomainRegistry::with_default_hosts(
+                fraiseql_server::server_config::UnmappedHost::Default,
+                std::collections::HashSet::new(),
+            ),
+        ))
         .with_tenant_registry(registry)
         .with_tenant_executor_factory(make_executor_factory::<PostgresAdapter>(
             PostgresTlsConfig::default(),

@@ -23,7 +23,7 @@ is set, and `admin_token` otherwise:
 | `PUT /api/v1/admin/tenants/{key}` | Register a tenant, or replace its registration: schema, connection, quota and budgets |
 | `DELETE /api/v1/admin/tenants/{key}` | Remove the tenant. While domains map to it, the answer is 409 naming them: remove each mapping first |
 | `POST /api/v1/admin/tenants/{key}/suspend`, `…/resume` | Refuse the tenant's requests (503 with `Retry-After`), or serve them again |
-| `PUT /api/v1/admin/domains/{domain}` | Map a `Host` to a tenant key: `{"tenant_key": "acme"}` |
+| `PUT /api/v1/admin/domains/{domain}` | Map a `Host` to a tenant key: `{"tenant_key": "acme"}`, replacing the domain's mapping if it has one; 400 when `{domain}` is not a host name |
 | `DELETE /api/v1/admin/domains/{domain}` | Remove the mapping |
 | `GET /api/v1/admin/tenants`, `…/{key}`, `…/{key}/health`, `…/{key}/events` | Read the registry and the tenant lifecycle events |
 | `GET /api/v1/admin/domains` | Read the domain mappings |
@@ -94,7 +94,9 @@ refuses is not applied, and the answer is 503. The events route reads the events
 from the registry, newest first, and a deleted tenant's events stay.
 
 A domain maps to a stored tenant through a foreign key: the registry refuses to delete a
-tenant while a domain maps to it, as the API does.
+tenant while a domain maps to it, as the API does. A domain is stored as a request's
+`Host` is compared (see [A host no tenant is served on](#a-host-no-tenant-is-served-on)),
+so it is removed under any spelling it could be mapped with.
 
 ### At boot
 
@@ -139,6 +141,61 @@ request if it was stored suspended. A retry never overrides what the admin API d
 meantime: a tenant registered again or deleted while it was held keeps that change. A
 tenant that is not retried stays held until it is registered again or deleted.
 
+## A host no tenant is served on
+
+An anonymous request that names no tenant (no token, no `X-Tenant-ID`) is routed by its
+host: its `Host` header or, over HTTP/2, its `:authority`. A mapped host is served by its
+tenant. The default tenant answers only on the hosts listed in `default_hosts`. Any other
+host, and a request that names no host at all, is answered
+`421 Misdirected Request` with the code `MISDIRECTED_REQUEST` and a body that does not
+repeat the host:
+
+```toml
+# server.toml
+[tenancy.runtime]
+enabled = true
+default_hosts = ["api.example.com"]
+# unmapped_host = "default"   # serve every unmapped host from the default tenant
+```
+
+`unmapped_host = "refuse"` is the default. `unmapped_host = "default"` restores the
+earlier answer, where the default tenant serves every host no tenant is mapped to. The
+server reports both settings when it starts. If it refuses with `default_hosts` empty, it
+also warns that every anonymous request naming no tenant will be refused.
+
+Host names are compared as follows, both in `default_hosts` and in the domain mappings:
+
+- letter case is ignored;
+- one trailing dot is ignored;
+- a port is ignored.
+
+`API.Example.com.:8443` is therefore `api.example.com`. A bracketed IPv6 address keeps its
+brackets (`[::1]`). An entry in `default_hosts` is a bare host name: the server refuses to
+start when one has a scheme, a port or a path. A domain mapped again under another spelling
+replaces its mapping, as an exact repeat does.
+
+A few cases are answered differently:
+
+- **The 421 comes before any authentication requirement.** A route that requires
+  authentication answers `421` on an unmapped host, not `401`: the host is wrong whoever
+  asks.
+- **`X-Tenant-ID` is handled as before, whatever the host.** A registered tenant is
+  served, and an unregistered one is refused as not authorized.
+- **An authenticated request is served its token's tenant, and its host is not checked
+  against this rule.** A token that binds no tenant is served by the default executor when
+  the request names no tenant, as before.
+- **The storage admin (`storage_token`) is held to the same rule.** With no `X-Tenant-ID`,
+  it reaches the default tenant only on one of `default_hosts`.
+- **When both `Host` and `:authority` are present, `Host` is used.**
+- **gRPC is outside host routing.** The gRPC service serves the executor it is built with
+  and never resolves a tenant from `:authority`, so this setting does not apply to it.
+- **Arrow Flight calls are authenticated.** Each one resolves its tenant from its session,
+  so this setting changes nothing for Flight.
+- **MCP answers a refused tool call inside the protocol,** as it does any refused tool
+  call.
+- **Each refusal is recorded at admission's tenant step,** with the requested host, for
+  the operator.
+
 ## What a restart loses
 
 Without `[tenancy.persistence]`, the server starts with an empty registry, holding only the
@@ -151,9 +208,10 @@ deploy:
 - the lifecycle events returned by `…/{key}/events` are gone.
 
 Until a tenant is registered again, a request that names it (by its token's tenant claim
-or by `X-Tenant-ID`) is refused as not authorized: the tenant is not registered. A request that
-names no tenant, including an anonymous one whose `Host` is no longer mapped, is served by
-the default executor, as it would be for any domain the server does not know.
+or by `X-Tenant-ID`) is refused as not authorized: the tenant is not registered. An
+anonymous request whose `Host` is no longer mapped is answered as any host no tenant is
+served on ([above](#a-host-no-tenant-is-served-on)): `421`, unless the host is one of
+`default_hosts` or `unmapped_host = "default"`.
 
 With `[tenancy.persistence]`, nothing of this is lost: a restart serves the stored tenants
 again, or holds them with the reason.
@@ -162,8 +220,9 @@ again, or holds them with the reason.
 
 Each server process has its own registry and its own domain map in memory, and nothing
 keeps them in step while they run. A `PUT` sent through a load balancer registers the
-tenant on the one replica that received it; the others still refuse the tenant, or serve
-its domain with the default executor. The same holds for `DELETE`, `suspend` and `resume`.
+tenant on the one replica that received it; the others still refuse the tenant, or answer
+its domain as a host no tenant is served on. The same holds for `DELETE`, `suspend` and
+`resume`.
 
 Without `[tenancy.persistence]`, address every replica's admin API directly, not through
 the load balancer, and treat the registrations as configuration your own provisioning

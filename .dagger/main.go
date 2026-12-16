@@ -2498,8 +2498,9 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// database of its own (`fresh_database`), so the binaries run in parallel: the
 		// test issuer's tokens, each endpoint's default auth, the project config's
 		// `[security]` keys, the rate-limit counter and sweep, the change-log + cascade
-		// boot, the function-backed query resolver, and the subscription drain on shutdown.
-		"cargo test -p fraiseql-server " + serverLegFeatures + " --test changelog_cascade_compose_boot_e2e_pg --test endpoint_auth_defaults_e2e_pg --test function_backed_query_seam_e2e_pg --test project_security_keys_honoured_e2e_pg --test rate_limit_rejected_total_e2e_pg --test rate_limit_sweep_is_scheduled_e2e_pg --test subscription_drain_e2e_pg --test test_issuer_auth_e2e_pg",
+		// boot, the function-backed query resolver, the subscription drain on shutdown, and
+		// the answer to an anonymous request on a host no tenant is served on.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test changelog_cascade_compose_boot_e2e_pg --test endpoint_auth_defaults_e2e_pg --test function_backed_query_seam_e2e_pg --test project_security_keys_honoured_e2e_pg --test rate_limit_rejected_total_e2e_pg --test rate_limit_sweep_is_scheduled_e2e_pg --test subscription_drain_e2e_pg --test test_issuer_auth_e2e_pg --test unmapped_host_e2e_pg",
 		// #1628: an after:mutation / after:capture dispatch the server was retrying when it
 		// was killed runs again after a restart, with its token, exactly once more. Each test
 		// re-executes this binary as its server process (one V8 isolate each) → serial.

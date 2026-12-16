@@ -18,6 +18,25 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Under `[tenancy.runtime]`, an anonymous request on a host no tenant is mapped to is
+  answered `421 Misdirected Request`.** A request with no token and no `X-Tenant-ID` used to
+  be served by the default tenant on any host the domain map did not hold, including a
+  domain whose mapping was removed or mistyped, and a request naming no host at all. The
+  default tenant now answers only on the hosts listed in `[tenancy.runtime] default_hosts`;
+  any other host, or none, is answered `421` with the code `MISDIRECTED_REQUEST`, on
+  `/graphql`, `@stream`, REST, the WebSocket upgrade and storage, and as a refused tool call
+  on MCP. A request that names a tenant, and an authenticated one, is handled as before.
+  **Migration:** list the hosts the default tenant is reached on in
+  `[tenancy.runtime] default_hosts`, or set `unmapped_host = "default"` to keep the earlier
+  answer. See `docs/operations/tenant-registry.md`.
+
+- **The tenant key resolver and domain registry compare hosts as `Host` is compared;
+  embedders only.** `tenancy::key::TenantKeyResolver::resolve` takes a fifth argument,
+  whether the tenancy runtime is enabled. `DomainRegistry::register` returns the domain as
+  stored, or `None` (storing nothing) when it is not a host name. `register`, `remove` and
+  `lookup` ignore letter case, one trailing dot and a port. `TenancyRuntimeConfig` has the
+  fields `unmapped_host` and `default_hosts`.
+
 - **`fraiseql_server::error::ErrorExtensions` has an `identifier` field (#3173);
   embedders only.** A literal that builds one adds `identifier: None`.
 
@@ -2242,6 +2261,13 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **`[tenancy.runtime] default_hosts` and `unmapped_host`.** `default_hosts` lists the
+  bare host names the default tenant answers anonymous requests on; an entry with a
+  scheme, a port or a path refuses the configuration. `unmapped_host` (`"refuse"`, the
+  default, or `"default"`) says how any other host is answered. The server reports both
+  when it starts, and warns when it refuses with no default host. Over HTTP/2 a request's
+  `:authority` routes it as `Host` does, when it has no `Host`.
+
 - **A request refused by a rule written in SQL answers 403 with the rule's identifier
   (#3173).** A view, a function root or a mutation function that raises
   `insufficient_privilege` (SQLSTATE `42501`) with the message `forbidden:<identifier>`
@@ -2985,6 +3011,12 @@ disagreed, and the promise was the part that was wrong.
   see "Roles from the actor row" in `docs/architecture/enriched-identity-rls.md`.
 
 ### Changed
+
+- **`PUT /api/v1/admin/domains/{domain}` stores the domain as a request's `Host` is
+  compared.** Letter case, one trailing dot and a port are ignored, so a domain mapped
+  again under another spelling replaces its mapping, as an exact repeat does. A domain
+  that is not a host name is answered `400`. With `[tenancy.persistence]`, the registry
+  keeps it in that form, and `DELETE` removes it under any spelling.
 
 - **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
   resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`

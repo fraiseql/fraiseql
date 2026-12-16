@@ -34,7 +34,7 @@ fn state(suspended: bool, domains: &[(&str, &str)]) -> SubscriptionState {
         registry.suspend("bar").unwrap();
     }
     for (host, key) in domains {
-        app.domain_registry().register(*host, *key);
+        app.domain_registry().register(host, *key);
     }
     let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
     SubscriptionState::new(manager).with_app(app.with_tenant_registry(Arc::new(registry)))
@@ -111,9 +111,29 @@ fn the_applications_domain_registry_is_consulted() {
     assert_eq!(resolved.as_deref(), Some("bar"));
 }
 
+/// Under the tenancy runtime, an anonymous request that names no tenant and no host the
+/// default tenant answers on is misdirected, not served from the default tenant.
 #[test]
-fn no_tenant_sources_resolves_to_none() {
-    let resolved = admitted(&state(false, &[]), None, &HeaderMap::new()).unwrap();
+fn no_tenant_sources_and_no_host_is_misdirected() {
+    let refused = admitted(&state(false, &[]), None, &HeaderMap::new()).unwrap_err();
+    assert!(
+        matches!(refused, Refusal::Tenant(fraiseql_error::FraiseQLError::Misdirected)),
+        "{refused:?}"
+    );
+}
+
+/// On a host the default tenant answers on, a request naming no tenant is the default's.
+#[test]
+fn no_tenant_sources_on_a_default_host_resolves_to_none() {
+    let mut subscriptions = state(false, &[]);
+    let app = subscriptions.app.take().unwrap();
+    let domains = crate::tenancy::key::DomainRegistry::with_default_hosts(
+        crate::server_config::UnmappedHost::Refuse,
+        std::iter::once("api.example.com".to_string()).collect(),
+    );
+    subscriptions.app = Some(app.with_domain_registry(Arc::new(domains)));
+    let resolved =
+        admitted(&subscriptions, None, &headers(&[("Host", "API.example.com.:443")])).unwrap();
     assert!(resolved.is_none());
 }
 

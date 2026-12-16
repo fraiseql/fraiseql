@@ -56,11 +56,12 @@ const fn refused(result: &fraiseql_error::Result<Option<String>>) -> bool {
 fn an_authenticated_request_is_served_its_tokens_tenant() {
     let ctx = ctx_with_tenant("tenant_a");
     let registry = DomainRegistry::new();
-    let key = TenantKeyResolver::resolve(Some(&ctx), &HeaderMap::new(), Some(&registry), false);
+    let key =
+        TenantKeyResolver::resolve(Some(&ctx), &HeaderMap::new(), Some(&registry), false, false);
     assert_eq!(key.unwrap(), Some("tenant_a".to_string()));
     // A header that agrees is no conflict.
     let headers = headers_with_tenant_id("tenant_a");
-    let key = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), false);
+    let key = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), false, false);
     assert_eq!(key.unwrap(), Some("tenant_a".to_string()));
 }
 
@@ -70,7 +71,8 @@ fn a_header_naming_another_tenant_is_refused_even_outside_strict_mode() {
     let headers = headers_with_tenant_id("tenant_b");
     let registry = DomainRegistry::new();
     for strict in [false, true] {
-        let result = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), strict);
+        let result =
+            TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), strict, false);
         assert!(refused(&result), "strict={strict}");
     }
 }
@@ -81,7 +83,7 @@ fn a_host_naming_another_tenant_is_refused_for_an_authenticated_request() {
     let headers = headers_with_host("b.example.com");
     let registry = DomainRegistry::new();
     registry.register("b.example.com", "tenant_b");
-    let result = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), false);
+    let result = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), false, false);
     assert!(refused(&result));
 }
 
@@ -95,11 +97,13 @@ fn a_token_binding_no_tenant_cannot_be_routed_by_a_header_or_host() {
         headers_with_tenant_id("tenant_b"),
         headers_with_host("b.example.com"),
     ] {
-        let result = TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), false);
+        let result =
+            TenantKeyResolver::resolve(Some(&ctx), &headers, Some(&registry), false, false);
         assert!(refused(&result), "{headers:?}");
     }
     // With no client hint it is simply the default executor.
-    let key = TenantKeyResolver::resolve(Some(&ctx), &HeaderMap::new(), Some(&registry), false);
+    let key =
+        TenantKeyResolver::resolve(Some(&ctx), &HeaderMap::new(), Some(&registry), false, false);
     assert_eq!(key.unwrap(), None);
 }
 
@@ -107,7 +111,7 @@ fn a_token_binding_no_tenant_cannot_be_routed_by_a_header_or_host() {
 fn test_resolve_from_header_when_no_jwt() {
     let headers = headers_with_tenant_id("from_header");
     let registry = DomainRegistry::new();
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, Some("from_header".to_string()));
 }
 
@@ -116,7 +120,7 @@ fn test_resolve_from_host_header() {
     let headers = headers_with_host("api.example.com");
     let registry = DomainRegistry::new();
     registry.register("api.example.com", "from-host");
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, Some("from-host".to_string()));
 }
 
@@ -124,7 +128,7 @@ fn test_resolve_from_host_header() {
 fn test_resolve_returns_none_when_no_tenant() {
     let headers = HeaderMap::new();
     let registry = DomainRegistry::new();
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, None);
 }
 
@@ -132,7 +136,7 @@ fn test_resolve_returns_none_when_no_tenant() {
 fn test_resolve_rejects_invalid_header_chars() {
     let headers = headers_with_tenant_id("invalid@chars!");
     let registry = DomainRegistry::new();
-    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), false);
+    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false);
     assert!(result.is_err());
 }
 
@@ -141,7 +145,7 @@ fn test_resolve_rejects_oversized_header() {
     let oversized = "a".repeat(MAX_TENANT_KEY_LEN + 1);
     let headers = headers_with_tenant_id(&oversized);
     let registry = DomainRegistry::new();
-    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), false);
+    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false);
     assert!(result.is_err());
 }
 
@@ -149,7 +153,7 @@ fn test_resolve_rejects_oversized_header() {
 fn test_resolve_accepts_valid_header() {
     let headers = headers_with_tenant_id("valid_tenant_123");
     let registry = DomainRegistry::new();
-    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(result, Some("valid_tenant_123".to_string()));
 }
 
@@ -158,7 +162,7 @@ fn test_domain_registry_lookup() {
     let headers = headers_with_host("api.example.com");
     let registry = DomainRegistry::new();
     registry.register("api.example.com", "tenant-abc");
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, Some("tenant-abc".to_string()));
 }
 
@@ -191,7 +195,7 @@ fn test_domain_registry_len() {
 fn test_host_header_unregistered_domain_returns_none() {
     let headers = headers_with_host("unknown.com");
     let registry = DomainRegistry::new();
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, None);
 }
 
@@ -203,12 +207,12 @@ fn anonymous_conflicting_hints_are_refused_in_strict_mode() {
     headers.insert("Host", HeaderValue::from_static("b.example.com"));
     let registry = DomainRegistry::new();
     registry.register("b.example.com", "tenant_b");
-    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), true);
+    let result = TenantKeyResolver::resolve(None, &headers, Some(&registry), true, false);
     assert!(
         matches!(&result, Err(FraiseQLError::Validation { message, .. })
             if message.contains("Conflicting tenant values")),
         "{result:?}"
     );
-    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false).unwrap();
+    let key = TenantKeyResolver::resolve(None, &headers, Some(&registry), false, false).unwrap();
     assert_eq!(key, Some("tenant_a".to_string()));
 }

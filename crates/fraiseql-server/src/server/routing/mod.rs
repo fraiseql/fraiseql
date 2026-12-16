@@ -20,6 +20,7 @@ mod admission_matrix_tests;
 mod argument_uniqueness_transport_tests;
 #[cfg(feature = "auth")]
 mod auth;
+mod authority;
 #[cfg(test)]
 mod cors_credentials_tests;
 #[cfg(test)]
@@ -236,6 +237,8 @@ impl Server {
         // Apply global middleware layers (metrics, tracing, CORS, limits, timeout, rate limiting).
         app = self.apply_middleware(app, state);
 
-        app
+        // Outermost, so every route, the WebSocket upgrade included, sees an HTTP/2
+        // request's `:authority` as its `Host`.
+        app.layer(axum::middleware::from_fn(authority::authority_as_host))
     }
 }

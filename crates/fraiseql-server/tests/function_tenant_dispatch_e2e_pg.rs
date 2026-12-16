@@ -200,6 +200,8 @@ async fn an_anonymous_tenant_writes_function_runs_within_that_tenant() {
     };
     let mut config = common::control::on(&db, config);
     config.tenancy.runtime.enabled = true;
+    // Its requests are sent to 127.0.0.1, which the default tenant answers on.
+    config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
     config.function_dispatch.sweep_interval_secs = 1;
     let server = Box::pin(fraiseql_server::build_server(
         config,

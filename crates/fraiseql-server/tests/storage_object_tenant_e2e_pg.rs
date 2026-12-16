@@ -249,6 +249,8 @@ async fn rig() -> Option<Rig> {
     };
     let mut config = common::control::on(&db, config);
     config.tenancy.runtime.enabled = true;
+    // Its requests are sent to 127.0.0.1, which the default tenant answers on.
+    config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
     let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .expect("the server builds with runtime tenancy and storage");
@@ -511,6 +513,34 @@ async fn the_storage_admin_addresses_the_named_tenant() {
     assert_eq!(as_admin(Some(TENANT_A)).await, (200, "body-of-a".to_string()));
     assert_eq!(as_admin(Some(TENANT_B)).await.0, 404, "in B");
     assert_eq!(as_admin(None).await.0, 404, "in the default tenant");
+}
+
+/// The storage admin reaches the default tenant only on one of its hosts, as any request
+/// that names no tenant: on another host it is answered 421, and nothing is read.
+#[tokio::test]
+async fn the_storage_admin_reaches_the_default_tenant_only_on_its_hosts() {
+    let Some(rig) = Box::pin(rig()).await else {
+        return;
+    };
+    ok(
+        &rig.put(STORAGE_ADMIN, "default.txt", "body-of-default").await,
+        "the admin stores",
+    );
+    let on = |host: &str| {
+        rig.send(
+            rig.http
+                .get(rig.object("default.txt"))
+                .bearer_auth(STORAGE_ADMIN)
+                .header("host", host),
+        )
+    };
+    assert_eq!(on("127.0.0.1").await, (200, "body-of-default".to_string()), "a default host");
+    let (status, body) = on("gone.example.test").await;
+    assert_eq!(status, 421, "an unmapped host: {body}");
+    assert!(
+        body.contains("does not serve the requested host") && !body.contains("body-of-default"),
+        "{body}"
+    );
 }
 
 /// The suite's document compiles with no database.

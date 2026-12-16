@@ -82,8 +82,11 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<Held
             },
         }
     }
+    // Stored as the admin API normalised them; one that is not a host name is not mapped.
     for (domain, key) in &stored.domains {
-        state.domain_registry().register(domain, key);
+        if state.domain_registry().register(domain, key).is_none() {
+            warn!(domain = ?domain, tenant_key = %key, "a stored domain is not a host name");
+        }
     }
     info!(served, held, domains = stored.domains.len(), "stored tenants restored");
     Ok(pending)

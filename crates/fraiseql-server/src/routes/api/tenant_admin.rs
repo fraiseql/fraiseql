@@ -23,6 +23,7 @@ use crate::{
     tenancy::{
         audit::{AuditActor, TenantEventKind},
         connection_ref::TenantConnectionRef,
+        key::normalise_host,
         pool_factory::TenantPoolConfig,
         registry::{ActorCostBudget, TenantQuota},
         store::{TenantChange, TenantRecord},
@@ -1129,12 +1130,13 @@ pub async fn tenant_events_handler(
 ///
 /// Validates that the referenced tenant key exists in the tenant registry
 /// (when multi-tenant mode is enabled). Overwrites any existing mapping
-/// for the same domain.
+/// for the same domain: the domain is compared as a request's `Host` is, so
+/// `Acme.com` and `acme.com.` are the same domain. The response names it as stored.
 ///
 /// # Errors
 ///
 /// Returns `ApiError` with 404 if multi-tenant mode is disabled or the
-/// referenced tenant key is not registered.
+/// referenced tenant key is not registered, and 400 if the domain is not a host name.
 pub async fn upsert_domain_handler(
     State(state): State<AppState>,
     Path(domain): Path<String>,
@@ -1151,9 +1153,12 @@ pub async fn upsert_domain_handler(
         .executor_for(Some(&body.tenant_key))
         .map_err(|_| ApiError::not_found(format!("tenant '{}'", body.tenant_key)))?;
 
+    // Stored, persisted and answered as a request's `Host` is compared.
+    let domain = normalise_host(&domain)
+        .ok_or_else(|| ApiError::validation_error(format!("{domain:?} is not a host name")))?;
     let change = TenantChange::DomainMapped(domain.clone());
     write_through(&state, &body.tenant_key, change, &ctx, None, || {
-        state.domain_registry().register(&domain, &body.tenant_key);
+        let _ = state.domain_registry().register(&domain, &body.tenant_key);
         Ok(())
     })
     .await?;
@@ -1167,7 +1172,8 @@ pub async fn upsert_domain_handler(
     }))
 }
 
-/// `DELETE /api/v1/admin/domains/{domain}` — remove a domain mapping.
+/// `DELETE /api/v1/admin/domains/{domain}` — remove a domain mapping, named in any
+/// spelling that maps to it: the domain is compared as a request's `Host` is.
 ///
 /// # Errors
 ///
@@ -1183,7 +1189,9 @@ pub async fn delete_domain_handler(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     let not_found = || ApiError::not_found(format!("domain '{domain}'"));
-    let key = state.domain_registry().tenant_of(&domain).ok_or_else(not_found)?;
+    // Removed under whatever spelling it was mapped with: the row holds the normalised one.
+    let domain = normalise_host(&domain).ok_or_else(not_found)?;
+    let key = state.domain_registry().lookup(&domain).ok_or_else(not_found)?;
     let change = TenantChange::DomainUnmapped(domain.clone());
     write_through(&state, &key, change, &ctx, None, || {
         state.domain_registry().remove(&domain).then_some(()).ok_or_else(not_found)

@@ -665,6 +665,9 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
         FraiseQLError::Authorization { .. } | FraiseQLError::Refused { .. } => {
             tonic::Code::PermissionDenied
         },
+        // A host this server does not serve (421). gRPC has no misdirected status;
+        // `NotFound` says what is true for the caller: nothing is served there.
+        FraiseQLError::Misdirected => tonic::Code::NotFound,
         // A policy backend that could not decide (#1374): retryable, and not a refusal.
         FraiseQLError::ServiceUnavailable { .. } => tonic::Code::Unavailable,
         // A read over `max_response_bytes` or `per_request_max` asked for more than the

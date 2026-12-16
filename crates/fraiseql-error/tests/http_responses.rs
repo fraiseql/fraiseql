@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used)] // Reason: test/bench code, panics are acceptable
 #![allow(clippy::indexing_slicing)] // Reason: serde_json::Value `["key"]` indexing is the idiomatic assertion shape in tests; a missing key correctly fails the test.
 
+use std::future::Future as _;
+
 use axum::{
     http::{HeaderValue, StatusCode},
     response::IntoResponse,
@@ -55,6 +57,28 @@ fn not_found_returns_404() {
     let err = FraiseQLError::not_found("User", "42");
     let resp = err.into_response();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// The body of a response axum has already buffered: its future is ready on the first
+/// poll, so no runtime is needed.
+#[allow(clippy::panic)] // Reason: test helper; a body that is not ready fails the test
+fn buffered_json(resp: axum::response::Response) -> serde_json::Value {
+    let bytes = std::pin::pin!(axum::body::to_bytes(resp.into_body(), usize::MAX));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(bytes) = bytes.poll(&mut cx) else {
+        panic!("a buffered JSON body is ready on the first poll")
+    };
+    serde_json::from_slice(&bytes.unwrap()).unwrap()
+}
+
+#[test]
+fn misdirected_returns_421_naming_no_host() {
+    let resp = FraiseQLError::Misdirected.into_response();
+    assert_eq!(resp.status(), StatusCode::MISDIRECTED_REQUEST);
+    let json = buffered_json(resp);
+    assert_eq!(json["error"], "misdirected_request");
+    assert_eq!(json["error_code"], "MISDIRECTED_REQUEST");
+    assert_eq!(json["error_description"], "This server does not serve the requested host");
 }
 
 #[test]

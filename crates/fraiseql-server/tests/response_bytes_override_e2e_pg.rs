@@ -230,6 +230,8 @@ async fn rig() -> Option<Rig> {
     let mut config = common::control::on(&db, config);
     // The multi-tenant runtime: `build_server` mounts it for `[tenancy.runtime] enabled = true`.
     config.tenancy.runtime.enabled = true;
+    // Its requests are sent to 127.0.0.1, which the default tenant answers on.
+    config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
     let server = Box::pin(fraiseql_server::build_server(config, schema.into()))
         .await
         .expect("the server builds");
@@ -275,7 +277,8 @@ fn assert_refused_by_the_override(status: u16, body: &Value, when: &str) {
 
 #[tokio::test]
 async fn the_runtime_override_survives_a_hot_reload() {
-    let Some(rig) = rig().await else {
+    // Boxed: the build's future trips `clippy::large_futures` when awaited inline.
+    let Some(rig) = Box::pin(rig()).await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
@@ -299,7 +302,8 @@ async fn the_runtime_override_survives_a_hot_reload() {
 
 #[tokio::test]
 async fn a_tenant_executor_is_bound_by_the_runtime_override() {
-    let Some(rig) = rig().await else {
+    // Boxed: the build's future trips `clippy::large_futures` when awaited inline.
+    let Some(rig) = Box::pin(rig()).await else {
         eprintln!("skipping: DATABASE_URL not set");
         return;
     };
