@@ -178,6 +178,9 @@ pub struct AppState {
     /// What a stored tenant's `connection_ref` resolves through (`[tenancy.persistence]`).
     #[cfg(feature = "secrets")]
     pub tenant_secrets: Option<Arc<crate::tenancy::credentials::TenantSecretResolver>>,
+    /// The admin changes in progress, one lock per tenant key: see
+    /// [`TenantKeyLocks`](crate::routes::api::tenant_admin::TenantKeyLocks).
+    pub(crate) tenant_key_locks: Arc<crate::routes::api::tenant_admin::TenantKeyLocks>,
     /// Usage aggregator — shared with the `MutationAuditLayer` tracing subscriber.
     ///
     /// Always present (never `Option`): when audit logging is disabled the
@@ -309,6 +312,7 @@ impl AppState {
             tenant_store: None,
             #[cfg(feature = "secrets")]
             tenant_secrets: None,
+            tenant_key_locks: Arc::default(),
             usage: Arc::clone(crate::usage::aggregator::global_aggregator()),
             before_mutation_hooks: None,
             #[cfg(feature = "auth")]

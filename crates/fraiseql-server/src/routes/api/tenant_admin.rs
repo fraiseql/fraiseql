@@ -6,10 +6,13 @@
 //! Write endpoints (PUT, DELETE) require `admin_token`.
 //! Read endpoints (GET, health) accept `admin_readonly_token` or `admin_token`.
 
+use std::sync::Arc;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use dashmap::DashMap;
 use fraiseql_core::{schema::TenancyMode, security::ActorType};
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -46,6 +49,63 @@ fn audit_actor(ctx: &OptionalSecurityContext) -> AuditActor {
             acting_for: c.acting_for(),
         },
     )
+}
+
+/// One lock per tenant key, held by the admin changes that read whether a key is
+/// registered and then write the registry and update it in memory.
+///
+/// A registration and a deletion each read the registry in memory, write the store, then
+/// change memory. Two of them on one key that interleave between those steps serve what the
+/// store did not keep: a replacement applied after a deletion re-inserts the tenant, and of
+/// two replacements the one served can be the one overwritten. So `PUT` and `DELETE` each
+/// hold their key's lock across all three steps.
+///
+/// Suspend and resume take none. A replacement applied after a suspension carries the
+/// entry's current status over, so it lands suspended, and a suspension applied after a
+/// deletion finds no entry and changes nothing. Suspend and resume also refuse a key that is
+/// new or held, so they never race a first registration.
+///
+/// One map per [`AppState`], shared by its clones: two servers in one process lock nothing
+/// of each other's.
+#[derive(Debug, Default)]
+pub(crate) struct TenantKeyLocks(DashMap<String, Arc<tokio::sync::Mutex<()>>>);
+
+/// Holds a key's lock until dropped; the key's entry goes with its last holder.
+pub(super) struct KeyLock {
+    locks: Arc<TenantKeyLocks>,
+    key:   String,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl TenantKeyLocks {
+    /// Wait for `key`'s lock.
+    pub(super) async fn lock(self: &Arc<Self>, key: &str) -> KeyLock {
+        let lock = self.0.entry(key.to_string()).or_default().clone();
+        KeyLock {
+            locks: Arc::clone(self),
+            key:   key.to_string(),
+            guard: Some(lock.lock_owned().await),
+        }
+    }
+
+    /// Whether `key` has an entry: some change holds or awaits its lock.
+    #[cfg(all(test, feature = "secrets"))]
+    pub(super) fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// How many hold or await `key`'s lock, the map's own reference included.
+    #[cfg(all(test, feature = "secrets"))]
+    pub(super) fn holders(&self, key: &str) -> usize {
+        self.0.get(key).map_or(0, |lock| Arc::strong_count(&lock))
+    }
+}
+
+impl Drop for KeyLock {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.locks.0.remove_if(&self.key, |_, lock| Arc::strong_count(lock) == 1);
+    }
 }
 
 /// Make `change` to `key`: written with its event through the tenant store first, when
@@ -397,6 +457,7 @@ pub async fn upsert_tenant_handler(
         })?;
 
     if let Some(connection_ref) = connection_ref {
+        let _key = state.tenant_key_locks.lock(&key).await;
         let record = Box::new(TenantRecord {
             schema: body.schema,
             connection_ref,
@@ -696,6 +757,7 @@ pub async fn delete_tenant_handler(
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
+    let _key = state.tenant_key_locks.lock(&key).await;
 
     if let Some(hold) = registry.held(&key) {
         return delete_held_tenant(&state, key, params.purge, &ctx, hold.schema).await;

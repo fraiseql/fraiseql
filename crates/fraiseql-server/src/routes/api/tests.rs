@@ -2572,6 +2572,29 @@ mod tenant_admin_tests {
                         "the registry no longer keeps globex, so it is not served"
                     );
                 }
+
+                /// A key's lock goes once nothing holds or awaits it, and not before: a
+                /// change still waiting keeps the next one out.
+                #[tokio::test]
+                async fn a_key_lock_outlives_its_holder_only_while_awaited() {
+                    let locks = Arc::new(admin::TenantKeyLocks::default());
+                    let first = locks.lock("hooli").await;
+                    let mut second = tokio::spawn({
+                        let locks = locks.clone();
+                        async move { locks.lock("hooli").await }
+                    });
+                    // The second awaits the lock: the map, the first and the second hold it.
+                    while locks.holders("hooli") != 3 {
+                        tokio::task::yield_now().await;
+                    }
+                    drop(first);
+                    let second = (&mut second).await.unwrap();
+                    let third =
+                        tokio::time::timeout(Duration::from_millis(100), locks.lock("hooli")).await;
+                    assert!(third.is_err(), "a lock still held excludes the next change");
+                    drop(second);
+                    assert!(!locks.has("hooli"), "the last holder removes the key");
+                }
             }
         }
     }
