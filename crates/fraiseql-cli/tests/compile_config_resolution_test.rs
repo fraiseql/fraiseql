@@ -39,7 +39,8 @@ fn two_subgraphs() -> TempDir {
     repo
 }
 
-/// Compile `schema` from `cwd` with `extra` arguments; (stdout, artifact).
+/// Compile `schema` from `cwd` with `extra` arguments; (stderr, artifact). The line naming
+/// the config is on stderr: stdout is left to the command's output.
 fn compile(cwd: &Path, schema: &Path, out: &Path, extra: &[&str]) -> (String, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"))
         .current_dir(cwd)
@@ -50,13 +51,13 @@ fn compile(cwd: &Path, schema: &Path, out: &Path, extra: &[&str]) -> (String, Va
         .args(extra)
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
         output.status.success(),
-        "compile failed\nstdout:\n{stdout}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "compile failed\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    (stdout, serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap())
+    (stderr, serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap())
 }
 
 #[test]
@@ -65,7 +66,7 @@ fn compiling_from_a_sibling_subgraph_uses_the_schemas_own_config() {
     let out = repo.path().join("out.json");
     let schema = repo.path().join("alpha/schema/schema.json");
 
-    let (stdout, artifact) = compile(&repo.path().join("beta"), &schema, &out, &[]);
+    let (stderr, artifact) = compile(&repo.path().join("beta"), &schema, &out, &[]);
 
     assert_eq!(
         artifact["naming_convention"], "preserve",
@@ -73,8 +74,8 @@ fn compiling_from_a_sibling_subgraph_uses_the_schemas_own_config() {
     );
     let alpha_config = repo.path().join("alpha/fraiseql.toml");
     assert!(
-        stdout.contains(&format!("Config: {}", alpha_config.display())),
-        "the compile must name the config it read; stdout:\n{stdout}"
+        stderr.contains(&format!("Config: {}", alpha_config.display())),
+        "the compile must name the config it read; stderr:\n{stderr}"
     );
 }
 
@@ -85,9 +86,9 @@ fn an_explicit_config_overrides_discovery() {
     let schema = repo.path().join("alpha/schema/schema.json");
     let beta_config = repo.path().join("beta/fraiseql.toml");
 
-    let (stdout, artifact) =
+    let (stderr, artifact) =
         compile(repo.path(), &schema, &out, &["--config", beta_config.to_str().unwrap()]);
 
     assert_eq!(artifact["naming_convention"], "camelCase");
-    assert!(stdout.contains("(--config)"), "stdout:\n{stdout}");
+    assert!(stderr.contains("(--config)"), "stderr:\n{stderr}");
 }

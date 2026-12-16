@@ -22,17 +22,21 @@ fn document() -> Value {
 
 struct Refused {
     code:   Option<i32>,
+    stdout: String,
     stderr: String,
 }
 
 impl Refused {
-    /// The `error` object of the JSON printed on stderr under `--json`.
+    /// The `error` object of the JSON document printed on stdout under `--json`: stdout
+    /// holds that document and nothing else.
     fn error(&self) -> Value {
-        let line =
-            self.stderr.lines().rev().find(|l| l.get(..1) == Some("{")).unwrap_or_else(|| {
-                panic!("no JSON error on stderr: {}", self.stderr);
-            });
-        serde_json::from_str::<Value>(line).unwrap()["error"].clone()
+        serde_json::from_str::<Value>(&self.stdout).unwrap_or_else(|e| {
+            panic!(
+                "stdout is not one JSON document ({e}): {}\nstderr: {}",
+                self.stdout, self.stderr
+            )
+        })["error"]
+            .clone()
     }
 }
 
@@ -62,6 +66,7 @@ fn compile_beside(toml: &str, extra: &Value, json: bool) -> Refused {
         .unwrap();
     Refused {
         code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
 }
@@ -77,7 +82,7 @@ fn a_refused_configuration_names_its_code_file_table_and_replacement_under_json(
     let refused = compile_beside_a_document("[schema]\nname = \"app\"\n", true);
     let error = refused.error();
     assert_eq!(error["code"], 2, "{error}");
-    let diagnostic = &error["diagnostic"];
+    let diagnostic = &error["diagnostics"][0]["config"];
     assert_eq!(diagnostic["code"], "E-CONFIG-RETIRED", "{error}");
     assert!(
         diagnostic["file"].as_str().is_some_and(|f| f.ends_with("fraiseql.toml")),
@@ -351,7 +356,7 @@ fn each_refusal_site_carries_its_code_table_key_and_replacement() {
     for case in cases() {
         let refused = compile_beside(case.toml, &case.document, true);
         let error = refused.error();
-        let diagnostic = &error["diagnostic"];
+        let diagnostic = &error["diagnostics"][0]["config"];
         let got = json!({
             "exit": refused.code,
             "code": diagnostic["code"],
@@ -416,12 +421,13 @@ fn a_refused_toml_schema_input_names_its_file() {
         .unwrap();
     let refused = Refused {
         code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     };
     let error = refused.error();
     assert_eq!(refused.code, Some(2), "{error}");
-    assert_eq!(error["diagnostic"]["code"], "E-CONFIG-RETIRED", "{error}");
-    assert_eq!(error["diagnostic"]["file"], "fraiseql.toml", "{error}");
+    assert_eq!(error["diagnostics"][0]["config"]["code"], "E-CONFIG-RETIRED", "{error}");
+    assert_eq!(error["diagnostics"][0]["config"]["file"], "fraiseql.toml", "{error}");
 }
 
 /// `fraiseql --json compile fraiseql.toml --types types.json`: the TOML file as the compile
@@ -444,6 +450,7 @@ fn compile_toml_input(toml: &str) -> Refused {
         .unwrap();
     Refused {
         code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
 }
@@ -453,7 +460,7 @@ fn compile_toml_input(toml: &str) -> Refused {
 fn a_query_named_defaults_is_refused_as_misplaced() {
     let refused = compile_toml_input("[queries.defaults]\nreturn_type = \"User\"\n");
     let error = refused.error();
-    let diagnostic = &error["diagnostic"];
+    let diagnostic = &error["diagnostics"][0]["config"];
     assert!(error.to_string().contains("under [queries.defaults]"), "{error}");
     assert_eq!(refused.code, Some(2), "{error}");
     assert_eq!(diagnostic["code"], "E-CONFIG-MISPLACED", "{error}");
@@ -483,12 +490,13 @@ fn a_failure_that_is_not_a_configuration_refusal_exits_1_without_a_diagnostic() 
             .unwrap();
         let failed = Refused {
             code:   out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         };
         let error = failed.error();
         assert_eq!(failed.code, Some(1), "{input}: {error}");
         assert_eq!(error["code"], 1, "{input}: {error}");
-        assert!(error.get("diagnostic").is_none(), "{input}: {error}");
+        assert_eq!(error["diagnostics"], json!([]), "{input}: {error}");
     }
 }
 
@@ -512,6 +520,7 @@ fn run_with_server_file(server_toml: &str) -> Refused {
         .unwrap();
     Refused {
         code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
 }
@@ -525,7 +534,7 @@ fn run_refuses_a_fraiseql_toml_spelling_in_the_server_file_as_misplaced() {
     let error = refused.error();
     assert!(format!("{error}").contains("this file spells it `cert_path`"), "{error}");
     assert_eq!(refused.code, Some(2), "{error}");
-    let diagnostic = &error["diagnostic"];
+    let diagnostic = &error["diagnostics"][0]["config"];
     assert_eq!(diagnostic["code"], "E-CONFIG-MISPLACED", "{error}");
     assert_eq!(diagnostic["table"], "tls", "{error}");
     assert_eq!(diagnostic["key"], "cert_file", "{error}");
@@ -547,7 +556,7 @@ cert_pth = \"cert.pem\"\n",
     );
     let error = refused.error();
     assert_eq!(refused.code, Some(2), "{error}");
-    let diagnostic = &error["diagnostic"];
+    let diagnostic = &error["diagnostics"][0]["config"];
     assert_eq!(diagnostic["code"], "E-CONFIG-UNKNOWN-KEY", "{error}");
     assert_eq!(diagnostic["table"], "tls", "{error}");
     assert_eq!(diagnostic["key"], "cert_pth", "{error}");
@@ -576,7 +585,7 @@ fn run_refuses_each_kind_of_server_file_spelling_with_its_code() {
         let refused = run_with_server_file(toml);
         let error = refused.error();
         assert_eq!(refused.code, Some(2), "{toml}: {error}");
-        let diagnostic = &error["diagnostic"];
+        let diagnostic = &error["diagnostics"][0]["config"];
         assert_eq!(diagnostic["code"], code, "{toml}: {error}");
         assert_eq!(diagnostic["table"], table, "{toml}: {error}");
         assert_eq!(diagnostic["key"], Value::Null, "{toml}: {error}");
@@ -598,8 +607,8 @@ fn the_first_refusal_the_server_loader_checks_sets_the_diagnostic() {
     let error = refused.error();
     let text = format!("{error}");
     assert!(text.contains("postgres_ssl_mode") && text.contains("cors_enabled"), "{error}");
-    assert_eq!(error["diagnostic"]["table"], "cors", "{error}");
-    assert_eq!(error["diagnostic"]["key"], Value::Null, "{error}");
+    assert_eq!(error["diagnostics"][0]["config"]["table"], "cors", "{error}");
+    assert_eq!(error["diagnostics"][0]["config"]["key"], Value::Null, "{error}");
 }
 
 // ── `fraiseql doctor` ────────────────────────────────────────────────────────────
@@ -771,7 +780,7 @@ fn the_exit_codes_are_documented_alike_everywhere() {
 fn an_unknown_key_is_refused_with_its_nearest_spelling() {
     let refused = compile_beside_a_document("[project]\nname = \"app\"\nnmae = \"app\"\n", true);
     let error = refused.error();
-    let diagnostic = &error["diagnostic"];
+    let diagnostic = &error["diagnostics"][0]["config"];
     assert_eq!(refused.code, Some(2), "{error}");
     assert_eq!(diagnostic["code"], "E-CONFIG-UNKNOWN-KEY", "{error}");
     assert_eq!(diagnostic["table"], "project", "{error}");
@@ -793,7 +802,7 @@ fn an_unknown_key_with_no_near_spelling_names_no_replacement() {
         true,
     );
     let error = refused.error();
-    let diagnostic = &error["diagnostic"];
+    let diagnostic = &error["diagnostics"][0]["config"];
     assert_eq!(refused.code, Some(2), "{error}");
     assert_eq!(diagnostic["code"], "E-CONFIG-UNKNOWN-KEY", "{error}");
     assert_eq!(diagnostic["table"], "caching.rules", "{error}");
@@ -831,6 +840,7 @@ fn run_with_a_server_file(project_toml: &str, server_toml: &str, json: bool) -> 
         .unwrap();
     let refused = Refused {
         code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     };
     (refused, dir)
@@ -921,7 +931,7 @@ fn a_setting_made_in_both_files_exits_2_and_names_both_files_and_keys_under_json
         assert_eq!(refused.code, Some(2), "[{table}] {key}: {}", refused.stderr);
         let error = refused.error();
         assert_eq!(error["code"], 2, "{error}");
-        let diagnostic = &error["diagnostic"];
+        let diagnostic = &error["diagnostics"][0]["config"];
         assert_eq!(diagnostic["code"], "E-CONFIG-SET-TWICE", "[{table}] {key}: {error}");
         assert_eq!(diagnostic["table"], table, "{error}");
         assert_eq!(diagnostic["key"], key, "{error}");
@@ -956,7 +966,12 @@ fn a_setting_made_in_both_files_names_its_code_in_text() {
 #[test]
 fn a_diagnostic_of_another_kind_carries_a_null_also_in() {
     let refused = compile_beside_a_document("[schema]\nname = \"app\"\n", true);
-    assert_eq!(refused.error()["diagnostic"]["also_in"], Value::Null, "{}", refused.stderr);
+    assert_eq!(
+        refused.error()["diagnostics"][0]["config"]["also_in"],
+        Value::Null,
+        "{}",
+        refused.stderr
+    );
 }
 
 // ── `DATABASE_URL`, read from the environment by each command's resolver ─────────────
