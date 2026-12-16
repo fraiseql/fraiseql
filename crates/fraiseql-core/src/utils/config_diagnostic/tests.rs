@@ -57,3 +57,31 @@ fn a_setting_made_twice_serializes_the_other_file_and_its_key() {
         })
     );
 }
+
+/// Every code ever shipped, in the order it shipped. Tools match on these strings, so a
+/// code is never renamed or removed: this list only grows, and `ALL` keeps every entry.
+const SHIPPED: [&str; 17] = [
+    "E-CONFIG-RETIRED",
+    "E-CONFIG-UNREAD",
+    "E-CONFIG-UNAPPLIED",
+    "E-CONFIG-MISPLACED",
+    "E-CONFIG-DISAGREES",
+    "E-CONFIG-UNKNOWN-KEY",
+    "E-CONFIG-SET-TWICE",
+    "E-SCHEMA-DUPLICATE-NAME",
+    "E-SCHEMA-UNKNOWN-TYPE",
+    "E-SCHEMA-UNKNOWN-FIELD",
+    "E-SCHEMA-INVALID-IDENTIFIER",
+    "E-SCHEMA-INVALID-VALUE",
+    "E-SCHEMA-MISSING",
+    "W-SCHEMA-NO-SOURCE",
+    "W-SCHEMA-INJECT-ORDER",
+    "W-SCHEMA-RETRY",
+    "W-SCHEMA-RUN-AS",
+];
+
+#[test]
+fn no_shipped_code_is_renamed_or_removed() {
+    let codes: Vec<&str> = DiagnosticCode::ALL.iter().map(|code| code.as_str()).collect();
+    assert_eq!(codes, SHIPPED);
+}
