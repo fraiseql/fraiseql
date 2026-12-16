@@ -2351,6 +2351,228 @@ mod tenant_admin_tests {
                 let refused = put(&state, "hooli", url).await.unwrap_err();
                 assert!(refused.error.contains("pool timed out"), "{refused}");
             }
+
+            /// Two registrations of one key at once. The registration served must be the one
+            /// the registry keeps, whichever order the two writes and the two memory updates
+            /// run in.
+            mod concurrent {
+                use std::{
+                    future::Future,
+                    sync::atomic::{AtomicBool, Ordering},
+                    time::Duration,
+                };
+
+                use tokio::sync::Notify;
+
+                use super::*;
+                use crate::tenancy::registry::TenantQuota;
+
+                /// Commits every write in order. The first one, once committed, is held until
+                /// `release`: the request that made it pauses between its registry write and
+                /// its memory update.
+                #[derive(Default)]
+                struct Held {
+                    writes:  Mutex<Vec<TenantChange>>,
+                    first:   AtomicBool,
+                    entered: Notify,
+                    release: Notify,
+                }
+
+                #[async_trait]
+                impl TenantStore for Held {
+                    async fn apply(
+                        &self,
+                        _key: &str,
+                        change: TenantChange,
+                        _actor: &AuditActor,
+                        _payload: Option<serde_json::Value>,
+                    ) -> FraiseQLResult<()> {
+                        self.writes.lock().unwrap().push(change);
+                        if !self.first.swap(true, Ordering::SeqCst) {
+                            self.entered.notify_one();
+                            self.release.notified().await;
+                        }
+                        Ok(())
+                    }
+                }
+
+                fn rig() -> (AppState, Arc<Held>) {
+                    let store = Arc::new(Held::default());
+                    let state = Arc::new(Factory::default())
+                        .install(make_multitenant_state().with_tenant_store(store.clone()))
+                        .with_tenant_secrets(resolver());
+                    (state, store)
+                }
+
+                /// `key` by reference, its quota marked with `max_concurrent`.
+                fn marked(key: &str, max_concurrent: u32) -> serde_json::Value {
+                    let mut body = by_ref(key);
+                    body["max_concurrent"] = serde_json::json!(max_concurrent);
+                    body
+                }
+
+                /// `key` registered on `state`, as a request run on its own.
+                fn put_on(
+                    state: &AppState,
+                    key: &'static str,
+                    body: serde_json::Value,
+                ) -> impl Future<Output = Result<&'static str, ApiError>> + Send + 'static
+                {
+                    let state = state.clone();
+                    async move { put(&state, key, body).await }
+                }
+
+                /// `key` deleted from `state`, as a request run on its own.
+                fn delete_on(
+                    state: &AppState,
+                    key: &'static str,
+                ) -> impl Future<Output = Result<&'static str, ApiError>> + Send + 'static
+                {
+                    let state = state.clone();
+                    async move {
+                        let query = serde_json::from_value(serde_json::json!({})).unwrap();
+                        admin::delete_tenant_handler(
+                            State(state),
+                            Path(key.to_string()),
+                            axum::extract::Query(query),
+                            OptionalSecurityContext(None),
+                        )
+                        .await
+                        .map(|answer| answer.0.status)
+                    }
+                }
+
+                /// `first` is held after its write while `second` runs; `second` is given
+                /// time to finish before `first` is released.
+                async fn forced<A, B>(
+                    store: &Held,
+                    first: impl Future<Output = A> + Send + 'static,
+                    second: impl Future<Output = B> + Send + 'static,
+                ) -> (A, B)
+                where
+                    A: Send + 'static,
+                    B: Send + 'static,
+                {
+                    let first = tokio::spawn(first);
+                    store.entered.notified().await;
+                    let mut second = tokio::spawn(second);
+                    let finished =
+                        tokio::time::timeout(Duration::from_millis(300), &mut second).await;
+                    store.release.notify_one();
+                    let first = first.await.unwrap();
+                    let second = match finished {
+                        Ok(answer) => answer,
+                        Err(_) => second.await,
+                    };
+                    (first, second.unwrap())
+                }
+
+                /// `key` registered before the cell, its write not held.
+                async fn registered(state: &AppState, store: &Held, key: &str) {
+                    store.first.store(true, Ordering::SeqCst);
+                    assert_eq!(put(state, key, marked(key, 1)).await.unwrap(), "created");
+                    store.first.store(false, Ordering::SeqCst);
+                }
+
+                fn stored_quota(store: &Held) -> TenantQuota {
+                    let writes = store.writes.lock().unwrap();
+                    record(writes.last().expect("a registration was stored")).quota.clone()
+                }
+
+                #[tokio::test]
+                async fn two_replacements_at_once_serve_the_one_stored() {
+                    let (state, store) = rig();
+                    registered(&state, &store, "hooli").await;
+
+                    let (first, second) = forced(
+                        &store,
+                        put_on(&state, "hooli", marked("hooli", 2)),
+                        put_on(&state, "hooli", marked("hooli", 3)),
+                    )
+                    .await;
+                    assert_eq!((first.unwrap(), second.unwrap()), ("updated", "updated"));
+
+                    let served = state.tenant_registry().unwrap().tenant_quota("hooli").unwrap();
+                    assert_eq!(
+                        served,
+                        stored_quota(&store),
+                        "the registration served is the one the registry keeps"
+                    );
+                }
+
+                #[tokio::test]
+                async fn the_second_of_two_first_registrations_is_a_replacement() {
+                    let (state, store) = rig();
+                    let (first, second) = forced(
+                        &store,
+                        put_on(&state, "acme", marked("acme", 1)),
+                        put_on(&state, "acme", marked("acme", 2)),
+                    )
+                    .await;
+                    assert_eq!(
+                        (first.unwrap(), second.unwrap()),
+                        ("created", "updated"),
+                        "the second sees the first"
+                    );
+
+                    let writes = store.writes.lock().unwrap().clone();
+                    assert!(matches!(writes[0], TenantChange::Created(_)), "{writes:?}");
+                    assert!(matches!(writes[1], TenantChange::ConfigChanged(_)), "{writes:?}");
+                    drop(writes);
+                    let served = state.tenant_registry().unwrap().tenant_quota("acme").unwrap();
+                    assert_eq!(served, stored_quota(&store));
+                }
+
+                #[tokio::test]
+                async fn a_replacement_and_a_deletion_at_once_serve_what_is_stored() {
+                    let (state, store) = rig();
+                    registered(&state, &store, "hooli").await;
+
+                    let (replaced, deleted) = forced(
+                        &store,
+                        put_on(&state, "hooli", marked("hooli", 2)),
+                        delete_on(&state, "hooli"),
+                    )
+                    .await;
+                    assert_eq!((replaced.unwrap(), deleted.unwrap()), ("updated", "removed"));
+
+                    let writes = store.writes.lock().unwrap().clone();
+                    assert!(matches!(writes.last(), Some(TenantChange::Removed)), "{writes:?}");
+                    assert!(
+                        state.tenant_registry().unwrap().tenant_status("hooli").is_err(),
+                        "the registry no longer keeps hooli, so it is not served"
+                    );
+                }
+
+                /// A deletion decides between a held tenant and a served one before it
+                /// writes: a held tenant registered again meanwhile is served, not held.
+                #[tokio::test]
+                async fn a_held_tenant_registered_again_and_deleted_at_once_is_not_served() {
+                    let (state, store) = rig();
+                    let registry = state.tenant_registry().unwrap().clone();
+                    assert!(registry.hold(
+                        "globex",
+                        HoldReason::Unreachable("connection refused".to_string()),
+                        None
+                    ));
+
+                    let (registered, deleted) = forced(
+                        &store,
+                        put_on(&state, "globex", marked("globex", 2)),
+                        delete_on(&state, "globex"),
+                    )
+                    .await;
+                    assert_eq!((registered.unwrap(), deleted.unwrap()), ("updated", "removed"));
+
+                    let writes = store.writes.lock().unwrap().clone();
+                    assert!(matches!(writes.last(), Some(TenantChange::Removed)), "{writes:?}");
+                    assert!(registry.held("globex").is_none(), "nothing is held");
+                    assert!(
+                        registry.tenant_status("globex").is_err(),
+                        "the registry no longer keeps globex, so it is not served"
+                    );
+                }
+            }
         }
     }
 
