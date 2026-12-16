@@ -335,3 +335,178 @@ fn two_unknown_keys_in_one_table_are_two_diagnostics() {
         "{diagnostics:#?}"
     );
 }
+
+/// Every key a document declares under a spelling the compiler does not read, or where it
+/// does not take it, in one run: the security spellings, the other surface's spelling, a
+/// removed key, and a key in the wrong place.
+#[test]
+fn every_drifted_key_in_a_document_is_listed_in_one_run() {
+    let mut drifted = document();
+    drifted["queries"][0]["inject"] = json!({"tenant_id": "jwt:org_id"});
+    drifted["queries"][0]["arguments"] = json!([
+        {"name": "email", "type": "String", "validation_rules": [{"type": "email"}]}
+    ]);
+    drifted["mutations"] = json!([{"name": "createOrder", "return_type": "Order",
+                                   "sql_source": "fn_create_order", "return_array": true}]);
+    drifted["types"][0]["fields"][0]["scopes"] = json!("read:Order.id");
+    drifted["subscriptions"] =
+        json!([{"name": "orderChanged", "return_type": "Order", "expose": "functions"}]);
+    drifted["grpc_config"] = json!({"include_types": ["Order"]});
+    let diagnostics = refused_input(&compile(&drifted, None, true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-SCHEMA-RETIRED", "queries[0].inject", "`inject_params`"]),
+            json!([
+                "E-SCHEMA-RETIRED",
+                "mutations[0].return_array",
+                "`returns_list`"
+            ]),
+            json!([
+                "E-SCHEMA-RETIRED",
+                "types[0].fields[0].scopes",
+                "`requires_scope`"
+            ]),
+            json!(["E-SCHEMA-MISPLACED", "subscriptions[0].expose", null]),
+            json!([
+                "E-SCHEMA-RETIRED",
+                "grpc_config.include_types",
+                "the methods of the descriptor set (`protoc --descriptor_set_out`)"
+            ]),
+            json!([
+                "E-SCHEMA-MISPLACED",
+                "queries[0].arguments[0].validation_rules",
+                null
+            ]),
+        ],
+        "{diagnostics:#?}"
+    );
+}
+
+/// A schema merged from `types.json` and a `fraiseql.toml` is held to the same guard, with
+/// the same diagnostics: it is the other seam a drifted key reaches the compiler through.
+#[test]
+fn a_merged_schema_lists_every_drifted_key_in_one_run() {
+    let mut drifted = document();
+    drifted["queries"][0]["inject"] = json!({"tenant_id": "jwt:org_id"});
+    drifted["types"][0]["fields"][0]["requiresScope"] = json!("read:Order.id");
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("types.json"), drifted.to_string()).unwrap();
+    fs::write(dir.path().join("fraiseql.toml"), "[project]\nname = \"app\"\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"))
+        .args([
+            "--json",
+            "compile",
+            "fraiseql.toml",
+            "--types",
+            "types.json",
+            "--output",
+            "schema.compiled.json",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let run = Run {
+        code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    };
+    let diagnostics = refused_input(&run);
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-SCHEMA-RETIRED", "queries[0].inject", "`inject_params`"]),
+            json!([
+                "E-SCHEMA-RETIRED",
+                "types[0].fields[0].requiresScope",
+                "`requires_scope`"
+            ]),
+        ],
+        "{diagnostics:#?}"
+    );
+}
+
+/// `[tenancy] mode = "row"` and three types: `Account` per tenant, `Note` neither per
+/// tenant nor shared, `Ledger` both.
+const ROW_MODE: &str = "[tenancy]\nmode = \"row\"\ntenant_claim = \"tenant_id\"\n\
+                        shared_types = [\"Ledger\"]\n";
+
+fn tenant_type(name: &str, view: &str, annotated: bool) -> Value {
+    let mut tenant = json!({"name": "tenant_id", "type": "String", "nullable": false});
+    if annotated {
+        tenant["directives"] = json!([{"name": "tenant_id"}]);
+    }
+    json!({"name": name, "sql_source": view,
+           "fields": [{"name": "id", "type": "ID", "nullable": false}, tenant]})
+}
+
+/// Every way a row-isolated schema leaves a root unscoped, in one run: a tenant claim made
+/// optional, a query whose explicit injection leaves the tenant out, a type both shared and
+/// per tenant, and a type a query returns that is neither.
+#[test]
+fn every_tenancy_refusal_is_listed_in_one_run() {
+    let document = json!({
+        "types": [
+            tenant_type("Account", "v_account", true),
+            tenant_type("Note", "v_note", false),
+            tenant_type("Ledger", "v_ledger", true),
+        ],
+        "queries": [
+            {"name": "accounts", "return_type": "Account", "returns_list": true,
+             "sql_source": "v_account", "inject_params": {"owner": "jwt:sub"}},
+            {"name": "notes", "return_type": "Note", "returns_list": true,
+             "sql_source": "v_note"},
+        ],
+        "mutations": [
+            {"name": "createAccount", "return_type": "Account",
+             "sql_source": "fn_create_account",
+             "inject_params": {"tenant_id": "jwt_optional:tenant_id"}},
+        ]
+    });
+    let diagnostics = refused_input(&compile(&document, Some(ROW_MODE), true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!([
+                "E-TENANCY-OPTIONAL-CLAIM",
+                "mutations[0].inject_params.tenant_id",
+                "`jwt:tenant_id`"
+            ]),
+            json!([
+                "E-TENANCY-MISSING-INJECT",
+                "queries[0].inject_params",
+                "`inject_params.tenant_id = \"jwt:tenant_id\"`"
+            ]),
+            json!(["E-TENANCY-SHARED-AND-SCOPED", "types[2]", null]),
+            json!(["E-TENANCY-UNDECLARED-TYPE", "types[1]", null]),
+        ],
+        "{diagnostics:#?}"
+    );
+}
+
+/// Row isolation that scopes nothing stops the checks that read which types are scoped:
+/// every root would be reported again as undeclared. A check that does not read them still
+/// reports.
+#[test]
+fn row_isolation_scoping_nothing_is_reported_once() {
+    let document = json!({
+        "types": [tenant_type("Note", "v_note", false)],
+        "queries": [{"name": "notes", "return_type": "Note", "returns_list": true,
+                     "sql_source": "v_note"}],
+        "mutations": [{"name": "createNote", "return_type": "Note", "sql_source": "fn_note",
+                       "inject_params": {"p_tenant": "jwt_optional:tenant_id"}}]
+    });
+    let diagnostics = refused_input(&compile(&document, Some(ROW_MODE), true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!([
+                "E-TENANCY-OPTIONAL-CLAIM",
+                "mutations[0].inject_params.p_tenant",
+                "`jwt:tenant_id`"
+            ]),
+            json!(["E-TENANCY-NOTHING-SCOPED", "types", null]),
+        ],
+        "{diagnostics:#?}"
+    );
+}
