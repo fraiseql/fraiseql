@@ -1050,6 +1050,42 @@ mod boot {
         second.shutdown().await;
     }
 
+    /// A tenant held while it is stored suspended and registered again is served as the
+    /// registry keeps it: still suspended, as a served tenant registered again would be.
+    #[tokio::test]
+    async fn a_held_tenant_registered_again_keeps_its_stored_suspension() {
+        let Some(db) = separated_database("treg_held_susp").await else {
+            eprintln!("skipping treg_held_susp: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        put(&first, "acme").await;
+        let (status, body) =
+            first.call(Method::POST, "/api/v1/admin/tenants/acme/suspend", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        first.shutdown().await;
+
+        // Held at boot, its secret not returned; the retry is thirty seconds away.
+        let primary = dir.path().join("fraiseql/tenants/acme/primary");
+        std::fs::remove_file(&primary).unwrap();
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let (_, acme) = tenant(&second, "acme").await;
+        assert_eq!(acme["held"]["retried"], json!(true), "{acme}");
+
+        std::fs::write(&primary, db.engine_url()).unwrap();
+        put(&second, "acme").await;
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(
+            (&acme["status"], &acme["held"]),
+            (&json!("suspended"), &Value::Null),
+            "registered again, still suspended as stored: {acme}"
+        );
+        second.shutdown().await;
+    }
+
     /// A tenant deleted while it is held stays deleted when its database answers again.
     #[tokio::test]
     async fn a_tenant_deleted_while_held_is_not_served_by_the_retry() {
