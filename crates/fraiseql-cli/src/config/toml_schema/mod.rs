@@ -377,8 +377,11 @@ impl TomlSchema {
     fn read_project_file(path: &str) -> Result<Self> {
         let content =
             std::fs::read_to_string(path).context(format!("Failed to read TOML file: {path}"))?;
+        // Every refusal of the file at once: its schema tables, and what `parse_toml_in`
+        // refuses by name.
         if let Ok(table) = expand_env_vars(&content)?.parse::<toml::Table>() {
-            crate::config::refuse_misplaced_sections(&table)?;
+            let misplaced = crate::config::misplaced_sections(&table);
+            crate::config::refuse(crate::config::refusals(misplaced, &table))?;
         }
         let project = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(""));
         Self::parse_toml_in(&content, project)
@@ -424,11 +427,7 @@ impl TomlSchema {
         // A file that is not TOML at all is reported by the typed parse below.
         let table = expanded.parse::<toml::Table>().ok();
         if let Some(table) = &table {
-            crate::config::refuse_unapplied_keys(table)?;
-            crate::config::refuse_retired_spellings(table)?;
-            crate::config::refuse_removed_grpc_keys(table)?;
-            crate::config::refuse_server_file_spellings(table)?;
-            crate::config::refuse_unknown_keys(table)?;
+            crate::config::refuse(crate::config::refusals(Vec::new(), table))?;
         }
         let mut schema: Self = toml::from_str(expanded)
             .map_err(|e| anyhow::anyhow!(tracked.parse_error(&e, "fraiseql.toml")))
