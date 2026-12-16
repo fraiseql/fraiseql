@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use fraiseql_core::utils::config_diagnostic::DiagnosticCode;
 use regex::Regex;
 
 use super::types::{ErrorSeverity, ValidationError};
@@ -43,6 +44,7 @@ pub fn validate_sql_identifier(
 ) -> std::result::Result<(), ValidationError> {
     if value.is_empty() {
         return Err(ValidationError {
+            code:       DiagnosticCode::InvalidIdentifier,
             message:    format!(
                 "`{field}` at `{path}` must not be empty. \
                  Provide a view or function name such as \"v_user\" or \"public.v_user\"."
@@ -57,6 +59,7 @@ pub fn validate_sql_identifier(
     for segment in value.split('.') {
         if segment.len() > PG_MAX_IDENTIFIER_BYTES {
             return Err(ValidationError {
+                code:       DiagnosticCode::InvalidIdentifier,
                 message:    format!(
                     "`{field}` segment {segment:?} at `{path}` is {} bytes, \
                      which exceeds the PostgreSQL maximum of {PG_MAX_IDENTIFIER_BYTES} bytes. \
@@ -73,6 +76,7 @@ pub fn validate_sql_identifier(
 
     if !SAFE_IDENTIFIER.is_match(value) {
         return Err(ValidationError {
+            code:       DiagnosticCode::InvalidIdentifier,
             message:    format!(
                 "`{field}` value {value:?} at `{path}` is not a valid SQL identifier. \
                  Only ASCII letters, digits, underscores, and up to two schema dots are \
