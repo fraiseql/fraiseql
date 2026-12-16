@@ -866,6 +866,26 @@ EXAMPLES:
     Functions(FunctionsCommands),
 }
 
+impl Commands {
+    /// Whether the command speaks the global `--json`: a failure before it writes to stdout
+    /// has its error document as stdout's one document. A command that prints text whatever
+    /// `--json` says, or reads only a `--json` of its own, does not: the runner writes its
+    /// error document to stderr. `run` speaks it for a refusal before it starts, and notes
+    /// stdout written once it prints its banner.
+    pub(crate) const fn speaks_json(&self) -> bool {
+        match self {
+            #[cfg(feature = "run-server")]
+            Self::Auth { .. } => false,
+            Self::GenerateClient { .. }
+            | Self::Init { .. }
+            | Self::Watch { .. }
+            | Self::Doctor { .. }
+            | Self::Sources { .. } => false,
+            _ => true,
+        }
+    }
+}
+
 /// `fraiseql functions` subcommands.
 #[cfg(feature = "functions-invoke")]
 #[derive(Subcommand)]

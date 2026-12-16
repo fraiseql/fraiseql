@@ -55,7 +55,12 @@ disagreed, and the promise was the part that was wrong.
   warning), a path, a message and a suggestion. A refused schema exits 2 where it exited 1,
   as a refused configuration already did. Under `--json`, the error document of any failed
   command goes to stdout, where it went to stderr, and stdout holds nothing else: the
-  validation report and the line naming the config are on stderr. Its
+  validation report and the line naming the config are on stderr. A command that writes
+  its own JSON report there first (`migrate`, through confiture; `validate --against-db`)
+  keeps it as stdout's document, and its error document goes to stderr; so does a command
+  that prints text whatever `--json` says (`init`, `watch`, `generate-client`, `auth`,
+  `doctor`, `sources`), and one that fails after printing (`compile --emit-ddl`, `run`
+  once its banner is out). Its
   `error.diagnostics` replaces `error.diagnostic`: a refused configuration is one
   diagnostic whose `config` is what `error.diagnostic` was, with `path` (`table.key`) and
   `suggestion` (its replacement) beside it. A script that read the error from stderr reads

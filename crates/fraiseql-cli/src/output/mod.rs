@@ -8,6 +8,30 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Whether this run has written to stdout ([`print_report`], [`note_stdout_written`]).
+static STDOUT_WRITTEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Print `report`, a command's JSON document, on stdout, and note that stdout holds it.
+pub fn print_report(report: &str) {
+    note_stdout_written();
+    println!("{report}");
+}
+
+/// Note that stdout holds output of this run: a report, text, or what a child the command
+/// runs writes to the same stdout.
+///
+/// Under `--json`, stdout holds one JSON document: when a command fails after writing to
+/// stdout, the runner writes its error document to stderr.
+pub fn note_stdout_written() {
+    STDOUT_WRITTEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this run has written to stdout.
+#[must_use]
+pub fn stdout_written() -> bool {
+    STDOUT_WRITTEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Formats command output in different modes
 #[derive(Debug, Clone)]
 pub struct OutputFormatter {

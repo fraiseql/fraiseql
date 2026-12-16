@@ -1079,6 +1079,7 @@ pub async fn run(
     fs::write(output, output_json).context("Failed to write compiled schema")?;
 
     // Success message
+    crate::output::note_stdout_written();
     println!("✓ Schema compiled successfully");
     println!("  Input:  {input}");
     println!("  Output: {output}");
