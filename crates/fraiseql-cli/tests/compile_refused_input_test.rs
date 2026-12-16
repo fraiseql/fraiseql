@@ -190,3 +190,148 @@ fn in_text_every_diagnostic_is_on_stderr_with_its_code_and_hint() {
     }
     assert!(run.stderr.contains("hint: Query names must be unique"), "{}", run.stderr);
 }
+
+// ── every refused key of a fraiseql.toml, in one run ────────────────────────────────
+
+/// `(code, path, suggestion)` of each diagnostic.
+fn found(diagnostics: &[Value]) -> Vec<Value> {
+    diagnostics
+        .iter()
+        .map(|d| json!([d["code"], d["path"], d["suggestion"]]))
+        .collect()
+}
+
+/// The case reported from a real project's migration (#1647): three sections retired with
+/// the `[fraiseql]` prefix took three edit-and-compile rounds. One run lists all three.
+#[test]
+fn three_retired_sections_are_three_diagnostics_in_one_run() {
+    let toml = "[fraiseql.security.rate_limiting]\nenabled = true\n\n\
+                [fraiseql.tenancy]\nmode = \"row\"\n\n\
+                [fraiseql.mutations]\nerror_style = \"union\"\n";
+    let diagnostics = refused_input(&compile(&document(), Some(toml), true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-CONFIG-RETIRED", "fraiseql.security", "`[security]`"]),
+            json!(["E-CONFIG-RETIRED", "fraiseql.tenancy", "`[tenancy]`"]),
+            json!([
+                "E-CONFIG-RETIRED",
+                "fraiseql.mutations",
+                "`[mutation_defaults]`"
+            ]),
+        ],
+        "{diagnostics:#?}"
+    );
+    for diagnostic in &diagnostics {
+        assert!(
+            diagnostic["config"]["file"]
+                .as_str()
+                .is_some_and(|f| f.ends_with("fraiseql.toml")),
+            "{diagnostic}"
+        );
+    }
+}
+
+/// Every kind of refusal a `fraiseql.toml` can draw, each once, in one run: a schema table
+/// beside a document, a key never applied, a retired table, a server-file spelling and a
+/// key the grammar does not take. The key under the refused `[crud]` is not reported again
+/// as unknown.
+#[test]
+fn every_kind_of_refused_key_is_listed_in_one_run() {
+    let toml = "bind_addr = \"0.0.0.0:8080\"\n\n\
+                [crud]\nnot_a_key = 1\n\n\
+                [schema]\nname = \"app\"\n\n\
+                [project]\nname = \"app\"\nnmae = \"app\"\n\n\
+                [server]\nkeep_alive_secs = 5\n";
+    let diagnostics = refused_input(&compile(&document(), Some(toml), true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-CONFIG-MISPLACED", "crud", null]),
+            json!(["E-CONFIG-UNAPPLIED", "server.keep_alive_secs", null]),
+            json!(["E-CONFIG-RETIRED", "schema", "`[project]`"]),
+            json!([
+                "E-CONFIG-MISPLACED",
+                "bind_addr",
+                "`[server] host` and `port`"
+            ]),
+            json!(["E-CONFIG-UNKNOWN-KEY", "project.nmae", "`name`"]),
+        ],
+        "{diagnostics:#?}"
+    );
+}
+
+/// The catch-all `[fraiseql]` refusal is given only for what no other refusal names: a key
+/// of its own that a row names is that row's, and so is each table under it.
+#[test]
+fn the_fraiseql_table_is_refused_only_for_what_no_other_refusal_names() {
+    let named = "[fraiseql]\nschema_file = \"schema.json\"\n\n[fraiseql.tenancy]\nmode = \"row\"\n";
+    let diagnostics = refused_input(&compile(&document(), Some(named), true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-CONFIG-RETIRED", "fraiseql.tenancy", "`[tenancy]`"]),
+            json!(["E-CONFIG-UNREAD", "fraiseql.schema_file", null]),
+        ],
+        "{diagnostics:#?}"
+    );
+
+    let unnamed = "[fraiseql]\nsomething = 1\n\n[fraiseql.tenancy]\nmode = \"row\"\n";
+    let diagnostics = refused_input(&compile(&document(), Some(unnamed), true));
+    let paths: Vec<&Value> = diagnostics.iter().map(|d| &d["path"]).collect();
+    assert_eq!(paths, [&json!("fraiseql.tenancy"), &json!("fraiseql")], "{diagnostics:#?}");
+}
+
+/// A TOML schema passed as the compile input lists every refused key in one run too.
+#[test]
+fn a_toml_schema_input_lists_every_refused_key_in_one_run() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("schema.toml"),
+        "[schema]\nname = \"app\"\n\n[fraiseql.tenancy]\nmode = \"row\"\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fraiseql-cli"))
+        .args([
+            "--json",
+            "compile",
+            "schema.toml",
+            "--output",
+            "schema.compiled.json",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let run = Run {
+        code:   out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    };
+    let diagnostics = refused_input(&run);
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-CONFIG-RETIRED", "schema", "`[project]`"]),
+            json!(["E-CONFIG-RETIRED", "fraiseql.tenancy", "`[tenancy]`"]),
+        ],
+        "{diagnostics:#?}"
+    );
+    for diagnostic in &diagnostics {
+        assert_eq!(diagnostic["config"]["file"], "schema.toml", "{diagnostic}");
+    }
+}
+
+/// Two keys one table does not take are two diagnostics: the walk goes on past the first.
+#[test]
+fn two_unknown_keys_in_one_table_are_two_diagnostics() {
+    let toml = "[project]\nname = \"app\"\nnmae = \"app\"\nverison = \"1.0.0\"\n";
+    let diagnostics = refused_input(&compile(&document(), Some(toml), true));
+    assert_eq!(
+        found(&diagnostics),
+        vec![
+            json!(["E-CONFIG-UNKNOWN-KEY", "project.nmae", "`name`"]),
+            json!(["E-CONFIG-UNKNOWN-KEY", "project.verison", "`version`"]),
+        ],
+        "{diagnostics:#?}"
+    );
+}
