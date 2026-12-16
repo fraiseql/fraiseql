@@ -85,6 +85,7 @@ pub async fn run(
         resolve_runtime_config(&input_path, database, port, bind, server_file.as_ref())?;
     let tuning = project_tuning::ProjectTuning::read(&input_path)?;
 
+    crate::output::note_stdout_written();
     println!("FraiseQL");
     println!("   Schema: {}", input_path.display());
     println!("   Server: http://{bind_addr}/graphql");

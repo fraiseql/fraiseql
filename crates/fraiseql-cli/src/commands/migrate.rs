@@ -344,6 +344,10 @@ impl ConfitureCommand {
 
     /// Runs confiture with stdio inherited and reports whether it exited 0.
     fn succeeds(&self) -> Result<bool> {
+        if self.json {
+            // confiture writes its JSON report to this stdout: that report is the document.
+            crate::output::note_stdout_written();
+        }
         let status = self.command().status().context("Failed to execute confiture")?;
         Ok(status.success())
     }

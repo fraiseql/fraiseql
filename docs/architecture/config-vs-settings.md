@@ -194,6 +194,13 @@ every finding, so a tool can tell what is wrong and where without reading the me
               "suggestion": "Did you mean: Order?", "config": null}]}}
 ```
 
+A command that has already written its own JSON report to stdout when it fails
+(`fraiseql migrate`, whose confiture writes there; `validate --against-db`) keeps that
+report as stdout's document, and its error document goes to stderr. So does a command
+that prints text whatever `--json` says (`init`, `watch`, `generate-client`, `auth`, and
+`doctor` and `sources`, which read a `--json` of their own), and one that fails after it
+printed to stdout (`compile --emit-ddl`, `run` once its banner is out).
+
 Each diagnostic has a `code` from the table below, a `severity` (`error` or `warning`), a
 `path`, a `message` and a `suggestion` (`null` when there is nothing to suggest). A
 failure that is not refused input exits 1, with the same document and no diagnostics. In

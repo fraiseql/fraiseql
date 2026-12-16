@@ -231,7 +231,7 @@ pub async fn run_against_db(input: &str, db_url: &str, json: bool) -> Result<()>
     let report = validate_mutation_contract(&schema, &catalog).await?;
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&report.to_json())?);
+        crate::output::print_report(&serde_json::to_string_pretty(&report.to_json())?);
     } else {
         report.print_text();
     }
@@ -256,12 +256,9 @@ pub async fn run_against_db(input: &str, db_url: &str, json: bool) -> Result<()>
                     })
                 })
                 .collect();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "unbackedSources": list
-                }))?
-            );
+            crate::output::print_report(&serde_json::to_string_pretty(
+                &serde_json::json!({ "unbackedSources": list }),
+            )?);
         } else {
             eprintln!("\nUnbacked sql_source(s) — these will 500 at runtime:");
             for probe in &unbacked {
@@ -278,12 +275,9 @@ pub async fn run_against_db(input: &str, db_url: &str, json: bool) -> Result<()>
     let function_roots = validate_function_roots(&schema, &catalog).await?;
     if !function_roots.is_empty() {
         if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "functionRootErrors": function_roots
-                }))?
-            );
+            crate::output::print_report(&serde_json::to_string_pretty(
+                &serde_json::json!({ "functionRootErrors": function_roots }),
+            )?);
         } else {
             eprintln!("\nFunction root(s) whose function cannot serve the read:");
             for problem in &function_roots {

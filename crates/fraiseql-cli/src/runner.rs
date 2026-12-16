@@ -24,6 +24,7 @@ pub async fn run() {
     init_logging(cli.verbose, cli.debug);
 
     let json_output = cli.json;
+    let speaks_json = cli.command.speaks_json();
     let debug_output = cli.debug;
 
     let result = match cli.command {
@@ -703,9 +704,10 @@ pub async fn run() {
             code,
             &diagnostics,
         );
-        // Under `--json`, stdout holds the one JSON document and nothing else; in text, the
-        // error is on stderr.
-        if json_output {
+        // Under `--json`, a command that speaks it and has written nothing to stdout gets
+        // this document as stdout's one document. Otherwise (text, a command that does not
+        // speak `--json`, or stdout already written) the error is on stderr.
+        if json_output && speaks_json && !crate::output::stdout_written() {
             println!("{report}");
         } else {
             eprintln!("{report}");
