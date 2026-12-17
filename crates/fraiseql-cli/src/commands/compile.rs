@@ -244,11 +244,13 @@ pub async fn compile_to_schema(
         let raw: serde_json::Value =
             serde_json::from_str(&schema_json).context("Failed to parse schema.json")?;
 
-        // Refuse a security control declared under a key that does not bind (#806/#807).
-        // Must run on the raw JSON: after deserialization the evidence is gone, which is
-        // precisely the defect — an unread key becomes an empty default and nothing
-        // downstream can distinguish "no scope declared" from "scope declared and lost".
-        crate::schema::intermediate::reject_drifted_keys(&raw)?;
+        // Refuse every key the compiler does not read: a security control declared under a
+        // key that does not bind (#806/#807), and every key no object of the document
+        // takes, in one report. Must run on the raw JSON: after deserialization the
+        // evidence is gone — an unread key becomes an empty default and nothing downstream
+        // can distinguish "no scope declared" from "scope declared and lost" — and serde
+        // stops at the first key it does not know.
+        crate::schema::intermediate::json_schema::refuse_unread_keys(&raw)?;
 
         document_declares_naming = raw.get("naming_convention").is_some();
         // A runtime section the document carries is held to the checks its TOML table is.

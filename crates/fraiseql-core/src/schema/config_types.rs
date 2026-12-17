@@ -333,7 +333,7 @@ impl Default for ChangelogConfig {
 }
 
 /// Debug/development configuration (compiled from `[debug]` in `fraiseql.toml`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct DebugConfig {
     /// Master switch — all debug features require this to be `true`.
@@ -539,7 +539,7 @@ impl Default for McpConfig {
 }
 
 /// `WebSocket` subscription configuration (compiled from `[subscriptions]` in `fraiseql.toml`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SubscriptionsConfig {
     /// Maximum subscriptions per `WebSocket` connection (`None` = unlimited).
@@ -678,7 +678,7 @@ pub struct CaptureTableConfig {
 }
 
 /// Webhook URLs invoked during subscription lifecycle events.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SubscriptionHooksConfig {
     /// URL to POST on `WebSocket` `connection_init` (fail-closed).

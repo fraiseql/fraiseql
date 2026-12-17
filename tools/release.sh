@@ -218,11 +218,12 @@ echo "      README install snippet pinned to ${VERSION}."
 
 # The configuration JSON Schema URLs (fraiseql.toml's and the server's file's) are the
 # committed schemas at this tag: each one's `$id`, and every page that gives one.
-CONFIG_SCHEMAS=(docs/schemas/fraiseql.toml.schema.json docs/schemas/fraiseql-server.schema.json)
+CONFIG_SCHEMAS=(docs/schemas/fraiseql.toml.schema.json docs/schemas/fraiseql-server.schema.json
+    docs/schemas/fraiseql-authoring.schema.json)
 CONFIG_SCHEMA_URL_FILES=("${CONFIG_SCHEMAS[@]}")
 while IFS= read -r page; do
     CONFIG_SCHEMA_URL_FILES+=("$page")
-done < <(grep -rlF --include='*.md' -e "${CONFIG_SCHEMAS[0]}" -e "${CONFIG_SCHEMAS[1]}" docs README.md || true)
+done < <(grep -rlF --include='*.md' "${CONFIG_SCHEMAS[@]/#/-e}" docs README.md || true)
 bump_config_schema_urls "$VERSION" "${CONFIG_SCHEMA_URL_FILES[@]}"
 echo "      configuration JSON Schema URLs pinned to v${VERSION}."
 

@@ -349,7 +349,7 @@ bump_config_schema_urls() {
     local file
     for file in "$@"; do
         [ -f "$file" ] || continue
-        sed -i -E "s|(https://raw\.githubusercontent\.com/fraiseql/fraiseql/v)[^/\"]+(/docs/schemas/fraiseql(\.toml\|-server)\.schema\.json)|\1${version}\2|g" "$file"
+        sed -i -E "s|(https://raw\.githubusercontent\.com/fraiseql/fraiseql/v)[^/\"]+(/docs/schemas/fraiseql(\.toml\|-server\|-authoring)\.schema\.json)|\1${version}\2|g" "$file"
     done
 }
 

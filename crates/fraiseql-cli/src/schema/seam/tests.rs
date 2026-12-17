@@ -83,3 +83,23 @@ fn the_two_section_lists_do_not_overlap() {
         );
     }
 }
+
+/// Each file's `$schema` names the JSON Schema its editor checks it against, not a section
+/// of the project: two files naming two releases' schemas merge, and neither is carried.
+#[test]
+fn a_files_schema_pointer_is_not_a_section() {
+    let mut acc = empty_accumulator();
+    absorb_sections(&mut acc, &json!({"$schema": "https://example.com/v1.json"}), "a.json")
+        .unwrap();
+    absorb_sections(&mut acc, &json!({"$schema": "https://example.com/v2.json"}), "b.json")
+        .expect("two files naming two schemas must merge");
+    assert_eq!(acc.get("$schema"), None);
+}
+
+/// A `$schema` that is not a string is carried, so the document's reader refuses it.
+#[test]
+fn a_schema_pointer_that_is_not_a_string_is_carried() {
+    let mut acc = empty_accumulator();
+    absorb_sections(&mut acc, &json!({"$schema": 5}), "a.json").unwrap();
+    assert_eq!(acc.get("$schema"), Some(&json!(5)));
+}

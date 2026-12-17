@@ -1,0 +1,4276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FraiseQL schema document",
+  "description": "The authoring format: the schema document an SDK writes and `fraiseql compile` reads.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema the document is written against, for an editor to check it with\n(`docs/schemas/fraiseql-authoring.schema.json` at a release). The compiler reads\nnothing from it and does not write it out.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "writeOnly": true
+    },
+    "version": {
+      "description": "Schema format version",
+      "type": "string",
+      "default": "2.0.0"
+    },
+    "types": {
+      "description": "GraphQL object types",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateType"
+      },
+      "default": []
+    },
+    "enums": {
+      "description": "GraphQL enum types",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateEnum"
+      },
+      "default": []
+    },
+    "input_types": {
+      "description": "GraphQL input object types",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateInputObject"
+      },
+      "default": []
+    },
+    "interfaces": {
+      "description": "GraphQL interface types (per GraphQL spec §3.7)",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateInterface"
+      },
+      "default": []
+    },
+    "unions": {
+      "description": "GraphQL union types (per GraphQL spec §3.10)",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateUnion"
+      },
+      "default": []
+    },
+    "queries": {
+      "description": "GraphQL queries",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateQuery"
+      },
+      "default": []
+    },
+    "mutations": {
+      "description": "GraphQL mutations",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateMutation"
+      },
+      "default": []
+    },
+    "subscriptions": {
+      "description": "GraphQL subscriptions",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IntermediateSubscription"
+      },
+      "default": []
+    },
+    "fragments": {
+      "description": "GraphQL fragments (reusable field selections)",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/IntermediateFragment"
+      }
+    },
+    "directives": {
+      "description": "GraphQL directive definitions (custom directives)",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/IntermediateDirective"
+      }
+    },
+    "fact_tables": {
+      "description": "Analytics fact tables (optional)",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/IntermediateFactTable"
+      }
+    },
+    "aggregate_queries": {
+      "description": "Analytics aggregate queries (optional)",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/IntermediateAggregateQuery"
+      }
+    },
+    "observers": {
+      "description": "Observer definitions (database change event listeners)",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/IntermediateObserver"
+      }
+    },
+    "sources": {
+      "description": "Scheduled ingress source definitions (#573) — the dual of `observers`.\nReuses the compiled [`SourceDefinition`](fraiseql_core::schema::`SourceDefinition`)\nshape directly (it already carries serde defaults); the converter copies them\ninto the compiled schema.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/SourceDefinition"
+      }
+    },
+    "functions": {
+      "description": "Serverless function definitions (#1325) — the authoring dual of the compiled\n`functions` section.\n\nReuses the runtime shape\n([`FunctionDefinition`](fraiseql_functions::FunctionDefinition)) directly, as\n`sources` does, so an authored declaration and the one the server dispatches\nare the same struct. The compiler pairs this list with the `[functions]` TOML\ngroup (`module_dir`, `dlq_store`) to emit the compiled section; the two halves\nhave one owner each and neither may set the other's keys.\n\nBefore #1325 nothing could write this section: `IntermediateSchema` had no\nfield for it, so the only way to ship a function was to hand-edit\n`schema.compiled.json` — which the next `fraiseql compile` overwrote.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/FunctionDefinition"
+      }
+    },
+    "functions_config": {
+      "description": "Functions settings from the `[functions]` TOML table (#1325).\n\n**Injected by the merger, never present in `schema.json`** — the same\narrangement `query_defaults` has. The compiler pairs it with\n[`functions`](Self::functions) to emit the compiled section: the definitions\nare schema and these are deployment settings, one owner each\n(`docs/architecture/config-vs-settings.md`).\n\nThe `[functions]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IntermediateFunctionsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "custom_scalars": {
+      "description": "Custom scalar type definitions\n\nDefines custom GraphQL scalar types with validation rules.\nCustom scalars can be defined in Python, `TypeScript`, Java, Go, and Rust SDKs,\nand are compiled into the CompiledSchema's `CustomTypeRegistry`.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/IntermediateScalar"
+      }
+    },
+    "security": {
+      "description": "Security configuration (from fraiseql.toml)\nCompiled from the security section of fraiseql.toml at compile time.\nOptional - if not provided, defaults are used.\n\nThe `[security]` table of fraiseql.toml owns this setting: the compiler writes it here from that table."
+    },
+    "auth": {
+      "description": "PKCE OAuth-client configuration (the `[auth]` PKCE group, #621).\n\nThe TOML merger emits the compiled `auth` object here (`discovery_url`,\n`client_id`, `client_secret_env`, `server_redirect_uri`); the converter\ncarries it verbatim into `CompiledSchema.auth`. `None` when the group is\nabsent.\n\nThe `[auth]` table of fraiseql.toml owns this setting: the compiler writes it here from that table."
+    },
+    "observers_config": {
+      "description": "Observers/event system configuration (from fraiseql.toml).\n\nContains backend connection settings (redis_url, nats_url, etc.) compiled\nfrom the `[observers]` TOML section. Embedded verbatim into the compiled schema.\n\nThe `[observers]` table of fraiseql.toml owns this setting: the compiler writes it here from that table."
+    },
+    "federation_config": {
+      "description": "Federation configuration.\n\nTwo authoring workflows feed this field:\n- The TOML merger embeds the `[federation]` section under `federation_config`.\n- Language SDKs (e.g. the Python SDK's `export_schema(federation=...)`) emit the block\n  under the top-level `federation` key in `schema.json`; the `alias` binds it here so the\n  legacy JSON workflow does not silently drop it.\n\nCarried verbatim by the converter into `CompiledSchema.federation`.\n\nThe `[federation]` table of fraiseql.toml owns this setting: the compiler writes it here from that table."
+    },
+    "subscriptions_config": {
+      "description": "WebSocket subscription configuration (hooks, limits).\n\nCompiled from the `[subscriptions]` TOML section. Embedded verbatim into\nthe compiled schema for server-side consumption.\n\nThe `[subscriptions]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SubscriptionsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "validation_config": {
+      "description": "Query validation config (depth/complexity limits).\n\nCompiled from `[validation]` in `fraiseql.toml`. Embedded into the compiled\nschema for server-side consumption.\n\nThe `[validation]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ValidationConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "debug_config": {
+      "description": "Debug/development configuration.\n\nCompiled from `[debug]` in `fraiseql.toml`. Embedded into the compiled\nschema for server-side consumption.\n\nThe `[debug]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DebugConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mcp_config": {
+      "description": "MCP (Model Context Protocol) server configuration.\n\nCompiled from `[mcp]` in `fraiseql.toml`. Embedded into the compiled\nschema for server-side consumption.\n\nThe `[mcp]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/McpConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rest_config": {
+      "description": "REST transport configuration.\n\nCompiled from `[rest]` in `fraiseql.toml`. Embedded into the compiled\nschema for server-side consumption.\n\nThe `[rest]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RestConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "grpc_config": {
+      "description": "gRPC transport configuration.\n\nCompiled from `[grpc]` in `fraiseql.toml`. Embedded verbatim into the compiled\nschema, whose `grpc_config` gates the transport (#780).\n\nThe `[grpc]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GrpcConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "query_defaults": {
+      "description": "Global auto-param defaults for list queries (injected from TOML by the merger).\n\nNever present in `schema.json` — populated at compile time from `[query_defaults]`\nin `fraiseql.toml`. Used by the converter to resolve per-query `auto_params`.\n\nThe `[query_defaults]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IntermediateQueryDefaults"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "inject_defaults": {
+      "description": "Project-wide default injected parameters, from `[inject_defaults]`.\n\nEmitted as a top-level key by seven SDKs' `ConfigLoader`s and consumed by the\nconverter. See [`IntermediateInjectDefaults`] for the precedence rules and for why\nthe merge happens after `[tenancy]` validation rather than before it\n(#847).\n\nThe `[inject_defaults]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IntermediateInjectDefaults"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "naming_convention": {
+      "description": "Naming convention for GraphQL operation names.\n\nCompiled from `fraiseql.toml` top-level `naming_convention` setting.\n\nThe `[naming]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "$ref": "#/$defs/NamingConvention",
+      "default": "preserve"
+    },
+    "session_variables": {
+      "description": "Session variable injection configuration.\n\nWhen populated, the executor calls `set_config()` before each query and\nmutation to inject per-request values (JWT claims, HTTP headers, or literals)\nas `PostgreSQL` transaction-scoped settings.\n\nEmbedded verbatim from the `session_variables` key in `schema.json`.\n\nThe `[session_variables]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionVariablesConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "locale": {
+      "description": "The request locale (`[locale]`, #1512), carried from `fraiseql.toml`. Validated by the\nsame `LocaleConfig::validate` the server runs at load.\n\nThe `[locale]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocaleConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "periods": {
+      "description": "The project's period settings (`[periods]`), carried from `fraiseql.toml`: the zone a\nrow with none of its own is read in.\n\nThe `[periods]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PeriodsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "accent_insensitive": {
+      "description": "Accent-insensitive string filters (`[accent_insensitive]`), carried from\n`fraiseql.toml`.\n\nThe `[accent_insensitive]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AccentInsensitiveConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hierarchies_config": {
+      "description": "Hierarchy definitions for ID-based ltree operators.\n\nCompiled from the `[hierarchies]` TOML section. Maps hierarchy names\nto table/path_column pairs for subquery generation.\n\nThe `[hierarchies]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/HierarchyDefinition"
+      }
+    },
+    "changelog_config": {
+      "description": "Changelog GraphQL-exposure configuration.\n\nCompiled from the `[changelog]` TOML section by the merger. Drives the\nconverter's injection of the `EntityChangeLog` / `TransportCheckpoint`\ntypes and their operations.\n\nThe `[changelog]` table of fraiseql.toml owns this setting: the compiler writes it here from that table.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ChangelogConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "federation": {
+      "description": "Another spelling of `federation_config`."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "IntermediateType": {
+      "description": "Type definition in intermediate format",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Type name (e.g., \"User\")",
+          "type": "string"
+        },
+        "fields": {
+          "description": "Type fields",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateField"
+          }
+        },
+        "description": {
+          "description": "Type description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sql_source": {
+          "description": "Type-level SQL source (backing table/view), e.g. `v_organization`.\n\nOwned types bind their relation on the *query* that returns them, so this\nis normally absent. It is emitted by the authoring SDK only for an\nowner-split `extend type … @key` federation entity: a subgraph that does\nnot own the entity exposes no root query returning it, so the federation\n`_entities` resolver has no query to source the backing relation from and\nwould otherwise guess `lower(typename)` and resolve to null (#507). When\npresent it flows through to `TypeDefinition.sql_source` and is used as the\n`_entities` fallback relation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "implements": {
+          "description": "Interfaces this type implements (GraphQL spec §3.6)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requires_role": {
+          "description": "Role required to execute any operation returning this type.\n\nLowered onto every query and mutation whose `return_type` is this type when the\ncompiled schema loads, so the runtime's operation-level role gate enforces it —\nthere is no separate type-level check to keep in step (#677). A gated type\nreachable as a *field* of a type that is not gated the same way is refused at\nload: operations returning the container carry no role, so the gated type would\ntravel out ungated.\n\nIt also filters the REST `/introspection` route. It does **not** filter GraphQL\n`__schema` introspection.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inject_params": {
+          "description": "Tenant/owner scoping declared on the type itself (#1142).\n\nThe counterpart to [`sql_source`](Self::sql_source) above: a type carrying one is\nan entity the `_entities` resolver reaches with no query behind it, so there is no\noperation to carry `inject_params`. Before this key, such a type could declare\n`requires_role` — honoured from the type since #1030 — but had nowhere to declare\ntenant scoping, and the compile succeeded with the annotation covering nothing.\n\nAccepts the same two value shapes as the operation-level key (#806) and threads\nthrough to `TypeDefinition.inject_params`, where both `_entities` consumers read it\nbehind the backing query. The declaration holds wherever the type is read, and a\nquery returning the type under another scope is refused when the compiled schema\nloads.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        },
+        "is_error": {
+          "description": "Whether this type is a mutation error type (tagged with `@fraiseql.error`).",
+          "type": "boolean"
+        },
+        "is_input": {
+          "description": "Whether the author declared this a GraphQL **input** object rather than an output\ntype (`is_input: true`).\n\nFour SDKs advertise this in their READMEs and emit it — Elixir\n(`fraiseql_type \"X\", is_input: true`), F# (`[<GraphQLType(IsInput=…)>]`), PHP\n(`#[GraphQLType(isInput: true)]`) and C# (`GraphQLTypeAttribute.IsInput`). There was\nno field here to receive it, so such a type compiled as an *object* type: a mutation\nargument referencing it produced a schema violating GraphQL §3.10 (\"arguments must\nbe input types\"), which introspection-driven clients reject and federation\ncomposition fails on. `fraiseql compile` and `fraiseql lint` both exited 0 (#848).\n\nThe converter routes a type carrying this into `input_types` and omits it from\n`types`. That is what makes Elixir's surface work at all: its exporter emits no\n`input_types` key whatsoever, so this flag is its *only* route to an input object.",
+          "type": "boolean"
+        },
+        "relay": {
+          "description": "Whether this type implements the Relay Node interface.\nWhen true, the compiler generates global node IDs (`base64(\"TypeName:uuid\")`)\nand validates that `pk_{entity}` (BIGINT) is present in the view's data JSONB.",
+          "type": "boolean"
+        },
+        "embedded": {
+          "description": "Whether the author declared this an embedded value object\n(`@fraiseql.type(embedded=True)`, #687).\n\nA value object has no independent identity and is always nested under a parent\nentity, so the compiler exempts it from cascade entity classification: no\n`id: ID!` enforcement, no auto-`implements CascadeNode`. Threaded verbatim to\n`TypeDefinition.embedded` — it is the author's declaration, not something the\ncompiler infers.",
+          "type": "boolean"
+        },
+        "subscribable_tables": {
+          "description": "`@subscribable(tables=[...])` — the underlying base table(s) whose external\nwrites should be captured onto the Change Spine (#366).\n\nThe compiler aggregates the set of `(name, tables)` for every type carrying\nthis into `CompiledSchema.subscribable`, which the\n`generate_capture_trigger_ddl` generator turns into per-table capture\ntriggers. `None`/absent (the default) when the type is not subscribable.\n\n# Example\n\n```json\n{\n  \"name\": \"Post\",\n  \"fields\": [],\n  \"subscribable_tables\": [\"tb_post\"]\n}\n```",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "subscribable_pre_image": {
+          "description": "`@subscribable(..., pre_image=True)` — whether the capture triggers on this\ntype's tables also record the changed entity's pre-image (OLD) into\n`object_data_before`, the out-of-band parity for a mutation's\n`changelog_pre_image`. Only meaningful alongside `subscribable_tables`;\n`false`/absent (the default) captures the after-image only.",
+          "type": "boolean"
+        },
+        "relationships": {
+          "description": "Relationships to other types, the declarations REST resource embedding follows\n(#1266).\n\nThreaded verbatim to `TypeDefinition.relationships`. Until this key existed the\ncompiled field had no producer at all: every converter wrote the empty vector and\n`deny_unknown_fields` above turned an SDK that emitted the key into a refusal of\nthe whole document — so `?select=posts(id,title)`, `?select=posts.count`,\n`?posts.status=`, the `OpenAPI` relationship properties and the generated\n`relationships.*` client modules were reachable only from a hand-written\n`schema.compiled.json`.\n\nA relationship the embed executor could not follow — an undeclared target, a join\ncolumn no field publishes, a target no list query returns — is refused at compile\ntime and again when the compiled schema loads. That check is the durable half:\n#1230 was a join key the projection omitted, served as `null` under a 200.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateRelationship"
+          }
+        },
+        "subscription_policy": {
+          "description": "Per-row visibility for this type's subscription deliveries: a subscriber receives a\nrow only when the row's `owner_path` field equals its enriched `identity_field`,\nunless it holds one of `bypass_roles`. Threaded verbatim to\n`TypeDefinition.subscription_policy`; the owner field must be a single-level field of\nthis type, checked at compile.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriptionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "periods": {
+          "description": "The periods the type's rows carry. Each compiles to three `Boolean!` flag fields,\ncomputed when a row is read against today in the row's time zone.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediatePeriod"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "fields"
+      ]
+    },
+    "IntermediateField": {
+      "description": "Field definition in intermediate format\n\n**NOTE**: Uses `type` field (not `field_type`)\nThis is the language-agnostic format. Rust conversion happens in converter.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Field name (e.g., \"id\")",
+          "type": "string"
+        },
+        "type": {
+          "description": "Field type name (e.g., \"Int\", \"String\", \"User\")\n\n**Language-agnostic**: All languages use \"type\", not \"`field_type`\"",
+          "type": "string"
+        },
+        "nullable": {
+          "description": "Is field nullable?",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "Field description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directives": {
+          "description": "Applied directives (e.g., @deprecated)",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/IntermediateAppliedDirective"
+          }
+        },
+        "function": {
+          "description": "Declarable **only to be refused**, with a reason (#1329).\n\nA root query field can be backed by a function; a nested field cannot, and\nthis key exists so that saying so is a sentence rather than\n`unknown field \\`function\\``. It is the natural next thing to try after\ndeclaring one on a query, and the difference between the two messages is the\ndifference between an author who learns the rule and one who concludes the\nfeature is broken.\n\nThe refusal is not a limitation to be lifted later. A nested resolver runs\nonce per row, so a function there is an N+1 measured in V8 isolates — at\n~5–8 ms each, a hundred-row page costs most of a second before the function\ndoes any work. Root-only makes \"one invocation per query\" a property of the\nshape; see [`QueryDefinition::function`] for the rest of the reasoning.\n\n[`QueryDefinition::function`]: fraiseql_core::schema::QueryDefinition::function",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "description": "Deprecation information for this field.\n\nThe first-class spelling, matching `IntermediateQuery`,\n`IntermediateInputField`, `IntermediateSubscription` and enum values.\nField deprecation used to be reachable only through a `@deprecated`\nentry in [`directives`](Self::directives), so a field was the one\nconstruct that could not say it plainly — and both the Python and\n`TypeScript` SDKs emitted this key, which `deny_unknown_fields` turned\ninto a refusal of the whole document (#1025).\n\nThe directive spelling still works; this takes precedence when both are\npresent.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requires_scope": {
+          "description": "Scope required to access this field (field-level access control)\n\nWhen set, users must have this scope in their JWT to query this field.\nSupports patterns like \"read:Type.field\" or custom scopes like \"hr:view_pii\".\n\n# Example\n\n```json\n{\n  \"name\": \"salary\",\n  \"type\": \"Int\",\n  \"nullable\": false,\n  \"requires_scope\": \"read:Employee.salary\"\n}\n```",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_deny": {
+          "description": "Policy when the user lacks `requires_scope`: `\"reject\"` (default) or `\"mask\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vector_config": {
+          "description": "pgvector configuration for `Vector` fields (#386).\n\nRequired when `type` is `\"Vector\"` (the compiler needs the dimension for\nDDL and request-time validation); an error on any other type. Reuses the\ncompiled-schema type so the authored and compiled shapes cannot drift.\n\n# Example\n\n```json\n{\n  \"name\": \"embedding\",\n  \"type\": \"Vector\",\n  \"nullable\": false,\n  \"vector_config\": { \"dimensions\": 1536, \"index_type\": \"hnsw\", \"distance_metric\": \"cosine\" }\n}\n```",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VectorConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vector_distance": {
+          "description": "Names the vector field whose search distance this field carries (#959).\n\n# Example\n\n```json\n{\n  \"name\": \"similarity\",\n  \"type\": \"Float\",\n  \"nullable\": false,\n  \"vector_distance\": \"embedding\"\n}\n```",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorize": {
+          "description": "Whether this field is gated by the dynamic field authorizer at runtime.\n\nWhen `true`, the compiled field is marked policy-gated\n(`FieldDefinition.authorize`) and a configured `FieldAuthorizer` is consulted\nper row. Defaults to `false` when absent.\n\n# Example\n\n```json\n{\n  \"name\": \"email\",\n  \"type\": \"String\",\n  \"nullable\": true,\n  \"authorize\": true\n}\n```",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hierarchy": {
+          "description": "Named hierarchy reference for ID-based ltree operators.\nReferences a key in the `hierarchies` config map.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unique": {
+          "description": "Whether this field's column is unique over the type's relation.\n\nDeclares the fact a **to-one** relationship joining on this field needs, and\nwithout which the schema is refused at load; see\n[`FieldDefinition::is_unique_key`](fraiseql_core::schema::FieldDefinition::is_unique_key)\nfor why the entity identity is exempt and `pk_<type>` is not.\n\n`Option<bool>` rather than `bool` for the reason [`authorize`](Self::authorize) is:\nabsent and `false` reach the converter as the same compiled value, but the key is\nthen omitted from a re-emitted document rather than written back as `false` on\nevery field in the schema.\n\n# Example\n\n```json\n{\n  \"name\": \"identifier\",\n  \"type\": \"String\",\n  \"nullable\": false,\n  \"unique\": true\n}\n```",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "localized": {
+          "description": "A localized `String` (#1513): stored as a locale map (`{\"fr-FR\": \"Pomme\", ...}`) and\nreturned as the request locale's label. Emitted by the SDKs' `Localized` type.",
+          "type": "boolean"
+        },
+        "scoped_like_parent": {
+          "description": "Declares that the scoped type this field embeds is scoped like the document that\nholds it (#1737). A type whose own query carries `inject_params` does not compile\ninside another type's served document without it, and the declaration compiles only\nwhere every read of that document carries the same columns from the same sources.\n\n# Example\n\n```json\n{\n  \"name\": \"lines\",\n  \"type\": \"[OrderLine]\",\n  \"nullable\": false,\n  \"scoped_like_parent\": true\n}\n```",
+          "type": "boolean"
+        },
+        "scope": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `requires_scope`."
+        },
+        "scopes": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `requires_scope`."
+        },
+        "requiresScope": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `requires_scope`."
+        },
+        "requiresScopes": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `requires_scope`."
+        },
+        "requires_scopes": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `requires_scope`."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "nullable"
+      ]
+    },
+    "IntermediateAppliedDirective": {
+      "description": "An applied directive instance (used on fields, types, etc.).\n\n# Example JSON\n\n```json\n{\n  \"name\": \"skip\",\n  \"arguments\": {\"if\": true}\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Directive name (without @)",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "Directive arguments as key-value pairs"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "IntermediateDeprecation": {
+      "description": "Deprecation information for enum values or input fields.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "description": "Deprecation reason (what to use instead)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "VectorConfig": {
+      "description": "Configuration for a vector field (pgvector).\n\nThis represents the configuration for a vector embedding field,\nincluding dimensions, index type, and distance metric.\n\nThe same config describes both vector field types: for\n[`FieldType::Vector`] `dimensions` counts float components, for\n[`FieldType::BitVector`] it counts **bits**. Which distance metrics are\nlegal follows from the field type — see [`VectorConfig::validate_for`].\n\n# Example\n\n```\nuse fraiseql_core::schema::{VectorConfig, VectorIndexType, DistanceMetric};\n\nlet config = VectorConfig {\n    dimensions: 1536,\n    index_type: VectorIndexType::Hnsw,\n    distance_metric: DistanceMetric::Cosine,\n};\n```",
+      "type": "object",
+      "properties": {
+        "dimensions": {
+          "description": "Number of dimensions in the vector: float components for\n[`FieldType::Vector`], bits for [`FieldType::BitVector`]\n(e.g., 1536 for `OpenAI` embeddings).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "index_type": {
+          "description": "Type of index to use for similarity search.",
+          "$ref": "#/$defs/VectorIndexType",
+          "default": "hnsw"
+        },
+        "distance_metric": {
+          "description": "Distance metric for similarity calculations.",
+          "$ref": "#/$defs/DistanceMetric",
+          "default": "cosine"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dimensions"
+      ]
+    },
+    "VectorIndexType": {
+      "description": "Index type for vector similarity search.\n\npgvector supports two main index types:\n- HNSW: Hierarchical Navigable Small World (faster queries, more memory)\n- `IVFFlat`: Inverted File with Flat compression (slower queries, less memory)",
+      "oneOf": [
+        {
+          "description": "HNSW index - best for most use cases.\nPros: Fast queries, good recall\nCons: More memory, slower index builds",
+          "type": "string",
+          "const": "hnsw"
+        },
+        {
+          "description": "IVF Flat index - good for memory-constrained environments.\nPros: Less memory, faster index builds\nCons: Slower queries, requires training",
+          "type": "string",
+          "const": "ivf_flat"
+        },
+        {
+          "description": "No index - exact nearest neighbor search.\nOnly suitable for small datasets (<10K vectors).",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "DistanceMetric": {
+      "description": "Distance metric for vector similarity calculations.\n\nEach metric has a corresponding pgvector operator:\n- Cosine: `<=>` (most common for text embeddings)\n- L2: `<->` (Euclidean distance)\n- `InnerProduct`: `<#>` (dot product, negate for similarity)",
+      "oneOf": [
+        {
+          "description": "Cosine distance (1 - cosine similarity).\nBest for normalized embeddings (`OpenAI`, most text embeddings).\nOperator: `<=>`",
+          "type": "string",
+          "const": "cosine"
+        },
+        {
+          "description": "L2 (Euclidean) distance.\nGood for image embeddings and when magnitude matters.\nOperator: `<->`",
+          "type": "string",
+          "const": "l2"
+        },
+        {
+          "description": "Inner product (negative for similarity).\nUse when embeddings are already normalized and you want max inner product.\nOperator: `<#>`",
+          "type": "string",
+          "const": "inner_product"
+        },
+        {
+          "description": "Hamming distance — the number of differing bits (#959).\nBinary vectors ([`FieldType::BitVector`]) only.\nOperator: `<~>`",
+          "type": "string",
+          "const": "hamming"
+        },
+        {
+          "description": "Jaccard distance — `1 - |intersection| / |union|` over set bits (#959).\nBinary vectors ([`FieldType::BitVector`]) only; unlike hamming it\nnormalises by how many bits are set, so a sparse near-match beats a\ndense one.\nOperator: `<%>`",
+          "type": "string",
+          "const": "jaccard"
+        }
+      ]
+    },
+    "IntermediateRelationship": {
+      "description": "A relationship in intermediate format (#1266).\n\nReuses the compiled-schema [`Cardinality`](fraiseql_core::schema::Cardinality)\ndirectly, for the reason `FieldDefinition::vector` reuses `VectorConfig`: the authored\nand compiled shapes cannot then drift.\n\n`foreign_key` and `referenced_key` are SQL **column** names — the foreign key lives on\nthe child table and the referenced key on the parent, whichever side of the\nrelationship each happens to be:\n\n| `cardinality` | key read off the **declaring** type | key filtered on the **target** |\n|---|---|---|\n| `OneToMany` | `referenced_key` | `foreign_key` |\n| `ManyToOne` | `foreign_key` | `referenced_key` |\n| `OneToOne` | `foreign_key` | `referenced_key` |\n\nBoth are required here, unlike the compiled struct where they carry `#[serde(default)]`\n— an empty join column is a relationship no embed can compose a predicate for, and an\nauthor who omits one should learn that from the parse error rather than from an empty\narray on a 200.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Relationship name — the key in `?select=<name>(...)` and in the response.",
+          "type": "string"
+        },
+        "target_type": {
+          "description": "Target GraphQL type name, e.g. `\"Post\"`. Must be a declared type that some list\nquery returns; the embed sources its rows from that query.",
+          "type": "string"
+        },
+        "cardinality": {
+          "description": "`OneToMany`, `ManyToOne` or `OneToOne`.",
+          "$ref": "#/$defs/Cardinality"
+        },
+        "foreign_key": {
+          "description": "Foreign key column on the child table, e.g. `fk_author`.",
+          "type": "string"
+        },
+        "referenced_key": {
+          "description": "Referenced key column on the parent table, e.g. `id`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "target_type",
+        "cardinality",
+        "foreign_key",
+        "referenced_key"
+      ]
+    },
+    "Cardinality": {
+      "description": "Relationship cardinality between REST resources.",
+      "oneOf": [
+        {
+          "description": "Parent has many children (array embed).",
+          "type": "string",
+          "const": "OneToMany"
+        },
+        {
+          "description": "Child points to one parent (object embed).",
+          "type": "string",
+          "const": "ManyToOne"
+        },
+        {
+          "description": "Exactly one related resource (object or null).",
+          "type": "string",
+          "const": "OneToOne"
+        }
+      ]
+    },
+    "SubscriptionPolicy": {
+      "description": "An entity's row-visibility policy for subscription delivery (#596).\n\nDeclared per entity in the compiled schema\n([`TypeDefinition::subscription_policy`](super::TypeDefinition)):\n\n```jsonc\n\"subscription_policy\": {\n  \"owner_path\": \"$.owner_id\",      // single-level path into the after-image\n  \"identity_field\": \"user_id\",     // the fraiseql.enriched.* field (#539)\n  \"bypass_roles\": [\"admin\"]        // roles that get full visibility\n}\n```",
+      "type": "object",
+      "properties": {
+        "owner_path": {
+          "description": "The single-level JSON path into the after-image holding the owner id\n(e.g. `\"$.owner_id\"`). Only `$.<field>` is supported — the delivery matchers\nkey on a flat field name.",
+          "type": "string"
+        },
+        "identity_field": {
+          "description": "The enriched-identity field (in the `fraiseql.enriched.*` namespace, #539)\nwhose value the owner must equal (e.g. `\"user_id\"`).",
+          "type": "string"
+        },
+        "bypass_roles": {
+          "description": "Roles that bypass the policy entirely (full visibility, e.g. `[\"admin\"]`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "owner_path",
+        "identity_field"
+      ]
+    },
+    "IntermediatePeriod": {
+      "description": "A period in intermediate format: a start date, an end date (or none) and the row's time\nzone, each a stored key (a field) of the type.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The period's name, unique within its type.",
+          "type": "string"
+        },
+        "start": {
+          "description": "The `Date` field the period starts on.",
+          "type": "string"
+        },
+        "end": {
+          "description": "The `Date` field the period ends on (inclusive); `None`, it never ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zone": {
+          "description": "The `String` field naming the row's time zone; `None`, every row is read in the\nproject's default zone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exclude_when": {
+          "description": "The `Boolean` field that, when `true`, makes a current period not current.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flags": {
+          "description": "The names of the period's flags; each defaults to `isCurrent`, `isPast`, `isFuture`.",
+          "$ref": "#/$defs/IntermediatePeriodFlags"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "start"
+      ]
+    },
+    "IntermediatePeriodFlags": {
+      "description": "The names of a period's three flag fields.",
+      "type": "object",
+      "properties": {
+        "current": {
+          "description": "The current flag's name; `isCurrent` when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "past": {
+          "description": "The past flag's name; `isPast` when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "future": {
+          "description": "The future flag's name; `isFuture` when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntermediateEnum": {
+      "description": "GraphQL enum type definition in intermediate format.\n\nEnums represent a finite set of possible values.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"OrderStatus\",\n  \"values\": [\n    {\"name\": \"PENDING\"},\n    {\"name\": \"PROCESSING\"},\n    {\"name\": \"SHIPPED\", \"description\": \"Package has been shipped\"},\n    {\"name\": \"DELIVERED\"}\n  ],\n  \"description\": \"Possible states of an order\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Enum type name (e.g., \"OrderStatus\")",
+          "type": "string"
+        },
+        "values": {
+          "description": "Possible values for this enum",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateEnumValue"
+          }
+        },
+        "description": {
+          "description": "Enum description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "values"
+      ]
+    },
+    "IntermediateEnumValue": {
+      "description": "A single value within an enum type.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"ACTIVE\",\n  \"description\": \"The item is currently active\",\n  \"deprecated\": {\"reason\": \"Use ENABLED instead\"}\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Value name (e.g., \"PENDING\")",
+          "type": "string"
+        },
+        "description": {
+          "description": "Value description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "description": "Deprecation info (if value is deprecated)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "description": "The value the member is stored as, when it is not its name (#1580): the value the\nauthoring language gives the member, a string (`SHIPPED = \"shipped\"`) or an integer\n(`LOW = 1`). Any other JSON value is refused when the document is read.",
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "IntermediateInputObject": {
+      "description": "GraphQL input object type definition in intermediate format.\n\nInput objects are used for complex query arguments like filters,\nordering, and mutation inputs.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"UserFilter\",\n  \"fields\": [\n    {\"name\": \"name\", \"type\": \"String\", \"nullable\": true},\n    {\"name\": \"email\", \"type\": \"String\", \"nullable\": true},\n    {\"name\": \"active\", \"type\": \"Boolean\", \"nullable\": true, \"default\": true}\n  ],\n  \"description\": \"Filter criteria for users\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Input object type name (e.g., \"UserFilter\")",
+          "type": "string"
+        },
+        "fields": {
+          "description": "Input fields",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateInputField"
+          }
+        },
+        "description": {
+          "description": "Input type description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "fields"
+      ]
+    },
+    "IntermediateInputField": {
+      "description": "A field within an input object type.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"email\",\n  \"type\": \"String!\",\n  \"description\": \"User's email address\",\n  \"default\": \"user@example.com\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Field name",
+          "type": "string"
+        },
+        "type": {
+          "description": "Field type name (e.g., `\"String!\"`, `\"[Int]\"`, `\"UserFilter\"`)",
+          "type": "string"
+        },
+        "nullable": {
+          "description": "Is field nullable? Defaults to `true` — GraphQL input fields are nullable\nunless explicitly marked non-null, so an absent key degrades safely to\n\"optional\" (no required-field enforcement) rather than over-rejecting (#414).",
+          "type": "boolean",
+          "default": true
+        },
+        "description": {
+          "description": "Field description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "description": "Default value (as JSON)"
+        },
+        "deprecated": {
+          "description": "Deprecation info (if field is deprecated)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "localized": {
+          "description": "A localized `String` (#1513), as for an argument: written as a label, translations or\na locale map, received by the SQL function as the map.",
+          "type": "boolean"
+        },
+        "validation_rules": {
+          "description": "The rules every value written at this field is held to, in the compiled spelling\n(`[{\"type\": \"email\"}, {\"type\": \"length\", \"value\": {\"min\": 1, \"max\": 255}}]`).\nThe compiler accepts only rules the server enforces on a field of this type\n(`fraiseql_core::validation::field_rules::check_declaration`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ValidationRule"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type"
+      ]
+    },
+    "ValidationRule": {
+      "description": "A validation rule that can be applied to a field.\n\nRules define constraints on field values and are evaluated during input validation.\nMultiple rules can be combined on a single field.",
+      "oneOf": [
+        {
+          "description": "Field is required (non-null) and must have a value.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "required"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Field value must match a regular expression pattern.\n\nThe `pattern` is compiled once when the rule is constructed (or\ndeserialised from the compiled schema), so the regex engine is not\nre-invoked per request.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pattern"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "pattern": {
+                  "description": "The regex pattern to match — compiled at construction.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Optional error message for when pattern doesn't match.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "pattern"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "String field length constraints, counted in characters (see\n[`check_length`]).",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "length"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "description": "Minimum length (inclusive).",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint",
+                  "minimum": 0
+                },
+                "max": {
+                  "description": "Maximum length (inclusive).",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Numeric field range constraints.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "range"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "description": "Minimum value (inclusive).",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "max": {
+                  "description": "Maximum value (inclusive).",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Field value must be one of allowed enum values.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "enum"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "values": {
+                  "description": "List of allowed values.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "values"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Checksum validation for structured data.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "checksum"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "algorithm": {
+                  "description": "Algorithm to use (e.g., \"luhn\", \"mod97\").",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "algorithm"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Cross-field validation rule.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cross_field"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "description": "Reference to another field to compare against.",
+                  "type": "string"
+                },
+                "operator": {
+                  "description": "Comparison operator (\"lt\", \"lte\", \"eq\", \"gte\", \"gt\").",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "operator"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Composite rule - all rules must pass.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "all"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ValidationRule"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Composite rule - at least one rule must pass.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "any"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ValidationRule"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Exactly one field from the set must be provided (mutually exclusive).\n\nUseful for \"create or reference\" patterns where you must provide EITHER\nan ID to reference an existing entity OR the fields to create a new one,\nbut not both.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// Either provide entityId OR (name + description), but not both\nlet _rule = ValidationRule::OneOf { fields: vec![\"name\".to_string(), \"description\".to_string()] };\n```",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "one_of"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "description": "List of field names - exactly one must be provided",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "fields"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "At least one field from the set must be provided.\n\nUseful for optional but not-all-empty patterns.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// Provide at least one of: email, phone, address\nlet _rule = ValidationRule::AnyOf { fields: vec![\"email\".to_string(), \"phone\".to_string(), \"address\".to_string()] };\n```",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "any_of"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "description": "List of field names - at least one must be provided",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "fields"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "If a field is present, then other fields are required.\n\nUsed for conditional requirements based on presence of another field.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// If entityId is provided, then createdAt is required\nlet _rule = ValidationRule::ConditionalRequired {\n    if_field_present: \"entityId\".to_string(),\n    then_required: vec![\"createdAt\".to_string()],\n};\n```",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "conditional_required"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "if_field_present": {
+                  "description": "If this field is present (not null/missing)",
+                  "type": "string"
+                },
+                "then_required": {
+                  "description": "Then these fields are required",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "if_field_present",
+                "then_required"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "If a field is absent/null, then other fields are required.\n\nUsed for \"provide this OR that\" patterns at the object level.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// If addressId is missing, then street+city+zip are required\nlet _rule = ValidationRule::RequiredIfAbsent {\n    absent_field: \"addressId\".to_string(),\n    then_required: vec![\"street\".to_string(), \"city\".to_string(), \"zip\".to_string()],\n};\n```",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "required_if_absent"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "absent_field": {
+                  "description": "If this field is absent/null",
+                  "type": "string"
+                },
+                "then_required": {
+                  "description": "Then these fields are required",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "absent_field",
+                "then_required"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "Field must be a valid email address (RFC 5321 practical subset).",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "email"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Field must be a valid E.164 international phone number (e.g. `+14155552671`).",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "phone"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "IntermediateInterface": {
+      "description": "GraphQL interface type definition in intermediate format.\n\nInterfaces define a common set of fields that multiple object types can implement.\nPer GraphQL spec §3.7, interfaces enable polymorphic queries.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"Node\",\n  \"fields\": [\n    {\"name\": \"id\", \"type\": \"ID\", \"nullable\": false}\n  ],\n  \"description\": \"An object with a globally unique ID\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Interface name (e.g., \"Node\")",
+          "type": "string"
+        },
+        "fields": {
+          "description": "Interface fields (all implementing types must have these fields)",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateField"
+          }
+        },
+        "description": {
+          "description": "Interface description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "fields"
+      ]
+    },
+    "IntermediateUnion": {
+      "description": "GraphQL union type definition in intermediate format.\n\nUnions represent a type that could be one of several object types.\nPer GraphQL spec §3.10, unions are abstract types with member types.\nUnlike interfaces, unions don't define common fields.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"SearchResult\",\n  \"member_types\": [\"User\", \"Post\", \"Comment\"],\n  \"description\": \"A result from a search query\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Union type name (e.g., \"SearchResult\")",
+          "type": "string"
+        },
+        "member_types": {
+          "description": "Member types (object type names that belong to this union)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "description": "Union description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "member_types"
+      ]
+    },
+    "IntermediateQuery": {
+      "description": "Query definition in intermediate format",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Query name (e.g., \"users\")",
+          "type": "string"
+        },
+        "return_type": {
+          "description": "Return type name (e.g., \"User\")",
+          "type": "string"
+        },
+        "returns_list": {
+          "description": "Returns a list?",
+          "type": "boolean",
+          "default": false
+        },
+        "nullable": {
+          "description": "Result is nullable?",
+          "type": "boolean",
+          "default": false
+        },
+        "arguments": {
+          "description": "Query arguments",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateArgument"
+          },
+          "default": []
+        },
+        "description": {
+          "description": "Query description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sql_source": {
+          "description": "SQL source (table/view name)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sql_source_kind": {
+          "description": "What [`sql_source`](Self::sql_source) names: `\"relation\"` (the default) or\n`\"function\"`, a `STABLE` set-returning function the query reads from.\n\nThe function is called with the query's own arguments, in declaration order and\nauto-params left out, then its `inject_params`; its rows are filtered, ordered and\npaged like a view's. A Relay connection, a count sibling and a streamed export are\nrefused beside it: each reads the relation's rows by a statement of its own.",
+          "$ref": "#/$defs/SourceKind"
+        },
+        "function": {
+          "description": "Back this root field with a declared function instead of a relation (#1329).\n\nNames an entry in the `functions` section whose trigger is `request:query`.\nMutually exclusive with [`sql_source`](Self::sql_source) — a field resolves\none way, and a precedence rule would be one more thing to remember wrong.\n\nEverything that lowers into SQL is refused beside it rather than ignored:\n`relay`, `count`, `pagination_order`, `inject_params`, `rest_stream`,\n`jsonb_column`, a non-default `read_routing`, and an explicitly declared\n`auto_params` flag. Each of those is a setting the compiler would otherwise\ncarry into an artifact where nothing reads it, and one of them\n(`inject_params`) is a tenant-scoping control — a silently dropped security\nsetting is the failure this seam exists to refuse.\n\nProject-wide `[query_defaults]` are **not** refused, only defaulted away: an\nauthor who set `limit = true` for the project did not declare it for this\nquery, and failing their compile over a default they never wrote here would\nbe refusing the wrong statement.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auto_params": {
+          "description": "Auto-generated parameters config",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateAutoParams"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deprecated": {
+          "description": "Deprecation info (from @deprecated directive)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jsonb_column": {
+          "description": "JSONB column name for extracting data (e.g., \"data\")\nUsed for tv_* (denormalized JSONB tables) pattern",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relay": {
+          "description": "Whether this is a Relay connection query.\nWhen true, the compiler wraps results in `{ edges: [{ node, cursor }], pageInfo }`\nand generates `first`/`after`/`last`/`before` arguments instead of `limit`/`offset`.\nRequires `returns_list = true` and `sql_source` to be set.",
+          "type": "boolean"
+        },
+        "count": {
+          "description": "Emit a `<name>Count(where): Int!` sibling for this list query (#938).\n\nOpt-in rather than automatic: the count is a second `SELECT COUNT(*)` that\nscans the whole filtered set, which is a real cost on a hot list endpoint\nand is wasted on every list that is not rendered with page numbers.\n\nRequires `returns_list = true` and `sql_source`. Refused on `relay = true`\n— a connection already carries `totalCount`.",
+          "type": "boolean"
+        },
+        "inject_params": {
+          "description": "Server-injected parameters: SQL column name → source expression (e.g. `\"jwt:org_id\"`).\nNot exposed as GraphQL arguments.\n\nWire key is `inject_params`, matching the compiled schema. The two names were\nunified because the split is what let three SDKs emit a key that bound to\nnothing (#806); see the `inject_params_serde` module for the full reasoning.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        },
+        "exclude_inject_defaults": {
+          "description": "Project `[inject_defaults]` keys this operation opts out of (#1383).\n\nReviewable next to the operation it applies to: a catalogue query declares here\nthat the tenant default does not apply to it. Each key must name a default that\nwould otherwise apply, and must not also be declared in `inject_params`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "read_routing": {
+          "description": "Where this query's reads may be served from (#957).\n\n`any` (the default) follows server policy; `primary` refuses replicas —\nand the result cache — for reads where staleness is a correctness problem;\n`replica` opts out of the read-your-writes pin and may carry its own\n`max_lag_ms`.\n\nFraiseQL defines the shape and enforces it; an authoring language emits\nit — a `@reads_from(...)` directive is one spelling.",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "any",
+                "primary"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "replica": {
+                  "type": "object",
+                  "properties": {
+                    "max_lag_ms": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  }
+                }
+              },
+              "required": [
+                "replica"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "cache_ttl_seconds": {
+          "description": "Per-query result cache TTL in seconds. Overrides the global cache TTL for this query.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "additional_views": {
+          "description": "Additional database views this query reads beyond the primary `sql_source`.\n\nUsed for correct cache invalidation when a query JOINs or reads multiple views.\nEach entry is validated as a safe SQL identifier at schema compile time.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requires_role": {
+          "description": "Role required to execute this query and see it in introspection.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expose": {
+          "description": "Who may call this query: `\"public\"` (the default, every client transport) or\n`\"functions\"` (only functions, through the function query bridge; no client is\nserved it, and no client surface may name it).",
+          "$ref": "#/$defs/OperationAudience"
+        },
+        "requires_actor": {
+          "description": "Actor classes permitted to execute this query — an allow-list (#966).\n\nEmpty means unrestricted. Tokens are the `snake_case` `ActorType` names\n(`human_user`, `service_account`, `ai_agent`, `system_job`); an\nunrecognised one is a compile error rather than a silently-ignored\nrestriction, which is the difference between a typo and an open operation.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "relay_cursor_type": {
+          "description": "Relay cursor column type: `\"uuid\"` for UUID PKs, `\"int64\"` (or absent) for bigint PKs.\nOnly meaningful when `relay = true`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rest": {
+          "description": "REST route override for this query. See [`IntermediateRest`].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateRest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rest_stream": {
+          "description": "Allow this query to be exported as a stream over REST (#958).\n\nSeparate from [`rest`](Self::rest) rather than a key inside it, because\nthat block's `path` is mandatory: nesting the flag there would make every\nauthor who wants an export also override the route.",
+          "type": "boolean"
+        },
+        "pagination_order": {
+          "description": "Override the order this query's `LIMIT`/`OFFSET` pages are cut in (#1303).\n\nTwo spellings, and absence is the third:\n\n* a **column name** — order pages by this column, which must be unique over `sql_source` or\n  the pages still overlap;\n* the literal **`\"none\"`** — emit no default ordering. This is how a view that carries its\n  own `ORDER BY` keeps it: the compiler cannot read a view's body, so the opt-out is\n  declared rather than inferred, and declaring it also silences the compile warning about\n  non-deterministic pages, because the author answered it.\n* **absent** — the compiler derives the entity identity, which is what almost every query\n  wants.\n\n`\"none\"` is therefore not usable as a column name here. A relation column\nactually called `none` must be ordered by through the SQL view instead.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inject": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `inject_params`."
+        },
+        "return_array": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `returns_list`."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "return_type"
+      ]
+    },
+    "IntermediateArgument": {
+      "description": "Argument definition in intermediate format",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Argument name",
+          "type": "string"
+        },
+        "type": {
+          "description": "Argument type name\n\n**Language-agnostic**: Uses \"type\", not \"`arg_type`\"",
+          "type": "string"
+        },
+        "nullable": {
+          "description": "Is argument optional?",
+          "type": "boolean"
+        },
+        "default": {
+          "description": "Default value (JSON)"
+        },
+        "description": {
+          "description": "Argument description (from docstring or TOML `description`).\n\nThe compiled `ArgumentDefinition` has always had a `description`, and the TOML\nauthoring surface has always accepted one — but there was no field here to carry it\nbetween them, so the converter hard-coded `description: None` and every authored\nargument description was dropped. Found while fixing `#756`; same seam, same shape.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "description": "Deprecation info (from @deprecated directive)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "localized": {
+          "description": "A localized `String` (#1513): written as a label, translations or a locale map, and\nreceived by the SQL function as the map.",
+          "type": "boolean"
+        },
+        "from_where": {
+          "description": "On a query read from a function: the operand of the request's `where` that fills\nthis parameter, as `<field>.<op>` with `op` one of `eq`, `gt`, `gte`, `lt`, `lte`\n. Such an argument is not a GraphQL argument: a client sets it only through\n`where`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "nullable"
+      ]
+    },
+    "SourceKind": {
+      "description": "Whether a `sql_source` names a relation or a function. They are resolved\ndifferently: a relation via `to_regclass` / the relation catalog, a function via\n`pg_proc`.\n\nA mutation's source is always a function. A query's is a relation unless it declares\n`sql_source_kind: \"function\"`: a `STABLE` set-returning function the query's\narguments bind to, read like the relation it returns.",
+      "oneOf": [
+        {
+          "description": "A table / view / materialized view a query reads from.",
+          "type": "string",
+          "const": "relation"
+        },
+        {
+          "description": "A SQL function a mutation calls, or a function-backed query reads from.",
+          "type": "string",
+          "const": "function"
+        }
+      ]
+    },
+    "IntermediateAutoParams": {
+      "description": "Auto-params configuration in intermediate format.\n\nEach field is `Option<bool>`: `None` means \"not specified — inherit from\n`[query_defaults]`\"; `Some(v)` means explicitly set by the authoring-language decorator.",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "Enable automatic limit parameter (None = inherit from query_defaults)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "Enable automatic offset parameter (None = inherit from query_defaults)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "where": {
+          "description": "Enable automatic where clause parameter (None = inherit from query_defaults)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "order_by": {
+          "description": "Enable automatic order_by parameter (None = inherit from query_defaults)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "OperationAudience": {
+      "description": "Who may call a query or mutation.\n\n[`Functions`](Self::Functions) is an operation only functions call, through the query\nbridge, under their `run_as` identity. A client cannot tell it from an operation that\ndoes not exist: the schema every client transport is served from does not contain it.\nEvery other gate on the operation (`requires_role`, scopes, `inject_params`) still\napplies to the function that calls it.\n\nSerialized as `\"expose\": \"functions\"`; [`Public`](Self::Public), the default, is not\nwritten, so a schema with no function-only operation serializes as it did before the\nfield existed.",
+      "oneOf": [
+        {
+          "description": "Every client transport may call it.",
+          "type": "string",
+          "const": "public"
+        },
+        {
+          "description": "Only functions may call it.",
+          "type": "string",
+          "const": "functions"
+        }
+      ]
+    },
+    "IntermediateRest": {
+      "description": "Per-operation REST route override, in the shape every SDK emits.\n\nThe wire form is `\"rest\": {\"path\": \"/api/v1/orders\", \"method\": \"GET\"}` — verified\nidentical across the Python, Go, PHP, C#, Java, Elixir, F# and Rust SDKs. It had no\nconsumer: neither [`IntermediateQuery`] nor [`IntermediateMutation`] declared the\nfield and the intermediate schema has no `deny_unknown_fields`, so serde discarded\nthe block and the converter hardcoded `rest_path`/`rest_method` to `None`. An author\nsetting `rest_path` got a clean compile and a route that 404s — and `detect_conflicts`\ntold operators to \"use `rest_path` override to resolve\" a route collision, advice that\ncould not work (#846).\n\n`deny_unknown_fields` here is deliberate. This block exists precisely because a\nsilently-dropped key shipped for two releases; a typo inside it must fail the compile\nrather than quietly degrade to a path-only override.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Route path, replacing the derived one (e.g. `/api/v1/orders`).",
+          "type": "string"
+        },
+        "method": {
+          "description": "HTTP method. Absent means the derived default for the operation kind —\n`GET` for a query, `POST` for a mutation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
+    "IntermediateMutation": {
+      "description": "Mutation definition in intermediate format",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Mutation name (e.g., \"createUser\")",
+          "type": "string"
+        },
+        "return_type": {
+          "description": "Return type name (e.g., \"User\")",
+          "type": "string"
+        },
+        "returns_list": {
+          "description": "Returns a list?",
+          "type": "boolean",
+          "default": false
+        },
+        "nullable": {
+          "description": "Result is nullable?",
+          "type": "boolean",
+          "default": false
+        },
+        "arguments": {
+          "description": "Mutation arguments",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateArgument"
+          },
+          "default": []
+        },
+        "description": {
+          "description": "Mutation description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sql_source": {
+          "description": "SQL source (function name)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "function": {
+          "description": "Answer this root field with a declared function instead of a SQL function.\n\nNames an entry in the `functions` section whose trigger is `request:mutation`.\nMutually exclusive with [`sql_source`](Self::sql_source). Everything that\ndescribes the SQL function's write is refused beside it rather than ignored:\n`operation`, `inject_params`, `invalidates_fact_tables`, `invalidates_views`,\n`changelog_pre_image`, `cascade` and `success_fields`, and a `rest` route. The\nfunction's own writes are mutations, and each carries those settings itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation": {
+          "description": "Operation type (CREATE, UPDATE, DELETE, CUSTOM)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "description": "Deprecation info (from @deprecated directive)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inject_params": {
+          "description": "Server-injected parameters: SQL parameter name → source expression (e.g. `\"jwt:org_id\"`).\nNot exposed as GraphQL arguments.\n\nWire key is `inject_params`, matching the compiled schema. The two names were\nunified because the split is what let three SDKs emit a key that bound to\nnothing (#806); see the `inject_params_serde` module for the full reasoning.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        },
+        "exclude_inject_defaults": {
+          "description": "Project `[inject_defaults]` keys this operation opts out of (#1383).\n\nReviewable next to the operation it applies to: a catalogue query declares here\nthat the tenant default does not apply to it. Each key must name a default that\nwould otherwise apply, and must not also be declared in `inject_params`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requires_role": {
+          "description": "Role required to execute this mutation and see it in introspection.\n\nMirrors [`IntermediateQuery::requires_role`]. Enforced at runtime with the same\nenumeration-hiding \"not found\" response as the query gate — a principal lacking\nthe role cannot distinguish a forbidden mutation from a nonexistent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expose": {
+          "description": "Who may call this mutation. Mirrors [`IntermediateQuery::expose`].",
+          "$ref": "#/$defs/OperationAudience"
+        },
+        "requires_actor": {
+          "description": "Actor classes permitted to execute this mutation — an allow-list (#966).\n\nMirrors [`IntermediateQuery::requires_actor`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "invalidates_fact_tables": {
+          "description": "Fact tables whose version counter should be bumped after this mutation succeeds.\n\nUsed for correct invalidation of analytic/aggregate cache entries.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "invalidates_views": {
+          "description": "View names whose cached query results should be invalidated after this\nmutation succeeds.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changelog": {
+          "description": "Whether this mutation writes a Change-Spine change-log row (default `true`).\n\nSet `false` (via the authoring SDK's `@fraiseql.mutation(changelog=False)`)\nto opt a single mutation out of the in-transaction change-log outbox while\nthe rest of the schema keeps logging. Defaults to `true` so a schema\nauthored before this field existed keeps logging.",
+          "type": "boolean",
+          "default": true
+        },
+        "input_style": {
+          "description": "How the GraphQL `input` argument is passed to the SQL function:\n`\"flatten\"` (positional columns, the default) or `\"jsonb\"` (the whole\ninput as one `jsonb` arg). See [`InputStyle`].\n\nOrthogonal to [`operation`](IntermediateMutation::operation): set\n`\"jsonb\"` (via the authoring SDK's\n`@fraiseql.mutation(input_style=\"jsonb\")`) so a backend using the\nsingle-`jsonb`-wrapper convention can register the real DML verb and\nstill receive the whole input as one argument. Defaults to `\"flatten\"`,\nbyte-identical to a schema authored before this field existed.",
+          "$ref": "#/$defs/InputStyle"
+        },
+        "changelog_pre_image": {
+          "description": "Whether a successful, state-changing run of this mutation also records the\nchanged entity's pre-image (before-state) into the Change-Spine\n`object_data_before` column, sourced from an optional `entity_before` on the\nmutation's `app.mutation_response`.\n\nSet `true` (via the authoring SDK's\n`@fraiseql.mutation(changelog_pre_image=True)` or TOML\n`changelog_pre_image = true`) to opt an audit-sensitive mutation into an\ninline Debezium-style `{before, after}`. Defaults to `false`,\nbyte-identical to a schema authored before this field existed.",
+          "type": "boolean"
+        },
+        "cascade": {
+          "description": "Whether this mutation exposes the typed graphql-cascade `cascade` field\non its success payload.\n\nSet `true` via the authoring SDK's `@fraiseql.type(crud=True,\ncascade=True)` / `@fraiseql.mutation(cascade=True)`, or TOML\n`cascade = true`. Defaults to `false`, byte-identical to a schema\nauthored before this field existed. Before this field, the compiler\nsilently dropped the SDK flag.",
+          "type": "boolean"
+        },
+        "retry_on_abort": {
+          "description": "Whether the server's transaction retry policy may run this mutation's transaction\nagain when PostgreSQL aborts it with `40P01` or `40001`.\n\nSet `false` (via the authoring SDK's `@fraiseql.mutation(retry_on_abort=False)` or\nTOML `retry_on_abort = false`) for a function with an effect outside its\ntransaction, which each attempt would repeat. Defaults to `true`: the mutation\nfollows the server.",
+          "type": "boolean"
+        },
+        "success_fields": {
+          "description": "Typed facts about the operation, served on the cascade payload (#1397): the\nfunction returns them in its response row's `result jsonb` column. Only on a `cascade`\nmutation, only leaf types (a scalar or an enum).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateField"
+          }
+        },
+        "cascade_source": {
+          "description": "Where the cascade comes from (#1391): `\"function\"` (the default) or `\"pg_tviews\"`,\nwhich also merges the TVIEW rows `pg_tviews` reports the transaction changed. Only on a\n`cascade` mutation.",
+          "$ref": "#/$defs/CascadeSource"
+        },
+        "rest": {
+          "description": "REST route override for this mutation. See [`IntermediateRest`].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateRest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inject": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `inject_params`."
+        },
+        "return_array": {
+          "not": {},
+          "deprecated": true,
+          "description": "Not read by the compiler: write `returns_list`."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "return_type"
+      ]
+    },
+    "InputStyle": {
+      "description": "How a mutation's GraphQL `input` argument is forwarded to its SQL function.\n\nThis is **orthogonal** to [`MutationOperation`] (the DML verb). Decoupling\nthe input-passing style from the verb lets a backend that uses the\nsingle-JSONB wrapper convention\n(`fn(input_payload jsonb, …) RETURNS app.mutation_response`) register the\n*real* operation (`Insert`/`Delete`/`Custom`) instead of being forced to\n`Update` purely to opt into single-JSONB passing — which in turn lets the\nChange Spine record the true `modification_type`.\n\n# Example\n\n```\nuse fraiseql_core::schema::InputStyle;\n\nassert_eq!(InputStyle::default(), InputStyle::Flatten);\nassert!(InputStyle::Flatten.is_flatten());\nassert!(!InputStyle::Jsonb.is_flatten());\n```",
+      "oneOf": [
+        {
+          "description": "Flatten the Input type's fields into positional SQL arguments.\n\nThe default and today's behavior for `Insert`/`Delete`/`Custom`\nmutations whose `input` is a known Input type.",
+          "type": "string",
+          "const": "flatten"
+        },
+        {
+          "description": "Forward the entire `input` object as a single `jsonb` argument.\n\nMirrors how `Update` mutations (and a raw `input: JSON` arg) are passed\ntoday, including the `#400` acronym-aware input-key recasing on that\npath.",
+          "type": "string",
+          "const": "jsonb"
+        }
+      ]
+    },
+    "CascadeSource": {
+      "description": "Where a cascade mutation's `cascade` comes from (#1391).",
+      "oneOf": [
+        {
+          "description": "The `cascade` column of the function's `mutation_response` row.",
+          "type": "string",
+          "const": "function"
+        },
+        {
+          "description": "That, merged with the rows `tviews.pg_tviews_flush_and_report()` reports the\ntransaction changed, called before the commit. The function's own entries win.",
+          "type": "string",
+          "const": "pg_tviews"
+        }
+      ]
+    },
+    "IntermediateSubscription": {
+      "description": "Subscription definition in intermediate format.\n\nSubscriptions provide real-time event streams for GraphQL clients.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"orderUpdated\",\n  \"return_type\": \"Order\",\n  \"arguments\": [\n    {\"name\": \"orderId\", \"type\": \"ID\", \"nullable\": true}\n  ],\n  \"topic\": \"order_events\",\n  \"filter\": {\n    \"conditions\": [\n      {\"argument\": \"orderId\", \"path\": \"$.id\"}\n    ]\n  },\n  \"description\": \"Stream of order update events\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Subscription name (e.g., \"orderUpdated\")",
+          "type": "string"
+        },
+        "return_type": {
+          "description": "Return type name (e.g., \"Order\")",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "Subscription arguments (for filtering events)",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateArgument"
+          },
+          "default": []
+        },
+        "description": {
+          "description": "Subscription description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic": {
+          "description": "Event topic to subscribe to (e.g., \"order_events\")",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "description": "Filter configuration for event matching",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateSubscriptionFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fields": {
+          "description": "Fields to project from event data",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "deprecated": {
+          "description": "Deprecation info (from @deprecated directive)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntermediateDeprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expose": {
+          "not": {},
+          "deprecated": true,
+          "description": "Only a query or a mutation takes `expose`: a subscription is a client stream, and no function consumes one."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "return_type"
+      ]
+    },
+    "IntermediateSubscriptionFilter": {
+      "description": "Subscription filter definition for event matching.\n\nMaps subscription arguments to JSONB paths in event data.",
+      "type": "object",
+      "properties": {
+        "conditions": {
+          "description": "Filter conditions mapping arguments to event data paths",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateFilterCondition"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "conditions"
+      ]
+    },
+    "IntermediateFilterCondition": {
+      "description": "A single filter condition for subscription event matching.",
+      "type": "object",
+      "properties": {
+        "argument": {
+          "description": "Argument name from subscription arguments",
+          "type": "string"
+        },
+        "path": {
+          "description": "JSON path to the value in event data (e.g., \"$.id\", \"$.order_status\")",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "argument",
+        "path"
+      ]
+    },
+    "IntermediateFragment": {
+      "description": "Fragment definition in intermediate format.\n\nFragments are reusable field selections that can be spread into queries.\nPer GraphQL spec §2.9-2.10, fragments have a type condition and field list.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"UserFields\",\n  \"on\": \"User\",\n  \"fields\": [\"id\", \"name\", \"email\"]\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Fragment name (e.g., \"UserFields\")",
+          "type": "string"
+        },
+        "on": {
+          "description": "Type condition - the type this fragment applies to (e.g., \"User\")",
+          "type": "string"
+        },
+        "fields": {
+          "description": "Fields to select (can be field names or nested fragment spreads)",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateFragmentField"
+          }
+        },
+        "description": {
+          "description": "Fragment description (from docstring)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "on",
+        "fields"
+      ]
+    },
+    "IntermediateFragmentField": {
+      "description": "Fragment field selection - either a simple field or a nested object/fragment spread.",
+      "anyOf": [
+        {
+          "description": "Simple field name (e.g., \"id\", \"name\")",
+          "type": "string"
+        },
+        {
+          "description": "Complex field with nested selections or directives",
+          "$ref": "#/$defs/IntermediateFragmentFieldDef"
+        }
+      ]
+    },
+    "IntermediateFragmentFieldDef": {
+      "description": "Complex fragment field definition with optional alias, directives, and nested fields.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Field name (source field in the type)",
+          "type": "string"
+        },
+        "alias": {
+          "description": "Output alias (optional, per GraphQL spec §2.13)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "description": "Nested field selections (for object fields)",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/IntermediateFragmentField"
+          }
+        },
+        "spread": {
+          "description": "Fragment spread (e.g., \"...UserFields\")",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directives": {
+          "description": "Applied directives (e.g., @skip, @include)",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/IntermediateAppliedDirective"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "IntermediateDirective": {
+      "description": "Directive definition in intermediate format.\n\nDirectives provide a way to describe alternate runtime execution and type validation.\nPer GraphQL spec §2.12, directives can be applied to various locations.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"auth\",\n  \"locations\": [\"FIELD_DEFINITION\", \"OBJECT\"],\n  \"arguments\": [{\"name\": \"role\", \"type\": \"String\", \"nullable\": false}],\n  \"description\": \"Requires authentication with specified role\"\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Directive name (without @, e.g., \"auth\", \"deprecated\")",
+          "type": "string"
+        },
+        "locations": {
+          "description": "Valid locations where this directive can be applied",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "arguments": {
+          "description": "Directive arguments",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateArgument"
+          },
+          "default": []
+        },
+        "repeatable": {
+          "description": "Whether the directive can be applied multiple times",
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "description": "Directive description",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "locations"
+      ]
+    },
+    "IntermediateFactTable": {
+      "description": "Fact table definition in intermediate format (Analytics)",
+      "type": "object",
+      "properties": {
+        "table_name": {
+          "description": "Name of the fact table",
+          "type": "string"
+        },
+        "type_name": {
+          "description": "The type the fact table is read as: its measures, filters and dimension paths are\nfields of that type, gated as a read of it (accepts `type` too).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row_scope": {
+          "description": "`\"relation\"` when the relation filters its own rows by tenant, on values the server\nsets per request (#1799). Absent: the server scopes them, or refuses the read.",
+          "$ref": "#/$defs/FactRowScope"
+        },
+        "inject_params": {
+          "description": "The row filters the server applies to the table's aggregate and window roots (#1800),\none per denormalized filter column: `{\"tenant_id\": \"jwt:org_id\"}` or the nested form\nevery SDK emits. Absent: the linked type's own `inject_params` scope them, when it\ndeclares any.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        },
+        "measures": {
+          "description": "Measure columns (numeric aggregates)",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateMeasure"
+          }
+        },
+        "dimensions": {
+          "description": "Dimension metadata",
+          "$ref": "#/$defs/IntermediateDimensions"
+        },
+        "denormalized_filters": {
+          "description": "Denormalized filter columns",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateFilter"
+          }
+        },
+        "native_measures": {
+          "description": "Removed: a measure stored under another column name declares it as\n`measures[].column`. Read only so the compiler can refuse it by name, rather than\ndrop the measures it declared.",
+          "writeOnly": true
+        },
+        "native_dimension_mapping": {
+          "description": "Maps deep JSONB dimension paths to flat SQL column names for GROUP BY",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "grain": {
+          "description": "The period each row stands for, when the table is rolled up:\n`{\"column\": \"day\", \"bucket\": \"month\"}`. An unknown bucket or key is refused.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FactGrain"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "description": "Another spelling of `type_name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "table_name",
+        "measures",
+        "dimensions",
+        "denormalized_filters"
+      ],
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "type_name",
+              "type"
+            ]
+          }
+        }
+      ]
+    },
+    "FactRowScope": {
+      "description": "Who scopes the rows an aggregate or a window over a fact table reads (#1799).\n\nIn a schema that scopes its reads by `inject_params`, an aggregate or a window root has\nno `inject_params` of its own: the server can scope it only through a row policy, and\nrefuses it otherwise. A relation that filters its own rows says so here, and so does a\nfact table every tenant reads the same. In a multi-tenant schema every fact table\ndeclares one of these, or `inject_params`.",
+      "oneOf": [
+        {
+          "description": "The server scopes the rows, or refuses the read when it cannot.",
+          "type": "string",
+          "const": "server"
+        },
+        {
+          "description": "The relation filters its own rows, on values the server sets per request (a\n`current_setting(...)` fed by `[session_variables]`), never on client input. The\nserver adds no tenant predicate.",
+          "type": "string",
+          "const": "relation"
+        },
+        {
+          "description": "Every tenant reads the same rows: the fact table holds no tenant's data. The server\nadds no tenant predicate.",
+          "type": "string",
+          "const": "shared"
+        }
+      ]
+    },
+    "IntermediateMeasure": {
+      "description": "Measure column definition",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Measure column name",
+          "type": "string"
+        },
+        "sql_type": {
+          "description": "SQL data type of the measure",
+          "type": "string"
+        },
+        "nullable": {
+          "description": "Whether the column can be NULL",
+          "type": "boolean"
+        },
+        "additivity": {
+          "description": "How the measure aggregates over time (#1459). Omitted: additive.",
+          "$ref": "#/$defs/Additivity"
+        },
+        "column": {
+          "description": "The SQL column the measure is read from, when it is not `name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "sql_type",
+        "nullable"
+      ]
+    },
+    "Additivity": {
+      "description": "How a measure aggregates over time (#1459).\n\nA balance or a stock level is not a flow: summed across entities it is meaningful, summed\nacross days it is not. The planner reduces such a measure per entity and per time bucket\nfirst, then applies the requested function across entities.",
+      "oneOf": [
+        {
+          "description": "Sums across every dimension, time included: a flow (revenue, quantity).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "additive"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Reduced over `over` per `entity` with `using`, then aggregated across entities.",
+          "type": "object",
+          "properties": {
+            "over": {
+              "description": "The denormalized time column the measure is reduced over.",
+              "type": "string"
+            },
+            "using": {
+              "description": "How the values of one entity within a bucket reduce to one.",
+              "$ref": "#/$defs/SemiAdditiveReduction"
+            },
+            "entity": {
+              "description": "The denormalized columns that identify the entity the value belongs to.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "semi_additive"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "over",
+            "using",
+            "entity"
+          ]
+        },
+        {
+          "description": "The change within a bucket (`last - first`) per `entity`, then aggregated across\nentities: a cumulative counter (an odometer, a lifetime total).",
+          "type": "object",
+          "properties": {
+            "over": {
+              "description": "The denormalized time column.",
+              "type": "string"
+            },
+            "entity": {
+              "description": "The denormalized columns that identify the entity.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "delta"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "over",
+            "entity"
+          ]
+        },
+        {
+          "description": "Aggregates across nothing (a ratio, a percentile): every aggregate over it is refused.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "non_additive"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SemiAdditiveReduction": {
+      "description": "How the values of one entity within one time bucket reduce to one (#1459).",
+      "oneOf": [
+        {
+          "description": "The last known value up to the bucket's end, carried forward from an earlier bucket\nwhen the entity has no row in this one (a closing balance).",
+          "type": "string",
+          "const": "last"
+        },
+        {
+          "description": "The first value in the bucket, or the last known value before it when the entity has\nno row in the bucket (an opening balance).",
+          "type": "string",
+          "const": "first"
+        },
+        {
+          "description": "The mean of the entity's values within the bucket.",
+          "type": "string",
+          "const": "avg"
+        },
+        {
+          "description": "The least of the entity's values within the bucket.",
+          "type": "string",
+          "const": "min"
+        },
+        {
+          "description": "The greatest of the entity's values within the bucket.",
+          "type": "string",
+          "const": "max"
+        }
+      ]
+    },
+    "IntermediateDimensions": {
+      "description": "Dimensions metadata",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Dimension name",
+          "type": "string"
+        },
+        "paths": {
+          "description": "Paths to dimension fields within JSONB",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntermediateDimensionPath"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "paths"
+      ]
+    },
+    "IntermediateDimensionPath": {
+      "description": "Dimension path within JSONB",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Path name identifier",
+          "type": "string"
+        },
+        "json_path": {
+          "description": "JSON path (accepts both \"`json_path`\" and \"path\" for cross-language compat)",
+          "type": "string"
+        },
+        "data_type": {
+          "description": "Data type (accepts both \"`data_type`\" and \"type\" for cross-language compat)",
+          "type": "string"
+        },
+        "path": {
+          "description": "Another spelling of `json_path`.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Another spelling of `data_type`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "json_path"
+              ]
+            },
+            {
+              "required": [
+                "path"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "data_type"
+              ]
+            },
+            {
+              "required": [
+                "type"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "IntermediateFilter": {
+      "description": "Denormalized filter column",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Filter column name",
+          "type": "string"
+        },
+        "sql_type": {
+          "description": "SQL data type of the filter",
+          "type": "string"
+        },
+        "indexed": {
+          "description": "Whether this column should be indexed",
+          "type": "boolean"
+        },
+        "hierarchy": {
+          "description": "For an `LTREE` path column: the `[hierarchies.<name>]` its paths belong to, so\n`descendant_of_id` / `ancestor_of_id` can resolve a node id (#1498).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "sql_type",
+        "indexed"
+      ]
+    },
+    "FactGrain": {
+      "description": "The period each row of a fact table stands for, on one of its `date` columns.",
+      "type": "object",
+      "properties": {
+        "column": {
+          "description": "The `date` denormalized filter each row is dated by: its period's first day.",
+          "type": "string"
+        },
+        "bucket": {
+          "description": "The period one row stands for.",
+          "$ref": "#/$defs/GrainBucket"
+        },
+        "edges_from": {
+          "description": "A finer fact table over the same rows, which answers the edges of a range this\ntable's rows would split: its aggregate reads the whole periods from this table and\nthe days around them from that one. `None`: such a range is refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "column",
+        "bucket"
+      ]
+    },
+    "GrainBucket": {
+      "description": "A period a fact table's row can stand for: the calendar buckets of a `date` column.",
+      "oneOf": [
+        {
+          "description": "One row per day: every bound and bucket is answerable.",
+          "type": "string",
+          "const": "day"
+        },
+        {
+          "description": "One row per ISO week, dated on its Monday.",
+          "type": "string",
+          "const": "week"
+        },
+        {
+          "description": "One row per half-month, dated on the 1st or the 16th.",
+          "type": "string",
+          "const": "half_month"
+        },
+        {
+          "description": "One row per month, dated on the 1st.",
+          "type": "string",
+          "const": "month"
+        },
+        {
+          "description": "One row per quarter, dated on 1 January, April, July or October.",
+          "type": "string",
+          "const": "quarter"
+        },
+        {
+          "description": "One row per semester, dated on 1 January or 1 July.",
+          "type": "string",
+          "const": "semester"
+        },
+        {
+          "description": "One row per year, dated on 1 January.",
+          "type": "string",
+          "const": "year"
+        }
+      ]
+    },
+    "IntermediateAggregateQuery": {
+      "description": "Aggregate query definition (Analytics)",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Aggregate query name",
+          "type": "string"
+        },
+        "fact_table": {
+          "description": "Fact table to aggregate from",
+          "type": "string"
+        },
+        "auto_group_by": {
+          "description": "Automatically generate GROUP BY clauses",
+          "type": "boolean"
+        },
+        "auto_aggregates": {
+          "description": "Automatically generate aggregate functions",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "Optional description",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "fact_table",
+        "auto_group_by",
+        "auto_aggregates"
+      ]
+    },
+    "IntermediateObserver": {
+      "description": "Observer definition in intermediate format.\n\nObservers listen to database change events (INSERT/UPDATE/DELETE) and execute\nactions (webhooks, Slack, email) when conditions are met.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"onHighValueOrder\",\n  \"entity\": \"Order\",\n  \"event\": \"INSERT\",\n  \"condition\": \"total > 1000\",\n  \"actions\": [\n    {\n      \"type\": \"webhook\",\n      \"url\": \"https://api.example.com/orders\",\n      \"headers\": {\"Content-Type\": \"application/json\"}\n    },\n    {\n      \"type\": \"slack\",\n      \"channel\": \"#sales\",\n      \"message\": \"New order: {id}\",\n      \"webhook_url_env\": \"SLACK_WEBHOOK_URL\"\n    }\n  ],\n  \"retry\": {\n    \"max_attempts\": 3,\n    \"backoff_strategy\": \"exponential\",\n    \"initial_delay_ms\": 100,\n    \"max_delay_ms\": 60000\n  }\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Observer name (unique identifier)",
+          "type": "string"
+        },
+        "entity": {
+          "description": "Entity type to observe (e.g., \"Order\", \"User\")",
+          "type": "string"
+        },
+        "event": {
+          "description": "Event type: INSERT, UPDATE, or DELETE",
+          "type": "string"
+        },
+        "actions": {
+          "description": "Actions to execute when observer triggers",
+          "type": "array",
+          "items": true
+        },
+        "condition": {
+          "description": "Optional condition expression in FraiseQL DSL",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retry": {
+          "description": "Retry configuration for action execution. Left out, or with fields left out, it\ntakes each missing field from the policy the observer runtime runs when it is given\nnone ([`IntermediateRetryConfig::resolved`]).",
+          "$ref": "#/$defs/IntermediateRetryConfig",
+          "default": {}
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "entity",
+        "event",
+        "actions"
+      ]
+    },
+    "IntermediateRetryConfig": {
+      "description": "Retry configuration for observer actions.\n\n# Example JSON\n\n```json\n{\n  \"max_attempts\": 5,\n  \"backoff_strategy\": \"exponential\",\n  \"initial_delay_ms\": 100,\n  \"max_delay_ms\": 60000\n}\n```",
+      "type": "object",
+      "properties": {
+        "max_attempts": {
+          "description": "Maximum number of retry attempts",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "backoff_strategy": {
+          "description": "Backoff strategy: exponential, linear, or fixed",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "initial_delay_ms": {
+          "description": "Initial delay in milliseconds",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_delay_ms": {
+          "description": "Maximum delay in milliseconds",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SourceDefinition": {
+      "description": "A scheduled ingress `Source` — the dual of an\n[`ObserverDefinition`](super::ObserverDefinition).\n\nAn observer is egress (\"a database change → tell the world\"); a source is\ningress (\"on a schedule → fetch the world → write the database via mutations\",\nresuming from a durable cursor). The `function` runs on the cron `schedule`;\nauthoring is metadata-only — the body is a Deno connector (Model B) loaded by name\nfrom `<module_dir>/<function>.<ext>`. (A native `PullSource`, Model A, is configured\nby its own section — poll-IMAP by `[mailbox.*.imap]` — never through `sources`.)\n\nThis desugars to a `cron:<schedule>` scheduling of `function`, bound to a durable\ncursor named [`cursor_name`](Self::cursor_name) — sugar over the existing cron\ntrigger, not a new trigger kind.\n\n# Example\n\n```\nuse fraiseql_core::schema::SourceDefinition;\n\nlet source = SourceDefinition::new(\"orders\", \"*/5 * * * *\", \"pollOrders\");\nassert_eq!(source.cursor_name(), \"orders\"); // defaults to the source name\nassert!(source.enabled);\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Source name (unique) — the durable-cursor row and the advisory-lease key.",
+          "type": "string"
+        },
+        "schedule": {
+          "description": "POSIX cron expression the source polls on (e.g. `\"*/5 * * * *\"`).",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "The IANA timezone [`schedule`](Self::schedule) is read in, such as\n`\"Europe/Paris\"`. Absent: UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "The durable cursor this source advances. Defaults to [`name`](Self::name)\nwhen absent, so most sources need not set it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "function": {
+          "description": "The bound Deno connector: the server loads `<module_dir>/<function>.<ext>` at\nboot, and an enabled source whose connector cannot load refuses the boot\n(#1399). A declared function of the same name is used as-is.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Whether the source is enabled. A disabled source is compiled but not\nscheduled. Defaults to `true`.",
+          "type": "boolean",
+          "default": true
+        },
+        "options": {
+          "description": "Connector-specific options handed to the source, opaque to the framework."
+        },
+        "run_as": {
+          "description": "The authority this source's background mutations run under (#573) — its\n`run_as` *ceiling*. Absent ⇒ **fail-closed**: the source runs with no\nroles/scopes/tenant and can write nothing. See [`identity`](Self::identity).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunAs"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "schedule",
+        "function"
+      ]
+    },
+    "RunAs": {
+      "description": "The least-privilege authority ceiling a scheduled source's background mutations\nrun under (#573) — the source's `run_as`.\n\nThis is a *ceiling*: the source can never exceed these `roles`/`scopes`. It is\nauthored on `@source`/`@fraiseql.source` and compiled into\n[`SourceDefinition::run_as`]. A [`SourceDefinition`] with no `run_as` runs\nfail-closed (no authority → RLS/authz deny), so granting a ceiling is a\ndeliberate operator act.\n\n`tenant` scopes writes for a single-tenant or global source; a multi-tenant\nsource leaves it unset and re-scopes each write per message at runtime (only the\nhandler knows which tenant a given payload belongs to).\n\n`user_id` is what the identity answers to `jwt:sub` and `jwt:user_id` (#1700), so\na mutation that injects the caller's id can be called from a source. Its\nprovenance stays `system_job:<name>`.",
+      "type": "object",
+      "properties": {
+        "roles": {
+          "description": "Roles granted to the source's background identity (the RBAC ceiling).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scopes": {
+          "description": "Scopes granted to the source's background identity.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tenant": {
+          "description": "The single tenant this source's writes are scoped to, if any. Unset ⇒\nglobal/system (NULL tenant) or a multi-tenant source that re-scopes per\nmessage.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "description": "The id this identity presents to `jwt:sub` / `jwt:user_id` injects (#1700) —\na service principal's id. Unset ⇒ they receive `system_job:<name>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "static_enriched": {
+          "description": "The enriched fields this identity presents (#1989), as a service account's\n`static_enriched` does: each one answers a session variable or inject param whose\nsource is `enrichment`. A background job has no subject the enrichment query\ncould resolve, so without them such a read is refused. Declared next to the job,\nnever derived from a token.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "FunctionDefinition": {
+      "description": "Definition of a serverless function for deployment and execution.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Unique name for this function.",
+          "type": "string"
+        },
+        "trigger": {
+          "description": "Trigger type and configuration (e.g., \"after:mutation:createUser\", \"cron:0 * * * *\",\n\"<http:GET:/users/:id>\").",
+          "type": "string"
+        },
+        "runtime": {
+          "description": "Which runtime executes this function.",
+          "$ref": "#/$defs/RuntimeType"
+        },
+        "timeout_ms": {
+          "description": "The function's wall-clock ceiling in milliseconds, honoured on every trigger\nkind ([`ResourceLimits::for_function`], #1627). Absent: 5 s.\n- A `before:mutation` hook is also capped by the chain budget (500 ms by default), which\n  bounds the whole chain.\n- A `request:query` function with none falls back to the request budget.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "run_as": {
+          "description": "The authority ceiling this function's `fraiseql_query` bridge writes run\nunder (#594). Absent ⇒ **fail-closed**: the bridge runs under an anonymous\nidentity and RLS/field-authz deny writes. See [`RunAs`] and\n`identity()` (feature `host-live`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunAs2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "when": {
+          "description": "Declarative `when` predicates (#597) — a conjunction the dispatcher evaluates\non the row images before firing an `after:mutation`/`after:capture` function.\nEmpty ⇒ always fire (back-compat). See\n[`TriggerPredicate`](crate::triggers::mutation::TriggerPredicate).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TriggerPredicate"
+          }
+        },
+        "re_runnable": {
+          "description": "Fire-and-forget opt-out for durable dispatch.\n\nAfter-mutation function dispatch is durable by default: a transient\nfailure is retried with backoff and, once retries are exhausted, the\ninvocation is dead-lettered so money- and send-path work is never\nsilently lost. Set `re_runnable = true` for work that is safe to simply\nre-run later (e.g. LLM scoring) — such dispatch stays fire-and-forget with\nno retry or dead-letter overhead. See ADR 0015 for the rationale.",
+          "type": "boolean",
+          "default": false
+        },
+        "retry": {
+          "description": "Per-function retry policy for durable dispatch.\n\n`None` uses the server default (overridable via `FRAISEQL_FUNCTIONS_RETRY_*`\nenvironment variables). Ignored when [`re_runnable`](Self::re_runnable) is\n`true`. Reuses the observer subsystem's [`RetryConfig`] so retry semantics\nare identical across both subsystems.\n\n[`RetryConfig`]: fraiseql_observers::RetryConfig",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timezone": {
+          "description": "The IANA timezone a `cron:` trigger's schedule is read in, such as\n`\"Europe/Paris\"`. Absent: UTC. Refused on every other trigger kind, where it\nwould mean nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operations": {
+          "description": "The root queries and mutations this function sends through `fraiseql_query`,\nby name.\n\n- Absent: any operation.\n- Empty: none, so every document is refused.\n- A list: only the operations it names. A document with any other root field gets the\n  answer an unknown field gets.\n\n`fraiseql compile` refuses a name that is no query or mutation, a name listed\ntwice, and a subscription.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "description": "The environment variables this function reads through `env_var`, by name.\n\nA function reads a variable only when it declares it here **and** the operator\ngrants it in `FRAISEQL_FUNCTIONS_ALLOWED_ENV_VARS`, the ceiling over every function.\nEmpty, the default: it reads none.\n\n`fraiseql compile` refuses a name that is not a variable name, a name listed twice,\nand the key on a `before:mutation` hook, which reads no variable.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "trigger",
+        "runtime"
+      ]
+    },
+    "RuntimeType": {
+      "description": "Supported runtime types for serverless functions.",
+      "oneOf": [
+        {
+          "description": "`WebAssembly` Component Model runtime.",
+          "type": "string",
+          "const": "Wasm"
+        },
+        {
+          "description": "Deno (`JavaScript`/`TypeScript` via V8) runtime.",
+          "type": "string",
+          "const": "Deno"
+        }
+      ]
+    },
+    "RunAs2": {
+      "description": "The least-privilege authority ceiling a function's `fraiseql_query` bridge\nwrites run under (#594) — the function's `run_as`.\n\nThis is the same authority model scheduled sources use\n(`fraiseql_core::schema::RunAs`, `docs/architecture/sources.md:88-109`), applied\nto event-dispatched functions: a *ceiling* the function can never exceed. A\n[`FunctionDefinition`] with no `run_as` runs **fail-closed** — its host's\n`fraiseql_query` executes under an anonymous `SecurityContext::system_job` identity with no\nroles/scopes/tenant, so RLS and field-authorization deny every write until an\noperator grants a ceiling. Granting authority is a deliberate act, never a\ndefault.\n\nIt is a distinct type from the core `RunAs` so the base `fraiseql-functions`\ncrate (used by the CLI, codegen, and authoring) need not depend on\n`fraiseql-core`; the two share an identical JSON shape and the wiring layer\n(`host-live`) converts to a `SecurityContext` via `FunctionDefinition::identity`.\n\nThose three items live behind the `host-live` feature, which is what pulls in\n`fraiseql-core`; they are named rather than linked so this page resolves in the\ndefault build, which is the one a bare `cargo doc` produces (#1199).",
+      "type": "object",
+      "properties": {
+        "roles": {
+          "description": "Roles granted to the function's background write identity (the RBAC ceiling).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scopes": {
+          "description": "Scopes granted to the function's background write identity.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tenant": {
+          "description": "The single tenant this function's bridge writes are scoped to, if any. Unset\n⇒ global/system (NULL tenant).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "description": "The id this identity presents to `jwt:sub` / `jwt:user_id` injects (#1700), so\nthe function can call a mutation that takes its caller's id. A service\nprincipal's id; the actor stays `system_job:<function>`. Unset ⇒ those\ninjects receive `system_job:<function>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "static_enriched": {
+          "description": "The enriched fields this identity presents (#1989), as a service account's\n`static_enriched` does: each one answers a session variable or inject param whose\nsource is `enrichment`. A background job has no subject the enrichment query\ncould resolve, so without them such a read is refused. Declared next to the job,\nnever derived from a token.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "TriggerPredicate": {
+      "description": "A single declarative field/transition predicate on an after:mutation trigger\n(#597).\n\nThe `when` condition that decides whether a function fires, evaluated by the\ndispatcher against the built payload **before** any runtime spins.\n\nDeliberately small: a `field` plus exactly one operator — `eq` (state) or\n`changed_to` (transition). Anything richer stays guest code; this is a dispatch\nfilter, not a rules engine. A list of predicates is a **conjunction** (all must\nhold); an empty list always fires (back-compat).\n\n```jsonc\n{ \"field\": \"status\", \"changed_to\": \"approved\" }  // UPDATE-only transition test\n{ \"field\": \"kind\",   \"eq\": \"standard\" }           // state test (INSERT + UPDATE)\n```",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "The field (a JSON key in the row image) to test.",
+          "type": "string"
+        },
+        "eq": {
+          "description": "**State test**: the field currently equals this value. Evaluated on the\nafter-image (INSERT/UPDATE) or, for a DELETE, the pre-image. An absent field\nnever equals a value (missing ⇒ `false`)."
+        },
+        "changed_to": {
+          "description": "**Transition test** (UPDATE-only): the field *changed to* this value —\n`old.field != v && new.field == v`. A DELETE (no after-image) never matches;\n`changed_to` on a non-`update` trigger is a load error."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "field"
+      ]
+    },
+    "RetryConfig": {
+      "description": "Retry configuration\n\n`deny_unknown_fields` (#612 item 11): a `retry_config` JSONB carrying a key\nthe runtime does not read — the pre-#612 admin DTO wrote `backoff` while this\nstruct reads `backoff_strategy`, so the operator's choice was silently\ndropped and every observer defaulted to exponential backoff — now fails loud\nat reload rather than being silently ignored. Rows written before the #612\nrename (carrying `backoff`) must be updated to `backoff_strategy`.",
+      "type": "object",
+      "properties": {
+        "max_attempts": {
+          "description": "Maximum number of retry attempts (default: 3)",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 3
+        },
+        "initial_delay_ms": {
+          "description": "Initial retry delay in milliseconds (default: 1000)",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 1000
+        },
+        "max_delay_ms": {
+          "description": "Maximum retry delay in milliseconds (default: 60000)",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 60000
+        },
+        "backoff_strategy": {
+          "description": "Backoff strategy",
+          "$ref": "#/$defs/BackoffStrategy",
+          "default": "exponential"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackoffStrategy": {
+      "description": "Backoff strategy for retries",
+      "oneOf": [
+        {
+          "description": "Exponential backoff (2^attempt * `initial_delay`)",
+          "type": "string",
+          "const": "exponential"
+        },
+        {
+          "description": "Linear backoff (attempt * `initial_delay`)",
+          "type": "string",
+          "const": "linear"
+        },
+        {
+          "description": "Fixed delay between retries",
+          "type": "string",
+          "const": "fixed"
+        }
+      ]
+    },
+    "IntermediateFunctionsConfig": {
+      "description": "The `[functions]` settings lowered into the intermediate schema (#1325).\n\nTyped rather than a raw `serde_json::Value` so a misspelled key is a compile\nerror naming it, not an empty default — the `#847` lesson applied to the newest\nsection rather than only to the ones that had already gone wrong.",
+      "type": "object",
+      "properties": {
+        "module_dir": {
+          "description": "Where the function modules live. Unset ⇒ the compiler's `functions/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shared_dir": {
+          "description": "The directory functions import shared modules from. Unset ⇒ no imports.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dlq_store": {
+          "description": "Which dead-letter store backs function dispatch (#598).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntermediateScalar": {
+      "description": "Custom scalar type definition in intermediate format.\n\nCustom scalars allow applications to define domain-specific types with validation.\nScalars are defined in language SDKs (Python, `TypeScript`, Java, Go, Rust)\nand compiled into the schema.\n\n# Example JSON\n\n```json\n{\n  \"name\": \"Email\",\n  \"description\": \"Valid email address\",\n  \"specified_by_url\": \"https://tools.ietf.org/html/rfc5322\",\n  \"base_type\": \"String\",\n  \"validation_rules\": [\n    {\n      \"type\": \"pattern\",\n      \"value\": {\n        \"pattern\": \"^[a-z0-9._%+-]+@[a-z0-9.-]+\\\\.[a-z]{2,}$\"\n      }\n    }\n  ]\n}\n```",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Scalar name (e.g., \"Email\", \"Phone\", \"ISBN\")",
+          "type": "string"
+        },
+        "description": {
+          "description": "Scalar description",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "specified_by_url": {
+          "description": "URL to specification/RFC (GraphQL spec §3.5.1)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "validation_rules": {
+          "description": "Built-in validation rules",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ValidationRule"
+          },
+          "default": []
+        },
+        "base_type": {
+          "description": "Base type for type aliases (e.g., \"String\" for Email scalar)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "SubscriptionsConfig": {
+      "description": "`WebSocket` subscription configuration (compiled from `[subscriptions]` in `fraiseql.toml`).",
+      "type": "object",
+      "properties": {
+        "max_subscriptions_per_connection": {
+          "description": "Maximum subscriptions per `WebSocket` connection (`None` = unlimited).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hooks": {
+          "description": "Webhook lifecycle hooks.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriptionHooksConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capture": {
+          "description": "How the capture trigger reads each table it sits on, by the table's name as a type's\n`subscribable_tables` spells it (`[subscriptions.capture.<table>]`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CaptureTableConfig"
+          }
+        },
+        "max_connections_per_principal": {
+          "description": "Open `WebSocket` connections one principal may hold at once, within its tenant.\n`None` (omitted) is the server's default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_connections_per_tenant": {
+          "description": "Open `WebSocket` connections the authenticated principals of one tenant may hold\nat once. `None` (omitted) is the server's default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_anonymous_connections": {
+          "description": "Open `WebSocket` connections with no principal, across the server. `None`\n(omitted) is the server's default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_anonymous_connections_per_ip": {
+          "description": "Open `WebSocket` connections with no principal from one client address. `None`\n(omitted) is the server's default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SubscriptionHooksConfig": {
+      "description": "Webhook URLs invoked during subscription lifecycle events.",
+      "type": "object",
+      "properties": {
+        "on_connect": {
+          "description": "URL to POST on `WebSocket` `connection_init` (fail-closed).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_disconnect": {
+          "description": "URL to POST on `WebSocket` disconnect (fire-and-forget).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_subscribe": {
+          "description": "URL to POST before a subscription is registered (fail-closed).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_unsubscribe": {
+          "description": "URL to POST when a subscription is removed (fire-and-forget).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "description": "Timeout in milliseconds for fail-closed hooks (default: 500).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 500
+        }
+      }
+    },
+    "CaptureTableConfig": {
+      "description": "How the capture trigger reads one table (`[subscriptions.capture.<table>]`).\n\n```toml\n[subscriptions.capture.tb_ticket]\ndocument_column = \"data\"\n```",
+      "type": "object",
+      "properties": {
+        "document_column": {
+          "description": "The column the table keeps its entity document in. A captured write is stored as\nthat document, as a mutation's is, and not as the table's row.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "document_column"
+      ]
+    },
+    "ConnectionCap": {
+      "description": "A positive number of connections, or \"unlimited\".",
+      "oneOf": [
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "const": "unlimited"
+        }
+      ]
+    },
+    "ValidationConfig": {
+      "description": "Query validation limits (compiled from `[validation]` in `fraiseql.toml`).",
+      "type": "object",
+      "properties": {
+        "max_query_depth": {
+          "description": "Maximum allowed query nesting depth; [`DEFAULT_MAX_QUERY_DEPTH`] when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_query_complexity": {
+          "description": "Maximum allowed query complexity score; the server applies\n[`DEFAULT_MAX_QUERY_COMPLEXITY`] when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_response_bytes": {
+          "description": "Maximum bytes a single read may deliver, measured on the rows that come\nback.\n\n`max_query_depth` and `max_query_complexity` score a *document* — they are\nthe guard for fields resolved at runtime, where the work grows with the\nshape of the request. They say nothing about a read served from a\nmaterialised view, which is one row read whatever its nesting depth, and\nwhose cost is the bytes those rows weigh.\n\nThat is the quantity this bounds, and it is the only one that means the\nsame thing on every transport: a GraphQL document, a REST `?select=`, a\ngRPC column read and an NDJSON export all end in rows, and none of them\ncan be scored for size before the database has answered. So this is\nenforced on the delivered rows rather than on the request — resolved once\nat the read chokepoint, charged wherever the rows arrive.\n\nA streamed read is cut at the frame that crosses the ceiling rather than\nbeing read to the end, so the bytes in the error are the running total at\nrefusal, not the size of the whole answer.\n\n`None` leaves reads unbounded by size, which is the previous behaviour.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_page_size": {
+          "description": "Maximum number of rows a `first`/`last`/`limit` argument may request,\nguarding against unbounded-pagination denial of service (#421).\nWhen unset, the runtime default (1000) applies; set to a large value to\nraise the ceiling. The server also honours the `FRAISEQL_MAX_PAGE_SIZE`\nenvironment variable as an override.\n\nIt is also the default page size: a GraphQL list read written without a page\nargument, at the root or nested, reads this many rows. An embedder that sets the\nruntime ceiling to `None` opts out of both, and such a list reads every row.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_offset": {
+          "description": "The deepest offset a client may page to (#1306). `OFFSET n` reads `n` rows to\ndiscard them, so a deep offset page costs its depth however it is ordered; a\nrelay connection pages by cursor at any depth. Unset (the default), no offset is\nrefused; the server also honours `FRAISEQL_MAX_OFFSET` as an override.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_semi_additive_cells": {
+          "description": "The most (bucket, entity) cells an aggregate carrying a semi-additive measure forward\nmay read (#1459); a larger request is refused before the measure is read. Unset, the\nruntime default applies. 0 is refused: it would refuse every such aggregate.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "DebugConfig": {
+      "description": "Debug/development configuration (compiled from `[debug]` in `fraiseql.toml`).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Master switch — all debug features require this to be `true`.",
+          "type": "boolean",
+          "default": false
+        },
+        "database_explain": {
+          "description": "When `true`, the explain endpoint also runs `EXPLAIN` against the database. A\nproduction deployment refuses to start with it and `enabled` both on.",
+          "type": "boolean",
+          "default": false
+        },
+        "expose_sql": {
+          "description": "When `true`, the explain endpoint includes the generated SQL in the response.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "McpConfig": {
+      "description": "MCP (Model Context Protocol) server configuration: the `[mcp]` table of\n`fraiseql.toml`, read by the compiler and compiled into the schema the server reads,\none type at both ends.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether MCP is enabled.",
+          "type": "boolean",
+          "default": false
+        },
+        "transport": {
+          "description": "How the server is reached: `\"http\"`, `\"stdio\"`, or `\"both\"`.",
+          "$ref": "#/$defs/McpTransport",
+          "default": "http"
+        },
+        "path": {
+          "description": "HTTP path for MCP endpoint (e.g., \"/mcp\").",
+          "type": "string",
+          "default": "/mcp"
+        },
+        "require_auth": {
+          "description": "Require authentication for MCP requests.",
+          "type": "boolean",
+          "default": true
+        },
+        "include": {
+          "description": "Whitelist of query/mutation names to expose (empty = all).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "exclude": {
+          "description": "Blacklist of query/mutation names to hide.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "read_only": {
+          "description": "**Read-only exposure**: when `true`, no mutation is ever exposed as an MCP\ntool, regardless of [`include`](Self::include)/[`exclude`](Self::exclude) —\na fail-closed default for AI callers, so a mutation added later is not\nsilently exposed. Wins over `include` listing a mutation.",
+          "type": "boolean",
+          "default": false
+        },
+        "session_state": {
+          "description": "Keep per-thread working state across an agent's tool calls, in the\n`[session_state]` store (#967).\n\nOff by default, and opt-in rather than automatic for two reasons: it\nwrites to a durable store on every authenticated tool call, and it makes\none call's result depend on the calls before it — which is the point, and\nalso a behaviour change no deployment should acquire by upgrading.\n\nRequires an authenticated caller and a configured `[session_state]`\nbackend. With either missing, tool calls run exactly as they do today: an\nanonymous caller has no principal to scope a thread to, so there is\nnothing safe to key on.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "McpTransport": {
+      "description": "How an MCP server is reached.",
+      "oneOf": [
+        {
+          "description": "Over HTTP, at [`McpConfig::path`].",
+          "type": "string",
+          "const": "http"
+        },
+        {
+          "description": "Over standard input and output, when the server is started as an MCP stdio server.",
+          "type": "string",
+          "const": "stdio"
+        },
+        {
+          "description": "Both.",
+          "type": "string",
+          "const": "both"
+        }
+      ]
+    },
+    "RestConfig": {
+      "description": "REST transport configuration (compiled from `[rest]` in `fraiseql.toml`).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the REST transport is enabled.",
+          "type": "boolean",
+          "default": false
+        },
+        "path": {
+          "description": "Base path for REST endpoints (e.g., `\"/rest/v1\"`).",
+          "type": "string",
+          "default": "/rest/v1"
+        },
+        "max_page_size": {
+          "description": "Maximum rows per page (clamps `?limit=` and `?first=`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 1000
+        },
+        "default_page_size": {
+          "description": "Default page size when no `?limit=` is specified.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 100
+        },
+        "default_embed_page_size": {
+          "description": "The page each parent row gets of an embedded relationship when the request names\nnone (`?select=orders(id)` without `?orders.limit=`).\n\nDistinct from [`max_page_size`](Self::max_page_size), which is the ceiling a client\nmay ask up to, and applied at most at that ceiling. An embedded level is charged\nits page for every parent row, so defaulting it to the ceiling charged an unpaged\nembed as if every parent had a full page of related rows.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 50
+        },
+        "ndjson_batch_size": {
+          "description": "Batch size for NDJSON streaming responses.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 500
+        },
+        "max_bulk_affected": {
+          "description": "Maximum affected rows for bulk PATCH/DELETE.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 10000
+        },
+        "max_filter_bytes": {
+          "description": "Maximum byte length for `?filter=` JSON values.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 4096
+        },
+        "delete_response": {
+          "description": "How DELETE endpoints report success.",
+          "$ref": "#/$defs/DeleteResponse",
+          "default": "NoContent"
+        },
+        "default_cache_ttl": {
+          "description": "Default result cache TTL in seconds (0 = no caching): the `max-age` of a GET's\n`Cache-Control`. An authenticated read (any credential) is `private`; only an\nanonymous read is `public`, and only a public one carries `s-maxage`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cdn_max_age": {
+          "description": "CDN `s-maxage` value in seconds for `Cache-Control` headers (`None` = omit).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "require_auth": {
+          "description": "Whether REST endpoints require authentication by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "sse_heartbeat_seconds": {
+          "description": "SSE heartbeat interval in seconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 30
+        },
+        "sse_max_replay_events": {
+          "description": "How many delivered events a `Last-Event-ID` resume may reach back over\n(#1310).\n\nA reconnecting client names the last event it received, and the stream replays\neverything delivered since. A resume point far behind the head is therefore a\nread proportional to how far behind it is, on the busiest table in the\ndeployment — so a request that would reach back further than this is refused\n(`413 RESUME_TOO_FAR_BEHIND`) before a single frame is emitted, rather than\nserved in part. The client can then reconnect without the header and knowingly\nstart from now.\n\nCounted across every entity type, because that is what the walk through the\ndispatch ledger costs, whatever share of it one resource turns out to be.\n\n`0` means **no bound** — every resume is served however far back it reaches.\nThat is the permissive setting, and worth naming as such: on a stream reachable\nwithout a credential it hands an anonymous client an unbounded read.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 10000
+        },
+        "max_embedding_depth": {
+          "description": "Maximum depth for resource embedding (`?select=posts(comments)`).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 3
+        },
+        "include": {
+          "description": "Whitelist of type names to expose as REST resources (empty = all).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "exclude": {
+          "description": "Blacklist of type names to exclude from REST resources.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "etag": {
+          "description": "Whether to enable `ETag` / `If-None-Match` conditional response support.",
+          "type": "boolean",
+          "default": true
+        },
+        "idempotency_ttl_seconds": {
+          "description": "TTL in seconds for idempotency key deduplication.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 300
+        }
+      }
+    },
+    "DeleteResponse": {
+      "description": "How DELETE endpoints report success.",
+      "oneOf": [
+        {
+          "description": "Return `204 No Content` (default).",
+          "type": "string",
+          "const": "NoContent"
+        },
+        {
+          "description": "Return `200` with the deleted entity in the body.",
+          "type": "string",
+          "const": "Entity"
+        }
+      ]
+    },
+    "GrpcConfig": {
+      "description": "gRPC transport configuration (compiled from `[grpc]` in `fraiseql.toml`).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the gRPC transport is enabled.",
+          "type": "boolean",
+          "default": false
+        },
+        "descriptor_path": {
+          "description": "Path to the `FileDescriptorSet` binary (`.binpb`).",
+          "type": "string",
+          "default": ""
+        },
+        "reflection": {
+          "description": "Whether to enable gRPC Server Reflection.",
+          "type": "boolean",
+          "default": true
+        },
+        "stream_batch_size": {
+          "description": "Batch size for server-streaming responses.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 500
+        },
+        "include_types": {
+          "not": {},
+          "deprecated": true,
+          "description": "`[grpc] include_types` was removed: it never restricted the service. The descriptor set decides which methods are served: leave the type's methods out of the `.proto` you build with `protoc --descriptor_set_out`, or gate the operation with `requires_role`. Remove the key and recompile."
+        },
+        "exclude_types": {
+          "not": {},
+          "deprecated": true,
+          "description": "`[grpc] exclude_types` was removed: it never restricted the service. The descriptor set decides which methods are served: leave the type's methods out of the `.proto` you build with `protoc --descriptor_set_out`, or gate the operation with `requires_role`. Remove the key and recompile."
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntermediateQueryDefaults": {
+      "description": "Global auto-param defaults for list queries (injected from TOML by the merger).\n\nNever present in `schema.json` — set only at compile time via `[query_defaults]`\nin `fraiseql.toml`.\n\nThe `Default` implementation returns all-`true`, matching the historical behaviour\nwhen no `[query_defaults]` section is present in TOML.",
+      "type": "object",
+      "properties": {
+        "where_clause": {
+          "description": "Default for `where` parameter",
+          "type": "boolean"
+        },
+        "order_by": {
+          "description": "Default for `order_by` parameter",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Default for `limit` parameter",
+          "type": "boolean"
+        },
+        "offset": {
+          "description": "Default for `offset` parameter",
+          "type": "boolean"
+        },
+        "pagination_order": {
+          "description": "Deployment-wide posture on the order paginated pages are cut in (#1303).",
+          "$ref": "#/$defs/PaginationPosture"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "where_clause",
+        "order_by",
+        "limit",
+        "offset",
+        "pagination_order"
+      ]
+    },
+    "PaginationPosture": {
+      "description": "What the compiler does about the order a paginated read's pages are cut in\n(#1303).\n\nAn offset page is a slice of a *sequence*, and a read with no `ORDER BY` is not\na sequence — two pages of the same relation can overlap and skip rows, under a\n`200`. The deployment-wide answer is here; a query overrides it with its own\n`pagination_order`.\n\n# Why all three are compile-time\n\n#1303 framed the strict posture as a request-time `400`, because it framed the\nordering as a request property. It is not one: since the order is recorded per\nquery in the compiled schema, every posture resolves into what the compiler\nwrites there, and a second switch at runtime would be a second place the answer\nlives — free to disagree with the artifact that is supposed to *be* the answer.\nRefusing at compile time is also strictly earlier than refusing at request time.",
+      "oneOf": [
+        {
+          "description": "Every paginating query gets the entity identity, and an author may declare\n`pagination_order = \"none\"` to keep a self-ordering view's own `ORDER BY`.\n\nThe default, and the founder decision of 2026-09-08: the boilerplate of a\nmust-declare rule is a permanent tax on every paginated query written from\nnow on, while the identity default's cost is bounded, measured (1.7–7.7×\non unordered paginated reads) and recoverable by one declaration in the\nminority of cases where it is wrong.",
+          "type": "string",
+          "const": "identity"
+        },
+        {
+          "description": "As [`Identity`](Self::Identity), and `pagination_order = \"none\"` is refused.\n\n#1303's option 1, kept as a posture rather than a default: in this\ndeployment every paginated read has a total order and there are no\nexceptions, including the self-ordering-view one. The refusal is a compile\nerror naming the query, not a `400` a client discovers.",
+          "type": "string",
+          "const": "refuse"
+        },
+        {
+          "description": "Derive nothing: a query is ordered only where its author declared a column.\n\nThe pre-#1303 behaviour, kept because this release changes what an\nunordered paginated read returns and an operator may need the old answer\nwhile their clients catch up. It restores the defect with it — which is why\nthe compile warns for every query it leaves unordered.",
+          "type": "string",
+          "const": "allow"
+        }
+      ]
+    },
+    "IntermediateInjectDefaults": {
+      "description": "Project-wide default injected parameters, applied to operations that do not name them.\n\nSeven SDKs — Python, Go, Java, PHP, C#, Elixir and F# — ship a `ConfigLoader` that\nparses `[inject_defaults]` from `fraiseql.toml` and emits this block as a top-level key.\nThe compiler had never heard of it: `grep -rn inject_defaults crates/` returned nothing,\nso `fraiseql compile` accepted the key, exited 0, printed `✓ Schema compiled\nsuccessfully`, and produced operations carrying no injection at all. An operator who\nwrote `[inject_defaults] tenant_id = \"jwt:tenant_id\"` to stamp every operation with the\ncaller's tenant got a clean compile and **not one compiled operation with a tenant\npredicate** (#847). Seven separate implementations of a feature that had never done\nanything.\n\n## Ordering, and why it is not the one the issue suggested\n\n`#847` proposed merging these in *before* `[tenancy]` validation. That is\nwrong, and the two features would have become mutually exclusive: tenancy auto-injects\nthe annotated field when an operation's `inject_params` is empty and **fails the\ncompile** when it is non-empty but lacks the field. A default supplying any unrelated\nkey (`read_scope`, the example in the Python SDK's own docstring) would therefore have\nturned every tenancy-annotated query into a compile error.\n\nDefaults are applied by the converter, which runs after tenancy validation. Precedence,\nmost specific first:\n\n1. the operation's own `inject_params`\n2. `[tenancy]` auto-injection\n3. `[inject_defaults].queries` / `.mutations`\n4. `[inject_defaults].base`",
+      "type": "object",
+      "properties": {
+        "base": {
+          "description": "Applied to queries **and** mutations.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        },
+        "queries": {
+          "description": "Applied to queries only, overriding a `base` entry of the same name.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        },
+        "mutations": {
+          "description": "Applied to mutations only, overriding a `base` entry of the same name.",
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": ":"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "claim": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "claim"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NamingConvention": {
+      "description": "Naming convention for GraphQL operation names.\n\nControls how operation names (queries, mutations, subscriptions) are exposed\nin the introspection schema and resolved at execution time.\n\nPython/TypeScript SDKs emit `snake_case` operation names (e.g., `create_dns_server`).\nStandard GraphQL convention is `camelCase` (`createDnsServer`). This setting\ncontrols whether the compiler/runtime converts names automatically.",
+      "oneOf": [
+        {
+          "description": "Preserve operation names as authored (`snake_case` from Python, etc.).",
+          "type": "string",
+          "const": "preserve"
+        },
+        {
+          "description": "Convert operation names to camelCase for GraphQL convention.",
+          "type": "string",
+          "const": "camelCase"
+        }
+      ]
+    },
+    "SessionVariablesConfig": {
+      "description": "Top-level session variables configuration in the compiled schema.\n\nWhen populated, the executor calls `set_config()` before each query and\nmutation to inject per-request values (JWT claims, HTTP headers, or literals)\nas PostgreSQL transaction-scoped settings.  SQL functions and RLS policies can\nthen read these via `current_setting('app.tenant_id', true)`.",
+      "type": "object",
+      "properties": {
+        "variables": {
+          "description": "Per-request session variable mappings.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionVariableMapping"
+          },
+          "default": []
+        },
+        "inject_started_at": {
+          "description": "Inject the built-in `fraiseql.started_at` timestamp before every mutation (and\nonly mutations: no read consults it).",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionVariableMapping": {
+      "description": "One session variable declaration.\n\nThe source is flattened, so a mapping is one flat table in both JSON and TOML:\n\n```toml\n[[session_variables.variables]]\nname = \"app.tenant_id\"\nsource = \"jwt\"\nclaim = \"tenant_id\"\n```\n\nFlat is what lets `[session_variables]` be declared in `fraiseql.toml` against\nthis exact type, rather than through a CLI-side mirror struct — and a mirror\nstruct at a producer↔consumer seam is how declarations get silently dropped\n(#806/#807/#758).\n\nA key the mapping's source does not take is refused, the keys of another source\nincluded: serde cannot deny unknown keys through a flatten, so it is read through\n`FlatSessionVariable`, a private enum with one closed table per source.",
+      "oneOf": [
+        {
+          "description": "Pull from a JWT claim.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
+              "type": "string"
+            },
+            "claim": {
+              "description": "JWT claim name to look up (e.g. `\"sub\"`, `\"tenant_id\"`).",
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "const": "jwt"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "name",
+            "claim"
+          ]
+        },
+        {
+          "description": "Pull from an HTTP request header (gRPC metadata on gRPC). A header is\nclient-controlled: never use one for row-level security or tenant scoping.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
+              "type": "string"
+            },
+            "header": {
+              "description": "HTTP header name (e.g. `\"x-tenant-id\"`).",
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "const": "header"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "name",
+            "header"
+          ]
+        },
+        {
+          "description": "A fixed literal value.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
+              "type": "string"
+            },
+            "value": {
+              "description": "The literal string value to inject.",
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "const": "literal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "name",
+            "value"
+          ]
+        },
+        {
+          "description": "Pull from a field of the enriched identity the database supplies; a missing field\nis an error, never an empty setting.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The PostgreSQL custom setting name, `prefix.name` (e.g. `\"app.tenant_id\"`).",
+              "type": "string"
+            },
+            "field": {
+              "description": "The enriched field name, without the `fraiseql.enriched.` prefix (e.g.\n`\"actor_role\"`).",
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "const": "enrichment"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "name",
+            "field"
+          ]
+        }
+      ]
+    },
+    "LocaleConfig": {
+      "description": "`[locale]`, as compiled and as loaded.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "The locale a request gets when no source names an allowed one. Must be allowed.",
+          "type": "string"
+        },
+        "allowed": {
+          "description": "Every locale the deployment serves, in canonical BCP 47 casing (`fr-FR`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fallback": {
+          "description": "Explicit substitutes, tried before truncation: `{ \"fr-CA\" = \"fr-FR\" }`. A key may be\nany well-formed tag; a target must be allowed.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "resolve": {
+          "description": "The sources, in order. Default: the `locale` argument, then `Accept-Language`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocaleSource"
+          },
+          "default": [
+            {
+              "argument": "locale"
+            },
+            {
+              "header": "Accept-Language"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default",
+        "allowed"
+      ]
+    },
+    "LocaleSource": {
+      "description": "Where a request's locale may come from, tried in the order `resolve` lists them.",
+      "anyOf": [
+        {
+          "description": "An explicit request value: GraphQL `extensions.<name>`, REST `?<name>=`.",
+          "type": "object",
+          "properties": {
+            "argument": {
+              "description": "The argument's name (`locale`).",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "argument"
+          ]
+        },
+        {
+          "description": "A request header. `Accept-Language` is parsed with its q-values; any other header\ncarries one tag.",
+          "type": "object",
+          "properties": {
+            "header": {
+              "description": "The header name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "header"
+          ]
+        },
+        {
+          "description": "A field of the enriched identity (`[identity.enrichment]`'s `map`).",
+          "type": "object",
+          "properties": {
+            "enrichment": {
+              "description": "The enriched field.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "enrichment"
+          ]
+        }
+      ]
+    },
+    "PeriodsConfig": {
+      "description": "`[periods]`: the project's settings for every period it declares.",
+      "type": "object",
+      "properties": {
+        "default_zone": {
+          "description": "The time zone a row with no zone of its own is read in, as the time-zone database\nnames it (`\"Europe/Paris\"`, `\"UTC\"`). Required once any type declares a period.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default_zone"
+      ]
+    },
+    "AccentInsensitiveConfig": {
+      "description": "`[accent_insensitive]`, as compiled and as loaded.\n\nDeclaring it publishes the `ai*` string operators (`aicontains`, `aistartswith`,\n`aiendswith`, `aieq`, `ailike`, `nailike`, `airegex`, `nairegex`) on every string\nfilter, each folding both of its sides through `function`. Without it, the operators\nare neither published nor accepted. The server never creates the function:\n`fraiseql compile --emit-ddl` writes it, and `fraiseql compile --database` checks it.",
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "The `IMMUTABLE` `text → text` function both sides are folded through, schema\nqualified and lower case. Default `fraiseql.unaccent`.",
+          "type": "string",
+          "default": "fraiseql.unaccent"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HierarchyDefinition": {
+      "description": "A single hierarchy definition mapping a name to its database table and ltree\npath column.\n\nCompiled from the `[hierarchies.<name>]` TOML section. The `id` column is\nalways `id` (UUID) per the trinity pattern and is not configurable.",
+      "type": "object",
+      "properties": {
+        "table": {
+          "description": "Database table containing the ltree column (e.g., `\"tb_category\"`).",
+          "type": "string"
+        },
+        "path_column": {
+          "description": "Name of the ltree column in the table (e.g., `\"category_path\"`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "path_column"
+      ]
+    },
+    "ChangelogConfig": {
+      "description": "Configuration for exposing the observer entity-change log as queryable GraphQL types.\n\nWhen `expose = true`, the compiler injects two read-only object types\n(`EntityChangeLog`, `TransportCheckpoint`), a cursor-paginated list query, a\npoint-lookup query, and a checkpoint upsert mutation, all backed by the views the\nchangelog migration installs. Sidecar consumers can then poll the changelog over the\nsame GraphQL endpoint they use for everything else — same auth, audit, rate limiting.\n\nThe generated operations are gated by `read_role` / `write_role` (RBAC). The views\nread from `tb_entity_change_log` / `tb_transport_checkpoint`, which the observer\nsystem installs (or which the operator supplies as a documented prerequisite).",
+      "type": "object",
+      "properties": {
+        "expose": {
+          "description": "Master switch. When `false`, no changelog types are registered (default).",
+          "type": "boolean",
+          "default": false
+        },
+        "schema": {
+          "description": "PostgreSQL schema holding `tb_entity_change_log` and `tb_transport_checkpoint`.\nDefault `\"core\"` (the observer install convention).",
+          "type": "string",
+          "default": "core"
+        },
+        "read_role": {
+          "description": "Role required to query the changelog (`entity_change_logs`, `transport_checkpoint`).\n\nMatched against `SecurityContext.roles`. `None` disables the read gate (not\nrecommended for production). Default `Some(\"changelog_reader\")`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "changelog_reader"
+        },
+        "write_role": {
+          "description": "Role required to upsert checkpoints (`upsert_transport_checkpoint`).\n\nMatched against `SecurityContext.roles`. `None` disables the write gate.\nDefault `Some(\"changelog_writer\")`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "changelog_writer"
+        },
+        "max_limit": {
+          "description": "Maximum rows a single `entity_change_logs` page should return.\n\nEnforced as a documented/runtime clamp rather than a GraphQL argument\nconstraint (the argument system has no max). Default `1000`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1000
+        },
+        "write_enabled": {
+          "description": "Whether the mutation executor writes the `tb_entity_change_log` outbox row\nin-transaction (the Change-Spine transactional outbox). Default `true`.\n\nDistinct from [`expose`](Self::expose), which gates the *read* path (the\n#149 GraphQL changelog types): `write_enabled` gates the *write* path. Set\n`false` to disable the outbox write **globally** — e.g. for an application\nthat does not consume the Change Spine — so no mutation pays the write.\nOverridable at runtime by `FRAISEQL_CHANGELOG_ENABLED`; composes (AND) with\nthe per-mutation\n[`MutationDefinition.changelog`](crate::schema::MutationDefinition) flag.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "not": {
+        "required": [
+          "federation_config",
+          "federation"
+        ]
+      }
+    }
+  ],
+  "$id": "https://raw.githubusercontent.com/fraiseql/fraiseql/v2.19.1/docs/schemas/fraiseql-authoring.schema.json"
+}

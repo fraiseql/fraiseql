@@ -23,7 +23,7 @@ use super::operations::IntermediateArgument;
 ///   "fields": ["id", "name", "email"]
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateFragment {
     /// Fragment name (e.g., "UserFields")
     pub name: String,
@@ -41,7 +41,7 @@ pub struct IntermediateFragment {
 }
 
 /// Fragment field selection - either a simple field or a nested object/fragment spread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum IntermediateFragmentField {
@@ -53,7 +53,7 @@ pub enum IntermediateFragmentField {
 }
 
 /// Complex fragment field definition with optional alias, directives, and nested fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateFragmentFieldDef {
     /// Field name (source field in the type)
     pub name: String,
@@ -90,7 +90,7 @@ pub struct IntermediateFragmentFieldDef {
 ///   "description": "Requires authentication with specified role"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateDirective {
     /// Directive name (without @, e.g., "auth", "deprecated")
     pub name: String,
@@ -121,7 +121,7 @@ pub struct IntermediateDirective {
 ///   "arguments": {"if": true}
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateAppliedDirective {
     /// Directive name (without @)
     pub name: String,

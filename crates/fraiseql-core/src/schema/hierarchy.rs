@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Compiled from the `[hierarchies.<name>]` TOML section. The `id` column is
 /// always `id` (UUID) per the trinity pattern and is not configurable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct HierarchyDefinition {
     /// Database table containing the ltree column (e.g., `"tb_category"`).
     pub table: String,

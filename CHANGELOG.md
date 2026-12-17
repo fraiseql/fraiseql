@@ -3041,6 +3041,18 @@ disagreed, and the promise was the part that was wrong.
   `[identity.sender]` is refused at boot. The column is a source of elevated rights:
   see "Roles from the actor row" in `docs/architecture/enriched-identity-rls.md`.
 
+- **The JSON Schema of the schema document (#1647).**
+  `docs/schemas/fraiseql-authoring.schema.json` is generated from the type the compiler
+  reads a schema document into, and `make bless-authoring-schema` writes it. Its `$id` is
+  the file at the release's tag. A document names it under a top-level `$schema` string,
+  which the compiler takes and ignores, and two merged schema files may name different
+  releases. Each alias the compiler takes is a property, a key the compiler refuses by
+  name is flagged as deprecated with the reason, and a key a `fraiseql.toml` table owns
+  names that table. The objects that still take a key they do not read are open in the
+  schema too: the analytics and fragment objects, `sources`, field validation rules, an
+  `inject_params` source, a `read_routing` replica, and the `rest_config`, `debug_config`,
+  `subscriptions_config` and `hierarchies_config` blocks.
+
 ### Changed
 
 - **`PUT /api/v1/admin/domains/{domain}` stores the domain as a request's `Host` is
@@ -3094,6 +3106,15 @@ disagreed, and the promise was the part that was wrong.
   triggers; and a refused relay or cascade type stops the validation, which reads what
   they add. A warning never stops these checks. `TriggerRegistry::query_binding_failures`
   and `mutation_binding_failures` list each binding that does not pair.
+
+- **A schema document's unknown keys are listed in one run (#1647).** Each key no object
+  of a schema document takes is `E-CONFIG-UNKNOWN-KEY` at its path
+  (`types[0].fields[1].nulable`), with the key meant as the suggestion when one is near,
+  and otherwise every key that object takes. Each was serde's first-only `unknown field`,
+  named by line and column and exiting 1; it is now refused input, exiting 2, with every
+  diagnostic under `--json`, in the same run as the drift guard's refusals. A key the
+  drift guard refuses is reported once. Both the schema document and a project's merged
+  schema files are read this way.
 
 - **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
   resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`

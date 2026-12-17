@@ -332,7 +332,7 @@ fn is_column_identifier(column: &str) -> bool {
 /// A balance or a stock level is not a flow: summed across entities it is meaningful, summed
 /// across days it is not. The planner reduces such a measure per entity and per time bucket
 /// first, then applies the requested function across entities.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum Additivity {
@@ -369,7 +369,7 @@ impl Additivity {
 }
 
 /// How the values of one entity within one time bucket reduce to one (#1459).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SemiAdditiveReduction {
@@ -598,7 +598,9 @@ pub struct FilterColumn {
 /// refuses it otherwise. A relation that filters its own rows says so here, and so does a
 /// fact table every tenant reads the same. In a multi-tenant schema every fact table
 /// declares one of these, or `inject_params`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FactRowScope {

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{annotate, is_refused, mark_refused};
+use super::{annotate, is_refused, mark_refused, unknown_json_keys, unknown_keys};
 
 fn sample() -> serde_json::Value {
     json!({
@@ -68,4 +68,89 @@ fn an_annotation_never_adds_a_key() {
     annotate(&mut schema, "tls.cert_file", "x-env", json!("TLS"));
     annotate(&mut schema, "name.inner", "x-env", json!("INNER"));
     assert_eq!(schema, before);
+}
+
+// ── the walk, over a TOML file and over a JSON document ─────────────────────────────────
+
+/// A closed object of items, each closed, with one key refused by name, and a second object
+/// whose one rule says which of two spellings must be present.
+fn listed() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "items": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
+            "pair": {"$ref": "#/$defs/Pair"}
+        },
+        "$defs": {
+            "Item": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "name": {"type": "string"},
+                    "old": {"not": {}, "deprecated": true}
+                }
+            },
+            "Pair": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {"path": {"type": "string"}, "json_path": {"type": "string"}},
+                "allOf": [{"oneOf": [{"required": ["path"]}, {"required": ["json_path"]}]}]
+            }
+        }
+    })
+}
+
+fn where_and_what(found: &[super::UnknownKey]) -> Vec<(String, String)> {
+    found.iter().map(|u| (u.table.clone(), u.key.clone())).collect()
+}
+
+/// A JSON document's key is named by its object's path, with each array index.
+#[test]
+fn a_json_key_is_named_by_its_indexed_path() {
+    let document = json!({"items": [{"name": "a"}, {"name": "b", "nmae": "c"}]});
+    assert_eq!(
+        where_and_what(&unknown_json_keys(&listed(), &document)),
+        vec![("items[1]".to_owned(), "nmae".to_owned())]
+    );
+}
+
+/// A TOML table in an array of tables is named as the array, as before.
+#[test]
+fn a_toml_key_in_an_array_of_tables_is_named_by_the_array() {
+    let file: toml::Table =
+        toml::from_str("[[items]]\nname = \"a\"\nnmae = \"b\"\n").expect("TOML");
+    assert_eq!(
+        where_and_what(&unknown_keys(&listed(), &file)),
+        vec![("items".to_owned(), "nmae".to_owned())]
+    );
+}
+
+/// A key the schema marks refused is reported in a JSON document, and left to the loader
+/// that refuses it by name in a TOML file.
+#[test]
+fn a_refused_key_is_unknown_in_a_json_document_only() {
+    let document = json!({"items": [{"old": 1}]});
+    assert_eq!(
+        where_and_what(&unknown_json_keys(&listed(), &document)),
+        vec![("items[0]".to_owned(), "old".to_owned())]
+    );
+    let file: toml::Table = toml::from_str("[[items]]\nold = 1\n").expect("TOML");
+    assert_eq!(where_and_what(&unknown_keys(&listed(), &file)), Vec::new());
+}
+
+/// An object whose `allOf` only says which keys must be present is still walked.
+#[test]
+fn a_rule_on_which_keys_are_present_does_not_stop_the_walk() {
+    let document = json!({"pair": {"path": "a", "pth": "b"}});
+    assert_eq!(
+        where_and_what(&unknown_json_keys(&listed(), &document)),
+        vec![("pair".to_owned(), "pth".to_owned())]
+    );
+}
+
+/// A document that is not an object is left to serde.
+#[test]
+fn a_json_document_that_is_not_an_object_has_no_unknown_key() {
+    assert_eq!(where_and_what(&unknown_json_keys(&listed(), &json!([1]))), Vec::new());
 }

@@ -27,7 +27,17 @@ use crate::{
 /// A mutation's source is always a function. A query's is a relation unless it declares
 /// `sql_source_kind: "function"`: a `STABLE` set-returning function the query's
 /// arguments bind to, read like the relation it returns.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     /// A table / view / materialized view a query reads from.

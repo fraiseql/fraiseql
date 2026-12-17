@@ -45,7 +45,7 @@ use serde_json::Value;
 use crate::diagnostic::{Diagnostic, Refused};
 
 /// Injection keys that do not bind, and the key to use instead.
-const DRIFTED_INJECT_KEYS: &[(&str, &str)] = &[("inject", "inject_params")];
+pub(super) const DRIFTED_INJECT_KEYS: &[(&str, &str)] = &[("inject", "inject_params")];
 
 /// Operation-shape keys that do not bind, and the key to use instead (`#890`).
 ///
@@ -53,10 +53,10 @@ const DRIFTED_INJECT_KEYS: &[(&str, &str)] = &[("inject", "inject_params")];
 /// changes the *cardinality* the compiled query advertises. It earns a place in this guard
 /// because the failure is the same one — one concept, two authoring spellings — and because
 /// the author who hits it is following the other surface's documentation correctly.
-const DRIFTED_SHAPE_KEYS: &[(&str, &str)] = &[("return_array", "returns_list")];
+pub(super) const DRIFTED_SHAPE_KEYS: &[(&str, &str)] = &[("return_array", "returns_list")];
 
 /// Field-scope keys that do not bind, and the key to use instead.
-const DRIFTED_SCOPE_KEYS: &[&str] = &[
+pub(super) const DRIFTED_SCOPE_KEYS: &[&str] = &[
     "scope",
     "scopes",
     "requiresScope",
@@ -65,7 +65,7 @@ const DRIFTED_SCOPE_KEYS: &[&str] = &[
 ];
 
 /// The key the compiler reads for a field-level scope requirement.
-const CANONICAL_SCOPE_KEY: &str = "requires_scope";
+pub(super) const CANONICAL_SCOPE_KEY: &str = "requires_scope";
 
 /// Reject a raw intermediate schema that declares something under a drifted key.
 ///

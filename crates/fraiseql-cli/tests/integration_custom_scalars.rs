@@ -26,6 +26,7 @@ use fraiseql_core::{
 #[allow(clippy::too_many_lines)] // Reason: integration test exercises full custom scalar pipeline in one flow
 fn test_compile_schema_with_single_custom_scalar() {
     let schema = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![],
@@ -90,6 +91,7 @@ fn test_compile_schema_with_single_custom_scalar() {
 #[test]
 fn test_compile_schema_with_multiple_custom_scalars() {
     let schema = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![],
@@ -163,6 +165,7 @@ fn test_compile_schema_with_multiple_custom_scalars() {
 #[test]
 fn test_custom_scalar_with_multiple_validation_rules() {
     let schema = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![],
@@ -232,6 +235,7 @@ fn test_custom_scalar_with_multiple_validation_rules() {
 fn test_custom_scalar_preserves_all_metadata() {
     let url = "https://example.com/spec".to_string();
     let schema = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![],
@@ -290,6 +294,7 @@ fn test_custom_scalar_preserves_all_metadata() {
 #[test]
 fn test_empty_custom_scalars_list() {
     let schema = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![],
@@ -340,6 +345,7 @@ fn test_empty_custom_scalars_list() {
 #[test]
 fn test_custom_scalar_with_no_validation_rules() {
     let schema = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![],

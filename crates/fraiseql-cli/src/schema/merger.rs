@@ -724,7 +724,8 @@ impl SchemaMerger {
         // tell from the default.
         let document_declares_naming = merged.get("naming_convention").is_some();
 
-        // Refuse a security control declared under a key that does not bind (#806/#807).
+        // Refuse every key the compiler does not read: a security control declared under a
+        // key that does not bind (#806/#807), and every key no object of the document takes.
         //
         // This is the TOML / multi-file workflow's *only* deserialization point — all six
         // `merge_*` entry points funnel through `merge_values` — and it is a genuinely
@@ -732,7 +733,7 @@ impl SchemaMerger {
         // only the JSON path would have left every `--schema-dir` and `types.json` user
         // with the original silent drop, which is the shape of defect this guard exists
         // to close: a check that exists and has a call site routing around it.
-        super::intermediate::reject_drifted_keys(&merged)?;
+        super::intermediate::json_schema::refuse_unread_keys(&merged)?;
 
         // Convert to IntermediateSchema
         let mut schema = serde_json::from_value::<IntermediateSchema>(merged)

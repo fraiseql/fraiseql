@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::fragments::IntermediateAppliedDirective;
 
 /// Type definition in intermediate format
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateType {
     /// Type name (e.g., "User")
@@ -65,6 +65,7 @@ pub struct IntermediateType {
     /// behind the backing query. The declaration holds wherever the type is read, and a
     /// query returning the type under another scope is refused when the compiled schema
     /// loads.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         with = "super::operations::inject_params_serde",
@@ -172,7 +173,7 @@ pub struct IntermediateType {
 
 /// A period in intermediate format: a start date, an end date (or none) and the row's time
 /// zone, each a stored key (a field) of the type.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediatePeriod {
     /// The period's name, unique within its type.
@@ -195,7 +196,7 @@ pub struct IntermediatePeriod {
 }
 
 /// The names of a period's three flag fields.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediatePeriodFlags {
     /// The current flag's name; `isCurrent` when absent.
@@ -246,7 +247,7 @@ impl IntermediatePeriodFlags {
 /// — an empty join column is a relationship no embed can compose a predicate for, and an
 /// author who omits one should learn that from the parse error rather than from an empty
 /// array on a 200.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateRelationship {
     /// Relationship name — the key in `?select=<name>(...)` and in the response.
@@ -270,7 +271,7 @@ pub struct IntermediateRelationship {
 ///
 /// **NOTE**: Uses `type` field (not `field_type`)
 /// This is the language-agnostic format. Rust conversion happens in converter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateField {
     /// Field name (e.g., "id")
@@ -478,7 +479,7 @@ pub struct IntermediateField {
 ///   "description": "Possible states of an order"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateEnum {
     /// Enum type name (e.g., "OrderStatus")
@@ -503,7 +504,7 @@ pub struct IntermediateEnum {
 ///   "deprecated": {"reason": "Use ENABLED instead"}
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateEnumValue {
     /// Value name (e.g., "PENDING")
@@ -521,11 +522,12 @@ pub struct IntermediateEnumValue {
     /// authoring language gives the member, a string (`SHIPPED = "shipped"`) or an integer
     /// (`LOW = 1`). Any other JSON value is refused when the document is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::stored_enum_value")]
     pub value: Option<fraiseql_core::schema::StoredEnumValue>,
 }
 
 /// Deprecation information for enum values or input fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateDeprecation {
     /// Deprecation reason (what to use instead)
@@ -561,7 +563,7 @@ pub struct IntermediateDeprecation {
 ///   ]
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateScalar {
     /// Scalar name (e.g., "Email", "Phone", "ISBN")
