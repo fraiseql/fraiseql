@@ -33,7 +33,7 @@ use super::{operations::IntermediateArgument, types::IntermediateDeprecation};
 ///   "description": "Stream of order update events"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateSubscription {
     /// Subscription name (e.g., "orderUpdated")
@@ -70,7 +70,7 @@ pub struct IntermediateSubscription {
 /// Subscription filter definition for event matching.
 ///
 /// Maps subscription arguments to JSONB paths in event data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateSubscriptionFilter {
     /// Filter conditions mapping arguments to event data paths
@@ -78,7 +78,7 @@ pub struct IntermediateSubscriptionFilter {
 }
 
 /// A single filter condition for subscription event matching.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateFilterCondition {
     /// Argument name from subscription arguments
@@ -126,7 +126,7 @@ pub struct IntermediateFilterCondition {
 ///   }
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateObserver {
     /// Observer name (unique identifier)
@@ -170,7 +170,7 @@ pub type IntermediateObserverAction = serde_json::Value;
 ///   "max_delay_ms": 60000
 /// }
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateRetryConfig {
     /// Maximum number of retry attempts

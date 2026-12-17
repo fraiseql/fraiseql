@@ -95,6 +95,11 @@ pub fn absorb_sections(target: &mut Value, source: &Value, source_label: &str) -
     };
 
     for (key, value) in source_map {
+        if key == "$schema" && value.is_string() {
+            // The JSON Schema one file is written against, for its editor: not a section of
+            // the project, so two files naming two releases' schemas do not conflict.
+            continue;
+        }
         if AUTHORABLE_ARRAY_SECTIONS.contains(&key.as_str()) {
             let Some(items) = value.as_array() else {
                 bail!(

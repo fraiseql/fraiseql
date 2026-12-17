@@ -107,7 +107,7 @@ pub(super) mod inject_params_serde {
 /// `deny_unknown_fields` here is deliberate. This block exists precisely because a
 /// silently-dropped key shipped for two releases; a typo inside it must fail the compile
 /// rather than quietly degrade to a path-only override.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateRest {
     /// Route path, replacing the derived one (e.g. `/api/v1/orders`).
@@ -147,10 +147,11 @@ pub struct IntermediateRest {
 /// 2. `[tenancy]` auto-injection
 /// 3. `[inject_defaults].queries` / `.mutations`
 /// 4. `[inject_defaults].base`
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateInjectDefaults {
     /// Applied to queries **and** mutations.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         with = "inject_params_serde",
@@ -159,6 +160,7 @@ pub struct IntermediateInjectDefaults {
     pub base: IndexMap<String, String>,
 
     /// Applied to queries only, overriding a `base` entry of the same name.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         with = "inject_params_serde",
@@ -167,6 +169,7 @@ pub struct IntermediateInjectDefaults {
     pub queries: IndexMap<String, String>,
 
     /// Applied to mutations only, overriding a `base` entry of the same name.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         with = "inject_params_serde",
@@ -254,7 +257,7 @@ impl IntermediateInjectDefaults {
 }
 
 /// Argument definition in intermediate format
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateArgument {
     /// Argument name
@@ -329,7 +332,7 @@ impl From<&crate::config::toml_schema::ArgumentDefinition> for IntermediateArgum
 }
 
 /// Query definition in intermediate format
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateQuery {
     /// Query name (e.g., "users")
@@ -426,6 +429,7 @@ pub struct IntermediateQuery {
     /// Wire key is `inject_params`, matching the compiled schema. The two names were
     /// unified because the split is what let three SDKs emit a key that bound to
     /// nothing (#806); see the `inject_params_serde` module for the full reasoning.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         rename = "inject_params",
@@ -451,6 +455,7 @@ pub struct IntermediateQuery {
     ///
     /// FraiseQL defines the shape and enforces it; an authoring language emits
     /// it — a `@reads_from(...)` directive is one spelling.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::read_routing")]
     #[serde(default, skip_serializing_if = "ReadRouting::is_default")]
     pub read_routing: ReadRouting,
 
@@ -524,7 +529,7 @@ pub struct IntermediateQuery {
 }
 
 /// Mutation definition in intermediate format
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateMutation {
     /// Mutation name (e.g., "createUser")
@@ -578,6 +583,7 @@ pub struct IntermediateMutation {
     /// Wire key is `inject_params`, matching the compiled schema. The two names were
     /// unified because the split is what let three SDKs emit a key that bound to
     /// nothing (#806); see the `inject_params_serde` module for the full reasoning.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         rename = "inject_params",
@@ -758,7 +764,7 @@ const fn is_true(value: &bool) -> bool {
 ///
 /// Each field is `Option<bool>`: `None` means "not specified — inherit from
 /// `[query_defaults]`"; `Some(v)` means explicitly set by the authoring-language decorator.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateAutoParams {
     /// Enable automatic limit parameter (None = inherit from query_defaults)
@@ -782,7 +788,7 @@ pub struct IntermediateAutoParams {
 ///
 /// The `Default` implementation returns all-`true`, matching the historical behaviour
 /// when no `[query_defaults]` section is present in TOML.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateQueryDefaults {
     /// Default for `where` parameter

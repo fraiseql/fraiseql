@@ -25,6 +25,7 @@ fn base_schema_with_query(
     query_defaults: Option<IntermediateQueryDefaults>,
 ) -> IntermediateSchema {
     IntermediateSchema {
+        json_schema: None,
         grpc_config: None,
         version: "2.0.0".to_string(),
         types: vec![IntermediateType {

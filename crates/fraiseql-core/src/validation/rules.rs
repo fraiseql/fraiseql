@@ -106,7 +106,7 @@ impl TryFrom<&str> for CompiledPattern {
 ///
 /// Rules define constraints on field values and are evaluated during input validation.
 /// Multiple rules can be combined on a single field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", content = "value")]
 #[non_exhaustive]
 pub enum ValidationRule {
@@ -122,6 +122,7 @@ pub enum ValidationRule {
     #[serde(rename = "pattern")]
     Pattern {
         /// The regex pattern to match — compiled at construction.
+        #[schemars(with = "String")]
         pattern: CompiledPattern,
         /// Optional error message for when pattern doesn't match.
         message: Option<String>,

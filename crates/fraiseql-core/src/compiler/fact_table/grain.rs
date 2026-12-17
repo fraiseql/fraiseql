@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The period each row of a fact table stands for, on one of its `date` columns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FactGrain {
     /// The `date` denormalized filter each row is dated by: its period's first day.
@@ -32,7 +32,7 @@ pub struct FactGrain {
 }
 
 /// A period a fact table's row can stand for: the calendar buckets of a `date` column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GrainBucket {
     /// One row per day: every bound and bucket is answerable.

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 // =============================================================================
 
 /// Fact table definition in intermediate format (Analytics)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateFactTable {
     /// Name of the fact table
     pub table_name:               String,
@@ -28,6 +28,7 @@ pub struct IntermediateFactTable {
     /// one per denormalized filter column: `{"tenant_id": "jwt:org_id"}` or the nested form
     /// every SDK emits. Absent: the linked type's own `inject_params` scope them, when it
     /// declares any.
+    #[schemars(schema_with = "crate::schema::intermediate::json_schema::inject_params")]
     #[serde(
         default,
         with = "super::operations::inject_params_serde",
@@ -55,7 +56,7 @@ pub struct IntermediateFactTable {
 }
 
 /// Measure column definition
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateMeasure {
     /// Measure column name
     pub name:       String,
@@ -75,7 +76,7 @@ pub struct IntermediateMeasure {
 }
 
 /// Dimensions metadata
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateDimensions {
     /// Dimension name
     pub name:  String,
@@ -84,7 +85,7 @@ pub struct IntermediateDimensions {
 }
 
 /// Dimension path within JSONB
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateDimensionPath {
     /// Path name identifier
     pub name:      String,
@@ -97,7 +98,7 @@ pub struct IntermediateDimensionPath {
 }
 
 /// Denormalized filter column
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateFilter {
     /// Filter column name
     pub name:      String,
@@ -112,7 +113,7 @@ pub struct IntermediateFilter {
 }
 
 /// Aggregate query definition (Analytics)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IntermediateAggregateQuery {
     /// Aggregate query name
     pub name:            String,

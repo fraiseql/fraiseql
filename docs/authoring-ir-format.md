@@ -646,12 +646,48 @@ def create_user(email: str, name: str | None = None) -> User:
 
 ---
 
+## Editor Support
+
+`schema.json` has a JSON Schema, generated from the format the compiler reads:
+
+```text
+https://raw.githubusercontent.com/fraiseql/fraiseql/v2.19.1/docs/schemas/fraiseql-authoring.schema.json
+```
+
+The URL is the schema committed at the release's tag, so a document pointing at it is
+checked against the format of the compiler it was written for. It returns 404 until that
+release is tagged; a build from an unreleased checkout has its schema at
+`docs/schemas/fraiseql-authoring.schema.json` in that checkout.
+
+A document names it under a top-level `$schema` string, which the compiler takes and
+ignores:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/fraiseql/fraiseql/v2.19.1/docs/schemas/fraiseql-authoring.schema.json",
+  "types": []
+}
+```
+
+An editor then flags what the compiler refuses: a key no object takes, a key the compiler
+refuses by name (shown as deprecated, with the reason as its description), and a value of
+the wrong type. A key whose setting a `fraiseql.toml` table owns says which table in its
+description.
+
+The compiler reads the document's keys against the same schema before anything else, and
+refuses every key no object takes in one run, each as `E-CONFIG-UNKNOWN-KEY` at its path
+(`types[0].fields[1].nulable`), with the spelling meant when one is near. Some objects still
+take a key they do not read, and the schema leaves those open too: the analytics and
+fragment objects, `sources`, field validation rules, and the `rest_config`, `debug_config`,
+`subscriptions_config` and `hierarchies_config` blocks.
+
 ## Validation & Error Messages
 
 The compiler validates the schema and produces clear error messages. Common errors:
 
 | Error message | Cause | Fix |
 |---------------|-------|-----|
+| ``the schema document takes no `nulable` in `types[0].fields[1]`; did you mean `nullable`?`` | A key no object takes (`E-CONFIG-UNKNOWN-KEY`) | Write the key suggested, or remove it |
 | `unknown type 'ID!'` | `!` in type string (before v2.2) | Remove `!`, use `"nullable": false` |
 | `Query 'X' references unknown type 'Y'` | `return_type` doesn't match any `types[].name` | Check spelling, add the type definition |
 | `Failed to convert type 'X'` | Invalid field in type definition | Check field types are valid |

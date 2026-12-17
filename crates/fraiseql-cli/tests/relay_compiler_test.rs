@@ -22,6 +22,7 @@ use fraiseql_core::schema::NamingConvention;
 
 fn relay_intermediate_schema() -> IntermediateSchema {
     IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         version:           "2.0.0".to_string(),
         types:             vec![IntermediateType {

@@ -120,6 +120,7 @@ const KNOWN_UNPROBED: &[(&str, &str)] = &[
 fn every_field_is_classified() {
     // Exhaustive on purpose — do NOT add `..Default::default()`. See the module docs.
     let schema = IntermediateSchema {
+        json_schema:          None,
         version:              "2.0.0".to_string(),
         types:                Vec::new(),
         enums:                Vec::new(),

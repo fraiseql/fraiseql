@@ -1465,6 +1465,13 @@ bless-toml-schema:
 	@FRAISEQL_BLESS_TOML_SCHEMA=1 cargo test -q -p fraiseql-cli --lib \
 		json_schema::tests::the_committed_schema_is_the_generated_one
 
+# Regenerate docs/schemas/fraiseql-authoring.schema.json from the type the compiler reads a
+# schema document into.
+.PHONY: bless-authoring-schema
+bless-authoring-schema:
+	@FRAISEQL_BLESS_AUTHORING_SCHEMA=1 cargo test -q -p fraiseql-cli --lib \
+		json_schema::tests::the_committed_authoring_schema_is_the_generated_one
+
 # Regenerate docs/schemas/fraiseql-server.schema.json from the type the server reads its
 # configuration file into, built with every feature so the schema names every key.
 .PHONY: bless-server-config-schema

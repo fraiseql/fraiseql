@@ -7,6 +7,7 @@ pub mod advanced_types;
 pub mod analytics;
 pub mod drift_guard;
 pub mod fragments;
+pub mod json_schema;
 pub mod operations;
 pub mod subscriptions;
 pub mod types;
@@ -47,7 +48,7 @@ pub use types::{
 /// Typed rather than a raw `serde_json::Value` so a misspelled key is a compile
 /// error naming it, not an empty default — the `#847` lesson applied to the newest
 /// section rather than only to the ones that had already gone wrong.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateFunctionsConfig {
     /// Where the function modules live. Unset ⇒ the compiler's `functions/`.
@@ -90,9 +91,15 @@ pub struct IntermediateFunctionsConfig {
 /// Consequence to accept deliberately: a key an SDK emits that this struct does not declare
 /// now **fails the compile**. That is the intended breaking change. A producer emitting a
 /// key no consumer reads was never doing anything; now it says so.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateSchema {
+    /// The JSON Schema the document is written against, for an editor to check it with
+    /// (`docs/schemas/fraiseql-authoring.schema.json` at a release). The compiler reads
+    /// nothing from it and does not write it out.
+    #[serde(rename = "$schema", default, skip_serializing)]
+    pub json_schema: Option<String>,
+
     /// Schema format version
     #[serde(default = "default_version")]
     pub version: String,

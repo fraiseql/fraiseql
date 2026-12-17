@@ -238,6 +238,7 @@ fn a_type_level_inject_source_with_an_unknown_prefix_is_refused() {
 #[test]
 fn test_convert_minimal_schema() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -542,6 +543,7 @@ fn convert_field_list_type_compiles_to_list() {
 #[test]
 fn test_convert_type_with_fields() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -649,6 +651,7 @@ fn test_convert_type_with_fields() {
 #[test]
 fn test_validate_unknown_type_reference() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -725,6 +728,7 @@ fn test_validate_unknown_type_reference() {
 #[test]
 fn test_convert_query_with_arguments() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -834,6 +838,7 @@ fn test_convert_query_with_arguments() {
 #[test]
 fn test_list_query_without_auto_params_defaults_to_all() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -930,6 +935,7 @@ fn test_list_query_without_auto_params_defaults_to_all() {
 #[test]
 fn test_single_item_query_without_auto_params_defaults_to_none() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1028,6 +1034,7 @@ fn test_convert_field_with_deprecated_directive() {
     use crate::schema::intermediate::IntermediateAppliedDirective;
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1151,6 +1158,7 @@ fn test_convert_enum() {
     };
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1244,6 +1252,7 @@ fn test_convert_input_object() {
     };
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1371,6 +1380,7 @@ fn test_convert_input_object() {
 #[test]
 fn compiled_schema_advertises_no_unservable_where_operators() {
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1444,6 +1454,7 @@ fn test_convert_interface() {
     use crate::schema::intermediate::{IntermediateField, IntermediateInterface};
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1522,6 +1533,7 @@ fn test_convert_type_implements_interface() {
     use crate::schema::intermediate::{IntermediateField, IntermediateInterface, IntermediateType};
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1656,6 +1668,7 @@ fn test_validate_unknown_interface() {
     use crate::schema::intermediate::{IntermediateField, IntermediateType};
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1741,6 +1754,7 @@ fn test_validate_missing_interface_field() {
     use crate::schema::intermediate::{IntermediateField, IntermediateInterface, IntermediateType};
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1851,6 +1865,7 @@ fn test_convert_union() {
     use crate::schema::intermediate::{IntermediateField, IntermediateType, IntermediateUnion};
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -1983,6 +1998,7 @@ fn test_convert_field_requires_scope() {
     use crate::schema::intermediate::{IntermediateField, IntermediateType};
 
     let intermediate = IntermediateSchema {
+        json_schema:       None,
         grpc_config:       None,
         security:          None,
         auth:              None,
@@ -4330,6 +4346,7 @@ mod auto_params_parity_tests {
     /// configures *nothing* gets, which is the case every fixture stands in for.
     fn compiled_query(returns_list: bool, relay: bool) -> fraiseql_core::schema::QueryDefinition {
         let intermediate = IntermediateSchema {
+            json_schema:       None,
             grpc_config:       None,
             security:          None,
             auth:              None,

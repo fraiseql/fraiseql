@@ -547,9 +547,17 @@ cat >"$WORK/server-schema.json" <<'FIXTURE'
   "$id": "https://raw.githubusercontent.com/fraiseql/fraiseql/v2.19.1/docs/schemas/fraiseql-server.schema.json"
 }
 FIXTURE
+cat >"$WORK/authoring-schema.json" <<'FIXTURE'
+{
+  "$id": "https://raw.githubusercontent.com/fraiseql/fraiseql/v2.19.1/docs/schemas/fraiseql-authoring.schema.json"
+}
+FIXTURE
+cat >"$WORK/authoring-page.md" <<'FIXTURE'
+"$schema": "https://raw.githubusercontent.com/fraiseql/fraiseql/v2.19.1/docs/schemas/fraiseql-authoring.schema.json"
+FIXTURE
 
 bump_config_schema_urls 2.20.0 "$WORK/schema.json" "$WORK/server-schema.json" "$WORK/page.md" \
-    "$WORK/no-such-page.md"
+    "$WORK/authoring-schema.json" "$WORK/authoring-page.md" "$WORK/no-such-page.md"
 check "bump-toml-schema: a missing file is skipped, not fatal" "$?" "0"
 check "bump-toml-schema: the \$id names the release" \
     "$(grep -c 'fraiseql/v2.20.0/docs/schemas/fraiseql.toml.schema.json' "$WORK/schema.json")" "1"
@@ -563,6 +571,10 @@ check "bump-server-schema: the server schema's \$id names the release" \
     "$(grep -c 'fraiseql/v2.20.0/docs/schemas/fraiseql-server.schema.json' "$WORK/server-schema.json")" "1"
 check "bump-server-schema: a page's server schema URL names the release" \
     "$(grep -c 'fraiseql/v2.20.0/docs/schemas/fraiseql-server.schema.json' "$WORK/page.md")" "1"
+check "bump-authoring-schema: the schema document schema's \$id names the release" \
+    "$(grep -c 'fraiseql/v2.20.0/docs/schemas/fraiseql-authoring.schema.json' "$WORK/authoring-schema.json")" "1"
+check "bump-authoring-schema: a page's schema document URL names the release" \
+    "$(grep -c 'fraiseql/v2.20.0/docs/schemas/fraiseql-authoring.schema.json' "$WORK/authoring-page.md")" "1"
 
 # ── rotate_changelog_links ─────────────────────────────────────────────────────
 #

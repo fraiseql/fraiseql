@@ -256,7 +256,9 @@ pub struct MutationDefinition {
 }
 
 /// Where a cascade mutation's `cascade` comes from (#1391).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CascadeSource {
@@ -312,7 +314,9 @@ const fn is_true(value: &bool) -> bool {
 /// assert!(InputStyle::Flatten.is_flatten());
 /// assert!(!InputStyle::Jsonb.is_flatten());
 /// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum InputStyle {
     /// Flatten the Input type's fields into positional SQL arguments.

@@ -25,7 +25,7 @@ use super::types::{IntermediateDeprecation, IntermediateField};
 ///   "description": "An object with a globally unique ID"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateInterface {
     /// Interface name (e.g., "Node")
@@ -58,7 +58,7 @@ pub struct IntermediateInterface {
 ///   "description": "A result from a search query"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateUnion {
     /// Union type name (e.g., "SearchResult")
@@ -94,7 +94,7 @@ pub struct IntermediateUnion {
 ///   "description": "Filter criteria for users"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateInputObject {
     /// Input object type name (e.g., "UserFilter")
@@ -120,7 +120,7 @@ pub struct IntermediateInputObject {
 ///   "default": "user@example.com"
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IntermediateInputField {
     /// Field name
