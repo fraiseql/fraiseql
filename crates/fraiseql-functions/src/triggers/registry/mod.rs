@@ -288,6 +288,36 @@ impl ParsedTrigger {
     }
 }
 
+/// A function-backed binding that does not pair (#1329): the query or mutation that names
+/// no function it can be answered by, or the function no query or mutation names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unpaired {
+    /// A query or mutation whose `function` names no function that can answer it.
+    Field {
+        /// The query or mutation.
+        name:    String,
+        /// Why it does not pair.
+        message: String,
+    },
+    /// A request-serving function that no query or mutation names.
+    Function {
+        /// The function.
+        name:    String,
+        /// Why it does not pair.
+        message: String,
+    },
+}
+
+impl Unpaired {
+    /// Why it does not pair.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Field { message, .. } | Self::Function { message, .. } => message,
+        }
+    }
+}
+
 /// One query's declared binding to a request-serving function (#1329).
 ///
 /// Borrowed rather than owned so both call sites can build the slice straight from
@@ -484,6 +514,19 @@ impl TriggerRegistry {
     ) -> Result<(), RegistryError> {
         Self::validate_request_bindings(
             RequestKind::Query,
+            &Self::query_binding_failures(bindings, functions),
+        )
+    }
+
+    /// Each query or `request:query` function that does not pair, by the rules
+    /// [`validate_query_bindings`](Self::validate_query_bindings) states.
+    #[must_use]
+    pub fn query_binding_failures(
+        bindings: &[QueryFunctionBinding<'_>],
+        functions: &[FunctionDefinition],
+    ) -> Vec<Unpaired> {
+        Self::request_binding_failures(
+            RequestKind::Query,
             &bindings.iter().map(|b| (b.query, b.function)).collect::<Vec<_>>(),
             functions,
         )
@@ -502,61 +545,96 @@ impl TriggerRegistry {
     ) -> Result<(), RegistryError> {
         Self::validate_request_bindings(
             RequestKind::Mutation,
+            &Self::mutation_binding_failures(bindings, functions),
+        )
+    }
+
+    /// Each mutation or `request:mutation` function that does not pair, by the rules
+    /// [`validate_query_bindings`](Self::validate_query_bindings) states for queries.
+    #[must_use]
+    pub fn mutation_binding_failures(
+        bindings: &[MutationFunctionBinding<'_>],
+        functions: &[FunctionDefinition],
+    ) -> Vec<Unpaired> {
+        Self::request_binding_failures(
+            RequestKind::Mutation,
             &bindings.iter().map(|b| (b.mutation, b.function)).collect::<Vec<_>>(),
             functions,
         )
     }
 
+    /// The failures of one kind as one error, each on its own line.
+    fn validate_request_bindings(
+        kind: RequestKind,
+        failures: &[Unpaired],
+    ) -> Result<(), RegistryError> {
+        if failures.is_empty() {
+            return Ok(());
+        }
+        Err(RegistryError {
+            message: format!(
+                "{} function-backed {} binding(s) do not pair:\n{}",
+                failures.len(),
+                kind.field(),
+                failures
+                    .iter()
+                    .map(|f| format!("  {}", f.message()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        })
+    }
+
     /// The pairing check both kinds share: each `(field, function)` binding of `kind`,
     /// and each function of `kind`.
-    fn validate_request_bindings(
+    fn request_binding_failures(
         kind: RequestKind,
         bindings: &[(&str, &str)],
         functions: &[FunctionDefinition],
-    ) -> Result<(), RegistryError> {
+    ) -> Vec<Unpaired> {
         let (field, trigger) = (kind.field(), kind.trigger());
-        let mut failures: Vec<String> = Vec::new();
+        let mut failures: Vec<Unpaired> = Vec::new();
 
         for &(name, function) in bindings {
             match functions.iter().find(|f| f.name == function) {
-                None => failures.push(format!(
-                    "  {field} `{name}`: function = `{function}` names no declared function. \
-                     Declared {trigger} functions are: {}",
-                    name_list(Self::request_names(kind, functions)),
-                )),
-                Some(declared) if !Self::serves(kind, declared) => failures.push(format!(
-                    "  {field} `{name}`: function = `{function}` names a function whose trigger \
+                None => failures.push(Unpaired::Field {
+                    name:    name.to_owned(),
+                    message: format!(
+                        "{field} `{name}`: function = `{function}` names no declared function. \
+                         Declared {trigger} functions are: {}",
+                        name_list(Self::request_names(kind, functions)),
+                    ),
+                }),
+                Some(declared) if !Self::serves(kind, declared) => failures.push(Unpaired::Field {
+                    name:    name.to_owned(),
+                    message: format!(
+                        "{field} `{name}`: function = `{function}` names a function whose trigger \
                      is `{}`. A {field} may only be answered by a function declared \
                      `{trigger}` — any other function is invoked with another contract, so it \
                      would never answer the {field} it is bound to",
-                    declared.trigger,
-                )),
+                        declared.trigger,
+                    ),
+                }),
                 Some(_) => {},
             }
         }
 
         for definition in functions.iter().filter(|f| Self::serves(kind, f)) {
             if !bindings.iter().any(|&(_, function)| function == definition.name) {
-                failures.push(format!(
-                    "  function `{}`: trigger `{trigger}` is served by the {field} that \
-                     declares `function = \"{}\"`, and no {field} does. Declare it on a root \
-                     {field} field, or remove the function — as declared it loads, the \
-                     server boots, and nothing ever invokes it",
-                    definition.name, definition.name,
-                ));
+                failures.push(Unpaired::Function {
+                    name:    definition.name.clone(),
+                    message: format!(
+                        "function `{}`: trigger `{trigger}` is served by the {field} that \
+                         declares `function = \"{}\"`, and no {field} does. Declare it on a \
+                         root {field} field, or remove the function — as declared it loads, \
+                         the server boots, and nothing ever invokes it",
+                        definition.name, definition.name,
+                    ),
+                });
             }
         }
 
-        if failures.is_empty() {
-            return Ok(());
-        }
-        Err(RegistryError {
-            message: format!(
-                "{} function-backed {field} binding(s) do not pair:\n{}",
-                failures.len(),
-                failures.join("\n")
-            ),
-        })
+        failures
     }
 
     /// Whether this definition declares the request-serving trigger of `kind`.

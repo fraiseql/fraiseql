@@ -7,62 +7,102 @@
 //! [`ActionConfig::from_authored`], the check the admin API applies to the actions it is
 //! sent.
 
-use anyhow::{Context, Result, bail};
-use fraiseql_core::schema::{CompiledSchema, ConditionRead, ObserverDefinition};
+use anyhow::{Context, Result};
+use fraiseql_core::{
+    schema::{CompiledSchema, ConditionRead, ObserverDefinition},
+    utils::config_diagnostic::DiagnosticCode,
+};
 use fraiseql_observers::{
     ActionConfig, ConditionParser, FieldRead, body_template_placeholders, is_secret_header_name,
 };
 use tracing::warn;
 
-use crate::schema::intermediate::IntermediateObserver;
+use crate::{diagnostic::Diagnostic, schema::intermediate::IntermediateObserver};
 
 /// Compile `declared` against `schema`, which holds every type and the `[observers]`
-/// section.
+/// section: the observers the runtime can run as written.
+///
+/// Each declaration it cannot run is refused into `found`, at the observer's key. With
+/// `[observers]` not enabled, the declarations are refused once, together, and not each
+/// checked: none of them would fire.
 ///
 /// # Errors
 ///
-/// Returns the first declaration the runtime could not run as written, naming the observer
-/// and the key at fault.
+/// Returns an error that is not a refusal: a retry policy that does not serialize.
 pub(super) fn compile(
     declared: &[IntermediateObserver],
     schema: &CompiledSchema,
+    found: &mut Vec<Diagnostic>,
 ) -> Result<Vec<ObserverDefinition>> {
     if declared.is_empty() {
         return Ok(Vec::new());
     }
     if !schema.observers_config.as_ref().is_some_and(|o| o.enabled) {
         let names: Vec<&str> = declared.iter().map(|o| o.name.as_str()).collect();
-        bail!(
-            "this schema declares {} observer(s) ({}), and [observers] is not enabled: the \
-             server would start no observer runtime and none of them would fire. Set \
-             `enabled = true` under [observers], or remove the declarations",
-            declared.len(),
-            names.join(", ")
-        );
+        found.push(Diagnostic::error(
+            DiagnosticCode::SchemaConflict,
+            "observers",
+            format!(
+                "this schema declares {} observer(s) ({}), and [observers] is not enabled: the \
+                 server would start no observer runtime and none of them would fire. Set \
+                 `enabled = true` under [observers], or remove the declarations",
+                declared.len(),
+                names.join(", ")
+            ),
+        ));
+        return Ok(Vec::new());
     }
-    declared.iter().map(|observer| compile_one(observer, schema)).collect()
+    let mut compiled = Vec::with_capacity(declared.len());
+    for (index, observer) in declared.iter().enumerate() {
+        let refused = found.len();
+        let definition = compile_one(observer, schema, &format!("observers[{index}]"), found)?;
+        if found.len() == refused {
+            compiled.push(definition);
+        }
+    }
+    Ok(compiled)
 }
 
 fn compile_one(
     observer: &IntermediateObserver,
     schema: &CompiledSchema,
+    at: &str,
+    found: &mut Vec<Diagnostic>,
 ) -> Result<ObserverDefinition> {
     let name = observer.name.as_str();
-    let condition_warnings = check_condition(observer, schema)
-        .map_err(|refusal| anyhow::anyhow!("observer `{name}`: {refusal}"))?;
+    let refused = found.len();
+    let condition_warnings = check_condition(observer, schema).unwrap_or_else(|refusal| {
+        found.push(Diagnostic::error(
+            DiagnosticCode::InvalidValue,
+            format!("{at}.condition"),
+            format!("observer `{name}`: {refusal}"),
+        ));
+        Vec::new()
+    });
     for (index, action) in observer.actions.iter().enumerate() {
-        check_action(action, &observer.entity, schema)
-            .with_context(|| format!("observer `{name}`, action {index}"))?;
-    }
-    for message in condition_warnings.iter().chain(&captured_row_warnings(observer, schema)) {
-        warn!(observer = name, "{message}");
+        if let Err((code, key, refusal)) = check_action(action, &observer.entity, schema) {
+            found.push(Diagnostic::error(
+                code,
+                super::found::joined(&format!("{at}.actions[{index}]"), &key),
+                format!("observer `{name}`, action {index}: {refusal}"),
+            ));
+        }
     }
     let retry = observer.retry.resolved();
     let document = serde_json::to_value(&retry)
         .with_context(|| format!("observer `{name}`: `retry` does not serialize"))?;
-    serde_json::from_value::<fraiseql_observers::RetryConfig>(document).map_err(|e| {
-        anyhow::anyhow!("observer `{name}`: `retry` is not a policy the runtime reads: {e}")
-    })?;
+    if let Err(e) = serde_json::from_value::<fraiseql_observers::RetryConfig>(document) {
+        found.push(Diagnostic::error(
+            DiagnosticCode::InvalidValue,
+            format!("{at}.retry"),
+            format!("observer `{name}`: `retry` is not a policy the runtime reads: {e}"),
+        ));
+    }
+    if found.len() == refused {
+        for message in condition_warnings.iter().chain(&captured_row_warnings(observer, schema)) {
+            warn!(observer = name, "{message}");
+        }
+    }
 
     Ok(ObserverDefinition {
         name: observer.name.clone(),
@@ -141,17 +181,32 @@ pub(super) fn captured_row_warnings(
         .collect()
 }
 
-/// Refuse an action the runtime would not run as written.
-fn check_action(action: &serde_json::Value, entity: &str, schema: &CompiledSchema) -> Result<()> {
+/// An action's refusal: its code, the key at fault under the action (empty for the action
+/// itself), and why.
+type ActionRefusal = (DiagnosticCode, String, String);
+
+/// Refuse an action the runtime would not run as written: its first refusal.
+fn check_action(
+    action: &serde_json::Value,
+    entity: &str,
+    schema: &CompiledSchema,
+) -> std::result::Result<(), ActionRefusal> {
     let Some(authored) = action.as_object() else {
-        bail!("an action is an object with a `type`");
+        return Err((
+            DiagnosticCode::InvalidValue,
+            String::new(),
+            "an action is an object with a `type`".to_owned(),
+        ));
     };
     // Before the action is parsed, so the refusal cannot repeat the secret.
     if authored.get("signing_secret").is_some_and(|secret| !secret.is_null()) {
-        bail!(
+        return Err((
+            DiagnosticCode::SchemaMisplaced,
+            "signing_secret".to_owned(),
             "`signing_secret` writes the signing key into the compiled schema, a build \
              artifact. Name the environment variable that holds it with `signing_secret_env`"
-        );
+                .to_owned(),
+        ));
     }
     // The same for a header whose name says it carries a credential.
     if let Some(name) = authored
@@ -159,12 +214,17 @@ fn check_action(action: &serde_json::Value, entity: &str, schema: &CompiledSchem
         .and_then(serde_json::Value::as_object)
         .and_then(|headers| headers.keys().find(|name| is_secret_header_name(name)))
     {
-        bail!(
-            "header `{name}` under `headers` writes its value into the compiled schema, a build \
-             artifact. Name the environment variable that holds it under `headers_env`"
-        );
+        return Err((
+            DiagnosticCode::SchemaMisplaced,
+            format!("headers.{name}"),
+            format!(
+                "header `{name}` under `headers` writes its value into the compiled schema, a \
+                 build artifact. Name the environment variable that holds it under `headers_env`"
+            ),
+        ));
     }
-    let read = ActionConfig::from_authored(action).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let read = ActionConfig::from_authored(action)
+        .map_err(|e| (DiagnosticCode::InvalidValue, String::new(), e.to_string()))?;
 
     let ActionConfig::Webhook {
         body_template: Some(template),
@@ -182,11 +242,15 @@ fn check_action(action: &serde_json::Value, entity: &str, schema: &CompiledSchem
             let held = unfillable.held.map_or_else(String::new, |key| {
                 format!(" The document holds that field as `{key}`.")
             });
-            bail!(
-                "`body_template` placeholder `{{{{ {path} }}}}` names no field of `{}`: every \
-                 event would be dead-lettered at delivery.{held}",
-                entity.name
-            );
+            return Err((
+                DiagnosticCode::UnknownField,
+                "body_template".to_owned(),
+                format!(
+                    "`body_template` placeholder `{{{{ {path} }}}}` names no field of `{}`: \
+                     every event would be dead-lettered at delivery.{held}",
+                    entity.name
+                ),
+            ));
         }
     }
     Ok(())

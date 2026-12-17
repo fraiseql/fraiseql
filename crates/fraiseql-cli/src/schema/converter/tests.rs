@@ -3774,7 +3774,12 @@ mod changelog_cascade_conformance_tests {
     /// way to reach.
     #[test]
     fn cascade_idless_value_object_diagnostic_wording_snapshot() {
-        let msg = format!("{:#}", SchemaConverter::convert(order_embedding_money()).unwrap_err());
+        let error = SchemaConverter::convert(order_embedding_money()).unwrap_err();
+        let refused = error
+            .downcast_ref::<crate::diagnostic::Refused>()
+            .unwrap_or_else(|| panic!("not a refusal: {error:#}"));
+        assert_eq!(refused.diagnostics.len(), 1, "{error:#}");
+        let msg = &refused.diagnostics[0].message;
         let expected = "cascade requires `id: ID!` on every cascade entity (the graphql-cascade \
 CascadeNode interface requires it):
   - Type 'Money': no `id` field

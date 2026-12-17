@@ -64,7 +64,10 @@ const INVALIDATION_SCOPE: &str = "InvalidationScope";
 /// payload wrappers, then rewrite cascade mutations to return their payloads.
 ///
 /// Inert unless a mutation has `cascade = true`.
-pub(super) fn synthesize_cascade_types(schema: &mut CompiledSchema) -> anyhow::Result<()> {
+pub(super) fn synthesize_cascade_types(
+    schema: &mut CompiledSchema,
+    places: &super::Places,
+) -> Vec<crate::diagnostic::Diagnostic> {
     let cascade_mutation_indices: Vec<usize> = schema
         .mutations
         .iter()
@@ -73,7 +76,7 @@ pub(super) fn synthesize_cascade_types(schema: &mut CompiledSchema) -> anyhow::R
         .map(|(idx, _)| idx)
         .collect();
     if cascade_mutation_indices.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
 
     // Enforce the graphql-cascade Node contract *before* forcing `implements
@@ -99,13 +102,17 @@ pub(super) fn synthesize_cascade_types(schema: &mut CompiledSchema) -> anyhow::R
         );
     }
 
-    super::interface_conformance::enforce_node_id_conformance(
+    let refused = super::interface_conformance::node_id_refusals(
         schema.types.iter().filter(|t| is_queryable_entity(t)),
         "cascade requires `id: ID!` on every cascade entity (the graphql-cascade CascadeNode \
          interface requires it)",
         "remove `cascade` from the mutations that return them",
         |ty| annotate_cascade_offender(ty, &reference_paths),
-    )?;
+        places,
+    );
+    if !refused.is_empty() {
+        return refused;
+    }
 
     let existing_type_names: HashSet<String> =
         schema.types.iter().map(|t| t.name.to_string()).collect();
@@ -175,6 +182,7 @@ pub(super) fn synthesize_cascade_types(schema: &mut CompiledSchema) -> anyhow::R
         })
         .collect();
 
+    let mut refused = Vec::new();
     let mut created: HashSet<String> = HashSet::new();
     for (idx, entity_type, payload_name) in plans {
         // A real type already owns this name — don't clobber it; leave the
@@ -183,11 +191,16 @@ pub(super) fn synthesize_cascade_types(schema: &mut CompiledSchema) -> anyhow::R
             // #1397: the payload is what serves the success fields; without it they would
             // be declared and never served.
             if !schema.mutations[idx].success_fields.is_empty() {
-                anyhow::bail!(
-                    "Mutation `{}`: success_fields are served on its payload \
-                     `{payload_name}`, and a type already has that name; rename the type",
-                    schema.mutations[idx].name
-                );
+                refused.push(crate::diagnostic::Diagnostic::error(
+                    fraiseql_core::utils::config_diagnostic::DiagnosticCode::InvalidValue,
+                    format!("{}.success_fields", places.of_mutation(idx)),
+                    format!(
+                        "Mutation `{}`: success_fields are served on its payload \
+                         `{payload_name}`, and a type already has that name; rename the type",
+                        schema.mutations[idx].name
+                    ),
+                ));
+                continue;
             }
             warn!(
                 mutation = %schema.mutations[idx].name,
@@ -207,7 +220,7 @@ pub(super) fn synthesize_cascade_types(schema: &mut CompiledSchema) -> anyhow::R
         schema.mutations[idx].return_type = payload_name;
     }
 
-    Ok(())
+    refused
 }
 
 /// A queryable entity type: the `CascadeNode` interface is auto-implemented on exactly

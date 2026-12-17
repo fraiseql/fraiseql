@@ -404,7 +404,7 @@ fn the_converter_reports_an_unknown_key_field_with_the_other_schema_problems() {
         .replace(r#""return_type": "Order","#, r#""return_type": "Ordr","#);
     let intermediate: IntermediateSchema = serde_json::from_str(&doc).unwrap();
     let err = format!("{:#}", SchemaConverter::convert(intermediate).unwrap_err());
-    assert!(err.contains("2 problems"), "both problems in one report: {err}");
+    assert!(err.contains("2 error(s)"), "both problems in one report: {err}");
     assert!(err.contains("'Order'") && err.contains("'region'"), "{err}");
     assert!(err.contains("'Ordr'"), "{err}");
 }

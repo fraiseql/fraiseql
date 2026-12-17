@@ -3083,6 +3083,18 @@ disagreed, and the promise was the part that was wrong.
   code, `E-SCHEMA-CONFLICT`, is two settings of one declaration that cannot be combined,
   or a setting that needs another turned on that is off.
 
+- **The checks on an assembled schema list every refusal in one run (#1647).** Each
+  observer's condition and each of its actions, each subscription's `fields`, each type
+  a relay or cascade interface needs an `id: ID` on, each cascade payload a type already
+  names, each problem the schema's validation finds, and each function, query, mutation
+  and source the functions section does not pair with or cannot run is a coded diagnostic
+  of the run, where the first one alone was reported. Observers declared with
+  `[observers]` not enabled are refused once, and not each checked; a function trigger
+  that does not parse is refused alone, since the other function checks read the parsed
+  triggers; and a refused relay or cascade type stops the validation, which reads what
+  they add. A warning never stops these checks. `TriggerRegistry::query_binding_failures`
+  and `mutation_binding_failures` list each binding that does not pair.
+
 - **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
   resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`
   renders it (`message`, `code`, `extensions`), where it returned the bare message. The

@@ -4,13 +4,18 @@
 //!
 //! Both interfaces declare `id: ID!` and are force-added to entities by their
 //! synthesis passes ([`super::cascade_types`], [`super::relay`]). An entity that
-//! does not expose `id: ID!` cannot back the interface, so the pass must fail fast
-//! with one aggregated, actionable error — rather than emit a schema that later
-//! fails the compiled-schema validator with a swallowed "missing field 'id'" bail
-//! (the invariant: no synthesis pass may produce IR that `validate()` rejects).
+//! does not expose `id: ID!` cannot back the interface, so the pass refuses each such
+//! type, and synthesizes nothing — rather than emit a schema that later fails the
+//! compiled-schema validator with a swallowed "missing field 'id'" (the invariant: no
+//! synthesis pass may produce IR that `validate()` rejects).
 
-use anyhow::bail;
-use fraiseql_core::schema::{FieldType, TypeDefinition};
+use fraiseql_core::{
+    schema::{FieldType, TypeDefinition},
+    utils::config_diagnostic::DiagnosticCode,
+};
+
+use super::Places;
+use crate::diagnostic::Diagnostic;
 
 /// Why a type fails the Node-style `id: ID!` contract.
 enum IdDefect {
@@ -34,22 +39,22 @@ fn id_defect(ty: &TypeDefinition) -> Option<IdDefect> {
     }
 }
 
-/// Fail with one aggregated, actionable error if any `entities` cannot back a
-/// Node-style interface (`id: ID!`).
+/// One refusal per type of `entities` that cannot back a Node-style interface
+/// (`id: ID!`), at the type's `fields`; empty when every entity conforms.
 ///
 /// `lead` is the opening sentence (names the feature + the interface contract);
 /// `remedy` completes the `Fix:` line's "or …" clause. `annotate` supplies an optional
-/// per-offender note appended under its line — the caller uses it to explain *why* the
-/// type was classified an entity and *how* it was reached (#653). Entities are reported
-/// in iteration order so the message is deterministic. Returns `Ok(())` when every entity
-/// conforms.
-pub(super) fn enforce_node_id_conformance<'a>(
+/// per-offender note — the caller uses it to explain *why* the type was classified an
+/// entity and *how* it was reached (#653). Entities are reported in iteration order so
+/// the list is deterministic.
+pub(super) fn node_id_refusals<'a>(
     entities: impl Iterator<Item = &'a TypeDefinition>,
     lead: &str,
     remedy: &str,
     annotate: impl Fn(&TypeDefinition) -> Option<String>,
-) -> anyhow::Result<()> {
-    let offenders: Vec<String> = entities
+    places: &Places,
+) -> Vec<Diagnostic> {
+    entities
         .filter_map(|ty| id_defect(ty).map(|defect| (ty, defect)))
         .map(|(ty, defect)| {
             let name = ty.name.to_string();
@@ -63,16 +68,13 @@ pub(super) fn enforce_node_id_conformance<'a>(
                 line.push_str("\n      ");
                 line.push_str(&note);
             }
-            line
+            let message =
+                format!("{lead}:\n{line}\nFix: expose `id: ID!` on each type, or {remedy}.");
+            Diagnostic::error(
+                DiagnosticCode::Missing,
+                format!("{}.fields", places.of_type(&name)),
+                message,
+            )
         })
-        .collect();
-
-    if offenders.is_empty() {
-        return Ok(());
-    }
-
-    bail!(
-        "{lead}:\n{}\nFix: expose `id: ID!` on each type, or {remedy}.",
-        offenders.join("\n"),
-    );
+        .collect()
 }

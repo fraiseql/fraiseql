@@ -14,26 +14,34 @@ use fraiseql_core::schema::{
 /// - `PageInfo` type (once): `{ hasNextPage: Boolean!, hasPreviousPage: Boolean!, startCursor:
 ///   String, endCursor: String }`
 /// - `Node` interface (once): `{ id: ID! }`
-pub(super) fn inject_relay_types(schema: &mut CompiledSchema) -> anyhow::Result<()> {
+pub(super) fn inject_relay_types(
+    schema: &mut CompiledSchema,
+    places: &super::Places,
+) -> Vec<crate::diagnostic::Diagnostic> {
     // Collect relay type names (those with relay=true).
     let relay_types: Vec<String> =
         schema.types.iter().filter(|t| t.relay).map(|t| t.name.to_string()).collect();
 
     if relay_types.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
 
     // Enforce the Relay Node contract before forcing `implements Node`: a relay
     // type that cannot back `id: ID!` would otherwise yield a compiled schema that
-    // `validate()` rejects with a swallowed "missing field 'id'".
-    super::interface_conformance::enforce_node_id_conformance(
+    // `validate()` rejects with a swallowed "missing field 'id'". A type refused here is
+    // refused once: nothing is injected.
+    let refused = super::interface_conformance::node_id_refusals(
         schema.types.iter().filter(|t| t.relay),
         "relay = true requires `id: ID!` on every Relay type (the Relay Node interface requires it)",
         "remove `relay = true` from them",
         // Relay types are classified by the `relay` flag, not `sql_source`, and are not
         // pulled in via a mutation cascade — so no derivation/path annotation applies.
         |_| None,
-    )?;
+        places,
+    );
+    if !refused.is_empty() {
+        return refused;
+    }
 
     // --- Node interface (inject once if not already present) ---
     let has_node_interface = schema.interfaces.iter().any(|i| i.name == "Node");
@@ -250,5 +258,5 @@ pub(super) fn inject_relay_types(schema: &mut CompiledSchema) -> anyhow::Result<
 
     schema.types.extend(new_types);
 
-    Ok(())
+    Vec::new()
 }

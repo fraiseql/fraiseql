@@ -22,49 +22,76 @@
 //!   the project layout and the server sees the deployment one, and they need not be the same
 //!   directory. See `modules_are_present` below.
 
-use anyhow::{Result, bail};
-use fraiseql_core::schema::CompiledSchema;
+use fraiseql_core::{schema::CompiledSchema, utils::config_diagnostic::DiagnosticCode};
 use fraiseql_functions::{
     FunctionsConfig, RuntimeType,
     triggers::registry::{
-        MutationFunctionBinding, ParsedTrigger, QueryFunctionBinding, TriggerRegistry,
+        MutationFunctionBinding, ParsedTrigger, QueryFunctionBinding, TriggerRegistry, Unpaired,
     },
 };
 
-/// Validate the compiled `functions` section against the schema it ships with.
+use super::Places;
+use crate::diagnostic::Diagnostic;
+
+/// Refuse each declaration of the compiled `functions` section the schema it ships
+/// with cannot run.
 ///
 /// Reports **every** failing declaration rather than the first, so one compile names
 /// the full list — a project adding five functions at once should not need five
-/// round trips.
+/// round trips. A trigger that does not parse is the exception: the other checks read
+/// the parsed triggers, so it is refused alone.
 ///
 /// `functions` is an `Option` because one of the checks is about the schema's side
 /// of the pairing: a query declaring `function = "<name>"` in a project with **no**
 /// functions section is precisely the case a `Some`-only call site waves through,
 /// and it is the one an author reaches by deleting a function and forgetting the
 /// query (#1329).
-///
-/// # Errors
-///
-/// Returns an error naming each function that cannot fire as declared, and each
-/// query that does not pair with one.
-pub fn validate_against_schema(
+pub(super) fn refusals(
     functions: Option<&FunctionsConfig>,
     schema: &CompiledSchema,
-) -> Result<()> {
+    places: &Places,
+) -> Vec<Diagnostic> {
     let definitions: &[fraiseql_functions::FunctionDefinition] =
         functions.map_or(&[], |f| f.definitions.as_slice());
+    let function_at = |name: &str| {
+        definitions
+            .iter()
+            .position(|d| d.name == name)
+            .map_or_else(|| "functions".to_owned(), |index| format!("functions[{index}]"))
+    };
 
     // The shared rule first: a trigger that does not parse cannot be cross-referenced,
     // and its diagnosis is more useful than a follow-on "names no mutation".
     if let Err(error) = TriggerRegistry::validate_definitions(definitions) {
-        bail!("{}", error.message);
+        return vec![Diagnostic::error(
+            DiagnosticCode::InvalidValue,
+            "functions",
+            error.message,
+        )];
     }
+
+    let mut found: Vec<Diagnostic> = Vec::new();
+    let mut unpaired = |failure: Unpaired, field_at: String| {
+        let at = match &failure {
+            Unpaired::Field { .. } => field_at,
+            Unpaired::Function { name, .. } => function_at(name),
+        };
+        found.push(Diagnostic::error(DiagnosticCode::Missing, at, failure.message()));
+    };
 
     // The query ↔ `request:query` pairing, in both directions (#1329). The same
     // rule the server's loader applies at boot, from its one implementation.
     let bindings: Vec<QueryFunctionBinding<'_>> = query_function_bindings(schema);
-    if let Err(error) = TriggerRegistry::validate_query_bindings(&bindings, definitions) {
-        bail!("{}", error.message);
+    for failure in TriggerRegistry::query_binding_failures(&bindings, definitions) {
+        let field_at = match &failure {
+            Unpaired::Field { name, .. } => schema
+                .queries
+                .iter()
+                .position(|q| q.name == *name)
+                .map_or_else(|| "queries".to_owned(), |index| places.of_query(index)),
+            Unpaired::Function { .. } => String::new(),
+        };
+        unpaired(failure, format!("{field_at}.function"));
     }
     // And the mutation ↔ `request:mutation` pairing, by the same rule.
     let mutation_bindings: Vec<MutationFunctionBinding<'_>> = schema
@@ -77,15 +104,26 @@ pub fn validate_against_schema(
             })
         })
         .collect();
-    if let Err(error) = TriggerRegistry::validate_mutation_bindings(&mutation_bindings, definitions)
-    {
-        bail!("{}", error.message);
+    for failure in TriggerRegistry::mutation_binding_failures(&mutation_bindings, definitions) {
+        let field_at = match &failure {
+            Unpaired::Field { name, .. } => schema
+                .mutations
+                .iter()
+                .position(|m| m.name == *name)
+                .map_or_else(|| "mutations".to_owned(), |index| places.of_mutation(index)),
+            Unpaired::Function { .. } => String::new(),
+        };
+        unpaired(failure, format!("{field_at}.function"));
     }
 
-    let mut failures: Vec<String> = Vec::new();
-
-    for definition in definitions {
-        failures.extend(undeclarable_operations(definition, schema));
+    let mut refuse = |at: String, message: &str| {
+        found.push(Diagnostic::error(DiagnosticCode::InvalidValue, at, message.trim_start()));
+    };
+    for (index, definition) in definitions.iter().enumerate() {
+        let at = format!("functions[{index}]");
+        for message in undeclarable_operations(definition, schema) {
+            refuse(format!("{at}.operations"), &message);
+        }
 
         // `validate_definitions` above already proved every trigger parses.
         let Ok(parsed) = ParsedTrigger::parse(&definition.trigger) else {
@@ -96,13 +134,16 @@ pub fn validate_against_schema(
             ParsedTrigger::BeforeMutation { mutation_name }
                 if !schema.mutations.iter().any(|m| m.name == mutation_name) =>
             {
-                failures.push(format!(
-                    "  function `{}`: trigger `{}` names no declared mutation. The chain runs \
-                     keyed on the mutation's name; declared mutations are: {}",
-                    definition.name,
-                    definition.trigger,
-                    name_list(schema.mutations.iter().map(|m| m.name.as_str())),
-                ));
+                refuse(
+                    format!("{at}.trigger"),
+                    &format!(
+                        "function `{}`: trigger `{}` names no declared mutation. The chain runs \
+                         keyed on the mutation's name; declared mutations are: {}",
+                        definition.name,
+                        definition.trigger,
+                        name_list(schema.mutations.iter().map(|m| m.name.as_str())),
+                    ),
+                );
             },
             ParsedTrigger::BeforeMutation { .. } => {},
             ParsedTrigger::AfterMutation { entity_type, .. } => {
@@ -116,17 +157,23 @@ pub fn validate_against_schema(
                     .flat_map(|m| fraiseql_core::runtime::StampContract::of(schema, m).success)
                     .collect();
                 if !written.contains(&entity_type) {
-                    failures.push(format!(
-                        "  function `{}`: trigger `{}` names `{entity_type}`, which no declared \
-                         mutation writes — the trigger would never fire. after:mutation matches \
-                         the entity a mutation writes (its return type, or the success member of \
-                         its result union), not its name; entities written by a mutation are: {}",
-                        definition.name,
-                        definition.trigger,
-                        name_list(written.iter().map(String::as_str)),
-                    ));
+                    refuse(
+                        format!("{at}.trigger"),
+                        &format!(
+                            "function `{}`: trigger `{}` names `{entity_type}`, which no \
+                             declared mutation writes — the trigger would never fire. \
+                             after:mutation matches the entity a mutation writes (its return \
+                             type, or the success member of its result union), not its name; \
+                             entities written by a mutation are: {}",
+                            definition.name,
+                            definition.trigger,
+                            name_list(written.iter().map(String::as_str)),
+                        ),
+                    );
                 } else {
-                    failures.extend(unknown_predicate_fields(definition, &entity_type, schema));
+                    for message in unknown_predicate_fields(definition, &entity_type, schema) {
+                        refuse(format!("{at}.when"), &message);
+                    }
                 }
             },
             // `after:capture` targets a `@subscribable` entity written outside
@@ -142,22 +189,17 @@ pub fn validate_against_schema(
     }
 
     if let Some(functions) = functions {
-        if let Err(module_failures) = modules_are_present(functions) {
-            failures.extend(module_failures);
+        for (index, message) in modules_are_present(functions) {
+            refuse(format!("functions[{index}]"), &message);
         }
-        failures.extend(super::shared_dir::failures(functions));
+        for message in super::shared_dir::failures(functions) {
+            refuse("functions.shared_dir".to_owned(), &message);
+        }
     }
-    failures.extend(unloadable_connectors(functions, schema));
-
-    if !failures.is_empty() {
-        bail!(
-            "the compiled schema declares {} function(s) or source connector(s) that cannot run \
-             as written:\n{}",
-            failures.len(),
-            failures.join("\n")
-        );
+    for (index, message) in unloadable_connectors(functions, schema) {
+        refuse(format!("sources[{index}].function"), &message);
     }
-    Ok(())
+    found
 }
 
 /// The `operations` a function declares name queries and mutations, once each.
@@ -273,37 +315,33 @@ fn unknown_predicate_fields(
 /// deployment layout — a CI job compiling before the `.wasm` artifacts are fetched,
 /// say — and refusing would block a legitimate workflow over a fact it cannot
 /// observe. This is the same trade `--database` makes for column validation.
-fn modules_are_present(functions: &FunctionsConfig) -> Result<(), Vec<String>> {
+fn modules_are_present(functions: &FunctionsConfig) -> Vec<(usize, String)> {
     if !functions.module_dir.is_dir() {
         tracing::warn!(
             module_dir = %functions.module_dir.display(),
             "functions module_dir does not exist at compile time — module presence and \
              runtime/extension agreement are unverified; the server checks them at boot"
         );
-        return Ok(());
+        return Vec::new();
     }
 
-    let failures: Vec<String> = functions
+    functions
         .definitions
         .iter()
-        .filter(|definition| definition.resolve_module_path(&functions.module_dir).is_none())
-        .map(|definition| {
-            format!(
+        .enumerate()
+        .filter(|(_, definition)| definition.resolve_module_path(&functions.module_dir).is_none())
+        .map(|(index, definition)| {
+            let message = format!(
                 "  function `{}`: no module for the {:?} runtime at {} — the server loads \
                  `<module_dir>/<name>.<ext>`, so the file name must match the declared function \
                  name and the extension must match the declared runtime",
                 definition.name,
                 definition.runtime,
                 definition.module_path_pattern(&functions.module_dir),
-            )
+            );
+            (index, message)
         })
-        .collect();
-
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures)
-    }
+        .collect()
 }
 
 /// Every enabled source's connector can be loaded (#1399).
@@ -317,17 +355,18 @@ fn modules_are_present(functions: &FunctionsConfig) -> Result<(), Vec<String>> {
 fn unloadable_connectors(
     functions: Option<&FunctionsConfig>,
     schema: &CompiledSchema,
-) -> Vec<String> {
-    let enabled = schema.sources.iter().filter(|source| source.enabled);
+) -> Vec<(usize, String)> {
+    let enabled = schema.sources.iter().enumerate().filter(|(_, source)| source.enabled);
     let Some(functions) = functions else {
         return enabled
-            .map(|source| {
-                format!(
+            .map(|(index, source)| {
+                let message = format!(
                     "  source `{}`: runs the connector `{}`, but there is no `functions` \
                      section to load it from — declare `[functions] module_dir` with `{}.ts` \
                      in it, or disable the source",
                     source.name, source.function, source.function,
-                )
+                );
+                (index, message)
             })
             .collect();
     };
@@ -336,18 +375,19 @@ fn unloadable_connectors(
     }
     let runtime = RuntimeType::Deno;
     enabled
-        .filter(|source| !functions.definitions.iter().any(|d| d.name == source.function))
-        .filter(|source| {
+        .filter(|(_, source)| !functions.definitions.iter().any(|d| d.name == source.function))
+        .filter(|(_, source)| {
             runtime.resolve_module_path(&functions.module_dir, &source.function).is_none()
         })
-        .map(|source| {
-            format!(
+        .map(|(index, source)| {
+            let message = format!(
                 "  source `{}`: no connector module at {} — the server loads a source's \
                  connector from `<module_dir>/<function>.<ext>`, so the file name must match \
                  the source's `function`",
                 source.name,
                 runtime.module_path_pattern(&functions.module_dir, &source.function),
-            )
+            );
+            (index, message)
         })
         .collect()
 }

@@ -238,6 +238,12 @@ what reads what it refuses: a type whose field is refused is not checked for its
 check, and an unknown `[periods] default_zone` is said once. A refused run lists the
 validator's warnings too, before its errors, with severity `warning`.
 
+The checks on the assembled schema run once nothing earlier was refused, and are held to
+the same rule: observers declared with `[observers]` not enabled are said once, a
+function trigger that does not parse stops only the other function checks, and a type
+refused by the relay or cascade synthesis stops only the validation that reads what they
+add. A warning stops nothing.
+
 In `config`, `table` is dotted (`security.rate_limiting`) and empty for a top-level key;
 `key` is `null` when the whole table is refused; `replacement` is what to write instead,
 when there is something; `belongs_in` names the file a misplaced setting belongs in, when

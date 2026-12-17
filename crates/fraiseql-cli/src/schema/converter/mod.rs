@@ -25,7 +25,7 @@ mod period_tests;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use fraiseql_core::{
@@ -53,6 +53,41 @@ const DEFAULT_FUNCTION_MODULE_DIR: &str = "functions";
 
 /// Converts intermediate format to compiled format
 pub struct SchemaConverter;
+
+/// Where each converted declaration is written in the document, for a refusal found
+/// once the schema is assembled: a type by its name, a query or mutation by its index in
+/// the assembled schema. What the compiler adds itself has no place: a refusal of it is
+/// pathed to its section.
+pub(crate) struct Places {
+    types:     HashMap<String, usize>,
+    queries:   Vec<usize>,
+    mutations: usize,
+}
+
+impl Places {
+    /// The type named `name`.
+    fn of_type(&self, name: &str) -> String {
+        self.types
+            .get(name)
+            .map_or_else(|| "types".to_owned(), |place| format!("types[{place}]"))
+    }
+
+    /// The assembled schema's query at `index`. A count sibling is its query's.
+    fn of_query(&self, index: usize) -> String {
+        self.queries
+            .get(index)
+            .map_or_else(|| "queries".to_owned(), |place| format!("queries[{place}]"))
+    }
+
+    /// The assembled schema's mutation at `index`.
+    fn of_mutation(&self, index: usize) -> String {
+        if index < self.mutations {
+            format!("mutations[{index}]")
+        } else {
+            "mutations".to_owned()
+        }
+    }
+}
 
 /// The project's `[periods] default_zone`, as a type that declares periods reads it.
 #[derive(Debug, Clone, Copy)]
@@ -187,12 +222,14 @@ impl SchemaConverter {
         options: &ConvertOptions,
     ) -> Result<CompiledArtifact> {
         let functions = Self::take_functions_section(&mut intermediate)?;
-        let schema = Self::convert_with_options(intermediate, options)?;
+        let (schema, places, mut found) = Self::assemble(intermediate, options)?;
         // Unconditional, including when the project declares no function at all:
         // a query whose `function = "<name>"` names nothing is exactly the case an
         // `if let Some(functions)` here would wave through, and it is the one an
         // author hits by deleting a function and forgetting the query (#1329).
-        functions::validate_against_schema(functions.as_ref(), &schema)?;
+        found.extend(functions::refusals(functions.as_ref(), &schema, &places));
+        found::unless_found(found)?;
+        info!("Schema conversion successful");
         Ok(CompiledArtifact { schema, functions })
     }
 
@@ -266,6 +303,18 @@ impl SchemaConverter {
         intermediate: IntermediateSchema,
         options: &ConvertOptions,
     ) -> Result<CompiledSchema> {
+        let (compiled, _, found) = Self::assemble(intermediate, options)?;
+        found::unless_found(found)?;
+        info!("Schema conversion successful");
+        Ok(compiled)
+    }
+
+    /// The assembled schema, where its declarations are written, and each refusal of
+    /// it (stage I). A refusal of A–H returns no schema: I reads what they convert.
+    fn assemble(
+        intermediate: IntermediateSchema,
+        options: &ConvertOptions,
+    ) -> Result<(CompiledSchema, Places, Vec<crate::diagnostic::Diagnostic>)> {
         info!("Converting intermediate schema to compiled format");
 
         // Aggregate the per-type `@subscribable(tables=[...])` annotations (#366)
@@ -379,10 +428,12 @@ impl SchemaConverter {
             ));
         }
 
-        let types =
-            found::each(&mut found, "types", object_places.into_iter().zip(object_types), |t| {
-                Self::convert_type(t, &declared, default_zone)
-            })?;
+        let types = found::each(
+            &mut found,
+            "types",
+            object_places.iter().copied().zip(object_types),
+            |t| Self::convert_type(t, &declared, default_zone),
+        )?;
         let types_converted = found.is_empty();
 
         // Extract query_defaults before consuming intermediate.queries.
@@ -588,6 +639,11 @@ impl SchemaConverter {
         // I, on the assembled schema, reads what A–H converted: it runs once they found
         // nothing. A warning is never found here: the validator reported it already.
         found::unless_found(found)?;
+        let places = Places {
+            types:     types.iter().map(|t| t.name.to_string()).zip(object_places).collect(),
+            queries:   query_places,
+            mutations: mutations.len(),
+        };
 
         let mut compiled = CompiledSchema {
             types,
@@ -643,10 +699,22 @@ impl SchemaConverter {
                 .context("Failed to register custom scalar")?;
         }
 
-        compiled.observers = observers::compile(&declared_observers, &compiled)?;
-        for subscription in &compiled.subscriptions {
-            for message in compiled.subscription_fields(subscription).map_err(anyhow::Error::msg)? {
-                warn!("{message}");
+        // Each check below refuses into `found`; one whose output a later one reads stops
+        // that one only.
+        let mut found: Vec<crate::diagnostic::Diagnostic> = Vec::new();
+        compiled.observers = observers::compile(&declared_observers, &compiled, &mut found)?;
+        for (index, subscription) in compiled.subscriptions.iter().enumerate() {
+            match compiled.subscription_fields(subscription) {
+                Ok(messages) => {
+                    for message in messages {
+                        warn!("{message}");
+                    }
+                },
+                Err(message) => found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    format!("subscriptions[{index}].fields"),
+                    message,
+                )),
             }
         }
 
@@ -656,7 +724,7 @@ impl SchemaConverter {
         // tables would only fail later, at runtime — reject it here instead.
         if let Some(ref cl) = compiled.changelog {
             if cl.expose && !compiled.observers_config.as_ref().is_some_and(|o| o.enabled) {
-                return Err(found::refusal(
+                found.push(crate::diagnostic::Diagnostic::error(
                     DiagnosticCode::SchemaConflict,
                     "changelog_config.expose",
                     "[changelog] expose = true requires [observers] to be enabled: the tables \
@@ -690,7 +758,8 @@ impl SchemaConverter {
         identity::normalize_entity_identity(&mut compiled);
 
         // Inject synthetic Relay types (PageInfo, Node interface, XxxConnection, XxxEdge).
-        relay::inject_relay_types(&mut compiled)?;
+        // A type refused by a synthesis pass is refused once, and that pass adds nothing.
+        let mut synthesis_refused = relay::inject_relay_types(&mut compiled, &places);
 
         // Inject the changelog GraphQL surface (EntityChangeLog / TransportCheckpoint
         // types + cursor query + point lookup + upsert mutation) when opted in.
@@ -702,7 +771,7 @@ impl SchemaConverter {
         // payload becomes the success member of the result union
         // (`<Name>Result = <Name>Payload | MutationError`). Inert with no cascade
         // mutations.
-        cascade_types::synthesize_cascade_types(&mut compiled)?;
+        synthesis_refused.extend(cascade_types::synthesize_cascade_types(&mut compiled, &places));
 
         // Auto-synthesize a shared MutationError type + per-mutation result unions
         // when opted in (`[mutation_defaults] auto_error_union`), so the runtime's
@@ -721,11 +790,14 @@ impl SchemaConverter {
         // shapes, so this is purely representational.
         Self::promote_input_type_args(&mut compiled);
 
-        // Validate the compiled schema
-        Self::validate(&compiled)?;
+        // Validate the compiled schema. It reads what the synthesis passes add, so it runs
+        // once they refused nothing.
+        if synthesis_refused.is_empty() {
+            found.extend(Self::validate(&compiled, &places));
+        }
+        found.extend(synthesis_refused);
 
-        info!("Schema conversion successful");
-        Ok(compiled)
+        Ok((compiled, places, found))
     }
 
     /// The compiled `observers_config` section.
@@ -849,7 +921,7 @@ impl SchemaConverter {
     }
 
     #[allow(clippy::cognitive_complexity)] // Reason: comprehensive schema validation with many field-level checks
-    fn validate(schema: &CompiledSchema) -> Result<()> {
+    fn validate(schema: &CompiledSchema, places: &Places) -> Vec<crate::diagnostic::Diagnostic> {
         info!("Validating compiled schema");
 
         // Build type registry
@@ -906,7 +978,14 @@ impl SchemaConverter {
         // of mistake got a materially worse experience depending on which tier caught it, and
         // a user with three typos needed three compile cycles for information the compiler
         // had in hand on the first.
-        let mut problems: Vec<String> = Vec::new();
+        let mut problems: Vec<crate::diagnostic::Diagnostic> = Vec::new();
+        let mut problem = |path: String, message: String| {
+            problems.push(crate::diagnostic::Diagnostic::error(
+                DiagnosticCode::InvalidValue,
+                path,
+                message,
+            ));
+        };
         let mut known: Vec<&str> = type_names.iter().map(String::as_str).collect();
         known.sort_unstable();
 
@@ -920,51 +999,65 @@ impl SchemaConverter {
         };
 
         // Validate queries
-        for query in &schema.queries {
+        for (index, query) in schema.queries.iter().enumerate() {
+            let at = places.of_query(index);
             if !type_names.contains(&query.return_type) {
-                problems.push(format!(
-                    "Query '{}' references unknown type '{}'{}",
-                    query.name,
-                    query.return_type,
-                    describe(&query.return_type)
-                ));
+                problem(
+                    format!("{at}.return_type"),
+                    format!(
+                        "Query '{}' references unknown type '{}'{}",
+                        query.name,
+                        query.return_type,
+                        describe(&query.return_type)
+                    ),
+                );
             }
 
             for arg in &query.arguments {
                 let type_name = Self::extract_type_name(&arg.arg_type);
                 if !type_names.contains(&type_name) {
-                    problems.push(format!(
-                        "Query '{}' argument '{}' references unknown type '{}'{}",
-                        query.name,
-                        arg.name,
-                        type_name,
-                        describe(&type_name)
-                    ));
+                    problem(
+                        format!("{at}.arguments"),
+                        format!(
+                            "Query '{}' argument '{}' references unknown type '{}'{}",
+                            query.name,
+                            arg.name,
+                            type_name,
+                            describe(&type_name)
+                        ),
+                    );
                 }
             }
         }
 
         // Validate mutations
-        for mutation in &schema.mutations {
+        for (index, mutation) in schema.mutations.iter().enumerate() {
+            let at = places.of_mutation(index);
             if !type_names.contains(&mutation.return_type) {
-                problems.push(format!(
-                    "Mutation '{}' references unknown type '{}'{}",
-                    mutation.name,
-                    mutation.return_type,
-                    describe(&mutation.return_type)
-                ));
+                problem(
+                    format!("{at}.return_type"),
+                    format!(
+                        "Mutation '{}' references unknown type '{}'{}",
+                        mutation.name,
+                        mutation.return_type,
+                        describe(&mutation.return_type)
+                    ),
+                );
             }
 
             for arg in &mutation.arguments {
                 let type_name = Self::extract_type_name(&arg.arg_type);
                 if !type_names.contains(&type_name) {
-                    problems.push(format!(
-                        "Mutation '{}' argument '{}' references unknown type '{}'{}",
-                        mutation.name,
-                        arg.name,
-                        type_name,
-                        describe(&type_name)
-                    ));
+                    problem(
+                        format!("{at}.arguments"),
+                        format!(
+                            "Mutation '{}' argument '{}' references unknown type '{}'{}",
+                            mutation.name,
+                            arg.name,
+                            type_name,
+                            describe(&type_name)
+                        ),
+                    );
                 }
             }
         }
@@ -983,10 +1076,13 @@ impl SchemaConverter {
                     } else {
                         format!(" (did you mean: {}?)", similar.join(", "))
                     };
-                    problems.push(format!(
-                        "Type '{}' implements unknown interface '{interface_name}'{hint}",
-                        type_def.name
-                    ));
+                    problem(
+                        format!("{}.implements", places.of_type(type_def.name.as_str())),
+                        format!(
+                            "Type '{}' implements unknown interface '{interface_name}'{hint}",
+                            type_def.name
+                        ),
+                    );
                     continue;
                 }
 
@@ -998,11 +1094,14 @@ impl SchemaConverter {
                                 && f.field_type == interface_field.field_type
                         });
                         if !type_has_field {
-                            problems.push(format!(
-                                "Type '{}' implements interface '{interface_name}' but is \
+                            problem(
+                                format!("{}.fields", places.of_type(type_def.name.as_str())),
+                                format!(
+                                    "Type '{}' implements interface '{interface_name}' but is \
                                  missing field '{}'",
-                                type_def.name, interface_field.name
-                            ));
+                                    type_def.name, interface_field.name
+                                ),
+                            );
                         }
                     }
                 }
@@ -1016,23 +1115,17 @@ impl SchemaConverter {
         // must agree, and the way they stop agreeing is one of them being taught a rule
         // the other is not. `CompiledSchema::finish_load` runs the same function, which
         // is what covers the hand-edited artifact this compile-time refusal cannot reach.
-        problems.extend(schema.relationship_violations());
+        for violation in schema.relationship_violations() {
+            problem("types".to_owned(), violation);
+        }
 
         // Federation `@key`s the router would refuse (#1395) — the same function the load
         // path runs, for the same reason as the relationship check above.
-        problems.extend(schema.federation_key_violations());
-
-        if !problems.is_empty() {
-            let count = problems.len();
-            let noun = if count == 1 { "problem" } else { "problems" };
-            anyhow::bail!(
-                "Schema validation found {count} {noun}:\n{}",
-                problems.iter().map(|p| format!("  - {p}")).collect::<Vec<_>>().join("\n")
-            );
+        for violation in schema.federation_key_violations() {
+            problem("federation_config".to_owned(), violation);
         }
 
-        info!("Schema validation passed");
-        Ok(())
+        problems
     }
 
     /// Extract type name from `FieldType` for validation
