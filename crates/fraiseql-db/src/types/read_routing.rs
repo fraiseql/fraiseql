@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 /// answers. Replica **topology** deliberately stays out: URLs are server
 /// configuration and secrets, not compiled schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum ReadRouting {
     /// Server policy decides: replicas when configured and eligible, primary

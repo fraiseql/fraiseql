@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// Fact table definition in intermediate format (Analytics)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateFactTable {
     /// Name of the fact table
     pub table_name:               String,
@@ -57,6 +58,7 @@ pub struct IntermediateFactTable {
 
 /// Measure column definition
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateMeasure {
     /// Measure column name
     pub name:       String,
@@ -77,6 +79,7 @@ pub struct IntermediateMeasure {
 
 /// Dimensions metadata
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateDimensions {
     /// Dimension name
     pub name:  String,
@@ -86,6 +89,7 @@ pub struct IntermediateDimensions {
 
 /// Dimension path within JSONB
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateDimensionPath {
     /// Path name identifier
     pub name:      String,
@@ -99,6 +103,7 @@ pub struct IntermediateDimensionPath {
 
 /// Denormalized filter column
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateFilter {
     /// Filter column name
     pub name:      String,
@@ -114,6 +119,7 @@ pub struct IntermediateFilter {
 
 /// Aggregate query definition (Analytics)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateAggregateQuery {
     /// Aggregate query name
     pub name:            String,

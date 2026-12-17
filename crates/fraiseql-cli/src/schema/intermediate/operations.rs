@@ -38,7 +38,7 @@ pub(super) mod inject_params_serde {
     };
 
     #[derive(Deserialize)]
-    #[serde(untagged)]
+    #[serde(untagged, deny_unknown_fields)]
     enum Spec {
         /// `"jwt:org_id"`
         Flat(String),

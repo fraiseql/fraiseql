@@ -113,8 +113,6 @@
   "interfaces": [],
   "unions": [],
   "subscriptions_config": {
-    "max_connections": 1000,
-    "heartbeat_interval_secs": 30,
-    "auth_required": true
+    "max_subscriptions_per_connection": 50
   }
 }

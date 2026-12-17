@@ -154,3 +154,28 @@ fn a_rule_on_which_keys_are_present_does_not_stop_the_walk() {
 fn a_json_document_that_is_not_an_object_has_no_unknown_key() {
     assert_eq!(where_and_what(&unknown_json_keys(&listed(), &json!([1]))), Vec::new());
 }
+
+/// A value written as a string or as an object: an object is the object arm's to judge, so
+/// a key that arm does not take is reported, and the string arm does not take it.
+#[test]
+fn an_arm_of_another_kind_does_not_take_an_object() {
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "routing": {"oneOf": [
+                {"type": "string", "enum": ["any"]},
+                {"type": "object", "additionalProperties": false,
+                 "properties": {"replica": {"type": "integer"}}}
+            ]}
+        }
+    });
+    assert_eq!(
+        where_and_what(&unknown_json_keys(&schema, &json!({"routing": {"replcia": 5}}))),
+        vec![("routing".to_owned(), "replcia".to_owned())]
+    );
+    assert_eq!(
+        where_and_what(&unknown_json_keys(&schema, &json!({"routing": "any"}))),
+        Vec::new()
+    );
+}

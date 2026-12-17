@@ -256,6 +256,25 @@ impl Document for Value {
     }
 }
 
+/// Whether `value` is of a kind `arm` declares: an object for an arm whose `type` does not
+/// name `object` is not that arm, so an arm of strings cannot take a table by finding no key
+/// in it to refuse. An arm that names no `type`, and a value that is neither a table nor an
+/// array, are left to the arm.
+fn kind_admits<D: Document>(arm: &Value, value: &D) -> bool {
+    let wanted = if value.entries().is_some() {
+        "object"
+    } else if value.items().is_some() {
+        "array"
+    } else {
+        return true;
+    };
+    match arm.get("type") {
+        Some(Value::String(kind)) => kind == wanted,
+        Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == wanted),
+        _ => true,
+    }
+}
+
 /// One step of the walk into a file: a key, or an array's index.
 enum Step {
     Key(String),
@@ -347,7 +366,7 @@ impl Walk<'_> {
     /// table writing another tag cannot be that arm, as serde reads it, so the arm is not
     /// consulted: otherwise its refusal of the written arm's own key (`header`, under
     /// `source = "header"`) would be reported instead of the key no arm takes. A tag no arm
-    /// writes is left to serde.
+    /// writes is left to serde. Nor is an arm of another kind consulted ([`kind_admits`]).
     fn arms<D: Document>(
         &self,
         arms: &[Value],
@@ -359,6 +378,7 @@ impl Walk<'_> {
             .filter(|arm| {
                 follow(self.root, arm).get("type").and_then(Value::as_str) != Some("null")
             })
+            .filter(|arm| kind_admits(follow(self.root, arm), value))
             .filter(|arm| self.tag_admits(arm, value));
         let mut refused: Option<Vec<UnknownKey>> = None;
         for arm in arms {

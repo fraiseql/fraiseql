@@ -253,7 +253,8 @@ pub(crate) fn inject_params(_: &mut SchemaGenerator) -> Schema {
                 {
                     "type": "object",
                     "properties": {"source": {"type": "string"}, "claim": {"type": "string"}},
-                    "required": ["source", "claim"]
+                    "required": ["source", "claim"],
+                    "additionalProperties": false
                 }
             ]
         }
@@ -273,7 +274,8 @@ pub(crate) fn read_routing(_: &mut SchemaGenerator) -> Schema {
                         "type": "object",
                         "properties": {
                             "max_lag_ms": {"type": ["integer", "null"], "minimum": 0}
-                        }
+                        },
+                        "additionalProperties": false
                     }
                 },
                 "required": ["replica"],

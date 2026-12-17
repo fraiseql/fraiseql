@@ -43,53 +43,14 @@ fn the_schema_is_named_by_this_releases_url() {
 
 // ── what the schema says is closed ──────────────────────────────────────────────────────
 
-/// The objects an authored document can write an unknown key into unrefused: serde drops
-/// it, so the schema leaves them open too. Each is a definition, or a shape written inline
-/// where it is used.
-const OPEN: &[&str] = &[
-    "DebugConfig",
-    "HierarchyDefinition",
-    "IntermediateAggregateQuery",
-    "IntermediateAppliedDirective",
-    "IntermediateDimensionPath",
-    "IntermediateDimensions",
-    "IntermediateDirective",
-    "IntermediateFactTable",
-    "IntermediateFilter",
-    "IntermediateFragment",
-    "IntermediateFragmentFieldDef",
-    "IntermediateMeasure",
-    "RestConfig",
-    "SourceDefinition",
-    "SubscriptionHooksConfig",
-    "SubscriptionsConfig",
-    "ValidationRule",
-    "inject_params {source, claim}",
-    "read_routing {replica}",
-];
-
-/// The name [`OPEN`] gives the object at `pointer`.
-fn open_name(pointer: &str) -> String {
-    if pointer.ends_with("/additionalProperties/oneOf/1") {
-        return "inject_params {source, claim}".to_owned();
-    }
-    if pointer.ends_with("/read_routing/oneOf/1/properties/replica") {
-        return "read_routing {replica}".to_owned();
-    }
-    pointer
-        .strip_prefix("/$defs/")
-        .and_then(|rest| rest.split('/').next())
-        .unwrap_or(pointer)
-        .to_owned()
-}
-
-fn open_objects(node: &Value, pointer: &str, found: &mut std::collections::BTreeSet<String>) {
+/// The pointer of each object of the schema that takes a key it does not describe.
+fn open_objects(node: &Value, pointer: &str, found: &mut Vec<String>) {
     match node {
         Value::Object(object) => {
             if object.contains_key("properties")
                 && object.get("additionalProperties") != Some(&Value::Bool(false))
             {
-                found.insert(open_name(pointer));
+                found.push(pointer.to_owned());
             }
             for (key, child) in object {
                 open_objects(child, &format!("{pointer}/{key}"), found);
@@ -104,31 +65,14 @@ fn open_objects(node: &Value, pointer: &str, found: &mut std::collections::BTree
     }
 }
 
-/// Every object of the schema is closed, but the ones [`OPEN`] lists, and each one listed is
-/// open: a shape closed or opened without the list following fails here.
+/// Every object of the schema is closed: a document can write no key the compiler does not
+/// read.
 #[test]
-fn every_object_is_closed_but_those_listed_open() {
-    let mut found = std::collections::BTreeSet::new();
+fn every_object_is_closed() {
+    let mut found = Vec::new();
     open_objects(&authoring_json_schema(), "", &mut found);
-    let listed: std::collections::BTreeSet<String> =
-        OPEN.iter().map(|name| (*name).to_owned()).collect();
-    assert_eq!(found, listed, "the open objects of the schema are not the ones listed");
+    assert_eq!(found, Vec::<String>::new(), "these objects of the schema are open");
 }
-
-/// The structs of the authoring format: each derives `JsonSchema`, so the schema describes
-/// it, and denies a key it does not take, but the ones listed.
-const NOT_CLOSED: &[&str] = &[
-    "IntermediateAggregateQuery",
-    "IntermediateAppliedDirective",
-    "IntermediateDimensionPath",
-    "IntermediateDimensions",
-    "IntermediateDirective",
-    "IntermediateFactTable",
-    "IntermediateFilter",
-    "IntermediateFragment",
-    "IntermediateFragmentFieldDef",
-    "IntermediateMeasure",
-];
 
 /// Each `Deserialize` item in the authoring format's source, with its attributes: the
 /// item's name, whether it is a struct, and the attribute lines above it.
@@ -176,21 +120,20 @@ fn every_authoring_struct_is_described_and_closed() {
     assert!(items.len() > 30, "the source scan found too few items: {items:?}");
     let mut findings = Vec::new();
     for (name, is_struct, attributes) in &items {
-        // The private shape `inject_params` reads its two spellings through; the field's
-        // schema is written in `json_schema::inject_params`.
+        let closed = attributes.contains("deny_unknown_fields");
+        // The private shape `inject_params` reads its two spellings through: its schema is
+        // written in `json_schema::inject_params`, and its object spelling is closed.
         if name == "Spec" {
+            if !closed {
+                findings.push("Spec takes a key it does not read".to_owned());
+            }
             continue;
         }
         if !attributes.contains("JsonSchema") {
             findings.push(format!("{name} does not derive JsonSchema"));
         }
-        let closed = attributes.contains("deny_unknown_fields");
-        let listed = NOT_CLOSED.contains(&name.as_str());
-        if *is_struct && !closed && !listed {
+        if *is_struct && !closed {
             findings.push(format!("{name} takes a key it does not read"));
-        }
-        if listed && closed {
-            findings.push(format!("{name} is closed: remove it from NOT_CLOSED"));
         }
     }
     assert!(findings.is_empty(), "{}", findings.join("\n"));
@@ -344,6 +287,55 @@ fn the_schema_takes_what_serde_takes() {
             "fields": ["id", {"name": "total"}]}]),
             ),
             true,
+        ),
+        (
+            "an unknown key in an `inject_params` source",
+            with(
+                "/queries/0/inject_params",
+                json!({"tenant_id": {"source": "jwt", "claim": "org_id", "xyzzy": 1}}),
+            ),
+            false,
+        ),
+        (
+            "an unknown key in a `read_routing` replica",
+            with("/queries/0/read_routing", json!({"replica": {"max_lag_ms": 50, "x": 1}})),
+            false,
+        ),
+        (
+            "an unknown key beside a validation rule's type",
+            with(
+                "/custom_scalars",
+                json!([{"name": "Sku",
+                "validation_rules": [{"type": "email", "xyzzy": 1}]}]),
+            ),
+            false,
+        ),
+        (
+            "an unknown key in a validation rule's value",
+            with(
+                "/custom_scalars",
+                json!([{"name": "Sku",
+                "validation_rules": [{"type": "length", "value": {"min": 1, "xyzzy": 1}}]}]),
+            ),
+            false,
+        ),
+        (
+            "an unknown key in a source",
+            with(
+                "/sources",
+                json!([{"name": "s", "schedule": "* * * * *",
+                                     "function": "f", "xyzzy": 1}]),
+            ),
+            false,
+        ),
+        (
+            "an unknown key in a fragment's field",
+            with(
+                "/fragments",
+                json!([{"name": "OrderBits", "on": "Order",
+                                       "fields": [{"name": "total", "xyzzy": 1}]}]),
+            ),
+            false,
         ),
         ("an unknown top-level key", with("/mutaions", json!([])), false),
         ("an unknown field key", with("/types/0/fields/0/nulable", json!(true)), false),

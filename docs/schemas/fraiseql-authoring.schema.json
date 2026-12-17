@@ -413,7 +413,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -637,6 +638,7 @@
           "description": "Directive arguments as key-value pairs"
         }
       },
+      "additionalProperties": false,
       "required": [
         "name"
       ]
@@ -1051,7 +1053,8 @@
           },
           "required": [
             "type"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Field value must match a regular expression pattern.\n\nThe `pattern` is compiled once when the rule is constructed (or\ndeserialised from the compiled schema), so the regex engine is not\nre-invoked per request.",
@@ -1076,6 +1079,7 @@
                   ]
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "pattern"
               ]
@@ -1084,7 +1088,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "String field length constraints, counted in characters (see\n[`check_length`]).",
@@ -1115,13 +1120,15 @@
                   "format": "uint",
                   "minimum": 0
                 }
-              }
+              },
+              "additionalProperties": false
             }
           },
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Numeric field range constraints.",
@@ -1150,13 +1157,15 @@
                   ],
                   "format": "int64"
                 }
-              }
+              },
+              "additionalProperties": false
             }
           },
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Field value must be one of allowed enum values.",
@@ -1177,6 +1186,7 @@
                   }
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "values"
               ]
@@ -1185,7 +1195,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Checksum validation for structured data.",
@@ -1203,6 +1214,7 @@
                   "type": "string"
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "algorithm"
               ]
@@ -1211,7 +1223,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Cross-field validation rule.",
@@ -1233,6 +1246,7 @@
                   "type": "string"
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "field",
                 "operator"
@@ -1242,7 +1256,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Composite rule - all rules must pass.",
@@ -1262,7 +1277,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Composite rule - at least one rule must pass.",
@@ -1282,7 +1298,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Exactly one field from the set must be provided (mutually exclusive).\n\nUseful for \"create or reference\" patterns where you must provide EITHER\nan ID to reference an existing entity OR the fields to create a new one,\nbut not both.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// Either provide entityId OR (name + description), but not both\nlet _rule = ValidationRule::OneOf { fields: vec![\"name\".to_string(), \"description\".to_string()] };\n```",
@@ -1303,6 +1320,7 @@
                   }
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "fields"
               ]
@@ -1311,7 +1329,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "At least one field from the set must be provided.\n\nUseful for optional but not-all-empty patterns.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// Provide at least one of: email, phone, address\nlet _rule = ValidationRule::AnyOf { fields: vec![\"email\".to_string(), \"phone\".to_string(), \"address\".to_string()] };\n```",
@@ -1332,6 +1351,7 @@
                   }
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "fields"
               ]
@@ -1340,7 +1360,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "If a field is present, then other fields are required.\n\nUsed for conditional requirements based on presence of another field.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// If entityId is provided, then createdAt is required\nlet _rule = ValidationRule::ConditionalRequired {\n    if_field_present: \"entityId\".to_string(),\n    then_required: vec![\"createdAt\".to_string()],\n};\n```",
@@ -1365,6 +1386,7 @@
                   }
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "if_field_present",
                 "then_required"
@@ -1374,7 +1396,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "If a field is absent/null, then other fields are required.\n\nUsed for \"provide this OR that\" patterns at the object level.\n\n# Example\n```\nuse fraiseql_core::validation::ValidationRule;\n// If addressId is missing, then street+city+zip are required\nlet _rule = ValidationRule::RequiredIfAbsent {\n    absent_field: \"addressId\".to_string(),\n    then_required: vec![\"street\".to_string(), \"city\".to_string(), \"zip\".to_string()],\n};\n```",
@@ -1399,6 +1422,7 @@
                   }
                 }
               },
+              "additionalProperties": false,
               "required": [
                 "absent_field",
                 "then_required"
@@ -1408,7 +1432,8 @@
           "required": [
             "type",
             "value"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Field must be a valid email address (RFC 5321 practical subset).",
@@ -1421,7 +1446,8 @@
           },
           "required": [
             "type"
-          ]
+          ],
+          "additionalProperties": false
         },
         {
           "description": "Field must be a valid E.164 international phone number (e.g. `+14155552671`).",
@@ -1434,7 +1460,8 @@
           },
           "required": [
             "type"
-          ]
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1610,7 +1637,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -1645,7 +1673,8 @@
                       ],
                       "minimum": 0
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -1968,7 +1997,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -2240,6 +2270,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "on",
@@ -2302,6 +2333,7 @@
           }
         }
       },
+      "additionalProperties": false,
       "required": [
         "name"
       ]
@@ -2342,6 +2374,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "locations"
@@ -2388,7 +2421,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -2442,6 +2476,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "table_name",
         "measures",
@@ -2507,6 +2542,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "sql_type",
@@ -2651,6 +2687,7 @@
           }
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "paths"
@@ -2681,6 +2718,7 @@
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "required": [
         "name"
       ],
@@ -2739,6 +2777,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "sql_type",
@@ -2839,6 +2878,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "fact_table",
@@ -2979,6 +3019,7 @@
           ]
         }
       },
+      "additionalProperties": false,
       "required": [
         "name",
         "schedule",
@@ -3390,7 +3431,8 @@
             }
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "SubscriptionHooksConfig": {
       "description": "Webhook URLs invoked during subscription lifecycle events.",
@@ -3431,7 +3473,8 @@
           "minimum": 0,
           "default": 500
         }
-      }
+      },
+      "additionalProperties": false
     },
     "CaptureTableConfig": {
       "description": "How the capture trigger reads one table (`[subscriptions.capture.<table>]`).\n\n```toml\n[subscriptions.capture.tb_ticket]\ndocument_column = \"data\"\n```",
@@ -3541,7 +3584,8 @@
           "type": "boolean",
           "default": true
         }
-      }
+      },
+      "additionalProperties": false
     },
     "McpConfig": {
       "description": "MCP (Model Context Protocol) server configuration: the `[mcp]` table of\n`fraiseql.toml`, read by the compiler and compiled into the schema the server reads,\none type at both ends.",
@@ -3747,7 +3791,8 @@
           "minimum": 0,
           "default": 300
         }
-      }
+      },
+      "additionalProperties": false
     },
     "DeleteResponse": {
       "description": "How DELETE endpoints report success.",
@@ -3883,7 +3928,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -3910,7 +3956,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -3937,7 +3984,8 @@
                 "required": [
                   "source",
                   "claim"
-                ]
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -4211,6 +4259,7 @@
           "type": "string"
         }
       },
+      "additionalProperties": false,
       "required": [
         "table",
         "path_column"

@@ -31,6 +31,7 @@ mod tests;
 /// assert!(source.enabled);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SourceDefinition {
     /// Source name (unique) — the durable-cursor row and the advisory-lease key.
     pub name: String,

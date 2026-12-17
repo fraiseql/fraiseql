@@ -68,6 +68,27 @@ disagreed, and the promise was the part that was wrong.
   took exit 1 for a refused schema takes 2. Embedders: `ValidationError` has a `code`
   field. The codes are listed in `docs/architecture/config-vs-settings.md`.
 
+- **Every object of a schema document refuses a key it does not read (#1647).** The
+  objects that took such a key and dropped it now refuse it, each as
+  `E-CONFIG-UNKNOWN-KEY` at its path, with the document's other refusals:
+  - a fact table, its measures, its dimensions column and dimension paths, its
+    denormalized filters, and an aggregate query;
+  - a fragment, a fragment's field, a directive definition and an applied directive;
+  - a source (`sources[0]`);
+  - the `rest_config`, `debug_config` and `subscriptions_config` blocks, a subscription's
+    `hooks`, and a hierarchy under `hierarchies_config`;
+  - a field's validation rule, beside its `type` and in its `value`;
+  - an `inject_params` source written as `{"source": …, "claim": …}`;
+  - a `read_routing` replica (`{"replica": {…}}`).
+
+  The core types among them are also what a server reads `schema.compiled.json` with, so a
+  compiled schema with such a key is refused at load, naming its path; a compiled schema
+  the compiler wrote has none. The Python SDK's `fact_table()` and the TypeScript SDK's
+  `registerFactTable()` pass a measure, dimension path or filter written as an object
+  through as written, so a key the compiler does not read in one is refused where it was
+  dropped. **Migration:** remove the key the diagnostic names; each is one the compiler
+  never read.
+
 - **`fraiseql_server::error::ErrorExtensions` has an `identifier` field (#3173);
   embedders only.** A literal that builds one adds `identifier: None`.
 
@@ -3048,10 +3069,7 @@ disagreed, and the promise was the part that was wrong.
   which the compiler takes and ignores, and two merged schema files may name different
   releases. Each alias the compiler takes is a property, a key the compiler refuses by
   name is flagged as deprecated with the reason, and a key a `fraiseql.toml` table owns
-  names that table. The objects that still take a key they do not read are open in the
-  schema too: the analytics and fragment objects, `sources`, field validation rules, an
-  `inject_params` source, a `read_routing` replica, and the `rest_config`, `debug_config`,
-  `subscriptions_config` and `hierarchies_config` blocks.
+  names that table. Every object of the schema is closed.
 
 ### Changed
 

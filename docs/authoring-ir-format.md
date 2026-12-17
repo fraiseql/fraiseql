@@ -676,10 +676,8 @@ description.
 
 The compiler reads the document's keys against the same schema before anything else, and
 refuses every key no object takes in one run, each as `E-CONFIG-UNKNOWN-KEY` at its path
-(`types[0].fields[1].nulable`), with the spelling meant when one is near. Some objects still
-take a key they do not read, and the schema leaves those open too: the analytics and
-fragment objects, `sources`, field validation rules, and the `rest_config`, `debug_config`,
-`subscriptions_config` and `hierarchies_config` blocks.
+(`types[0].fields[1].nulable`), with the spelling meant when one is near. Every object of the
+document is closed: no key the compiler does not read is taken anywhere in it.
 
 ## Validation & Error Messages
 

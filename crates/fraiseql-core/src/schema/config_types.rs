@@ -334,7 +334,7 @@ impl Default for ChangelogConfig {
 
 /// Debug/development configuration (compiled from `[debug]` in `fraiseql.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DebugConfig {
     /// Master switch — all debug features require this to be `true`.
     pub enabled:          bool,
@@ -540,7 +540,7 @@ impl Default for McpConfig {
 
 /// `WebSocket` subscription configuration (compiled from `[subscriptions]` in `fraiseql.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SubscriptionsConfig {
     /// Maximum subscriptions per `WebSocket` connection (`None` = unlimited).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -679,7 +679,7 @@ pub struct CaptureTableConfig {
 
 /// Webhook URLs invoked during subscription lifecycle events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SubscriptionHooksConfig {
     /// URL to POST on `WebSocket` `connection_init` (fail-closed).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1111,7 +1111,7 @@ impl Relationship {
 
 /// REST transport configuration (compiled from `[rest]` in `fraiseql.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RestConfig {
     /// Whether the REST transport is enabled.
     pub enabled:                 bool,

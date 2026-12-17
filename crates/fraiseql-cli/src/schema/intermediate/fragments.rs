@@ -24,6 +24,7 @@ use super::operations::IntermediateArgument;
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateFragment {
     /// Fragment name (e.g., "UserFields")
     pub name: String,
@@ -54,6 +55,7 @@ pub enum IntermediateFragmentField {
 
 /// Complex fragment field definition with optional alias, directives, and nested fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateFragmentFieldDef {
     /// Field name (source field in the type)
     pub name: String,
@@ -91,6 +93,7 @@ pub struct IntermediateFragmentFieldDef {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateDirective {
     /// Directive name (without @, e.g., "auth", "deprecated")
     pub name: String,
@@ -122,6 +125,7 @@ pub struct IntermediateDirective {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IntermediateAppliedDirective {
     /// Directive name (without @)
     pub name: String,

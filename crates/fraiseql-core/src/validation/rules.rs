@@ -107,7 +107,7 @@ impl TryFrom<&str> for CompiledPattern {
 /// Rules define constraints on field values and are evaluated during input validation.
 /// Multiple rules can be combined on a single field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "type", content = "value")]
+#[serde(tag = "type", content = "value", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum ValidationRule {
     /// Field is required (non-null) and must have a value.
