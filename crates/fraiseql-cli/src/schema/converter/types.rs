@@ -5,14 +5,22 @@ use fraiseql_core::{
         InputFieldDefinition, InputObjectDefinition, InterfaceDefinition, Relationship,
         TypeDefinition, UnionDefinition,
     },
+    utils::config_diagnostic::DiagnosticCode,
     validation::CustomTypeDef,
 };
 
-use super::{DeclaredTypeNames, SchemaConverter};
-use crate::schema::intermediate::{
-    IntermediateAppliedDirective, IntermediateDeprecation, IntermediateEnum, IntermediateEnumValue,
-    IntermediateField, IntermediateInputField, IntermediateInputObject, IntermediateInterface,
-    IntermediatePeriod, IntermediateRest, IntermediateScalar, IntermediateType, IntermediateUnion,
+use super::{
+    DeclaredTypeNames, DefaultZone, SchemaConverter,
+    found::{self, refusal},
+};
+use crate::{
+    diagnostic::Diagnostic,
+    schema::intermediate::{
+        IntermediateAppliedDirective, IntermediateDeprecation, IntermediateEnum,
+        IntermediateEnumValue, IntermediateField, IntermediateInputField, IntermediateInputObject,
+        IntermediateInterface, IntermediatePeriod, IntermediateRest, IntermediateScalar,
+        IntermediateType, IntermediateUnion,
+    },
 };
 
 impl SchemaConverter {
@@ -47,28 +55,39 @@ impl SchemaConverter {
     ///
     /// # Errors
     ///
-    /// Returns an error when the type declares a period and the project no default zone,
-    /// when two periods share a name, or when a flag's name is already a field's or another
-    /// flag's, naming both declarations by position.
+    /// Refuses the type's periods when the project declares no default zone; each period
+    /// that shares a name with an earlier one, and each flag whose name is already a
+    /// field's or another flag's, naming both declarations by position. When the
+    /// project's zone was refused, the periods are not converted: that refusal is the
+    /// project's, made once.
     fn with_period_flags(
         type_name: &str,
         mut fields: Vec<FieldDefinition>,
         periods: &[IntermediatePeriod],
-        default_zone: Option<&str>,
+        default_zone: DefaultZone<'_>,
     ) -> Result<Vec<FieldDefinition>> {
         use fraiseql_core::schema::PeriodFlag;
 
         let Some(first) = periods.first() else {
             return Ok(fields);
         };
-        let Some(default_zone) = default_zone else {
-            anyhow::bail!(
-                "Type '{type_name}' declares the period `{}`, but the project declares no zone \
-                 for a row without one: add `[periods] default_zone = \"<zone>\"` to \
-                 fraiseql.toml",
-                first.name
-            );
+        let default_zone = match default_zone {
+            DefaultZone::Known(zone) => zone,
+            DefaultZone::Refused => return Ok(fields),
+            DefaultZone::Unset => {
+                return Err(refusal(
+                    DiagnosticCode::Missing,
+                    "periods[0]",
+                    format!(
+                        "Type '{type_name}' declares the period `{}`, but the project declares \
+                         no zone for a row without one: add `[periods] default_zone = \
+                         \"<zone>\"` to fraiseql.toml",
+                        first.name
+                    ),
+                ));
+            },
         };
+        let mut found = Vec::new();
         // Every name the type already answers, and where it was declared.
         let mut taken: std::collections::HashMap<String, String> = fields
             .iter()
@@ -80,20 +99,31 @@ impl SchemaConverter {
         for (index, period) in periods.iter().enumerate() {
             let at = format!("{type_name}.periods[{index}]");
             if let Some(first) = period_names.insert(&period.name, index) {
-                anyhow::bail!(
-                    "`{at}`: a second period named `{}` (the first is \
-                     `{type_name}.periods[{first}]`); give each period of a type its own name",
-                    period.name
-                );
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::DuplicateName,
+                    format!("periods[{index}].name"),
+                    format!(
+                        "`{at}`: a second period named `{}` (the first is \
+                         `{type_name}.periods[{first}]`); give each period of a type its own \
+                         name",
+                        period.name
+                    ),
+                ));
+                continue;
             }
             for (kind, name) in period.flags.names() {
                 let declared = format!("{at}'s `{}` flag", kind.as_str());
                 if let Some(other) = taken.insert(name.to_string(), declared) {
-                    anyhow::bail!(
-                        "`{at}`: its `{}` flag `{name}` is also the name of `{other}`; name the \
-                         flag in the period's `flags`",
-                        kind.as_str()
-                    );
+                    found.push(crate::diagnostic::Diagnostic::error(
+                        DiagnosticCode::DuplicateName,
+                        format!("periods[{index}].flags"),
+                        format!(
+                            "`{at}`: its `{}` flag `{name}` is also the name of `{other}`; name \
+                             the flag in the period's `flags`",
+                            kind.as_str()
+                        ),
+                    ));
+                    continue;
                 }
                 let mut flag = FieldDefinition::new(name, FieldType::Boolean);
                 flag.period = Some(PeriodFlag {
@@ -108,6 +138,7 @@ impl SchemaConverter {
                 fields.push(flag);
             }
         }
+        found::unless_found(found)?;
         Ok(fields)
     }
 
@@ -115,36 +146,51 @@ impl SchemaConverter {
     ///
     /// # Errors
     ///
-    /// Returns an error if any field in the type cannot be converted.
+    /// Refuses every field that cannot be converted, and each inject param. The checks
+    /// that read the converted fields (`vector_distance`, the periods' flags) run once
+    /// every field converted.
     pub(super) fn convert_type(
         intermediate: IntermediateType,
         declared: &DeclaredTypeNames,
-        default_zone: Option<&str>,
+        default_zone: DefaultZone<'_>,
     ) -> Result<TypeDefinition> {
         // `@tenant_id` on an object type's field is read off the authored schema by the
         // tenancy validation that runs before conversion (`AnnotatedTypeIndex`), and it
         // drives the operation's tenant inject. It has done its work by the time the field
         // is converted, so it is dropped here; on any other field nothing reads it and
         // `convert_field` refuses it.
-        let fields = intermediate
-            .fields
-            .into_iter()
-            .map(|mut f| {
+        let mut found = Vec::new();
+        let fields = found::each(
+            &mut found,
+            "fields",
+            intermediate.fields.into_iter().enumerate(),
+            |mut f| {
                 if let Some(directives) = f.directives.as_mut() {
                     directives.retain(|d| d.name != "tenant_id");
                 }
                 Self::convert_field(f, declared)
-            })
-            .collect::<Result<Vec<_>>>()
-            .context(format!("Failed to convert type '{}'", intermediate.name))?;
-
-        Self::validate_vector_distance_fields(&intermediate.name, &fields)?;
-        let fields = Self::with_period_flags(
-            &intermediate.name,
-            fields,
-            &intermediate.periods,
-            default_zone,
+            },
         )?;
+        let fields = if found.is_empty() {
+            found::keep(
+                &mut found,
+                "",
+                Self::validate_vector_distance_fields(&intermediate.name, &fields),
+            )?;
+            found::keep(
+                &mut found,
+                "",
+                Self::with_period_flags(
+                    &intermediate.name,
+                    fields,
+                    &intermediate.periods,
+                    default_zone,
+                ),
+            )?
+            .unwrap_or_default()
+        } else {
+            fields
+        };
 
         // A type-level `sql_source` becomes the `_entities` resolver's fallback relation
         // when no query supplies one (#507).
@@ -192,16 +238,25 @@ impl SchemaConverter {
             })
             .collect();
 
-        let inject_params = intermediate
-            .inject_params
-            .into_iter()
-            .map(|(column, source)| {
-                let parsed = Self::parse_inject_source(&source)
-                    .with_context(|| format!("Type '{type_name}': inject param '{column}'"))?;
-                Self::refuse_optional_row_filter(&format!("Type '{type_name}'"), &column, &parsed)?;
-                Ok((column, parsed))
-            })
-            .collect::<Result<indexmap::IndexMap<_, _>>>()?;
+        let mut inject_params = indexmap::IndexMap::new();
+        for (column, source) in intermediate.inject_params {
+            let parsed = Self::parse_inject_source(&source)
+                .with_context(|| format!("Type '{type_name}': inject param '{column}'"))
+                .and_then(|parsed| {
+                    Self::refuse_optional_row_filter(
+                        &format!("Type '{type_name}'"),
+                        &column,
+                        &parsed,
+                    )?;
+                    Ok(parsed)
+                });
+            if let Some(parsed) =
+                found::keep(&mut found, &format!("inject_params.{column}"), parsed)?
+            {
+                inject_params.insert(column, parsed);
+            }
+        }
+        found::unless_found(found)?;
 
         Ok(TypeDefinition {
             name: intermediate.name.into(),
@@ -232,45 +287,63 @@ impl SchemaConverter {
     ///
     /// # Errors
     ///
-    /// Returns an error when the named field is absent or is not a vector field,
-    /// or when the declaring field is not a `Float` — the type pgvector's
-    /// distance operators return.
+    /// Refuses each field whose named field is absent or is not a vector field, or that
+    /// is not a `Float` (the type pgvector's distance operators return), or that is a
+    /// vector itself.
     fn validate_vector_distance_fields(type_name: &str, fields: &[FieldDefinition]) -> Result<()> {
-        for field in fields {
+        let mut found = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
             let Some(measures) = field.vector_distance.as_deref() else {
                 continue;
             };
+            let at = format!("fields[{index}].vector_distance");
             if field.field_type != FieldType::Float {
-                anyhow::bail!(
-                    "Field '{type_name}.{}' declares vector_distance but its type is '{}'; \
-                     a pgvector distance is a Float",
-                    field.name,
-                    field.field_type
-                );
+                found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    &at,
+                    format!(
+                        "Field '{type_name}.{}' declares vector_distance but its type is '{}'; \
+                         a pgvector distance is a Float",
+                        field.name, field.field_type
+                    ),
+                ));
             }
             if field.vector_config.is_some() {
-                anyhow::bail!(
-                    "Field '{type_name}.{}' declares both vector_distance and vector_config; \
-                     it carries the distance to '{measures}', it is not itself a vector",
-                    field.name
-                );
+                found.push(Diagnostic::error(
+                    DiagnosticCode::SchemaConflict,
+                    &at,
+                    format!(
+                        "Field '{type_name}.{}' declares both vector_distance and \
+                         vector_config; it carries the distance to '{measures}', it is not \
+                         itself a vector",
+                        field.name
+                    ),
+                ));
             }
             let target = fields.iter().find(|f| f.name.as_str() == measures);
             match target {
                 Some(t) if t.field_type.is_searchable_vector() => {},
-                Some(_) => anyhow::bail!(
-                    "Field '{type_name}.{}' declares vector_distance = \"{measures}\", but \
-                     '{measures}' is not a vector field",
-                    field.name
-                ),
-                None => anyhow::bail!(
-                    "Field '{type_name}.{}' declares vector_distance = \"{measures}\", and \
-                     '{type_name}' has no field by that name",
-                    field.name
-                ),
+                Some(_) => found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    &at,
+                    format!(
+                        "Field '{type_name}.{}' declares vector_distance = \"{measures}\", but \
+                         '{measures}' is not a vector field",
+                        field.name
+                    ),
+                )),
+                None => found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    &at,
+                    format!(
+                        "Field '{type_name}.{}' declares vector_distance = \"{measures}\", and \
+                         '{type_name}' has no field by that name",
+                        field.name
+                    ),
+                )),
             }
         }
-        Ok(())
+        found::unless_found(found)
     }
 
     /// Convert `IntermediateEnum` to `EnumDefinition`
@@ -331,14 +404,19 @@ impl SchemaConverter {
     /// Returns an error naming the scalar when it declares `validation_rules`.
     pub(super) fn convert_custom_scalar(intermediate: IntermediateScalar) -> Result<CustomTypeDef> {
         if !intermediate.validation_rules.is_empty() {
-            anyhow::bail!(
-                "Custom scalar '{}' declares `validation_rules`, which no compiled schema \
-                 carries: `CompiledSchema.custom_scalars` is not serialized and the runtime \
-                 reads no scalar rules, so the constraint would never be enforced (rules on a \
-                 custom scalar: #3337). Declare the rules on each input field of the scalar's \
-                 base type, or validate in the database (a CHECK constraint or a domain type).",
-                intermediate.name
-            );
+            return Err(refusal(
+                DiagnosticCode::SchemaMisplaced,
+                "validation_rules",
+                format!(
+                    "Custom scalar '{}' declares `validation_rules`, which no compiled schema \
+                     carries: `CompiledSchema.custom_scalars` is not serialized and the runtime \
+                     reads no scalar rules, so the constraint would never be enforced (rules \
+                     on a custom scalar: #3337). Declare the rules on each input field of the \
+                     scalar's base type, or validate in the database (a CHECK constraint or a \
+                     domain type).",
+                    intermediate.name
+                ),
+            ));
         }
 
         Ok(CustomTypeDef {
@@ -373,7 +451,8 @@ impl SchemaConverter {
     ///
     /// # Errors
     ///
-    /// Returns an error naming the type and the offending attribute.
+    /// Refuses each output-only attribute the type sets, naming the type and the attribute,
+    /// and each field that cannot be an input field.
     pub(super) fn input_object_from_marked_type(
         intermediate: IntermediateType,
     ) -> Result<IntermediateInputObject> {
@@ -389,20 +468,31 @@ impl SchemaConverter {
             (intermediate.relay, "relay"),
             (intermediate.subscribable_tables.is_some(), "subscribable_tables"),
         ];
-        if let Some((_, attribute)) = rejected.into_iter().find(|(set, _)| *set) {
-            anyhow::bail!(
-                "Type '{name}' is declared `is_input: true` but also sets `{attribute}`, which \
-                 only applies to output types. A GraphQL input object has no backing relation, \
-                 no interfaces and no role gate — it is only ever a shape for arguments. Remove \
-                 `{attribute}`, or remove `is_input` if '{name}' is meant to be an output type."
-            );
-        }
-
-        let fields = intermediate
-            .fields
+        let mut found: Vec<crate::diagnostic::Diagnostic> = rejected
             .into_iter()
-            .map(|field| Self::input_field_from_marked_field(&name, field))
-            .collect::<Result<Vec<_>>>()?;
+            .filter(|(set, _)| *set)
+            .map(|(_, attribute)| {
+                crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::SchemaMisplaced,
+                    attribute,
+                    format!(
+                        "Type '{name}' is declared `is_input: true` but also sets \
+                         `{attribute}`, which only applies to output types. A GraphQL input \
+                         object has no backing relation, no interfaces and no role gate — it is \
+                         only ever a shape for arguments. Remove `{attribute}`, or remove \
+                         `is_input` if '{name}' is meant to be an output type."
+                    ),
+                )
+            })
+            .collect();
+
+        let fields = found::each(
+            &mut found,
+            "fields",
+            intermediate.fields.into_iter().enumerate(),
+            |field| Self::input_field_from_marked_field(&name, field),
+        )?;
+        found::unless_found(found)?;
 
         Ok(IntermediateInputObject {
             name,
@@ -420,7 +510,8 @@ impl SchemaConverter {
     ///
     /// # Errors
     ///
-    /// Returns an error naming the input type, the field and the attribute or directive.
+    /// Refuses each output attribute and each directive the field declares, naming the
+    /// input type, the field and the attribute or directive.
     fn input_field_from_marked_field(
         type_name: &str,
         field: IntermediateField,
@@ -444,13 +535,18 @@ impl SchemaConverter {
             scoped_like_parent,
         } = field;
 
+        let mut found = Vec::new();
         if let Some(scope) = requires_scope {
-            anyhow::bail!(
-                "Input object '{type_name}' field '{name}' declares `requires_scope` \
-                 ({scope:?}). Field-level scopes gate values the server *returns*; an input \
-                 field carries a value the client *sends*, so the gate would never run. Remove \
-                 it, and validate the argument in the SQL function instead."
-            );
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "requires_scope",
+                format!(
+                    "Input object '{type_name}' field '{name}' declares `requires_scope` \
+                     ({scope:?}). Field-level scopes gate values the server *returns*; an \
+                     input field carries a value the client *sends*, so the gate would never \
+                     run. Remove it, and validate the argument in the SQL function instead."
+                ),
+            ));
         }
         // (attribute is set, attribute name), in declaration order so the message is stable.
         let rejected: [(bool, &str); 8] = [
@@ -463,23 +559,33 @@ impl SchemaConverter {
             (unique == Some(true), "unique"),
             (scoped_like_parent, "scoped_like_parent"),
         ];
-        if let Some((_, attribute)) = rejected.into_iter().find(|(set, _)| *set) {
-            anyhow::bail!(
-                "Input object '{type_name}' field '{name}' declares `{attribute}`, which only \
-                 applies to a field the server returns. An input field is a value the client \
-                 sends, so the compiled schema has nowhere to carry it. Remove `{attribute}`."
-            );
+        for (_, attribute) in rejected.into_iter().filter(|(set, _)| *set) {
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                attribute,
+                format!(
+                    "Input object '{type_name}' field '{name}' declares `{attribute}`, which \
+                     only applies to a field the server returns. An input field is a value the \
+                     client sends, so the compiled schema has nowhere to carry it. Remove \
+                     `{attribute}`."
+                ),
+            ));
         }
         let directives = directives.unwrap_or_default();
-        if let Some(directive) = directives.iter().find(|d| d.name != "deprecated") {
-            anyhow::bail!(
-                "Input object '{type_name}' field '{name}' applies `@{}`, which an input field \
-                 cannot carry: only `@deprecated` (or the `deprecated` key) compiles onto an \
-                 input field. Remove the directive; a check on the value belongs in the \
-                 mutation's SQL function.",
-                directive.name
-            );
+        for directive in directives.iter().filter(|d| d.name != "deprecated") {
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "directives",
+                format!(
+                    "Input object '{type_name}' field '{name}' applies `@{}`, which an input \
+                     field cannot carry: only `@deprecated` (or the `deprecated` key) compiles \
+                     onto an input field. Remove the directive; a check on the value belongs in \
+                     the mutation's SQL function.",
+                    directive.name
+                ),
+            ));
         }
+        found::unless_found(found)?;
 
         Ok(IntermediateInputField {
             name,
@@ -542,12 +648,12 @@ impl SchemaConverter {
         intermediate: IntermediateInterface,
         declared: &DeclaredTypeNames,
     ) -> Result<InterfaceDefinition> {
-        let fields = intermediate
-            .fields
-            .into_iter()
-            .map(|f| Self::convert_field(f, declared))
-            .collect::<Result<Vec<_>>>()
-            .context(format!("Failed to convert interface '{}'", intermediate.name))?;
+        let mut found = Vec::new();
+        let fields =
+            found::each(&mut found, "fields", intermediate.fields.into_iter().enumerate(), |f| {
+                Self::convert_field(f, declared)
+            })?;
+        found::unless_found(found)?;
 
         Ok(InterfaceDefinition {
             name: intermediate.name,
@@ -583,16 +689,21 @@ impl SchemaConverter {
         // the document, with `unknown field \`function\``, which tells an author who
         // has just declared one on a query that they misspelled something rather
         // than that they are asking for the one shape this deliberately refuses.
+        let mut found = Vec::new();
         if let Some(function) = intermediate.function.as_deref() {
-            anyhow::bail!(
-                "Field '{}': function = '{function}' is not allowed on a nested field — only a \
-                 root query field can be backed by a function. A nested resolver runs once per \
-                 row, so a function there costs one V8 isolate per row (~5-8 ms each) instead of \
-                 one per query. Declare a root query that returns this shape and back that with \
-                 the function, or compute the field inside the function that already produces \
-                 the row.",
-                intermediate.name
-            );
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "function",
+                format!(
+                    "Field '{}': function = '{function}' is not allowed on a nested field — \
+                     only a root query field can be backed by a function. A nested resolver \
+                     runs once per row, so a function there costs one V8 isolate per row (~5-8 \
+                     ms each) instead of one per query. Declare a root query that returns this \
+                     shape and back that with the function, or compute the field inside the \
+                     function that already produces the row.",
+                    intermediate.name
+                ),
+            ));
         }
 
         // `@deprecated` compiles onto the field. On an object type's field,
@@ -600,17 +711,19 @@ impl SchemaConverter {
         // (`take_inaccessible_fields`) and `@tenant_id` was consumed by tenancy
         // validation (`convert_type`). Anything left would compile as a field without
         // it, so it is refused by name.
-        if let Some(directive) =
-            intermediate.directives.iter().flatten().find(|d| d.name != "deprecated")
+        for directive in intermediate.directives.iter().flatten().filter(|d| d.name != "deprecated")
         {
-            anyhow::bail!(
-                "Field '{}' applies `@{}`, which the compiled schema cannot carry. An output \
-                 field compiles `@deprecated` (or the `deprecated` key); a field of an object \
-                 type also takes `@tenant_id`, and `@inaccessible` in a federated schema. \
-                 Remove the directive.",
-                intermediate.name,
-                directive.name
-            );
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "directives",
+                format!(
+                    "Field '{}' applies `@{}`, which the compiled schema cannot carry. An \
+                     output field compiles `@deprecated` (or the `deprecated` key); a field of \
+                     an object type also takes `@tenant_id`, and `@inaccessible` in a \
+                     federated schema. Remove the directive.",
+                    intermediate.name, directive.name
+                ),
+            ));
         }
 
         let field_type = Self::parse_field_type(&intermediate.field_type, declared)?;
@@ -621,26 +734,37 @@ impl SchemaConverter {
         // BitVector, whose config the same two consumers need, and whose metric
         // must be one pgvector defines over `bit` values.
         match (&intermediate.vector_config, field_type.is_searchable_vector()) {
-            (None, true) => anyhow::bail!(
-                "Field '{}' has type {} but no vector_config; declare \
-                 {{\"dimensions\": N, \"index_type\": ..., \"distance_metric\": ...}} \
-                 (dimensions is required)",
-                intermediate.name,
-                intermediate.field_type
-            ),
-            (Some(_), false) => anyhow::bail!(
-                "Field '{}' declares vector_config but its type is '{}', not Vector or \
-                 BitVector",
-                intermediate.name,
-                intermediate.field_type
-            ),
-            _ => {},
+            (None, true) => found.push(Diagnostic::error(
+                DiagnosticCode::Missing,
+                "vector_config",
+                format!(
+                    "Field '{}' has type {} but no vector_config; declare \
+                     {{\"dimensions\": N, \"index_type\": ..., \"distance_metric\": ...}} \
+                     (dimensions is required)",
+                    intermediate.name, intermediate.field_type
+                ),
+            )),
+            (Some(_), false) => found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "vector_config",
+                format!(
+                    "Field '{}' declares vector_config but its type is '{}', not Vector or \
+                     BitVector",
+                    intermediate.name, intermediate.field_type
+                ),
+            )),
+            (Some(config), true) => {
+                if let Err(e) = config.validate_for(&field_type) {
+                    found.push(Diagnostic::error(
+                        DiagnosticCode::InvalidValue,
+                        "vector_config",
+                        format!("Field '{}': {e}", intermediate.name),
+                    ));
+                }
+            },
+            (None, false) => {},
         }
-        if let Some(ref config) = intermediate.vector_config {
-            config
-                .validate_for(&field_type)
-                .map_err(|e| anyhow::anyhow!("Field '{}': {e}", intermediate.name))?;
-        }
+        found::unless_found(found)?;
 
         // The first-class `deprecated` key wins, falling back to a `@deprecated`
         // directive. The key is what every sibling construct uses and what the
@@ -787,36 +911,49 @@ impl SchemaConverter {
             return Ok((None, None));
         };
 
-        if rest.path.is_empty() {
-            anyhow::bail!("{operation_kind} '{operation_name}': rest.path must not be empty.");
-        }
-        if !rest.path.starts_with('/') {
-            anyhow::bail!(
+        // The path's three checks read one value in order: the first it fails is reported.
+        let path_refused = if rest.path.is_empty() {
+            Some(format!("{operation_kind} '{operation_name}': rest.path must not be empty."))
+        } else if !rest.path.starts_with('/') {
+            Some(format!(
                 "{operation_kind} '{operation_name}': rest.path must start with '/', got {:?}.",
                 rest.path
-            );
-        }
-        if let Some(bad) = rest.path.chars().find(|c| matches!(c, '?' | '#')) {
-            anyhow::bail!(
-                "{operation_kind} '{operation_name}': rest.path must be a path only — it must \
-                 not contain {bad:?}. Got {:?}.",
-                rest.path
-            );
-        }
+            ))
+        } else {
+            rest.path.chars().find(|c| matches!(c, '?' | '#')).map(|bad| {
+                format!(
+                    "{operation_kind} '{operation_name}': rest.path must be a path only — it \
+                     must not contain {bad:?}. Got {:?}.",
+                    rest.path
+                )
+            })
+        };
+        let mut found: Vec<crate::diagnostic::Diagnostic> = path_refused
+            .into_iter()
+            .map(|message| {
+                crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    "rest.path",
+                    message,
+                )
+            })
+            .collect();
 
-        let method = match rest.method {
-            None => None,
-            Some(m) => {
-                let upper = m.to_ascii_uppercase();
-                if !matches!(upper.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
-                    anyhow::bail!(
+        let method = rest.method.map(|m| {
+            let upper = m.to_ascii_uppercase();
+            if !matches!(upper.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    "rest.method",
+                    format!(
                         "{operation_kind} '{operation_name}': rest.method {m:?} is not a \
                          supported HTTP method. Use one of GET, POST, PUT, PATCH, DELETE."
-                    );
-                }
-                Some(upper)
-            },
-        };
+                    ),
+                ));
+            }
+            upper
+        });
+        found::unless_found(found)?;
 
         Ok((Some(rest.path), method))
     }

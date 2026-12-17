@@ -1,15 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, bail};
-use fraiseql_core::schema::{
-    AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams, BoundOperator, CursorType,
-    InjectedParamSource, PaginationOrder, QueryDefinition, SourceKind, WhereBoundParameter,
+use anyhow::{Context, Result};
+use fraiseql_core::{
+    schema::{
+        AUTO_PARAM_NAMES, ArgumentDefinition, AutoParams, BoundOperator, CursorType,
+        InjectedParamSource, PaginationOrder, QueryDefinition, SourceKind, WhereBoundParameter,
+    },
+    utils::config_diagnostic::DiagnosticCode,
 };
 use tracing::warn;
 
-use super::{DeclaredTypeNames, SchemaConverter};
+use super::{DeclaredTypeNames, SchemaConverter, found};
 use crate::{
     config::toml_schema::PaginationPosture,
+    diagnostic::Diagnostic,
     schema::intermediate::{
         IntermediateArgument, IntermediateAutoParams, IntermediateQuery, IntermediateQueryDefaults,
     },
@@ -26,23 +30,33 @@ impl SchemaConverter {
     pub(super) fn parse_inject_source(raw: &str) -> Result<InjectedParamSource> {
         if let Some(claim) = raw.strip_prefix("jwt_optional:") {
             if claim.is_empty() {
-                bail!(
-                    "inject source 'jwt_optional:' requires a claim name (e.g. 'jwt_optional:act')"
-                );
+                return Err(found::refusal(
+                    DiagnosticCode::InvalidValue,
+                    "",
+                    "inject source 'jwt_optional:' requires a claim name (e.g. 'jwt_optional:act')",
+                ));
             }
             return Ok(InjectedParamSource::JwtOptional(claim.to_owned()));
         }
         if let Some(claim) = raw.strip_prefix("jwt:") {
             if claim.is_empty() {
-                bail!("inject source 'jwt:' requires a claim name (e.g. 'jwt:org_id')");
+                return Err(found::refusal(
+                    DiagnosticCode::InvalidValue,
+                    "",
+                    "inject source 'jwt:' requires a claim name (e.g. 'jwt:org_id')",
+                ));
             }
             return Ok(InjectedParamSource::Jwt(claim.to_owned()));
         }
-        bail!(
-            "Unknown inject source prefix in {raw:?}. \
+        Err(found::refusal(
+            DiagnosticCode::InvalidValue,
+            "",
+            format!(
+                "Unknown inject source prefix in {raw:?}. \
              Supported: 'jwt:<claim_name>' (e.g. 'jwt:org_id', 'jwt:sub'), and on a \
              mutation 'jwt_optional:<claim_name>' (e.g. 'jwt_optional:act')"
-        )
+            ),
+        ))
     }
 
     /// Refuse a `jwt_optional` source where an inject param filters rows (#1418): a
@@ -53,11 +67,15 @@ impl SchemaConverter {
         source: &InjectedParamSource,
     ) -> Result<()> {
         if let InjectedParamSource::JwtOptional(claim) = source {
-            bail!(
-                "{owner}: inject param '{param}' is 'jwt_optional:{claim}', but here it filters \
+            return Err(found::refusal(
+                DiagnosticCode::InvalidValue,
+                "",
+                format!(
+                    "{owner}: inject param '{param}' is 'jwt_optional:{claim}', but here it filters \
                  rows, and an absent claim cannot. 'jwt_optional' is for mutation arguments; \
                  use 'jwt:{claim}'."
-            );
+                ),
+            ));
         }
         Ok(())
     }
@@ -72,16 +90,21 @@ impl SchemaConverter {
         inject: indexmap::IndexMap<String, String>,
         row_filter: bool,
     ) -> Result<indexmap::IndexMap<String, InjectedParamSource>> {
-        inject
-            .into_iter()
-            .map(|(name, source)| {
-                if arg_names.contains(name.as_str()) {
-                    bail!(
-                        "Operation '{op_name}': inject param '{name}' conflicts with an explicit \
-                         argument name. Rename either the inject param or the argument."
-                    );
-                }
-                let parsed = Self::parse_inject_source(&source)?;
+        let mut found = Vec::new();
+        let mut converted = indexmap::IndexMap::new();
+        for (name, source) in inject {
+            let at = format!("inject_params.{name}");
+            if arg_names.contains(name.as_str()) {
+                found.push(Diagnostic::error(
+                    DiagnosticCode::DuplicateName,
+                    &at,
+                    format!(
+                        "Operation '{op_name}': inject param '{name}' conflicts with an \
+                         explicit argument name. Rename either the inject param or the argument."
+                    ),
+                ));
+            }
+            let parsed = Self::parse_inject_source(&source).and_then(|parsed| {
                 if row_filter {
                     Self::refuse_optional_row_filter(
                         &format!("Query '{op_name}'"),
@@ -89,9 +112,14 @@ impl SchemaConverter {
                         &parsed,
                     )?;
                 }
-                Ok((name, parsed))
-            })
-            .collect()
+                Ok(parsed)
+            });
+            if let Some(parsed) = found::keep(&mut found, &at, parsed)? {
+                converted.insert(name, parsed);
+            }
+        }
+        found::unless_found(found)?;
+        Ok(converted)
     }
 
     /// Convert `IntermediateQuery` to `QueryDefinition`
@@ -105,27 +133,54 @@ impl SchemaConverter {
         // than compiled into an artifact where nothing reads it. Before the relay
         // and count checks, which would otherwise answer "requires sql_source" to a
         // query that deliberately has none — a true statement about the wrong
-        // mistake.
-        Self::refuse_sql_settings_on_a_function_backed_query(&intermediate)?;
-        Self::refuse_reads_a_function_root_cannot_serve(&intermediate)?;
-        Self::refuse_a_document_column_the_runtime_does_not_read(&intermediate)?;
+        // mistake: those run only for a query no function backs.
+        //
+        // Every independent refusal is collected; a check that reads what another
+        // produced (the arguments, the page order) runs only once that one converted.
+        let mut found = Vec::new();
+        found::keep(
+            &mut found,
+            "",
+            Self::refuse_sql_settings_on_a_function_backed_query(&intermediate),
+        )?;
+        found::keep(
+            &mut found,
+            "",
+            Self::refuse_reads_a_function_root_cannot_serve(&intermediate),
+        )?;
+        let backed_by_a_function = intermediate.function.is_some();
+        if !backed_by_a_function {
+            found::keep(
+                &mut found,
+                "",
+                Self::refuse_a_document_column_the_runtime_does_not_read(&intermediate),
+            )?;
+        }
 
         // Validate relay constraints before conversion.
-        if intermediate.relay {
+        if intermediate.relay && !backed_by_a_function {
             if !intermediate.returns_list {
-                anyhow::bail!(
-                    "Query '{}': relay=true requires returns_list=true; \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::SchemaConflict,
+                    "relay",
+                    format!(
+                        "Query '{}': relay=true requires returns_list=true; \
                      Relay connections only apply to list queries",
-                    intermediate.name
-                );
+                        intermediate.name
+                    ),
+                ));
             }
             if intermediate.sql_source.is_none() {
-                anyhow::bail!(
-                    "Query '{}': relay=true requires sql_source to be set; \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::Missing,
+                    "sql_source",
+                    format!(
+                        "Query '{}': relay=true requires sql_source to be set; \
                      the compiler needs the view name to derive the cursor column \
                      (pk_{{snake_case(return_type)}})",
-                    intermediate.name
-                );
+                        intermediate.name
+                    ),
+                ));
             }
         }
 
@@ -133,51 +188,70 @@ impl SchemaConverter {
         // the failure where the author can see it: a `count = true` that produced
         // nothing would look exactly like a working schema until a client asked
         // for the field and got "not found in schema".
-        if intermediate.count {
+        if intermediate.count && !backed_by_a_function {
             if !intermediate.returns_list {
-                anyhow::bail!(
-                    "Query '{}': count=true requires returns_list=true; a single-item \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::SchemaConflict,
+                    "count",
+                    format!(
+                        "Query '{}': count=true requires returns_list=true; a single-item \
                      query has nothing to count",
-                    intermediate.name
-                );
+                        intermediate.name
+                    ),
+                ));
             }
             if intermediate.sql_source.is_none() {
-                anyhow::bail!(
-                    "Query '{}': count=true requires sql_source to be set; the count \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::Missing,
+                    "sql_source",
+                    format!(
+                        "Query '{}': count=true requires sql_source to be set; the count \
                      is issued as SELECT COUNT(*) against that view",
-                    intermediate.name
-                );
+                        intermediate.name
+                    ),
+                ));
             }
             if intermediate.relay {
-                anyhow::bail!(
-                    "Query '{}': count=true is redundant with relay=true — a Relay \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::SchemaConflict,
+                    "count",
+                    format!(
+                        "Query '{}': count=true is redundant with relay=true — a Relay \
                      connection already exposes `totalCount`, over the same rows. \
                      Drop count=true, or drop relay=true if you need offset paging \
                      with a total",
-                    intermediate.name
-                );
+                        intermediate.name
+                    ),
+                ));
             }
         }
 
-        let (arguments, where_bound) =
-            Self::convert_query_arguments(&intermediate.name, intermediate.arguments, declared)
-                .context(format!("Failed to convert query '{}'", intermediate.name))?;
+        let (arguments, where_bound) = found::keep(
+            &mut found,
+            "",
+            Self::convert_query_arguments(&intermediate.name, intermediate.arguments, declared),
+        )?
+        .unwrap_or_default();
         if !where_bound.is_empty() && intermediate.sql_source_kind.is_relation() {
-            anyhow::bail!(
-                "Query '{}': `from_where` fills a parameter of the function a query reads \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "arguments",
+                format!(
+                    "Query '{}': `from_where` fills a parameter of the function a query reads \
                  (sql_source_kind = \"function\"); this query reads a relation, whose \
                  `where` already reaches its columns.",
-                intermediate.name
-            );
+                    intermediate.name
+                ),
+            ));
         }
 
         let arg_names: HashSet<&str> = arguments.iter().map(|a| a.name.as_str()).collect();
-        let inject_params =
-            Self::convert_inject_params(&intermediate.name, &arg_names, intermediate.inject, true)
-                .context(format!(
-                    "Failed to convert inject params for query '{}'",
-                    intermediate.name
-                ))?;
+        let inject_params = found::keep(
+            &mut found,
+            "",
+            Self::convert_inject_params(&intermediate.name, &arg_names, intermediate.inject, true),
+        )?
+        .unwrap_or_default();
 
         // Determine auto_params using the priority chain:
         //   1. Relay:       always {where:T, order_by:T, limit:F, offset:F} (spec-mandated)
@@ -209,13 +283,16 @@ impl SchemaConverter {
             intermediate.returns_list,
             intermediate.relay,
             defaults.pagination_order,
-        )?;
-        let pagination_order = Self::function_root_pagination_order(
-            &intermediate.name,
-            intermediate.sql_source_kind,
-            pagination_order,
-            defaults.pagination_order,
-        )?;
+        )
+        .and_then(|resolved| {
+            Self::function_root_pagination_order(
+                &intermediate.name,
+                intermediate.sql_source_kind,
+                resolved,
+                defaults.pagination_order,
+            )
+        });
+        let pagination_order = found::keep(&mut found, "", pagination_order)?.flatten();
 
         if intermediate.returns_list && !intermediate.relay {
             Self::warn_auto_params(&intermediate.name, &auto_params, pagination_order.as_ref());
@@ -234,38 +311,54 @@ impl SchemaConverter {
         };
 
         // Validate additional_views entries as safe SQL identifiers.
-        for view in &intermediate.additional_views {
+        for (index, view) in intermediate.additional_views.iter().enumerate() {
             if !Self::is_safe_sql_identifier(view) {
-                anyhow::bail!(
-                    "Query '{}': additional_views entry {:?} is not a valid SQL identifier. \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidIdentifier,
+                    format!("additional_views[{index}]"),
+                    format!(
+                        "Query '{}': additional_views entry {:?} is not a valid SQL identifier. \
                      Use only letters, digits, and underscores (must start with a letter or \
                      underscore).",
-                    intermediate.name,
-                    view
-                );
+                        intermediate.name, view
+                    ),
+                ));
             }
         }
 
         // #846: the authored `rest` block reaches the compiled artifact here. Both this
         // site and its mutation counterpart used to write `None` unconditionally.
-        let (rest_path, rest_method) =
-            Self::convert_rest_annotation("Query", &intermediate.name, intermediate.rest)?;
+        let (rest_path, rest_method) = found::keep(
+            &mut found,
+            "",
+            Self::convert_rest_annotation("Query", &intermediate.name, intermediate.rest),
+        )?
+        .unwrap_or_default();
 
         // A streaming export delivers a sequence of rows; a single-item query has no
         // sequence to deliver. Refused at compile time rather than at the first
         // request, which is the last point the authored intent is still visible —
         // the same rule `convert_rest_annotation` applies to an unknown HTTP verb.
         if intermediate.rest_stream && !intermediate.returns_list {
-            anyhow::bail!(
-                "Query '{}': rest_stream = true requires a list-returning query. The \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "rest_stream",
+                format!(
+                    "Query '{}': rest_stream = true requires a list-returning query. The \
                  streaming representations (NDJSON, CSV, XLSX) deliver a sequence of \
                  rows, and this query returns one.",
-                intermediate.name
-            );
+                    intermediate.name
+                ),
+            ));
         }
 
-        let requires_actor =
-            super::parse_requires_actor("Query", &intermediate.name, &intermediate.requires_actor)?;
+        let requires_actor = found::keep(
+            &mut found,
+            "",
+            super::parse_requires_actor("Query", &intermediate.name, &intermediate.requires_actor),
+        )?
+        .unwrap_or_default();
+        found::unless_found(found)?;
 
         Ok(QueryDefinition {
             name: intermediate.name,
@@ -334,12 +427,16 @@ impl SchemaConverter {
                  FROM ...`) and remove jsonb_column."
             )
         };
-        bail!(
-            "Query '{}': jsonb_column = '{column}' is not a column the runtime reads. A query's \
+        Err(found::refusal(
+            DiagnosticCode::InvalidValue,
+            "jsonb_column",
+            format!(
+                "Query '{}': jsonb_column = '{column}' is not a column the runtime reads. A query's \
              rows are read from a document column named `data`, so this query would fail on its \
              first read. {remedy}",
-            query.name
-        )
+                query.name
+            ),
+        ))
     }
 
     /// Refuse the SQL-lowering settings beside a `function` declaration (#1329).
@@ -360,96 +457,117 @@ impl SchemaConverter {
             return Ok(());
         };
         let name = &query.name;
+        let mut found = Vec::new();
 
         if query.sql_source.is_some() {
-            bail!(
-                "Query '{name}': declares both sql_source and function = '{function}'. A root \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "sql_source",
+                format!(
+                    "Query '{name}': declares both sql_source and function = '{function}'. A root \
                  field resolves one way — from a relation or from a function — and there is no \
                  precedence rule between them. Drop whichever one this field does not use."
-            );
+                ),
+            ));
         }
         if query.relay {
-            bail!(
-                "Query '{name}': relay = true cannot be combined with function = '{function}'. A \
+            found.push(Diagnostic::error(DiagnosticCode::SchemaConflict, "relay", format!("Query '{name}': relay = true cannot be combined with function = '{function}'. A \
                  Relay connection pages by keyset over a view's cursor column, which a \
                  function-backed field has not got. Return the page from the function itself, as \
-                 a list."
-            );
+                 a list.")));
         }
         if query.count {
-            bail!(
-                "Query '{name}': count = true cannot be combined with function = '{function}'. \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "count",
+                format!(
+                    "Query '{name}': count = true cannot be combined with function = '{function}'. \
                  The sibling is issued as SELECT COUNT(*) over the query's view, and this field \
                  has none. Return the total from the function, in its own field."
-            );
+                ),
+            ));
         }
         if !query.inject.is_empty() {
-            bail!(
-                "Query '{name}': inject_params cannot be combined with function = '{function}'. \
+            found.push(Diagnostic::error(DiagnosticCode::SchemaConflict, "inject_params", format!("Query '{name}': inject_params cannot be combined with function = '{function}'. \
                  An injected param becomes a WHERE condition on the query's view, so on a \
                  function-backed field it would be accepted and never applied — and it is a \
                  scoping control, so dropping it widens the field rather than breaking it. The \
                  function runs as the caller and reads through the read bridge, where RLS and the \
-                 caller's own claims already apply."
-            );
+                 caller's own claims already apply.")));
         }
         if let Some(order) = query.pagination_order.as_deref() {
-            bail!(
-                "Query '{name}': pagination_order = '{order}' cannot be combined with function = \
+            found.push(Diagnostic::error(DiagnosticCode::SchemaConflict, "pagination_order", format!("Query '{name}': pagination_order = '{order}' cannot be combined with function = \
                  '{function}'. It names the total order a LIMIT/OFFSET page over a relation falls \
                  back to, and this field reads none. The function decides the order of what it \
-                 returns."
-            );
+                 returns.")));
         }
         if let Some(rest) = query.rest.as_ref() {
-            bail!(
-                "Query '{name}': a rest block (path '{}') cannot be combined with function = \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "rest",
+                format!(
+                    "Query '{name}': a rest block (path '{}') cannot be combined with function = \
                  '{function}'. A function-backed field is a GraphQL root field and is not \
                  exposed over REST at all: that surface is derived — it invents list/detail \
                  routes, filters and pagination from the type — and this field accepts none of \
                  them. Overriding a route it does not have would be accepted and never applied.",
-                rest.path
-            );
+                    rest.path
+                ),
+            ));
         }
         if query.rest_stream {
-            bail!(
-                "Query '{name}': rest_stream = true cannot be combined with function = \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "rest_stream",
+                format!(
+                    "Query '{name}': rest_stream = true cannot be combined with function = \
                  '{function}'. A streamed export reads the whole filtered relation and hands the \
                  rows over as they arrive; a function returns one value, whole."
-            );
+                ),
+            ));
         }
         if let Some(column) = query.jsonb_column.as_deref() {
-            bail!(
-                "Query '{name}': jsonb_column = '{column}' cannot be combined with function = \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "jsonb_column",
+                format!(
+                    "Query '{name}': jsonb_column = '{column}' cannot be combined with function = \
                  '{function}'. It names the column a row's document is extracted from, and this \
                  field reads no row — the function returns the document itself."
-            );
+                ),
+            ));
         }
         if let Some(ttl) = query.cache_ttl_seconds {
-            bail!(
-                "Query '{name}': cache_ttl_seconds = {ttl} cannot be combined with function = \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "cache_ttl_seconds",
+                format!(
+                    "Query '{name}': cache_ttl_seconds = {ttl} cannot be combined with function = \
                  '{function}'. A per-query TTL is applied to the row cache, keyed by the query's \
                  view, and this field reads none — so the number would be accepted and never \
                  applied. A function-backed field is not cached: every request runs the \
                  function."
-            );
+                ),
+            ));
         }
         if !query.additional_views.is_empty() {
-            bail!(
-                "Query '{name}': additional_views = {:?} cannot be combined with function = \
+            found.push(Diagnostic::error(
+                DiagnosticCode::SchemaConflict,
+                "additional_views",
+                format!(
+                    "Query '{name}': additional_views = {:?} cannot be combined with function = \
                  '{function}'. It names the views whose writes evict this query's cached rows, \
                  and a function-backed field caches none — every request runs the function — so \
                  the list would be accepted and never applied.",
-                query.additional_views
-            );
+                    query.additional_views
+                ),
+            ));
         }
         if !query.read_routing.is_default() {
-            bail!(
-                "Query '{name}': read_routing cannot be combined with function = '{function}'. It \
+            found.push(Diagnostic::error(DiagnosticCode::SchemaConflict, "read_routing", format!("Query '{name}': read_routing cannot be combined with function = '{function}'. It \
                  places this query's own reads on a primary or a replica, and a function-backed \
                  field issues none: the reads are the ones the function makes through the read \
-                 bridge, which are routed by their own queries."
-            );
+                 bridge, which are routed by their own queries.")));
         }
         if let Some(declared) = query.auto_params.as_ref() {
             let flags = [
@@ -458,16 +576,14 @@ impl SchemaConverter {
                 ("limit", declared.limit),
                 ("offset", declared.offset),
             ];
-            if let Some((flag, _)) = flags.into_iter().find(|(_, v)| *v == Some(true)) {
-                bail!(
-                    "Query '{name}': auto_params.{flag} = true cannot be combined with function = \
+            for (flag, _) in flags.into_iter().filter(|(_, v)| *v == Some(true)) {
+                found.push(Diagnostic::error(DiagnosticCode::SchemaConflict, format!("auto_params.{flag}"), format!("Query '{name}': auto_params.{flag} = true cannot be combined with function = \
                      '{function}'. Auto-params are lowered into the statement this field would \
                      have run. Declare the argument explicitly instead, and let the function act \
-                     on it."
-                );
+                     on it.")));
             }
         }
-        Ok(())
+        found::unless_found(found)
     }
 
     /// Refuse the reads a function root cannot serve, naming the query and the
@@ -486,34 +602,52 @@ impl SchemaConverter {
         }
         let name = &query.name;
         let Some(source) = query.sql_source.as_deref() else {
-            bail!(
-                "Query '{name}': sql_source_kind = \"function\" names no function. Set \
+            return Err(found::refusal(
+                DiagnosticCode::Missing,
+                "sql_source",
+                format!(
+                    "Query '{name}': sql_source_kind = \"function\" names no function. Set \
                  sql_source to the set-returning function this query reads from."
-            );
+                ),
+            ));
         };
-        let refused = if query.relay {
-            Some((
+        let refused = [
+            (
+                query.relay,
+                "relay",
                 "relay = true",
                 "a Relay connection pages by keyset over a cursor column of the relation",
-            ))
-        } else if query.rest_stream {
-            Some(("rest_stream = true", "a streamed export reads the relation by a cursor"))
-        } else if query.rest.is_some() {
-            Some((
+            ),
+            (
+                query.rest_stream,
+                "rest_stream",
+                "rest_stream = true",
+                "a streamed export reads the relation by a cursor",
+            ),
+            (
+                query.rest.is_some(),
+                "rest",
                 "a rest block",
                 "the REST surface derives list and detail routes over the relation",
-            ))
-        } else {
-            None
-        };
-        if let Some((setting, why)) = refused {
-            bail!(
-                "Query '{name}': {setting} cannot be combined with sql_source_kind = \
-                 \"function\" (sql_source '{source}'): {why}, and this query reads the rows \
-                 of one call. Return what it needs from the function, or read a view instead."
-            );
-        }
-        Ok(())
+            ),
+        ];
+        let found: Vec<Diagnostic> = refused
+            .into_iter()
+            .filter(|(set, ..)| *set)
+            .map(|(_, setting_key, setting, why)| {
+                Diagnostic::error(
+                    DiagnosticCode::SchemaConflict,
+                    setting_key,
+                    format!(
+                        "Query '{name}': {setting} cannot be combined with sql_source_kind = \
+                         \"function\" (sql_source '{source}'): {why}, and this query reads the \
+                         rows of one call. Return what it needs from the function, or read a \
+                         view instead."
+                    ),
+                )
+            })
+            .collect();
+        found::unless_found(found)
     }
 
     /// The page order of a function root: only one its author declared.
@@ -533,12 +667,16 @@ impl SchemaConverter {
             return Ok(resolved);
         }
         if posture == PaginationPosture::Refuse {
-            bail!(
-                "Query '{name}': sql_source_kind = \"function\" has no entity identity to \
+            return Err(found::refusal(
+                DiagnosticCode::Missing,
+                "pagination_order",
+                format!(
+                    "Query '{name}': sql_source_kind = \"function\" has no entity identity to \
                  derive a page order from, and [query_defaults] pagination_order = \"refuse\" \
                  needs a total order for every paginated read. Declare pagination_order = \
                  \"<column>\", a unique column the function returns."
-            );
+                ),
+            ));
         }
         Ok(None)
     }
@@ -551,35 +689,57 @@ impl SchemaConverter {
         authored: Vec<IntermediateArgument>,
         declared: &DeclaredTypeNames,
     ) -> Result<(Vec<ArgumentDefinition>, Vec<WhereBoundParameter>)> {
+        let mut found = Vec::new();
         let mut arguments = Vec::with_capacity(authored.len());
         let mut where_bound = Vec::new();
         let mut position = 0;
-        for mut argument in authored {
+        for (index, mut argument) in authored.into_iter().enumerate() {
+            let at = format!("arguments[{index}]");
             let is_parameter = !AUTO_PARAM_NAMES.contains(&argument.name.as_str());
             match argument.from_where.take() {
                 Some(operand) => {
-                    let (field, operator) =
-                        Self::parse_where_operand(query, &argument.name, &operand)?;
+                    let parsed = found::keep(
+                        &mut found,
+                        &at,
+                        Self::parse_where_operand(query, &argument.name, &operand),
+                    )?;
                     if !is_parameter {
-                        bail!(
-                            "Query '{query}': argument `{}` is an auto-param and cannot be \
-                             filled `from_where`",
-                            argument.name
-                        );
+                        found.push(Diagnostic::error(
+                            DiagnosticCode::DuplicateName,
+                            format!("{at}.from_where"),
+                            format!(
+                                "Query '{query}': argument `{}` is an auto-param and cannot be \
+                                 filled `from_where`",
+                                argument.name
+                            ),
+                        ));
                     }
-                    where_bound.push(WhereBoundParameter {
-                        argument: Self::convert_argument(argument, declared)?,
-                        field,
-                        operator,
-                        position,
-                    });
+                    let converted =
+                        found::keep(&mut found, &at, Self::convert_argument(argument, declared))?;
+                    if let (Some((field, operator)), Some(argument), true) =
+                        (parsed, converted, is_parameter)
+                    {
+                        where_bound.push(WhereBoundParameter {
+                            argument,
+                            field,
+                            operator,
+                            position,
+                        });
+                    }
                 },
-                None => arguments.push(Self::convert_argument(argument, declared)?),
+                None => {
+                    if let Some(argument) =
+                        found::keep(&mut found, &at, Self::convert_argument(argument, declared))?
+                    {
+                        arguments.push(argument);
+                    }
+                },
             }
             if is_parameter {
                 position += 1;
             }
         }
+        found::unless_found(found)?;
         Ok((arguments, where_bound))
     }
 
@@ -588,68 +748,102 @@ impl SchemaConverter {
     /// type, of the parameter's own type, on a query that takes `where`, and no two read
     /// the same operand.
     ///
+    /// `places` holds each query's place in the document's `queries`.
+    ///
     /// # Errors
     ///
-    /// The first parameter that fails one of those.
+    /// Refuses each parameter that fails one of those, under its query's place.
     pub(super) fn check_where_bound(
         queries: &[QueryDefinition],
+        places: &[usize],
         types: &[fraiseql_core::schema::TypeDefinition],
     ) -> Result<()> {
-        for query in queries.iter().filter(|q| !q.where_bound.is_empty() && !q.returns_count) {
+        let mut found = Vec::new();
+        for (query, place) in queries
+            .iter()
+            .zip(places)
+            .filter(|(q, _)| !q.where_bound.is_empty() && !q.returns_count)
+        {
             let name = &query.name;
+            let at = format!("queries[{place}]");
             if !query.auto_params.has_where {
-                bail!(
-                    "Query '{name}': `from_where` reads the request's `where`, and this query \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::SchemaConflict,
+                    format!("{at}.auto_params"),
+                    format!(
+                        "Query '{name}': `from_where` reads the request's `where`, and this query \
                      takes none. Enable auto_params.where on it."
-                );
+                    ),
+                ));
             }
             let Some(returned) = types.iter().find(|t| t.name == query.return_type.as_str()) else {
-                bail!(
-                    "Query '{name}': `from_where` reads a field of its return type '{}', \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::UnknownType,
+                    format!("{at}.return_type"),
+                    format!(
+                        "Query '{name}': `from_where` reads a field of its return type '{}', \
                      which is not a declared type",
-                    query.return_type
-                );
+                        query.return_type
+                    ),
+                ));
+                continue;
             };
             let mut seen = HashSet::new();
             for bound in &query.where_bound {
                 let parameter = &bound.argument.name;
                 let operand = bound.operand();
                 if !seen.insert(operand.clone()) {
-                    bail!(
-                        "Query '{name}': two parameters read `where.{operand}`; each operand \
+                    found.push(Diagnostic::error(
+                        DiagnosticCode::DuplicateName,
+                        format!("{at}.arguments"),
+                        format!(
+                            "Query '{name}': two parameters read `where.{operand}`; each operand \
                          fills one parameter"
-                    );
+                        ),
+                    ));
                 }
                 if query.arguments.iter().any(|a| a.name == *parameter)
                     || query.where_bound.iter().filter(|b| b.argument.name == *parameter).count()
                         > 1
                 {
-                    bail!("Query '{name}': parameter `{parameter}` is declared twice");
+                    found.push(Diagnostic::error(
+                        DiagnosticCode::DuplicateName,
+                        format!("{at}.arguments"),
+                        format!("Query '{name}': parameter `{parameter}` is declared twice"),
+                    ));
                 }
                 let Some(field) = returned.find_field(&bound.field) else {
-                    bail!(
-                        "Query '{name}': parameter `{parameter}` reads `where.{operand}`, and \
+                    found.push(Diagnostic::error(
+                        DiagnosticCode::UnknownField,
+                        format!("{at}.arguments"),
+                        format!(
+                            "Query '{name}': parameter `{parameter}` reads `where.{operand}`, and \
                          '{}' has no field `{}`",
-                        query.return_type,
-                        bound.field
-                    );
+                            query.return_type, bound.field
+                        ),
+                    ));
+                    continue;
                 };
                 let single_value = field.field_type.is_scalar()
                     || matches!(field.field_type, fraiseql_core::schema::FieldType::Enum(_));
                 if !single_value || field.field_type != bound.argument.arg_type {
-                    bail!(
-                        "Query '{name}': parameter `{parameter}` is {:?}, and the field it \
+                    found.push(Diagnostic::error(
+                        DiagnosticCode::InvalidValue,
+                        format!("{at}.arguments"),
+                        format!(
+                            "Query '{name}': parameter `{parameter}` is {:?}, and the field it \
                          reads, `{}.{}`, is {:?}: a parameter filled from `where` has the \
                          field's own scalar or enum type",
-                        bound.argument.arg_type,
-                        query.return_type,
-                        bound.field,
-                        field.field_type
-                    );
+                            bound.argument.arg_type,
+                            query.return_type,
+                            bound.field,
+                            field.field_type
+                        ),
+                    ));
                 }
             }
         }
-        Ok(())
+        found::unless_found(found)
     }
 
     /// `<field>.<op>`, as a `from_where` names it.
@@ -663,10 +857,14 @@ impl SchemaConverter {
             (!field.is_empty()).then(|| (field.to_string(), operator))
         });
         parsed.ok_or_else(|| {
-            anyhow::anyhow!(
-                "Query '{query}': argument `{argument}` has from_where = \"{operand}\"; \
+            found::refusal(
+                DiagnosticCode::InvalidValue,
+                "from_where",
+                format!(
+                    "Query '{query}': argument `{argument}` has from_where = \"{operand}\"; \
                  write `<field>.<op>`, a top-level field of the return type and one of \
                  eq, gt, gte, lt, lte"
+                ),
             )
         })
     }
@@ -677,11 +875,15 @@ impl SchemaConverter {
         declared: &DeclaredTypeNames,
     ) -> Result<ArgumentDefinition> {
         if let Some(operand) = &intermediate.from_where {
-            bail!(
-                "argument `{}` has from_where = \"{operand}\", which fills a parameter of the \
+            return Err(found::refusal(
+                DiagnosticCode::InvalidValue,
+                "from_where",
+                format!(
+                    "argument `{}` has from_where = \"{operand}\", which fills a parameter of the \
                  function a query reads; only a query's arguments take it",
-                intermediate.name
-            );
+                    intermediate.name
+                ),
+            ));
         }
         let arg_type = Self::parse_field_type(&intermediate.arg_type, declared)?;
 
@@ -788,38 +990,50 @@ impl SchemaConverter {
         };
 
         if !paginates {
-            bail!(
-                "Query '{name}': pagination_order = {authored:?} is set on a query that does \
+            return Err(found::refusal(
+                DiagnosticCode::SchemaMisplaced,
+                "pagination_order",
+                format!(
+                    "Query '{name}': pagination_order = {authored:?} is set on a query that does \
                  not paginate. It orders `LIMIT`/`OFFSET` pages, and this query has none — \
                  {}. Drop the setting, or enable limit/offset.",
-                if relay {
-                    "relay=true paginates by cursor, ordered by relay_cursor_column"
-                } else if returns_list {
-                    "auto_params disables both limit and offset"
-                } else {
-                    "it returns a single item"
-                }
-            );
+                    if relay {
+                        "relay=true paginates by cursor, ordered by relay_cursor_column"
+                    } else if returns_list {
+                        "auto_params disables both limit and offset"
+                    } else {
+                        "it returns a single item"
+                    }
+                ),
+            ));
         }
 
         if authored.eq_ignore_ascii_case("none") {
             if posture == PaginationPosture::Refuse {
-                bail!(
-                    "Query '{name}': pagination_order = \"none\" is refused — \
+                return Err(found::refusal(
+                    DiagnosticCode::InvalidValue,
+                    "pagination_order",
+                    format!(
+                        "Query '{name}': pagination_order = \"none\" is refused — \
                      [query_defaults] pagination_order = \"refuse\" says every paginated read \
                      in this deployment has a total order, with no exceptions. Declare a \
                      unique column instead, or change the posture."
-                );
+                    ),
+                ));
             }
             return Ok(None);
         }
 
         if !fraiseql_core::schema::is_safe_sql_identifier(authored) {
-            bail!(
-                "Query '{name}': pagination_order {authored:?} is not a valid SQL identifier. \
+            return Err(found::refusal(
+                DiagnosticCode::InvalidIdentifier,
+                "pagination_order",
+                format!(
+                    "Query '{name}': pagination_order {authored:?} is not a valid SQL identifier. \
                  Use only letters, digits and underscores — the value is interpolated into \
                  ORDER BY, not bound as a parameter."
-            );
+                ),
+            ));
         }
 
         Ok(Some(PaginationOrder::Column(authored.to_owned())))

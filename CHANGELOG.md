@@ -3068,6 +3068,21 @@ disagreed, and the promise was the part that was wrong.
   the types were one bulleted message. `reject_drifted_keys` and
   `validate_tenant_annotations` return a `Refused`; `drifted_keys` lists the diagnostics.
 
+- **A schema the compiler refuses while converting it lists every refusal in one run
+  (#1647).** Each type, field, query, mutation, input object, interface, subscription,
+  fact table and section is converted, and each refusal is a coded diagnostic pathed to
+  where it is declared (`types[0].fields[1].function`), where the first one alone was
+  reported. A refusal stops only what reads what it refuses: a refused field skips its
+  type's `vector_distance` and period checks, a refused type or query skips the
+  `from_where` check, and an unknown `[periods] default_zone` is reported once, not again
+  for each type that declares periods. The checks on the assembled schema run once
+  nothing earlier was refused. Each refusal was a first-only error exiting 1; it is now
+  refused input, exiting 2, with every diagnostic under `--json` and the validator's
+  warnings beside them. Each output-only attribute or directive an input field sets, and
+  each setting beside a function, is its own diagnostic, where the first was named. A new
+  code, `E-SCHEMA-CONFLICT`, is two settings of one declaration that cannot be combined,
+  or a setting that needs another turned on that is off.
+
 - **An MCP execution error's text is the GraphQL `errors` array (#3173).** A tool call or
   resource read the engine fails returns `{"errors": [<error>]}`, each error as `/graphql`
   renders it (`message`, `code`, `extensions`), where it returned the bare message. The

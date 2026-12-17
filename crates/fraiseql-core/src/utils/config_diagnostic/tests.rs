@@ -60,7 +60,7 @@ fn a_setting_made_twice_serializes_the_other_file_and_its_key() {
 
 /// Every code ever shipped, in the order it shipped. Tools match on these strings, so a
 /// code is never renamed or removed: this list only grows, and `ALL` keeps every entry.
-const SHIPPED: [&str; 24] = [
+const SHIPPED: [&str; 25] = [
     "E-CONFIG-RETIRED",
     "E-CONFIG-UNREAD",
     "E-CONFIG-UNAPPLIED",
@@ -85,6 +85,7 @@ const SHIPPED: [&str; 24] = [
     "E-TENANCY-MISSING-INJECT",
     "E-TENANCY-SHARED-AND-SCOPED",
     "E-TENANCY-UNDECLARED-TYPE",
+    "E-SCHEMA-CONFLICT",
 ];
 
 #[test]

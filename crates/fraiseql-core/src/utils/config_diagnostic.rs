@@ -93,11 +93,15 @@ pub enum DiagnosticCode {
     /// A type a root returns that carries no `@tenant_id` and is not listed as shared.
     #[serde(rename = "E-TENANCY-UNDECLARED-TYPE")]
     UndeclaredTenancy,
+    /// Two settings of one declaration that cannot be combined, or a setting that needs
+    /// another turned on that is off.
+    #[serde(rename = "E-SCHEMA-CONFLICT")]
+    SchemaConflict,
 }
 
 impl DiagnosticCode {
     /// Every code, in the order the documentation lists them.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Retired,
         Self::Unread,
         Self::Unapplied,
@@ -122,6 +126,7 @@ impl DiagnosticCode {
         Self::MissingTenantInject,
         Self::SharedAndScoped,
         Self::UndeclaredTenancy,
+        Self::SchemaConflict,
     ];
 
     /// The code as tools see it, such as `E-CONFIG-RETIRED`.
@@ -152,6 +157,7 @@ impl DiagnosticCode {
             Self::MissingTenantInject => "E-TENANCY-MISSING-INJECT",
             Self::SharedAndScoped => "E-TENANCY-SHARED-AND-SCOPED",
             Self::UndeclaredTenancy => "E-TENANCY-UNDECLARED-TYPE",
+            Self::SchemaConflict => "E-SCHEMA-CONFLICT",
         }
     }
 }

@@ -460,6 +460,7 @@ pub async fn compile_to_schema(
             auto_error_union: mutation_options.auto_error_union,
         },
     )
+    .map_err(|error| with_the_warnings(error, &validation_report))
     .context("Failed to convert schema to compiled format")?;
     if is_toml {
         refuse_a_settings_only_input(input_path_shown, &schema)?;
@@ -876,6 +877,27 @@ fn refuse_uncompilable_redis_urls(schema: &CompiledSchema) -> Result<()> {
             .map_err(anyhow::Error::msg)?;
     }
     Ok(())
+}
+
+/// A refused conversion's error, with the validator's warnings before its errors: one
+/// envelope lists everything the run found. Any other error is returned as it is.
+fn with_the_warnings(
+    error: anyhow::Error,
+    report: &crate::schema::validator::ValidationReport,
+) -> anyhow::Error {
+    match error.downcast::<crate::diagnostic::Refused>() {
+        Ok(refused) => crate::diagnostic::Refused {
+            what:        refused.what,
+            diagnostics: report
+                .errors
+                .iter()
+                .map(crate::diagnostic::Diagnostic::from)
+                .chain(refused.diagnostics)
+                .collect(),
+        }
+        .into(),
+        Err(error) => error,
+    }
 }
 
 /// Refuse `security.rules`, `security.field_auth` and `security.default_policy` (#983).

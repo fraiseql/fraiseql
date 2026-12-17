@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Result};
-use fraiseql_core::schema::{MutationDefinition, MutationOperation};
+use anyhow::Result;
+use fraiseql_core::{
+    schema::{MutationDefinition, MutationOperation},
+    utils::config_diagnostic::DiagnosticCode,
+};
 
-use super::{DeclaredTypeNames, SchemaConverter};
+use super::{DeclaredTypeNames, SchemaConverter, found};
+use crate::diagnostic::Diagnostic;
 
 /// The fields a cascade payload has of its own (`cascade_types::cascade_payload_type`).
 const PAYLOAD_OWN_FIELDS: [&str; 3] = ["entity", "cascade", "updatedFields"];
@@ -15,84 +19,115 @@ impl SchemaConverter {
         intermediate: IntermediateMutation,
         declared: &DeclaredTypeNames,
     ) -> Result<MutationDefinition> {
-        Self::refuse_sql_settings_beside_a_function(&intermediate)?;
-        let arguments = intermediate
-            .arguments
-            .into_iter()
-            .map(|a| Self::convert_argument(a, declared))
-            .collect::<Result<Vec<_>>>()
-            .context(format!("Failed to convert mutation '{}'", intermediate.name))?;
+        let mut found = Vec::new();
+        found::keep(&mut found, "", Self::refuse_sql_settings_beside_a_function(&intermediate))?;
+        let arguments = found::each(
+            &mut found,
+            "arguments",
+            intermediate.arguments.into_iter().enumerate(),
+            |a| Self::convert_argument(a, declared),
+        )?;
 
         let arg_names: HashSet<&str> = arguments.iter().map(|a| a.name.as_str()).collect();
-        let inject_params =
-            Self::convert_inject_params(&intermediate.name, &arg_names, intermediate.inject, false)
-                .context(format!(
-                    "Failed to convert inject params for mutation '{}'",
-                    intermediate.name
-                ))?;
+        let inject_params = found::keep(
+            &mut found,
+            "",
+            Self::convert_inject_params(&intermediate.name, &arg_names, intermediate.inject, false),
+        )?
+        .unwrap_or_default();
 
-        let operation = Self::parse_mutation_operation(
-            intermediate.operation.as_deref(),
-            intermediate.sql_source.as_deref(),
-        )?;
+        let operation = found::keep(
+            &mut found,
+            "",
+            Self::parse_mutation_operation(
+                intermediate.operation.as_deref(),
+                intermediate.sql_source.as_deref(),
+            ),
+        )?
+        .unwrap_or(MutationOperation::Custom);
 
         let deprecation = intermediate
             .deprecated
             .map(|d| fraiseql_core::schema::DeprecationInfo { reason: d.reason });
 
         // Validate invalidates_fact_tables entries as safe SQL identifiers.
-        for table in &intermediate.invalidates_fact_tables {
+        for (index, table) in intermediate.invalidates_fact_tables.iter().enumerate() {
             if !Self::is_safe_sql_identifier(table) {
-                anyhow::bail!(
-                    "Mutation '{}': invalidates_fact_tables entry {:?} is not a valid SQL \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidIdentifier,
+                    format!("invalidates_fact_tables[{index}]"),
+                    format!(
+                        "Mutation '{}': invalidates_fact_tables entry {:?} is not a valid SQL \
                      identifier. Use only letters, digits, and underscores (must start with \
                      a letter or underscore).",
-                    intermediate.name,
-                    table
-                );
+                        intermediate.name, table
+                    ),
+                ));
             }
         }
 
         // Validate invalidates_views entries as safe SQL identifiers.
-        for view in &intermediate.invalidates_views {
+        for (index, view) in intermediate.invalidates_views.iter().enumerate() {
             if !Self::is_safe_sql_identifier(view) {
-                anyhow::bail!(
-                    "Mutation '{}': invalidates_views entry {:?} is not a valid SQL \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidIdentifier,
+                    format!("invalidates_views[{index}]"),
+                    format!(
+                        "Mutation '{}': invalidates_views entry {:?} is not a valid SQL \
                      identifier. Use only letters, digits, and underscores (must start with \
                      a letter or underscore).",
-                    intermediate.name,
-                    view
-                );
+                        intermediate.name, view
+                    ),
+                ));
             }
         }
 
         // #846: see the query converter — one shared helper, validating loudly.
-        let (rest_path, rest_method) =
-            Self::convert_rest_annotation("Mutation", &intermediate.name, intermediate.rest)?;
+        let (rest_path, rest_method) = found::keep(
+            &mut found,
+            "",
+            Self::convert_rest_annotation("Mutation", &intermediate.name, intermediate.rest),
+        )?
+        .unwrap_or_default();
 
-        let requires_actor = super::parse_requires_actor(
-            "Mutation",
-            &intermediate.name,
-            &intermediate.requires_actor,
-        )?;
+        let requires_actor = found::keep(
+            &mut found,
+            "",
+            super::parse_requires_actor(
+                "Mutation",
+                &intermediate.name,
+                &intermediate.requires_actor,
+            ),
+        )?
+        .unwrap_or_default();
 
         // #1391: pg_tviews' affected set is merged into a cascade; without one there is
         // nothing to merge it into.
         if !intermediate.cascade_source.is_function() && !intermediate.cascade {
-            anyhow::bail!(
-                "Mutation `{}`: cascade_source = \"pg_tviews\" merges pg_tviews' affected set \
+            found.push(Diagnostic::error(
+                DiagnosticCode::InvalidValue,
+                "cascade_source",
+                format!(
+                    "Mutation `{}`: cascade_source = \"pg_tviews\" merges pg_tviews' affected set \
                  into the mutation's cascade, and this mutation has none; declare it `cascade = \
                  true`, or drop cascade_source",
-                intermediate.name
-            );
+                    intermediate.name
+                ),
+            ));
         }
 
-        let success_fields = Self::convert_success_fields(
-            &intermediate.name,
-            intermediate.cascade,
-            intermediate.success_fields,
-            declared,
-        )?;
+        let success_fields = found::keep(
+            &mut found,
+            "",
+            Self::convert_success_fields(
+                &intermediate.name,
+                intermediate.cascade,
+                intermediate.success_fields,
+                declared,
+            ),
+        )?
+        .unwrap_or_default();
+        found::unless_found(found)?;
 
         Ok(MutationDefinition {
             name: intermediate.name,
@@ -139,16 +174,15 @@ impl SchemaConverter {
             ("success_fields", !mutation.success_fields.is_empty()),
             ("rest", mutation.rest.is_some()),
         ];
-        if let Some((setting, _)) = declared.iter().find(|(_, set)| *set) {
-            anyhow::bail!(
-                "Mutation `{}`: `{setting}` cannot be declared beside `function = \"{function}\"`. \
+        let mut found = Vec::new();
+        for (setting, _) in declared.iter().filter(|(_, set)| *set) {
+            found.push(Diagnostic::error(DiagnosticCode::SchemaConflict, *setting, format!("Mutation `{}`: `{setting}` cannot be declared beside `function = \"{function}\"`. \
                  The function answers the mutation and writes through `fraiseql_query`, so no SQL \
                  function of this mutation runs for the setting to apply to: each mutation the \
                  function calls carries its own",
-                mutation.name
-            );
+                mutation.name)));
         }
-        Ok(())
+        found::unless_found(found)
     }
 
     /// Convert a mutation's `success_fields` (#1397), refusing any the cascade payload
@@ -164,37 +198,61 @@ impl SchemaConverter {
             return Ok(Vec::new());
         }
         if !cascade {
-            anyhow::bail!(
-                "Mutation `{mutation}`: success_fields are served on the cascade payload, and \
+            return Err(found::refusal(
+                DiagnosticCode::SchemaConflict,
+                "success_fields",
+                format!(
+                    "Mutation `{mutation}`: success_fields are served on the cascade payload, and \
                  this mutation has none; declare it `cascade = true`, or drop success_fields"
-            );
+                ),
+            ));
         }
+        let mut found = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut converted = Vec::with_capacity(fields.len());
-        for field in fields {
+        for (index, field) in fields.into_iter().enumerate() {
             let name = field.name.clone();
             if PAYLOAD_OWN_FIELDS.contains(&name.as_str()) || name.starts_with("__") {
-                anyhow::bail!(
-                    "Mutation `{mutation}`: success_fields `{name}` is a name the payload \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::DuplicateName,
+                    format!("success_fields[{index}].name"),
+                    format!(
+                        "Mutation `{mutation}`: success_fields `{name}` is a name the payload \
                      already has (`entity`, `cascade`, `updatedFields`, `__typename`)"
-                );
+                    ),
+                ));
             }
             if !seen.insert(name.clone()) {
-                anyhow::bail!("Mutation `{mutation}`: success_fields declares `{name}` twice");
+                found.push(Diagnostic::error(
+                    DiagnosticCode::DuplicateName,
+                    format!("success_fields[{index}].name"),
+                    format!("Mutation `{mutation}`: success_fields declares `{name}` twice"),
+                ));
             }
-            let definition = Self::convert_field(field, declared)
-                .context(format!("Mutation `{mutation}`: success_fields `{name}`"))?;
+            let Some(definition) = found::keep(
+                &mut found,
+                &format!("success_fields[{index}]"),
+                Self::convert_field(field, declared),
+            )?
+            else {
+                continue;
+            };
             let leaf = definition.field_type.is_scalar()
                 || matches!(definition.field_type, fraiseql_core::schema::FieldType::Enum(_));
             if !leaf {
-                anyhow::bail!(
-                    "Mutation `{mutation}`: success_fields `{name}` is a {}, not a scalar or \
+                found.push(Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    format!("success_fields[{index}]"),
+                    format!(
+                        "Mutation `{mutation}`: success_fields `{name}` is a {}, not a scalar or \
                      an enum: a success field is one value the function computes",
-                    definition.field_type
-                );
+                        definition.field_type
+                    ),
+                ));
             }
             converted.push(definition);
         }
+        found::unless_found(found)?;
         Ok(converted)
     }
 
@@ -242,10 +300,14 @@ impl SchemaConverter {
             // sends the reader looking for a casing bug that is not there.
             Some(_) => {
                 let authored = operation.unwrap_or_default();
-                anyhow::bail!(
-                    "Unknown mutation operation: {authored}. Expected one of CREATE, INSERT, \
+                Err(found::refusal(
+                    DiagnosticCode::InvalidValue,
+                    "operation",
+                    format!(
+                        "Unknown mutation operation: {authored}. Expected one of CREATE, INSERT, \
                      UPDATE, DELETE or CUSTOM (any case)."
-                )
+                    ),
+                ))
             },
         }
     }

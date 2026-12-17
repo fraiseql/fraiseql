@@ -230,6 +230,14 @@ tenant claim, an injection that leaves the tenant out, a type both shared and pe
 and each type a root returns that is neither. When no type carries `@tenant_id` at all,
 that is said once, and the types are not each listed again as undeclared.
 
+Converting the document to the compiled schema is held to it too: one run lists each
+type, field, query, mutation, input object, interface, subscription, fact table and
+section the compiler refuses, each pathed to where it is declared. A refusal stops only
+what reads what it refuses: a type whose field is refused is not checked for its
+`vector_distance` fields or its periods, a refused type or query stops the `from_where`
+check, and an unknown `[periods] default_zone` is said once. A refused run lists the
+validator's warnings too, before its errors, with severity `warning`.
+
 In `config`, `table` is dotted (`security.rate_limiting`) and empty for a top-level key;
 `key` is `null` when the whole table is refused; `replacement` is what to write instead,
 when there is something; `belongs_in` names the file a misplaced setting belongs in, when
@@ -267,6 +275,14 @@ its own exit status.
 | `E-TENANCY-MISSING-INJECT` | An explicit `inject_params` that leaves out the tenant of the `@tenant_id` type it returns |
 | `E-TENANCY-SHARED-AND-SCOPED` | A type listed in `[tenancy] shared_types` that also carries `@tenant_id` |
 | `E-TENANCY-UNDECLARED-TYPE` | A type a root returns that carries no `@tenant_id` and is not listed in `[tenancy] shared_types` |
+| `E-SCHEMA-CONFLICT` | Two settings of one declaration that cannot be combined, or a setting that needs another turned on that is off |
+
+A schema refusal is coded by what is wrong, not by where it is found:
+
+- `X` needs `Y`, and `Y` is not set: `E-SCHEMA-MISSING`.
+- `X` needs `Y` turned on (`Y = true`), or `X` cannot be combined with `Y`:
+  `E-SCHEMA-CONFLICT`.
+- A value its key does not take in that place: `E-SCHEMA-INVALID-VALUE`.
 
 ### Exit Codes
 

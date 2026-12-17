@@ -4,6 +4,7 @@
 
 mod cascade_types;
 mod directives;
+mod found;
 pub mod functions;
 mod identity;
 mod interface_conformance;
@@ -32,6 +33,7 @@ use fraiseql_core::{
         DimensionColumn, DimensionPath, FactTableMetadata, FilterColumn, MeasureColumn, SqlType,
     },
     schema::{CompiledSchema, FieldType},
+    utils::config_diagnostic::DiagnosticCode,
 };
 use fraiseql_functions::FunctionsConfig;
 use tracing::{info, warn};
@@ -51,6 +53,17 @@ const DEFAULT_FUNCTION_MODULE_DIR: &str = "functions";
 
 /// Converts intermediate format to compiled format
 pub struct SchemaConverter;
+
+/// The project's `[periods] default_zone`, as a type that declares periods reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DefaultZone<'a> {
+    /// The project declares no zone.
+    Unset,
+    /// The project's zone was refused, once, where it is declared.
+    Refused,
+    /// A zone the time-zone database knows.
+    Known(&'a str),
+}
 
 /// The author-declared enum, interface, union and custom-scalar names of one schema
 /// (`#923`, extended by `#1018`).
@@ -289,19 +302,27 @@ impl SchemaConverter {
         // ordinary `QueryDefinition`, so the capability exists and has a supported spelling.
         // Refusing here — the `#779` disposition — names it, instead of accepting a second
         // spelling that does nothing.
+        //
+        // Every refusal of the stages below is collected in `found`; a stage that reads
+        // another's output runs only when that one found nothing.
+        let mut found: Vec<crate::diagnostic::Diagnostic> = Vec::new();
         if let Some(aggregates) = intermediate.aggregate_queries.as_ref().filter(|a| !a.is_empty())
         {
             let names: Vec<&str> = aggregates.iter().map(|a| a.name.as_str()).collect();
-            anyhow::bail!(
-                "This schema declares {} aggregate_queries entry/entries ({}), which no \
-                 compile path lowers into the compiled schema — `CompiledSchema` has no \
-                 field for them, so they would vanish silently.\n\nDeclare them as \
-                 `[[analytics.queries]]` in fraiseql.toml instead (#624): each entry \
-                 becomes a real list-returning, view-backed query. Then remove the \
-                 `aggregate_queries` block from the authored schema.",
-                aggregates.len(),
-                names.join(", ")
-            );
+            found.push(crate::diagnostic::Diagnostic::error(
+                DiagnosticCode::SchemaRetired,
+                "aggregate_queries",
+                format!(
+                    "This schema declares {} aggregate_queries entry/entries ({}), which no \
+                     compile path lowers into the compiled schema — `CompiledSchema` has no \
+                     field for them, so they would vanish silently.\n\nDeclare them as \
+                     `[[analytics.queries]]` in fraiseql.toml instead (#624): each entry \
+                     becomes a real list-returning, view-backed query. Then remove the \
+                     `aggregate_queries` block from the authored schema.",
+                    aggregates.len(),
+                    names.join(", ")
+                ),
+            ));
         }
 
         // #923: collect the declared enum / interface / union names BEFORE the arrays are
@@ -316,34 +337,53 @@ impl SchemaConverter {
         // is its only route. Routing it here rather than converting it as an object type is
         // what keeps the compiled schema GraphQL-legal: an argument may only be typed with
         // an input type (§3.10).
-        let (input_marked_types, mut object_types): (Vec<_>, Vec<_>) =
-            intermediate.types.into_iter().partition(|t| t.is_input);
+        //
+        // Each keeps its place in the document's `types`, which a refusal's path names.
+        let (input_marked_types, object_types): (Vec<_>, Vec<_>) =
+            intermediate.types.into_iter().enumerate().partition(|(_, t)| t.is_input);
+        let (object_places, mut object_types): (Vec<usize>, Vec<_>) =
+            object_types.into_iter().unzip();
         let inaccessible_fields = Self::take_inaccessible_fields(&mut object_types);
 
         // A period's flags are read in the project's default zone where a row has none:
-        // checked once, as written into every flag.
-        let default_zone = intermediate.periods.as_ref().map(|p| p.default_zone.as_str());
-        if let Some(zone) = default_zone {
-            if !fraiseql_core::schema::period::is_known_zone(zone) {
-                anyhow::bail!(
-                    "`[periods] default_zone` {zone:?} is not a time zone the time-zone \
-                     database knows: name one as it does, such as \"Europe/Paris\" or \"UTC\""
-                );
-            }
-        }
-        if let Some(input) = input_marked_types.iter().find(|t| !t.periods.is_empty()) {
-            anyhow::bail!(
-                "Input object '{}' declares `periods`. A period's flags are computed when a row \
-                 is read; an input object is a value the client sends. Remove `periods`.",
-                input.name
-            );
+        // checked once, as written into every flag. A zone refused here is refused once: a
+        // type's periods are then not converted, and its other checks still run.
+        let default_zone = match intermediate.periods.as_ref().map(|p| p.default_zone.as_str()) {
+            None => DefaultZone::Unset,
+            Some(zone) if fraiseql_core::schema::period::is_known_zone(zone) => {
+                DefaultZone::Known(zone)
+            },
+            Some(zone) => {
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    "periods.default_zone",
+                    format!(
+                        "`[periods] default_zone` {zone:?} is not a time zone the time-zone \
+                         database knows: name one as it does, such as \"Europe/Paris\" or \
+                         \"UTC\""
+                    ),
+                ));
+                DefaultZone::Refused
+            },
+        };
+        for (place, input) in input_marked_types.iter().filter(|(_, t)| !t.periods.is_empty()) {
+            found.push(crate::diagnostic::Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                format!("types[{place}].periods"),
+                format!(
+                    "Input object '{}' declares `periods`. A period's flags are computed when a \
+                     row is read; an input object is a value the client sends. Remove \
+                     `periods`.",
+                    input.name
+                ),
+            ));
         }
 
-        let types = object_types
-            .into_iter()
-            .map(|t| Self::convert_type(t, &declared, default_zone))
-            .collect::<Result<Vec<_>>>()
-            .context("Failed to convert types")?;
+        let types =
+            found::each(&mut found, "types", object_places.into_iter().zip(object_types), |t| {
+                Self::convert_type(t, &declared, default_zone)
+            })?;
+        let types_converted = found.is_empty();
 
         // Extract query_defaults before consuming intermediate.queries.
         // unwrap_or_default() → all-true, matching historical behaviour when no
@@ -369,9 +409,13 @@ impl SchemaConverter {
         // Convert queries. A query that opted into `count` emits a second,
         // derived `<name>Count` definition (#938) — built by `count_sibling` so
         // its tenancy, role and filter inheritance has exactly one definition.
+        // Each converted query keeps its place in the document's `queries`; a count
+        // sibling takes its query's.
+        let queries_found = found.len();
         let mut queries: Vec<fraiseql_core::schema::QueryDefinition> =
             Vec::with_capacity(intermediate.queries.len());
-        for mut q in intermediate.queries {
+        let mut query_places: Vec<usize> = Vec::with_capacity(intermediate.queries.len());
+        for (place, mut q) in intermediate.queries.into_iter().enumerate() {
             IntermediateInjectDefaults::apply_to(
                 &query_defaults_inject,
                 &mut q.inject,
@@ -379,34 +423,53 @@ impl SchemaConverter {
                 &q.name,
             )?;
             let wants_count = q.count;
-            let converted = Self::convert_query(q, &defaults, &declared)
-                .context("Failed to convert queries")?;
+            let Some(converted) = found::keep(
+                &mut found,
+                &format!("queries[{place}]"),
+                Self::convert_query(q, &defaults, &declared),
+            )?
+            else {
+                continue;
+            };
             let sibling = wants_count.then(|| converted.count_sibling());
             queries.push(converted);
-            queries.extend(sibling);
+            query_places.push(place);
+            if let Some(sibling) = sibling {
+                queries.push(sibling);
+                query_places.push(place);
+            }
         }
 
         // A generated sibling must not silently displace an author's own query of
         // the same name — whichever won, the other would vanish from the schema
         // with no diagnostic.
         let mut seen: HashSet<&str> = HashSet::new();
-        for q in &queries {
+        for (q, place) in queries.iter().zip(&query_places) {
             if !seen.insert(q.name.as_str()) {
-                anyhow::bail!(
-                    "Query name '{}' is declared twice. A `count = true` query generates \
-                     '<name>Count'; rename the conflicting query or drop count=true.",
-                    q.name
-                );
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::DuplicateName,
+                    format!("queries[{place}].name"),
+                    format!(
+                        "Query name '{}' is declared twice. A `count = true` query generates \
+                         '<name>Count'; rename the conflicting query or drop count=true.",
+                        q.name
+                    ),
+                ));
             }
         }
 
-        Self::check_where_bound(&queries, &types)?;
+        // The `from_where` bound reads every query's arguments against the types they
+        // return: it runs once both converted.
+        if types_converted && found.len() == queries_found {
+            found::keep(&mut found, "", Self::check_where_bound(&queries, &query_places, &types))?;
+        }
 
         // Convert mutations
-        let mutations = intermediate
-            .mutations
-            .into_iter()
-            .map(|mut m| {
+        let mutations = found::each(
+            &mut found,
+            "mutations",
+            intermediate.mutations.into_iter().enumerate(),
+            |mut m| {
                 IntermediateInjectDefaults::apply_to(
                     &mutation_defaults_inject,
                     &mut m.inject,
@@ -414,9 +477,8 @@ impl SchemaConverter {
                     &m.name,
                 )?;
                 Self::convert_mutation(m, &declared)
-            })
-            .collect::<Result<Vec<_>>>()
-            .context("Failed to convert mutations")?;
+            },
+        )?;
 
         // Convert enums
         let enums = intermediate.enums.into_iter().map(Self::convert_enum).collect::<Vec<_>>();
@@ -425,16 +487,26 @@ impl SchemaConverter {
         // lifted out of `types` above. Both routes land in one registry, so a duplicate
         // between them is an authoring conflict and is refused rather than shadowed.
         let mut input_objects = intermediate.input_types;
-        for marked in input_marked_types {
-            let lifted = Self::input_object_from_marked_type(marked)?;
+        for (place, marked) in input_marked_types {
+            let at = format!("types[{place}]");
+            let Some(lifted) =
+                found::keep(&mut found, &at, Self::input_object_from_marked_type(marked))?
+            else {
+                continue;
+            };
             if input_objects.iter().any(|existing| existing.name == lifted.name) {
-                anyhow::bail!(
-                    "'{}' is declared both in `input_types` and as a type marked \
-                     `is_input: true`. Keep exactly one declaration — two definitions of one \
-                     input object cannot be reconciled, and whichever won would depend on \
-                     compile order.",
-                    lifted.name
-                );
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::DuplicateName,
+                    at,
+                    format!(
+                        "'{}' is declared both in `input_types` and as a type marked \
+                         `is_input: true`. Keep exactly one declaration — two definitions of \
+                         one input object cannot be reconciled, and whichever won would depend \
+                         on compile order.",
+                        lifted.name
+                    ),
+                ));
+                continue;
             }
             input_objects.push(lifted);
         }
@@ -442,46 +514,80 @@ impl SchemaConverter {
             input_objects.into_iter().map(Self::convert_input_object).collect::<Vec<_>>();
 
         // Convert interfaces
-        let interfaces = intermediate
-            .interfaces
-            .into_iter()
-            .map(|i| Self::convert_interface(i, &declared))
-            .collect::<Result<Vec<_>>>()
-            .context("Failed to convert interfaces")?;
+        let interfaces = found::each(
+            &mut found,
+            "interfaces",
+            intermediate.interfaces.into_iter().enumerate(),
+            |i| Self::convert_interface(i, &declared),
+        )?;
 
         // Convert unions
         let unions = intermediate.unions.into_iter().map(Self::convert_union).collect::<Vec<_>>();
 
         // Convert subscriptions
-        let subscriptions = intermediate
-            .subscriptions
-            .into_iter()
-            .map(|s| Self::convert_subscription(s, &declared))
-            .collect::<Result<Vec<_>>>()
-            .context("Failed to convert subscriptions")?;
+        let subscriptions = found::each(
+            &mut found,
+            "subscriptions",
+            intermediate.subscriptions.into_iter().enumerate(),
+            |s| Self::convert_subscription(s, &declared),
+        )?;
 
         // Convert custom directives
-        let directives = intermediate
-            .directives
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| Self::convert_directive(d, &declared))
-            .collect::<Result<Vec<_>>>()
-            .context("Failed to convert directives")?;
+        let directives = found::each(
+            &mut found,
+            "directives",
+            intermediate.directives.unwrap_or_default().into_iter().enumerate(),
+            |d| Self::convert_directive(d, &declared),
+        )?;
 
         // Convert fact tables from Vec<IntermediateFactTable> to HashMap<String, FactTableMetadata>
-        let fact_tables = intermediate
-            .fact_tables
-            .unwrap_or_default()
-            .into_iter()
-            .map(|ft| {
+        let fact_tables = found::each(
+            &mut found,
+            "fact_tables",
+            intermediate.fact_tables.unwrap_or_default().into_iter().enumerate(),
+            |ft| {
                 let metadata = Self::convert_fact_table(ft)?;
                 for message in Self::fact_table_warnings(&metadata) {
                     warn!(fact_table = metadata.table_name.as_str(), "{message}");
                 }
                 Ok((metadata.table_name.clone(), metadata))
-            })
-            .collect::<Result<_>>()?;
+            },
+        )?
+        .into_iter()
+        .collect();
+
+        // H: the sections the compiled schema carries.
+        let federation = found::keep(
+            &mut found,
+            "",
+            intermediate
+                .federation_config
+                .map(serde_json::from_value)
+                .transpose()
+                .context("federation_config: invalid JSON structure")
+                .and_then(|federation| {
+                    Self::with_inaccessible_fields(federation, inaccessible_fields)
+                }),
+        )?
+        .flatten();
+        let observers_config = match intermediate.observers_config {
+            None => None,
+            Some(observers_config) => found::keep(
+                &mut found,
+                "observers_config",
+                Self::observers_config(observers_config),
+            )?,
+        };
+        let custom_scalars = found::each(
+            &mut found,
+            "custom_scalars",
+            intermediate.custom_scalars.unwrap_or_default().into_iter().enumerate(),
+            Self::convert_custom_scalar,
+        )?;
+
+        // I, on the assembled schema, reads what A–H converted: it runs once they found
+        // nothing. A warning is never found here: the validator reported it already.
+        found::unless_found(found)?;
 
         let mut compiled = CompiledSchema {
             types,
@@ -499,14 +605,7 @@ impl SchemaConverter {
             sources: intermediate.sources.clone().unwrap_or_default(), /* #573 scheduled ingress
                                                                         * sources */
             subscribable, // @subscribable capture-trigger declarations (#366)
-            federation: Self::with_inaccessible_fields(
-                intermediate
-                    .federation_config
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .context("federation_config: invalid JSON structure")?,
-                inaccessible_fields,
-            )?,
+            federation,
             security: intermediate
                 .security
                 .map(serde_json::from_value)
@@ -517,45 +616,7 @@ impl SchemaConverter {
                 .map(serde_json::from_value)
                 .transpose()
                 .context("auth: invalid PKCE OAuth-client structure (#621)")?,
-            observers_config: intermediate
-                .observers_config
-                .map(|mut oc| {
-                    // #631: `handlers` reaching this seam (SDK-authored
-                    // `observers_config.handlers`, bypassing the TOML
-                    // validator's #612 bail) must fail the compile, not land in
-                    // the compiled schema as decoration the runtime never
-                    // reads. An observer is a `tb_observer` row, declared in `observers`
-                    // or added through the admin API. An EMPTY array is inert boilerplate some
-                    // exporters emit — strip it so `deny_unknown_fields` on the
-                    // compiled type does not reject it.
-                    match oc.get("handlers").and_then(serde_json::Value::as_array) {
-                        Some(handlers) if !handlers.is_empty() => {
-                            anyhow::bail!(
-                                "observers_config declares {} handler(s), but compiled \
-                                 handlers are not a runtime concept (#631): the runtime \
-                                 loads observers from the `tb_observer` table, which holds \
-                                 the observers the schema declares and those the admin API \
-                                 adds. Declare them in the schema's `observers`, or add them \
-                                 with `POST /api/observers`, and remove `handlers`.",
-                                handlers.len()
-                            );
-                        },
-                        Some(_) => {
-                            if let Some(map) = oc.as_object_mut() {
-                                map.remove("handlers");
-                            }
-                        },
-                        None => {},
-                    }
-                    if oc.get("redis_url").is_some() {
-                        anyhow::bail!(
-                            "{}",
-                            crate::config::toml_schema::observers::REDIS_URL_REFUSED
-                        );
-                    }
-                    serde_json::from_value(oc).context("observers_config: invalid JSON structure")
-                })
-                .transpose()?,
+            observers_config,
             subscriptions_config: intermediate.subscriptions_config, /* Subscriptions config from
                                                                       * TOML */
             validation_config: intermediate.validation_config, // Validation limits from TOML
@@ -574,15 +635,12 @@ impl SchemaConverter {
         };
 
         // Populate custom scalars from intermediate schema
-        if let Some(custom_scalars_vec) = intermediate.custom_scalars {
-            for scalar_def in custom_scalars_vec {
-                let custom_type = Self::convert_custom_scalar(scalar_def)?;
-                compiled
-                    .derived
-                    .custom_scalars
-                    .register(custom_type.name.clone(), custom_type)
-                    .context("Failed to register custom scalar")?;
-            }
+        for custom_type in custom_scalars {
+            compiled
+                .derived
+                .custom_scalars
+                .register(custom_type.name.clone(), custom_type)
+                .context("Failed to register custom scalar")?;
         }
 
         compiled.observers = observers::compile(&declared_observers, &compiled)?;
@@ -598,11 +656,13 @@ impl SchemaConverter {
         // tables would only fail later, at runtime — reject it here instead.
         if let Some(ref cl) = compiled.changelog {
             if cl.expose && !compiled.observers_config.as_ref().is_some_and(|o| o.enabled) {
-                anyhow::bail!(
+                return Err(found::refusal(
+                    DiagnosticCode::SchemaConflict,
+                    "changelog_config.expose",
                     "[changelog] expose = true requires [observers] to be enabled: the tables \
-                     it exposes (tb_entity_change_log, tb_transport_checkpoint) are installed by \
-                     the observer system."
-                );
+                     it exposes (tb_entity_change_log, tb_transport_checkpoint) are installed \
+                     by the observer system.",
+                ));
             }
             // #497: the change-log surface is a per-database stream, not a federated
             // value type — the injected `EntityChangeLog` type and `entity_change_logs`
@@ -668,6 +728,54 @@ impl SchemaConverter {
         Ok(compiled)
     }
 
+    /// The compiled `observers_config` section.
+    ///
+    /// # Errors
+    ///
+    /// Refuses non-empty `handlers` and a `redis_url`, each where it is written.
+    fn observers_config(
+        mut oc: serde_json::Value,
+    ) -> Result<fraiseql_core::schema::ObserversConfig> {
+        let mut found = Vec::new();
+        // #631: `handlers` reaching this seam (SDK-authored `observers_config.handlers`, which
+        // the TOML validator's #612 refusal never saw) must fail the compile, not land in the
+        // compiled schema as decoration the runtime never reads. An observer is a
+        // `tb_observer` row, declared in `observers` or added through the admin API. An
+        // EMPTY array is inert boilerplate some exporters emit — strip it so
+        // `deny_unknown_fields` on the compiled type does not reject it.
+        match oc.get("handlers").and_then(serde_json::Value::as_array) {
+            Some(handlers) if !handlers.is_empty() => {
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::SchemaMisplaced,
+                    "handlers",
+                    format!(
+                        "observers_config declares {} handler(s), but compiled handlers are \
+                         not a runtime concept (#631): the runtime loads observers from the \
+                         `tb_observer` table, which holds the observers the schema declares and \
+                         those the admin API adds. Declare them in the schema's `observers`, or \
+                         add them with `POST /api/observers`, and remove `handlers`.",
+                        handlers.len()
+                    ),
+                ));
+            },
+            Some(_) => {
+                if let Some(map) = oc.as_object_mut() {
+                    map.remove("handlers");
+                }
+            },
+            None => {},
+        }
+        if oc.get("redis_url").is_some() {
+            found.push(crate::diagnostic::Diagnostic::error(
+                DiagnosticCode::SchemaMisplaced,
+                "redis_url",
+                crate::config::toml_schema::observers::REDIS_URL_REFUSED,
+            ));
+        }
+        found::unless_found(found)?;
+        serde_json::from_value(oc).context("observers_config: invalid JSON structure")
+    }
+
     /// Merge the `@inaccessible` fields lifted off the authored types into the
     /// compiled `federation` block.
     ///
@@ -688,13 +796,17 @@ impl SchemaConverter {
                 .iter()
                 .flat_map(|(ty, fields)| fields.iter().map(move |f| format!("{ty}.{f}")))
                 .collect();
-            anyhow::bail!(
-                "`@inaccessible` on {} needs federation: it hides a field from the \
-                 supergraph, and this schema has no enabled `federation` section, so the \
-                 field would stay visible. Enable federation, or remove the directive and \
-                 the field.",
-                named.join(", ")
-            );
+            return Err(found::refusal(
+                DiagnosticCode::SchemaConflict,
+                "federation_config",
+                format!(
+                    "`@inaccessible` on {} needs federation: it hides a field from the \
+                     supergraph, and this schema has no enabled `federation` section, so the \
+                     field would stay visible. Enable federation, or remove the directive and \
+                     the field.",
+                    named.join(", ")
+                ),
+            ));
         };
         for (ty, fields) in hidden {
             federation.inaccessible_fields.entry(ty).or_default().extend(fields);
@@ -954,23 +1066,34 @@ impl SchemaConverter {
     /// section, which was removed: its measures are declared in `measures`.
     pub(crate) fn convert_fact_table(ft: IntermediateFactTable) -> Result<FactTableMetadata> {
         let owner = format!("Fact table '{}'", ft.table_name);
+        let mut found = Vec::new();
         if ft.native_measures.is_some() {
-            anyhow::bail!(
-                "{owner}: `native_measures` was removed. Declare each one as a measure, with its \
-                 `sql_type`, and its column as `measures[].column`: {{\"name\": \"volume\", \
-                 \"sql_type\": \"bigint\", \"nullable\": false, \"column\": \"volume_total\"}}"
-            );
+            found.push(crate::diagnostic::Diagnostic::error(
+                DiagnosticCode::SchemaRetired,
+                "native_measures",
+                format!(
+                    "{owner}: `native_measures` was removed. Declare each one as a measure, \
+                     with its `sql_type`, and its column as `measures[].column`: \
+                     {{\"name\": \"volume\", \"sql_type\": \"bigint\", \"nullable\": false, \
+                     \"column\": \"volume_total\"}}"
+                ),
+            ));
         }
-        let inject_params = ft
-            .inject_params
-            .into_iter()
-            .map(|(column, source)| {
-                let parsed = Self::parse_inject_source(&source)
-                    .with_context(|| format!("{owner}: inject param '{column}'"))?;
-                Self::refuse_optional_row_filter(&owner, &column, &parsed)?;
-                Ok((column, parsed))
-            })
-            .collect::<Result<indexmap::IndexMap<_, _>>>()?;
+        let mut inject_params = indexmap::IndexMap::new();
+        for (column, source) in ft.inject_params {
+            let parsed = Self::parse_inject_source(&source)
+                .with_context(|| format!("{owner}: inject param '{column}'"))
+                .and_then(|parsed| {
+                    Self::refuse_optional_row_filter(&owner, &column, &parsed)?;
+                    Ok(parsed)
+                });
+            if let Some(parsed) =
+                found::keep(&mut found, &format!("inject_params.{column}"), parsed)?
+            {
+                inject_params.insert(column, parsed);
+            }
+        }
+        found::unless_found(found)?;
         Ok(FactTableMetadata {
             table_name: ft.table_name,
             type_name: ft.type_name,
@@ -1084,12 +1207,17 @@ pub(crate) fn parse_requires_actor(
 
     tokens
         .iter()
-        .map(|token| {
+        .enumerate()
+        .map(|(index, token)| {
             ActorType::from_token(token).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "{operation_kind} '{operation_name}': requires_actor entry '{token}' is not a \
-                     known actor type. Valid values: {}",
-                    ActorType::ALL.map(ActorType::as_str).join(", ")
+                found::refusal(
+                    DiagnosticCode::InvalidValue,
+                    format!("requires_actor[{index}]"),
+                    format!(
+                        "{operation_kind} '{operation_name}': requires_actor entry '{token}' is \
+                         not a known actor type. Valid values: {}",
+                        ActorType::ALL.map(ActorType::as_str).join(", ")
+                    ),
                 )
             })
         })

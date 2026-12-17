@@ -1,7 +1,10 @@
-use anyhow::{Context, Result};
-use fraiseql_core::schema::{SubscriptionDefinition, SubscriptionFilter, filter_path};
+use anyhow::Result;
+use fraiseql_core::{
+    schema::{SubscriptionDefinition, SubscriptionFilter, filter_path},
+    utils::config_diagnostic::DiagnosticCode,
+};
 
-use super::{DeclaredTypeNames, SchemaConverter};
+use super::{DeclaredTypeNames, SchemaConverter, found};
 use crate::schema::intermediate::IntermediateSubscription;
 
 impl SchemaConverter {
@@ -10,38 +13,48 @@ impl SchemaConverter {
         declared: &DeclaredTypeNames,
     ) -> Result<SubscriptionDefinition> {
         let name = intermediate.name;
-        let arguments = intermediate
-            .arguments
-            .into_iter()
-            .map(|a| Self::convert_argument(a, declared))
-            .collect::<Result<Vec<_>>>()
-            .context(format!("Failed to convert subscription '{name}'"))?;
+        let mut found = Vec::new();
+        let arguments = found::each(
+            &mut found,
+            "arguments",
+            intermediate.arguments.into_iter().enumerate(),
+            |a| Self::convert_argument(a, declared),
+        )?;
 
         // Convert filter conditions to SubscriptionFilter. Each path is written as the JSON
         // pointer every runtime reader reads alike, whichever spelling the author used
         // (`$.id`, `id`, `/id`).
+        let filter_found = found.len();
         let filter = intermediate
             .filter
             .map(|f| {
-                let argument_paths = f
-                    .conditions
-                    .into_iter()
-                    .map(|c| {
+                let argument_paths = found::each(
+                    &mut found,
+                    "filter.conditions",
+                    f.conditions.into_iter().enumerate(),
+                    |c| {
                         let path = filter_path::to_pointer(&c.path).map_err(|e| {
-                            anyhow::anyhow!(
-                                "subscription '{name}' filters argument '{}' by {e}",
-                                c.argument
+                            found::refusal(
+                                DiagnosticCode::InvalidValue,
+                                "path",
+                                format!(
+                                    "subscription '{name}' filters argument '{}' by {e}",
+                                    c.argument
+                                ),
                             )
                         })?;
                         Ok((c.argument, path))
-                    })
-                    .collect::<Result<_>>()?;
+                    },
+                )?
+                .into_iter()
+                .collect();
                 Ok::<_, anyhow::Error>(SubscriptionFilter {
                     argument_paths,
                     static_filters: Vec::new(),
                 })
             })
             .transpose()?;
+        let filter_converted = found.len() == filter_found;
 
         // Convert deprecation
         let deprecation = intermediate
@@ -67,9 +80,16 @@ impl SchemaConverter {
         // fails **open** and the subscription delivers every event on its topic. Same
         // shape as `vector_distance`, where a dangling field reference is already a
         // compile error.
-        if let Some(violation) = subscription.filter_violation() {
-            anyhow::bail!("{violation}");
+        if filter_converted {
+            if let Some(violation) = subscription.filter_violation() {
+                found.push(crate::diagnostic::Diagnostic::error(
+                    DiagnosticCode::InvalidValue,
+                    "filter",
+                    violation,
+                ));
+            }
         }
+        found::unless_found(found)?;
 
         Ok(subscription)
     }

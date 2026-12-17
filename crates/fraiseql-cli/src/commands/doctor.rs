@@ -318,7 +318,8 @@ pub(crate) fn refusal_hint(diagnostic: &ConfigDiagnostic) -> String {
             | DiagnosticCode::NothingScoped
             | DiagnosticCode::MissingTenantInject
             | DiagnosticCode::SharedAndScoped
-            | DiagnosticCode::UndeclaredTenancy,
+            | DiagnosticCode::UndeclaredTenancy
+            | DiagnosticCode::SchemaConflict,
             _,
         ) => format!("{spelling} was refused; see the detail"),
     }
