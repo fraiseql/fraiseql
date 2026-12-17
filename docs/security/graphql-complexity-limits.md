@@ -171,14 +171,16 @@ than one `stream_batch_size` batch is charged again per batch as it is delivered
 [Long deliveries](#long-deliveries)). `per_request_max` applies to every call. A refused
 mutation writes nothing; a stream refused before its first message sends no row.
 
-The tenant budgets apply when the embedder lends the server's tenant registry with
-`GrpcServiceBuilder::cost_budgets(..)`. The tenant charged is the `tenant_id` claim of
-the call's authenticated principal; a call with no claim, anonymous or not, is held to
-`per_request_max` alone, and a tenant named in request metadata (`x-tenant-id`) is never
-charged. A schema that sets `per_tenant_per_minute_default` refuses to build a service
-without the registry. A tenant's own budgets, set through the tenant-quota API, live only
-in the registry, so a deployment that sets them and not the default must lend it too, or
-its gRPC calls are held to `per_request_max` alone.
+The tenant budgets apply when the embedder lends a tenant registry with
+`GrpcServiceBuilder::cost_budgets(..)`, holding the tenants it charges and their own
+budgets. The tenant charged is the `tenant_id` claim of the call's authenticated
+principal; a call with no claim, anonymous or not, is held to `per_request_max` alone, and
+a tenant named in request metadata (`x-tenant-id`) is never charged. A schema that sets
+`per_tenant_per_minute_default` refuses to build a service without the registry. The
+registry is one the embedder builds for the service: the gRPC service is not built for a
+deployment that runs the tenancy runtime (see
+[gRPC](../architecture/grpc.md#mounting-it-as-an-embedder)), so the registry a server's
+`[tenancy.runtime]` dispatches tenants through refuses it.
 
 ### Long deliveries
 

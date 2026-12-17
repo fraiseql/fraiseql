@@ -188,7 +188,8 @@ A few cases are answered differently:
   it reaches the default tenant only on one of `default_hosts`.
 - **When both `Host` and `:authority` are present, `Host` is used.**
 - **gRPC is outside host routing.** The gRPC service serves the executor it is built with
-  and never resolves a tenant from `:authority`, so this setting does not apply to it.
+  and dispatches no tenants, so it is not built for a deployment that runs the tenancy
+  runtime: see [gRPC](../architecture/grpc.md#mounting-it-as-an-embedder).
 - **Arrow Flight calls are authenticated.** Each one resolves its tenant from its session,
   so this setting changes nothing for Flight.
 - **MCP answers a refused tool call inside the protocol,** as it does any refused tool

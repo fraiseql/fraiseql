@@ -98,7 +98,7 @@ pub struct DynamicGrpcService {
     /// rather than built here, so a status message carries what a GraphQL error would.
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
     /// The tenant registry whose cost budgets a call is charged to, keyed on the
-    /// authenticated principal's tenant claim.
+    /// authenticated principal's tenant claim. A call is refused while it serves tenants.
     cost_budgets:    Option<Arc<TenantExecutorRegistry>>,
 }
 
@@ -141,6 +141,17 @@ impl DynamicGrpcService {
         method: &str,
         req: http::Request<TonicBody>,
     ) -> http::Response<TonicBody> {
+        // The registry lent at build may have been installed in a server's state since:
+        // from then on the deployment runs the tenancy runtime, which this service does not
+        // serve. Refused before the principal is resolved or anything is read.
+        if lent_to_a_tenancy_runtime(self.cost_budgets.as_ref()) {
+            warn!(method = %method, "gRPC call refused: the service's registry serves tenants");
+            return grpc_error_response(
+                tonic::Code::FailedPrecondition,
+                "This service is not served under the tenancy runtime",
+            );
+        }
+
         let Some(op) = self.dispatch.get(method) else {
             return grpc_error_response(
                 tonic::Code::Unimplemented,
@@ -860,17 +871,42 @@ impl tower::Service<http::Request<TonicBody>> for DynamicGrpcService {
 // Service construction
 // ---------------------------------------------------------------------------
 
+/// Whether `registry`, the one lent to charge cost budgets, is one a server's requests
+/// dispatch tenants through: the deployment runs the tenancy runtime.
+fn lent_to_a_tenancy_runtime(registry: Option<&Arc<TenantExecutorRegistry>>) -> bool {
+    registry.is_some_and(|registry| registry.serves_tenants())
+}
+
+/// Whether the deployment a [`GrpcServiceBuilder`]'s service is mounted in runs the tenancy
+/// runtime (`[tenancy.runtime]`): the choice every embedder states when it builds one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrpcTenancy {
+    /// One tenant: every caller is served from the one executor the service is built with.
+    Single,
+    /// The tenancy runtime: each request is served from its tenant's executor. The service
+    /// does not dispatch tenants, so it is not built for such a deployment.
+    Runtime,
+}
+
 /// Builds a [`DynamicGrpcService`] from a compiled schema and descriptor file.
 ///
 /// The service serves the one `executor` it is given, for every caller: it does not
-/// dispatch tenants (#1550). The server binary mounts no gRPC service; an embedder that
-/// runs the tenancy runtime must not mount this over the default executor for tenant
-/// traffic, since a tenant's request would be answered from the default database.
+/// dispatch tenants (#1550). The server binary mounts no gRPC service. An embedder states
+/// with [`GrpcTenancy`] whether its deployment runs the tenancy runtime, and
+/// [`build`](Self::build) refuses [`GrpcTenancy::Runtime`]. It also refuses a registry lent
+/// with [`cost_budgets`](Self::cost_budgets) that a server's state dispatches tenants
+/// through, and a service built before its registry was installed so refuses each call
+/// from then on, `FAILED_PRECONDITION`, before anything is read.
+///
+/// The builder sees only what it is given: an embedder that runs the tenancy runtime, names
+/// [`GrpcTenancy::Single`] and lends no registry is not detected, and its service answers
+/// every tenant's call from the one executor.
 ///
 /// What [`new`](Self::new) takes, an embedder must decide about. What a setter takes is
 /// optional, and leaving the setter out means the service goes without it.
 pub struct GrpcServiceBuilder {
     executor:        Arc<fraiseql_core::runtime::Executor>,
+    tenancy:         GrpcTenancy,
     #[cfg(feature = "auth")]
     identity:        crate::identity::RequestIdentity,
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
@@ -883,7 +919,7 @@ pub struct GrpcServiceBuilder {
 impl GrpcServiceBuilder {
     /// A builder for the service over `executor`'s schema, serving every call on `executor`,
     /// resolving principals against `identity`, and sanitizing error text with
-    /// `error_sanitizer`.
+    /// `error_sanitizer`, for a deployment of `tenancy`.
     ///
     /// The schema is the executor's: the one its clients are served, without the
     /// operations only the server's functions call. A method naming such an operation is
@@ -893,9 +929,11 @@ impl GrpcServiceBuilder {
         executor: Arc<fraiseql_core::runtime::Executor>,
         #[cfg(feature = "auth")] identity: crate::identity::RequestIdentity,
         error_sanitizer: Arc<crate::config::ErrorSanitizer>,
+        tenancy: GrpcTenancy,
     ) -> Self {
         Self {
             executor,
+            tenancy,
             #[cfg(feature = "auth")]
             identity,
             error_sanitizer,
@@ -911,8 +949,9 @@ impl GrpcServiceBuilder {
     /// metadata. A call with no tenant claim is charged `per_request_max` alone.
     ///
     /// Required when the schema sets `[security.cost_budget]
-    /// per_tenant_per_minute_default`; a tenant's own budgets, set through the tenant-quota
-    /// API, live only in the registry, so they apply only when it is lent here.
+    /// per_tenant_per_minute_default`. `registry` holds the tenants the service charges and
+    /// their own budgets, as the embedder registers them; it is never one a server's state
+    /// dispatches tenants through, which refuses the service.
     #[must_use]
     pub fn cost_budgets(mut self, registry: Arc<TenantExecutorRegistry>) -> Self {
         self.cost_budgets = Some(registry);
@@ -959,10 +998,13 @@ impl GrpcServiceBuilder {
     /// service, or the dispatch table cannot be built from it; and if the schema sets a
     /// per-tenant cost window (`[security.cost_budget] per_tenant_per_minute_default`) and
     /// no registry was lent with [`cost_budgets`](Self::cost_budgets), whose calls would
-    /// otherwise go uncharged.
+    /// otherwise go uncharged; and if the deployment runs the tenancy runtime: the builder
+    /// was given [`GrpcTenancy::Runtime`], or a registry a server's state dispatches tenants
+    /// through.
     pub fn build(self) -> Result<Option<GrpcServices>, FraiseQLError> {
         let Self {
             executor,
+            tenancy,
             #[cfg(feature = "auth")]
             identity,
             error_sanitizer,
@@ -976,6 +1018,14 @@ impl GrpcServiceBuilder {
             Some(cfg) if cfg.enabled => cfg,
             _ => return Ok(None),
         };
+
+        if tenancy == GrpcTenancy::Runtime || lent_to_a_tenancy_runtime(cost_budgets.as_ref()) {
+            return Err(FraiseQLError::validation(
+                "gRPC: the service serves the one executor it is built with to every caller \
+                 and dispatches no tenants, so it is not built for a deployment that runs the \
+                 tenancy runtime (`[tenancy.runtime]`).",
+            ));
+        }
 
         let tenant_window = schema
             .security

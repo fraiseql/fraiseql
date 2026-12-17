@@ -223,7 +223,11 @@ fn cost(document: &str) -> u64 {
 
 /// What `acme`'s minute window of `window` has taken: the most it still admits, subtracted.
 pub fn spent(state: &AppState, window: u64) -> u64 {
-    let registry = state.tenant_registry().unwrap();
+    spent_in(state.tenant_registry().unwrap(), window)
+}
+
+/// [`spent`], in `registry`.
+pub fn spent_in(registry: &TenantExecutorRegistry, window: u64) -> u64 {
     for spent in 0..=window {
         #[allow(clippy::cast_possible_truncation)] // Reason: a test window of a few units
         let left = (window - spent) as usize;
@@ -650,8 +654,13 @@ mod grpc {
     }
 
     /// Call `CreateUser` as `acme`, against a window of `window`: the call's
-    /// `grpc-status`, whether it named a wait, and the state it ran on.
-    async fn create(witness: &Arc<Witness>, window: usize) -> (String, bool, AppState) {
+    /// `grpc-status`, whether it named a wait, and the registry it was charged to. The
+    /// registry is the service's own, never installed in a server's state: one that is
+    /// refuses the service.
+    async fn create(
+        witness: &Arc<Witness>,
+        window: usize,
+    ) -> (String, bool, Arc<TenantExecutorRegistry>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("descriptor.binpb");
         std::fs::write(&path, descriptor_set().encode_to_vec()).unwrap();
@@ -662,7 +671,7 @@ mod grpc {
             ..fraiseql_core::schema::GrpcConfig::default()
         });
         let executor = executor(schema.clone(), witness);
-        let state = state(&executor, window);
+        let registry = registry(&AppState::new(Arc::clone(&executor)), &executor, window);
         let issuer = TestIssuer::start().await;
         let validator = OidcValidator::new(OidcConfig {
             issuer: Some(issuer.issuer().to_string()),
@@ -677,9 +686,10 @@ mod grpc {
             executor,
             crate::identity::RequestIdentity::default(),
             Arc::new(crate::config::ErrorSanitizer::disabled()),
+            crate::routes::grpc::GrpcTenancy::Single,
         )
         .oidc_validator(Arc::new(validator))
-        .cost_budgets(Arc::clone(state.tenant_registry().unwrap()))
+        .cost_budgets(Arc::clone(&registry))
         .build()
         .unwrap()
         .unwrap()
@@ -700,7 +710,7 @@ mod grpc {
         let get = |name: &str| headers.get(name).or_else(|| trailers.get(name)).cloned();
         let status =
             get("grpc-status").map_or_else(String::new, |v| v.to_str().unwrap().to_string());
-        (status, get("retry-after-ms").is_some(), state)
+        (status, get("retry-after-ms").is_some(), registry)
     }
 
     #[tokio::test]
@@ -717,9 +727,9 @@ mod grpc {
     #[tokio::test]
     async fn a_hook_read_the_window_refuses_is_resource_exhausted_with_its_wait() {
         let measured = Arc::new(Witness::default());
-        let (_, _, state) = create(&measured, 1_000).await;
+        let (_, _, registry) = create(&measured, 1_000).await;
         #[allow(clippy::cast_possible_truncation)] // Reason: a test window of a few units
-        let write = spent(&state, 1_000) as usize;
+        let write = spent_in(&registry, 1_000) as usize;
 
         let witness = Witness::reading();
         let (status, waits, _) = create(&witness, write).await;

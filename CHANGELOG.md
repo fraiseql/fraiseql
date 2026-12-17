@@ -37,6 +37,18 @@ disagreed, and the promise was the part that was wrong.
   `lookup` ignore letter case, one trailing dot and a port. `TenancyRuntimeConfig` has the
   fields `unmapped_host` and `default_hosts`.
 
+- **The gRPC service is not built for a deployment that runs `[tenancy.runtime]`;
+  embedders only.** It serves the one executor it is built with to every caller and
+  dispatches no tenants. `GrpcServiceBuilder::new` takes a fourth argument,
+  `GrpcTenancy::Single` or `GrpcTenancy::Runtime`, and `build` refuses `Runtime`. It also
+  refuses a registry lent with `cost_budgets` that a server's state dispatches tenants
+  through, and a service built before its registry was installed answers each call
+  `FAILED_PRECONDITION` from then on, before anything is read. The registry lent for cost
+  budgets is one the embedder builds and fills for the service. `AppState`'s
+  `tenant_registry` field is no longer public: install a registry with
+  `with_tenant_registry` and read it with `tenant_registry()`. See
+  `docs/architecture/grpc.md`.
+
 - **`fraiseql_server::error::ErrorExtensions` has an `identifier` field (#3173);
   embedders only.** A literal that builds one adds `identifier: None`.
 

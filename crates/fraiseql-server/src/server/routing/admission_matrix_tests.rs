@@ -744,10 +744,14 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::Grpc => match check {
+            // The refusal, in `GrpcServiceBuilder::build` and `handle_request`, is pinned by
+            // `tenancy_runtime::*` in `tests/grpc_transport_e2e_test.rs`.
             HostRouting => Different(
                 Some(at("fraiseql-server/src/routes/grpc/mod.rs", "handle_request", ".tenant")),
-                "the gRPC service does not dispatch tenants: it serves the one executor it is \
-                 built with, and never resolves a tenant from `:authority`",
+                "the gRPC service dispatches no tenants: it serves the one executor it is built \
+                 with and never resolves a tenant from `:authority`, so it is refused at build \
+                 for a deployment that runs the tenancy runtime, and a call is refused once the \
+                 registry it was lent serves tenants",
             ),
             TrustedDocuments | StructuralLimits | SingleRootField => NotApplicable(
                 "the client sends no GraphQL document: a call names its method, which the \

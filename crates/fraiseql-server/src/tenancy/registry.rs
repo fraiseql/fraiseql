@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -521,6 +521,9 @@ pub struct TenantExecutorRegistry {
     /// cost window for every registered tenant that does not set its own
     /// `cost_budget_per_minute`.
     default_minute_budget: Option<u64>,
+    /// Whether a server's requests dispatch tenants through this registry: set when it is
+    /// installed with `AppState::with_tenant_registry`, and never cleared.
+    serves_tenants: AtomicBool,
     /// Runs where an update has read the entry it replaces and not yet replaced it.
     #[cfg(test)]
     pause_before_replacing_an_entry: std::sync::OnceLock<PauseHook>,
@@ -550,9 +553,24 @@ impl TenantExecutorRegistry {
             tenants: DashMap::new(),
             held: DashMap::new(),
             default_minute_budget,
+            serves_tenants: AtomicBool::new(false),
             #[cfg(test)]
             pause_before_replacing_an_entry: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Whether a server's requests dispatch tenants through this registry: it was installed
+    /// with `AppState::with_tenant_registry`, which is what runs the tenancy runtime. A
+    /// registry built only to charge a transport's cost budgets reports `false`.
+    #[must_use]
+    pub fn serves_tenants(&self) -> bool {
+        self.serves_tenants.load(Ordering::Acquire)
+    }
+
+    /// Record that a server's requests dispatch tenants through this registry. Called by
+    /// `AppState::with_tenant_registry` alone; nothing clears it.
+    pub(crate) fn mark_serving_tenants(&self) {
+        self.serves_tenants.store(true, Ordering::Release);
     }
 
     #[cfg(test)]

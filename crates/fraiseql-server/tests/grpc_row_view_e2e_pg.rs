@@ -504,6 +504,7 @@ async fn build(
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+        grpc::GrpcTenancy::Single,
     )
     .build()
     .map(|services| services.expect("gRPC is enabled").service)

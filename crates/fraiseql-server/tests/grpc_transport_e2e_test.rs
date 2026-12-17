@@ -80,6 +80,7 @@ fn builder(
         #[cfg(feature = "auth")]
         identity,
         error_sanitizer,
+        grpc::GrpcTenancy::Single,
     )
 }
 
@@ -3934,5 +3935,171 @@ mod function_only_operations {
         assert!(unlike.is_empty(), "S answered unlike S′:\n{}", unlike.join("\n"));
         let listed = &s.iter().find(|(method, _)| *method == "ListUsers").unwrap().1;
         assert!(listed.contains("Alice"), "a public method is served: {listed}");
+    }
+}
+
+/// The service serves the one executor it is built with to every caller and dispatches no
+/// tenants, so it is not built for a deployment that runs the tenancy runtime: one an
+/// embedder names, or one whose registry, installed in a server's state, is lent to it.
+mod tenancy_runtime {
+    use fraiseql_server::{
+        routes::graphql::AppState,
+        tenancy::{TenantExecutorRegistry, registry::TenantQuota},
+    };
+
+    use super::*;
+
+    /// An executor over the suite's schema, its descriptor written to `dir`, reading
+    /// `adapter`.
+    fn executor(dir: &std::path::Path, adapter: &Arc<FailingAdapter>) -> Arc<Executor> {
+        let schema = build_grpc_schema(&write_descriptor(dir));
+        Arc::new(Executor::new(schema, Arc::clone(adapter)))
+    }
+
+    /// A registry whose default executor and tenant `ta`'s are both `executor`: the shape
+    /// an embedder builds to charge the cost budgets of a service over one executor.
+    fn registry_over(executor: &Arc<Executor>) -> Arc<TenantExecutorRegistry> {
+        let registry =
+            TenantExecutorRegistry::new(Arc::new(arc_swap::ArcSwap::from(Arc::clone(executor))));
+        registry.upsert_with_quota("ta", Arc::clone(executor), TenantQuota::default());
+        Arc::new(registry)
+    }
+
+    /// A server's state that dispatches tenants through `registry`.
+    fn installed(registry: &Arc<TenantExecutorRegistry>) -> AppState {
+        AppState::new(Arc::clone(&registry.default_executor()))
+            .with_tenant_registry(Arc::clone(registry))
+    }
+
+    /// The builder over `executor`, for a deployment of `tenancy`.
+    fn builder_for(
+        executor: Arc<Executor>,
+        tenancy: grpc::GrpcTenancy,
+    ) -> grpc::GrpcServiceBuilder {
+        #[cfg(feature = "auth")]
+        std::sync::LazyLock::force(&LEDGER);
+        grpc::GrpcServiceBuilder::new(
+            executor,
+            #[cfg(feature = "auth")]
+            fraiseql_server::identity::RequestIdentity::default(),
+            Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+            tenancy,
+        )
+    }
+
+    /// The text of the error `built` must be.
+    fn refusal(
+        built: Result<Option<grpc::GrpcServices>, fraiseql_core::error::FraiseQLError>,
+    ) -> String {
+        match built {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("the service must be refused"),
+        }
+    }
+
+    /// An empty `GetUser` call, anonymous: its `grpc-status`.
+    async fn get_user(svc: &DynamicGrpcService) -> Option<String> {
+        let fds = build_descriptor_set();
+        let pool = prost_reflect::DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
+        let request = prost_reflect::DynamicMessage::new(
+            pool.get_message_by_name("fraiseql.v1.GetUserRequest").unwrap(),
+        );
+        send_grpc(svc, "GetUser", &request.encode_to_vec()).await.1
+    }
+
+    /// An embedder that names the tenancy runtime is refused the service.
+    #[test]
+    fn a_service_for_the_tenancy_runtime_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = Arc::new(FailingAdapter::new());
+
+        let refused = refusal(
+            builder_for(executor(tmp.path(), &adapter), grpc::GrpcTenancy::Runtime).build(),
+        );
+
+        assert!(refused.contains("[tenancy.runtime]"), "{refused}");
+    }
+
+    /// Lent the registry a server's state dispatches tenants through, a service over that
+    /// runtime's own default executor is refused, though the embedder named one tenant.
+    #[test]
+    fn the_runtimes_default_executor_is_refused_though_single_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = Arc::new(FailingAdapter::new());
+        let registry = registry_over(&executor(tmp.path(), &adapter));
+        let _state = installed(&registry);
+
+        let refused = refusal(
+            builder_for(Arc::clone(&registry.default_executor()), grpc::GrpcTenancy::Single)
+                .cost_budgets(Arc::clone(&registry))
+                .build(),
+        );
+
+        assert!(refused.contains("[tenancy.runtime]"), "{refused}");
+    }
+
+    /// As above, over a tenant's executor: it too would answer every caller.
+    #[test]
+    fn a_tenants_executor_of_the_runtime_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = Arc::new(FailingAdapter::new());
+        let registry = registry_over(&executor(tmp.path(), &adapter));
+        let tenant = executor(tmp.path(), &adapter);
+        registry.upsert_with_quota("tb", Arc::clone(&tenant), TenantQuota::default());
+        let _state = installed(&registry);
+
+        let refused = refusal(
+            builder_for(tenant, grpc::GrpcTenancy::Single)
+                .cost_budgets(Arc::clone(&registry))
+                .build(),
+        );
+
+        assert!(refused.contains("[tenancy.runtime]"), "{refused}");
+    }
+
+    /// A service built before its registry was installed in a server's state refuses each
+    /// call from then on, before anything is read.
+    #[tokio::test]
+    async fn a_registry_installed_after_the_build_refuses_each_call_before_any_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter =
+            Arc::new(FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]));
+        let executor = executor(tmp.path(), &adapter);
+        let registry = registry_over(&executor);
+        let svc = builder_for(Arc::clone(&executor), grpc::GrpcTenancy::Single)
+            .cost_budgets(Arc::clone(&registry))
+            .build()
+            .unwrap()
+            .unwrap()
+            .service;
+        assert_eq!(get_user(&svc).await.as_deref(), Some("0"), "served before");
+        let read_before = adapter.query_count();
+        assert!(read_before > 0, "the served call read its row");
+
+        let _state = installed(&registry);
+
+        assert_eq!(get_user(&svc).await.as_deref(), Some("9"), "FAILED_PRECONDITION");
+        assert_eq!(adapter.query_count(), read_before, "the refused call read nothing");
+    }
+
+    /// The control: a registry built only to charge cost budgets, never installed, over the
+    /// service's own executor, builds and serves.
+    #[tokio::test]
+    async fn a_registry_lent_only_for_cost_budgets_builds_and_serves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter =
+            Arc::new(FailingAdapter::new().with_row_response("vr_tb_users", vec![alice_row()]));
+        let executor = executor(tmp.path(), &adapter);
+        let registry = registry_over(&executor);
+
+        let svc = builder_for(Arc::clone(&executor), grpc::GrpcTenancy::Single)
+            .cost_budgets(Arc::clone(&registry))
+            .build()
+            .unwrap()
+            .unwrap()
+            .service;
+
+        assert_eq!(get_user(&svc).await.as_deref(), Some("0"));
+        assert!(adapter.query_count() > 0);
     }
 }

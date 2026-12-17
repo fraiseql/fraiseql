@@ -230,6 +230,7 @@ impl Rig {
             Arc::clone(&executor),
             fraiseql_server::identity::RequestIdentity::default(),
             Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+            grpc::GrpcTenancy::Single,
         )
         .oidc_validator(Arc::new(validator))
         .cost_budgets(Arc::clone(&registry))

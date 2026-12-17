@@ -162,7 +162,10 @@ pub struct AppState {
     /// When `Some`, the server operates in multi-tenant mode: each request's
     /// tenant key selects an executor from this registry. When `None`,
     /// single-tenant mode is in effect and all requests use `self.executor`.
-    pub tenant_registry: Option<Arc<TenantExecutorRegistry>>,
+    ///
+    /// Set only by [`with_tenant_registry`](Self::with_tenant_registry), which marks the
+    /// registry as serving tenants.
+    pub(crate) tenant_registry: Option<Arc<TenantExecutorRegistry>>,
     /// Factory for creating tenant executors from schema JSON + pool config.
     ///
     /// Type-erased so that the management API handler does not need
@@ -431,9 +434,12 @@ impl AppState {
         }
     }
 
-    /// Attach a multi-tenant executor registry.
+    /// Attach a multi-tenant executor registry: this state's requests dispatch tenants
+    /// through it from now on, and the registry reports
+    /// [`serves_tenants`](TenantExecutorRegistry::serves_tenants) for good.
     #[must_use]
     pub fn with_tenant_registry(mut self, registry: Arc<TenantExecutorRegistry>) -> Self {
+        registry.mark_serving_tenants();
         self.tenant_registry = Some(registry);
         self
     }

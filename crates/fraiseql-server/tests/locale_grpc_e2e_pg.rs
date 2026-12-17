@@ -228,6 +228,7 @@ async fn service_bounded(
         #[cfg(feature = "auth")]
         fraiseql_server::identity::RequestIdentity::default(),
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
+        grpc::GrpcTenancy::Single,
     )
     .build()
     .unwrap()

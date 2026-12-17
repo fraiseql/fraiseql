@@ -116,6 +116,29 @@ fn tenant_executor(label: &'static str) -> Arc<Executor> {
     Arc::new(Executor::read_only(schema, Arc::new(StubAdapter::new(label))))
 }
 
+/// A registry built and filled, and never installed in a server's state, serves no tenants:
+/// what a transport lent it only to charge cost budgets sees.
+#[test]
+fn a_registry_never_installed_does_not_serve_tenants() {
+    let registry = TenantExecutorRegistry::new(default_executor());
+    registry.upsert_with_quota("acme", tenant_executor("acme"), TenantQuota::default());
+
+    assert!(!registry.serves_tenants());
+}
+
+/// Installing a registry in a server's state marks it for good: the state going away does
+/// not clear it.
+#[test]
+fn an_installed_registry_serves_tenants_for_good() {
+    let registry = Arc::new(TenantExecutorRegistry::new(default_executor()));
+    let state = crate::routes::graphql::AppState::new(Arc::clone(&registry.default_executor()))
+        .with_tenant_registry(Arc::clone(&registry));
+
+    assert!(registry.serves_tenants());
+    drop(state);
+    assert!(registry.serves_tenants());
+}
+
 #[test]
 fn test_registry_returns_default_when_no_tenant() {
     let registry = TenantExecutorRegistry::new(default_executor());
