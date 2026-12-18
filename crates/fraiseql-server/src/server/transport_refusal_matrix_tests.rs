@@ -1,7 +1,7 @@
-//! The transport refusal matrix (#1844): every transport, against the same six
+//! The transport refusal matrix (#1844): every transport, against the same seven
 //! requests, refuses the same way, and records the refusal in the audit trail the same way.
 //!
-//! The six requests (columns):
+//! The seven requests (columns):
 //!
 //! 1. no credential;
 //! 2. a token whose session was ended (otherwise valid);
@@ -10,7 +10,9 @@
 //!    forwarded address from an untrusted peer is not believed);
 //! 5. another tenant: (a) a token of tenant A naming tenant B, (b) A's identical query after B
 //!    warmed the cache;
-//! 6. a field the caller's scope does not grant.
+//! 6. a field the caller's scope does not grant;
+//! 7. with `[identity.enrichment]` on, a subject the resolver cannot resolve: (a) one it does not
+//!    know, (b) any subject while the resolver cannot answer.
 //!
 //! Each row is a transport, one row per door where a transport has several. A cell is a
 //! refusal pinned as measured, a cell pinned in the transport's own suite, `n/a` with its
@@ -102,8 +104,8 @@ fn oidc_config(issuer: &TestIssuer, required: bool) -> fraiseql_core::security::
 
 // ── The matrix ────────────────────────────────────────────────────────────────────
 
-/// The six requests, case 5 split in two.
-const CASES: [&str; 7] = [
+/// The seven requests, cases 5 and 7 each split in two.
+const CASES: [&str; 9] = [
     "1 no credential",
     "2 a token whose session was ended",
     "3 a valid token of a suspended tenant",
@@ -111,6 +113,8 @@ const CASES: [&str; 7] = [
     "5a a token of tenant A naming tenant B",
     "5b A's query after B warmed the cache",
     "6 a field the caller's scope does not grant",
+    "7a a subject the identity resolver does not know",
+    "7b any subject while the identity resolver cannot answer",
 ];
 
 /// What the audit trail holds after a cell's measured request.
@@ -183,8 +187,8 @@ struct Row {
     transport: &'static str,
     door:      Door,
     mounted:   Mounted,
-    cells:     [Cell; 7],
-    audit:     [Audit; 7],
+    cells:     [Cell; 9],
+    audit:     [Audit; 9],
 }
 
 const SESSION_ENDED: &str = "Token has been revoked";
@@ -226,6 +230,8 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             OwnRowsOnly,
             Status(403, ""),
+            Status(403, DENIED),
+            Status(503, UNAVAILABLE),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -235,6 +241,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             SERVED,
             AUTHORIZATION_DENIED,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -249,6 +257,8 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             OwnRowsOnly,
             Status(403, ""),
+            Status(403, DENIED),
+            Status(503, UNAVAILABLE),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -258,6 +268,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             SERVED,
             Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -272,6 +284,8 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             OwnRowsOnly,
             Status(403, ""),
+            Status(403, ""),
+            Status(503, ""),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -281,6 +295,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             SERVED,
             Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -295,6 +311,8 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             NotApplicable("a submission answers an id; the rows come back through the lookup"),
             PendingHeld,
+            Status(403, DENIED),
+            Status(503, UNAVAILABLE),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -304,6 +322,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             Audit::None("a submission answers an id; the rows come back through the lookup"),
             Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -318,6 +338,8 @@ const ROWS: &[Row] = &[
             Status(404, ""),
             NotApplicable(NO_CACHE),
             NotApplicable(NO_FIELDS),
+            NotApplicable(LOOKUP_RESOLVES_NO_SUBJECT),
+            NotApplicable(LOOKUP_RESOLVES_NO_SUBJECT),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -327,6 +349,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             Audit::None(NO_CACHE),
             Audit::None(NO_FIELDS),
+            Audit::None(LOOKUP_RESOLVES_NO_SUBJECT),
+            Audit::None(LOOKUP_RESOLVES_NO_SUBJECT),
         ],
     },
     Row {
@@ -341,6 +365,8 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
             NotApplicable(HANDSHAKE),
             NotApplicable(HANDSHAKE),
+            NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
+            NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -350,6 +376,8 @@ const ROWS: &[Row] = &[
             Audit::None(HANDSHAKE),
             Audit::None(HANDSHAKE),
             Audit::None(HANDSHAKE),
+            Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
+            Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
         ],
     },
     Row {
@@ -364,6 +392,8 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
             NotApplicable(HANDSHAKE),
             NotApplicable(HANDSHAKE),
+            NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
+            NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -373,6 +403,8 @@ const ROWS: &[Row] = &[
             Audit::None(HANDSHAKE),
             Audit::None(HANDSHAKE),
             Audit::None(HANDSHAKE),
+            Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
+            Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
         ],
     },
     Row {
@@ -387,6 +419,8 @@ const ROWS: &[Row] = &[
             ToolError("Access denied"),
             OwnRowsOnly,
             OmittedField,
+            ToolError(DENIED),
+            ToolError(UNAVAILABLE),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -396,6 +430,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             SERVED,
             Audit::None(SELECTS_WHAT_IT_MAY_READ),
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -410,6 +446,8 @@ const ROWS: &[Row] = &[
             Status(404, ""),
             NotApplicable(NO_CACHE),
             NotApplicable(NO_FIELDS),
+            Status(403, DENIED),
+            Status(503, UNAVAILABLE),
         ],
         audit:     [
             Audit::Held,
@@ -419,6 +457,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             Audit::None(NO_CACHE),
             Audit::None(NO_FIELDS),
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -433,6 +473,8 @@ const ROWS: &[Row] = &[
             Status(403, "administers a different tenant"),
             NotApplicable(NO_CACHE),
             NotApplicable(NO_FIELDS),
+            NotApplicable(ADMIN_RESOLVES_NO_SUBJECT),
+            NotApplicable(ADMIN_RESOLVES_NO_SUBJECT),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -445,6 +487,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             Audit::None(NO_CACHE),
             Audit::None(NO_FIELDS),
+            Audit::None(ADMIN_RESOLVES_NO_SUBJECT),
+            Audit::None(ADMIN_RESOLVES_NO_SUBJECT),
         ],
     },
     Row {
@@ -459,6 +503,8 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             NotApplicable(UPGRADE_READS_NOTHING),
             PendingHeld,
+            Status(403, ""),
+            Status(503, ""),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -468,6 +514,8 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             Audit::None(UPGRADE_READS_NOTHING),
             Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
     Row {
@@ -487,6 +535,8 @@ const ROWS: &[Row] = &[
             PinnedBy(GRPC_REFUSED_UNDER_THE_RUNTIME),
             PinnedBy(GRPC_REFUSED_UNDER_THE_RUNTIME),
             PendingHeld,
+            PinnedBy(GRPC_UNKNOWN_SUBJECT),
+            PinnedBy(GRPC_RESOLVER_OUTAGE),
         ],
         audit:     [
             Audit::PinnedBy(
@@ -500,6 +550,8 @@ const ROWS: &[Row] = &[
             Audit::None(REFUSED_BEFORE_A_PRINCIPAL),
             Audit::None(REFUSED_BEFORE_A_PRINCIPAL),
             Audit::Held,
+            Audit::PinnedBy(GRPC_UNKNOWN_SUBJECT_RECORDED),
+            Audit::PinnedBy(GRPC_RESOLVER_OUTAGE_RECORDED),
         ],
     },
     Row {
@@ -523,6 +575,8 @@ const ROWS: &[Row] = &[
                  holds its own cache",
             ),
             PendingHeld,
+            NotApplicable(NO_CALLER_CREDENTIAL),
+            NotApplicable(NO_CALLER_CREDENTIAL),
         ],
         audit:     [
             Audit::None(NO_CALLER_CREDENTIAL),
@@ -542,6 +596,8 @@ const ROWS: &[Row] = &[
                  holds its own cache",
             ),
             Audit::Held,
+            Audit::None(NO_CALLER_CREDENTIAL),
+            Audit::None(NO_CALLER_CREDENTIAL),
         ],
     },
     Row {
@@ -554,6 +610,8 @@ const ROWS: &[Row] = &[
             PendingHeld,
             PendingHeld,
             NotApplicable(FLIGHT_NAMES_NO_TENANT),
+            PendingHeld,
+            PendingHeld,
             PendingHeld,
             PendingHeld,
         ],
@@ -570,6 +628,8 @@ const ROWS: &[Row] = &[
             RATE_LIMITED,
             Audit::None(FLIGHT_NAMES_NO_TENANT),
             // Held until the matrix drives Flight through its own door.
+            Audit::Held,
+            Audit::Held,
             Audit::Held,
             Audit::Held,
         ],
@@ -591,6 +651,24 @@ const GRPC_REFUSED_UNDER_THE_RUNTIME: &str = "grpc_transport_e2e_test::tenancy_r
 const REFUSED_BEFORE_A_PRINCIPAL: &str = "refused before the principal is resolved, as a \
                                           deployment the service is not built for: logged, \
                                           and no caller's refusal is recorded";
+/// What a refusal of case 7a and 7b says, where the door says it in words.
+const DENIED: &str = "Access denied";
+const UNAVAILABLE: &str = "Identity resolution temporarily unavailable";
+const LOOKUP_RESOLVES_NO_SUBJECT: &str = "a lookup or cancellation executes nothing, so its caller's identity is not resolved: it \
+     finds an operation its subject submitted, which the submission resolved";
+const ENDPOINT_RESOLVES_NO_SUBJECT: &str = "the endpoint asks only whether the credential names a principal; the subject is resolved \
+     on the tool call";
+const ADMIN_RESOLVES_NO_SUBJECT: &str =
+    "the admin plane takes its own bearer, whose holder is no subject the resolver resolves";
+/// gRPC builds its principal in `principal_from_user`, whose cases are pinned in the crate.
+const GRPC_UNKNOWN_SUBJECT: &str =
+    "src/routes/grpc/tests.rs::principal_production::an_unknown_subject_is_permission_denied";
+const GRPC_RESOLVER_OUTAGE: &str =
+    "src/routes/grpc/tests.rs::principal_production::a_resolver_outage_is_unavailable_not_denied";
+const GRPC_UNKNOWN_SUBJECT_RECORDED: &str =
+    "src/routes/grpc/tests.rs::principal_production::an_unknown_subject_is_recorded";
+const GRPC_RESOLVER_OUTAGE_RECORDED: &str =
+    "src/routes/grpc/tests.rs::principal_production::a_resolver_outage_is_recorded";
 const NO_CALLER_CREDENTIAL: &str = "no caller credential: a function runs as its declared identity";
 const NO_CALLER_ADDRESS: &str = "no caller address: a function is not a network request";
 
@@ -722,7 +800,8 @@ fn a_rate_limit_cell_names_a_metric_the_server_lists() {
     assert!(checked >= 7, "the rate-limited doors name the metric: {checked}");
 }
 
-/// A test another suite holds, named `file::module::test`.
+/// A test another suite holds, named `file::module::test`: an integration test binary under
+/// `tests/` by its name, or a test of the crate's lib by its source path, `src/….rs`.
 struct Pinned {
     file:    String,
     test:    String,
@@ -740,18 +819,33 @@ impl Pinned {
     }
 
     /// Why the named test does not run, if it does not: its file does not define it, or no
-    /// CI leg runs its file.
-    fn missing(&self, tests: &std::path::Path, legs: &str) -> Option<String> {
-        let source = match std::fs::read_to_string(tests.join(format!("{}.rs", self.file))) {
+    /// CI leg runs its file (for a lib test, the crate's lib).
+    fn missing(&self, crate_dir: &std::path::Path, legs: &str) -> Option<String> {
+        let lib = self.file.starts_with("src/");
+        let shown = if lib {
+            self.file.clone()
+        } else {
+            format!("{}.rs", self.file)
+        };
+        let path = if lib {
+            crate_dir.join(&self.file)
+        } else {
+            crate_dir.join("tests").join(&shown)
+        };
+        let source = match std::fs::read_to_string(path) {
             Ok(source) => source,
-            Err(e) => return Some(format!("`{}.rs`: {e}", self.file)),
+            Err(e) => return Some(format!("`{shown}`: {e}")),
         };
         if !source.contains(&format!("async fn {}(", self.test)) {
-            return Some(format!("`{}.rs` does not define `{}`", self.file, self.test));
+            return Some(format!("`{shown}` does not define `{}`", self.test));
         }
         if let Some(module) = self.modules.iter().find(|m| !source.contains(&format!("mod {m} {{")))
         {
-            return Some(format!("`{}.rs` has no `mod {module}`", self.file));
+            return Some(format!("`{shown}` has no `mod {module}`"));
+        }
+        if lib {
+            let run = legs.contains("cargo test -p fraiseql-server --lib");
+            return (!run).then(|| "no CI leg runs the crate's lib".to_string());
         }
         let named = format!("--test {}", self.file);
         let run = legs.match_indices(&named).any(|(at, _)| {
@@ -797,13 +891,12 @@ fn an_audit_cell_pinned_elsewhere_is_checked() {
 #[test]
 fn every_cell_pinned_elsewhere_names_a_test_a_leg_runs() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let tests = crate_dir.join("tests");
     let legs = std::fs::read_to_string(crate_dir.join("../../.dagger/main.go")).unwrap();
     let mut checked = 0;
     let mut missing = Vec::new();
     for row in ROWS {
         for path in pinned_elsewhere(row) {
-            if let Some(why) = Pinned::parse(path).missing(&tests, &legs) {
+            if let Some(why) = Pinned::parse(path).missing(crate_dir, &legs) {
                 missing.push(format!("{} {:?}: `{path}`: {why}", row.transport, row.door));
             }
             checked += 1;
@@ -816,13 +909,20 @@ fn every_cell_pinned_elsewhere_names_a_test_a_leg_runs() {
 /// The pinned-test check fails on a test no file defines and on a file no leg runs.
 #[test]
 fn a_pinned_test_that_does_not_run_is_reported() {
-    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let legs = " --test grpc_transport_e2e_test_x ";
     let absent = Pinned::parse("grpc_transport_e2e_test::p1844_no_such_test");
-    assert!(absent.missing(&tests, legs).unwrap().contains("does not define"));
+    assert!(absent.missing(crate_dir, legs).unwrap().contains("does not define"));
     let unrun = Pinned::parse("grpc_transport_e2e_test::get_user_returns_single_row");
-    let why = unrun.missing(&tests, legs).unwrap();
+    let why = unrun.missing(crate_dir, legs).unwrap();
     assert!(why.contains("no CI leg runs"), "{why}");
+    // A test of the crate's lib: absent from its source, and in a crate no leg tests.
+    let absent =
+        Pinned::parse("src/routes/grpc/tests.rs::principal_production::p1643_no_such_test");
+    assert!(absent.missing(crate_dir, legs).unwrap().contains("does not define"));
+    let unrun = Pinned::parse(GRPC_UNKNOWN_SUBJECT);
+    let why = unrun.missing(crate_dir, legs).unwrap();
+    assert!(why.contains("no CI leg runs the crate's lib"), "{why}");
 }
 
 // ── The deployment ────────────────────────────────────────────────────────────────
@@ -1094,6 +1194,30 @@ enum Shape {
     RateLimited,
     /// One schema under row-level security, its reads cached across tenants.
     SharedCache,
+    /// As `Tenants`, with `[identity.enrichment]` on: the resolver knows every subject but
+    /// [`UNKNOWN_SUBJECT`], and cannot answer for [`OUTAGE_SUBJECT`].
+    Enriched,
+}
+
+/// The subject the identity resolver does not know (case 7a).
+const UNKNOWN_SUBJECT: &str = "u-p1643-unknown";
+/// The subject the identity resolver cannot answer for (case 7b): its source raises.
+const OUTAGE_SUBJECT: &str = "u-p1643-outage";
+
+/// The identity source of the enriched rig: every subject belongs to `p1643`, but
+/// [`UNKNOWN_SUBJECT`], whom it does not know, and [`OUTAGE_SUBJECT`], for whom it raises
+/// as a source that is down does.
+async fn seed_enrichment(adapter: &PostgresAdapter) {
+    exec(
+        adapter,
+        &format!(
+            "CREATE OR REPLACE FUNCTION public.p1643_org(subject text) RETURNS SETOF text \
+             LANGUAGE plpgsql STABLE AS $$ BEGIN IF subject = '{OUTAGE_SUBJECT}' THEN RAISE \
+             EXCEPTION 'p1643: the identity source is down'; END IF; IF subject <> \
+             '{UNKNOWN_SUBJECT}' THEN RETURN NEXT 'p1643'; END IF; END $$"
+        ),
+    )
+    .await;
 }
 
 async fn rig(shape: Shape) -> Option<Rig> {
@@ -1146,6 +1270,17 @@ async fn rig(shape: Shape) -> Option<Rig> {
             poll_interval_ms: 100,
             ..AsyncOperationsConfig::default()
         });
+    }
+    if shape == Shape::Enriched {
+        seed_enrichment(&admin).await;
+        config.identity = serde_json::from_value(json!({
+            "enrichment": {
+                "enabled": true,
+                "query": "SELECT org FROM public.p1643_org($sub) AS source(org)",
+                "map": { "org": "org" },
+            }
+        }))
+        .expect("[identity.enrichment]");
     }
     if shape == Shape::RateLimited {
         config.rate_limiting = Some(crate::middleware::ServerRateLimitingConfig {
@@ -1881,6 +2016,78 @@ async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
         checked += 1;
     }
     assert!(checked >= 4, "GraphQL, its stream, REST and the MCP call select: {checked}");
+    assert_no_failures(&failures);
+}
+
+/// Cases 7a and 7b: with `[identity.enrichment]` on, a subject the resolver does not know
+/// is refused, and so is a subject the resolver cannot answer for, on every transport that
+/// resolves its caller's subject, each refusal recorded as its audit cell says. The owner,
+/// whom the resolver knows, is served first on each door, so a refusal is the subject's.
+#[tokio::test]
+async fn case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transport() {
+    let Some(rig) = Box::pin(rig(Shape::Enriched)).await else {
+        return;
+    };
+    let own = rig.token("u-active", ACTIVE);
+    let unknown = rig.token(UNKNOWN_SUBJECT, ACTIVE);
+    let outage = rig.token(OUTAGE_SUBJECT, ACTIVE);
+    let (status, body) = rig
+        .send(
+            rig.http
+                .put(rig.url(&format!("/storage/v1/object/{BUCKET}/owned.txt")))
+                .bearer_auth(&own)
+                .header("content-type", "text/plain")
+                .body("owned"),
+        )
+        .await;
+    assert!(status < 300, "the owner's upload: {status} {body}");
+
+    let mut failures = Vec::new();
+    let mut measured = 0;
+    let rows = ROWS
+        .iter()
+        .filter(|row| row.mounted == Mounted::Ledger && row.door != Door::AdminRoles);
+    for row in rows {
+        if !driven(row.cells[7]) && !driven(row.cells[8]) {
+            continue;
+        }
+        let target = if row.door == Door::StorageObject {
+            "owned.txt"
+        } else {
+            ""
+        };
+        let owner = Caller {
+            token: Some(&own),
+            hint:  None,
+        };
+        let served = answer(&rig, row.door, owner, target).await;
+        assert!(
+            served.0 < 300,
+            "{} {:?}: the owner is not served: {served:?}",
+            row.transport,
+            row.door
+        );
+        check_served(row, &mut failures);
+        for (case, token) in [(7, &unknown), (8, &outage)] {
+            match row.cells[case] {
+                PendingHeld | NotApplicable(_) => {},
+                cell if driven(cell) => {
+                    let caller = Caller {
+                        token: Some(token),
+                        hint:  None,
+                    };
+                    let answer = answer(&rig, row.door, caller, target).await;
+                    assert_cell(row, case, cell, &answer);
+                    check_audit(row, case, &[], &mut failures);
+                    measured += 1;
+                },
+                other => {
+                    panic!("{} {:?} case {case}: no driver for {other:?}", row.transport, row.door)
+                },
+            }
+        }
+    }
+    assert!(measured >= 14, "cases 7a and 7b are measured on seven doors: {measured}");
     assert_no_failures(&failures);
 }
 
