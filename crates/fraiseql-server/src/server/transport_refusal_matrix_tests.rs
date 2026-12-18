@@ -145,6 +145,9 @@ enum Cell {
     OmittedField,
     /// Pinned in the transport's own suite: `file::module::test`.
     PinnedBy(&'static str),
+    /// A Flight call refused with this status code (as `tonic::Code` is debug-printed) and
+    /// a message carrying these words (`""`: any), and no rows.
+    FlightRefused(&'static str, &'static str),
     /// Does not apply, and why.
     NotApplicable(&'static str),
     /// The transport is held: no request is sent.
@@ -215,7 +218,10 @@ const RATE_LIMITED: Audit = Audit::None(
 );
 const SERVED: Audit = Audit::None("served: there is no refusal to record");
 
-use Cell::{NotApplicable, OmittedField, OwnRowsOnly, PendingHeld, PinnedBy, Status, ToolError};
+use Cell::{
+    FlightRefused, NotApplicable, OmittedField, OwnRowsOnly, PendingHeld, PinnedBy, Status,
+    ToolError,
+};
 
 const ROWS: &[Row] = &[
     Row {
@@ -605,15 +611,15 @@ const ROWS: &[Row] = &[
         door:      Door::ArrowFlight,
         mounted:   Mounted::OwnListener,
         cells:     [
-            PendingHeld,
-            PendingHeld,
-            PendingHeld,
-            PendingHeld,
+            FlightRefused("Unauthenticated", ""),
+            FlightRefused("Unauthenticated", SESSION_ENDED),
+            FlightRefused("Unavailable", "suspended"),
+            FlightRefused("ResourceExhausted", ""),
             NotApplicable(FLIGHT_NAMES_NO_TENANT),
             PendingHeld,
             PendingHeld,
-            PendingHeld,
-            PendingHeld,
+            FlightRefused("PermissionDenied", DENIED),
+            FlightRefused("Unavailable", UNAVAILABLE),
         ],
         audit:     [
             Audit::PinnedBy(
@@ -622,16 +628,13 @@ const ROWS: &[Row] = &[
             Audit::PinnedBy(
                 "flight_refusal_audit_e2e_pg::each_session_refusal_is_recorded_once_naming_its_client",
             ),
-            // Held until the matrix drives Flight through its own door; the policy seam's
-            // lib cells record a suspended tenant at `dispatch` meanwhile.
-            Audit::Held,
+            ADMISSION_REFUSED,
             RATE_LIMITED,
             Audit::None(FLIGHT_NAMES_NO_TENANT),
-            // Held until the matrix drives Flight through its own door.
             Audit::Held,
             Audit::Held,
-            Audit::Held,
-            Audit::Held,
+            AUTH_FAILURE,
+            ADMISSION_REFUSED,
         ],
     },
 ];
@@ -651,6 +654,17 @@ const GRPC_REFUSED_UNDER_THE_RUNTIME: &str = "grpc_transport_e2e_test::tenancy_r
 const REFUSED_BEFORE_A_PRINCIPAL: &str = "refused before the principal is resolved, as a \
                                           deployment the service is not built for: logged, \
                                           and no caller's refusal is recorded";
+/// The gRPC status codes a [`FlightRefused`] cell may name.
+const GRPC_CODES: &[&str] = &[
+    "Unauthenticated",
+    "PermissionDenied",
+    "Unavailable",
+    "ResourceExhausted",
+    "FailedPrecondition",
+    "InvalidArgument",
+    "NotFound",
+];
+
 /// What a refusal of case 7a and 7b says, where the door says it in words.
 const DENIED: &str = "Access denied";
 const UNAVAILABLE: &str = "Identity resolution temporarily unavailable";
@@ -748,14 +762,20 @@ fn a_transport_without_a_row_is_reported() {
     assert!(unmounted(&records).contains("graphql"));
 }
 
-/// Every `n/a` says why, and the transport held is held across its whole row.
+/// Every `n/a` says why, and no row holds a case the admission acceptance names.
 #[test]
 fn every_cell_that_is_not_a_refusal_says_why() {
     for row in ROWS {
         for (case, cell) in row.cells.iter().enumerate() {
             let at = format!("{} {:?} — case {}", row.transport, row.door, CASES[case]);
-            if let NotApplicable(reason) = cell {
-                assert!(reason.len() > 20, "{at}: n/a without a reason");
+            match cell {
+                NotApplicable(reason) => assert!(reason.len() > 20, "{at}: n/a without a reason"),
+                // Compared with the code a call answers, as `tonic::Code` debug-prints it.
+                FlightRefused(code, words) => assert!(
+                    GRPC_CODES.contains(code),
+                    "{at}: `{code}` is no gRPC status code (refusing with '{words}')"
+                ),
+                _ => {},
             }
             match row.audit[case] {
                 Audit::None(reason) => assert!(reason.len() > 20, "{at}: no record, no reason"),
@@ -767,8 +787,19 @@ fn every_cell_that_is_not_a_refusal_says_why() {
             }
         }
     }
-    let held = ROWS.iter().find(|row| row.transport == "arrow_flight").unwrap();
-    assert!(held.cells.iter().all(|cell| matches!(cell, PendingHeld | NotApplicable(_))));
+    // #1643's acceptance: every row answers an ended session (2), a suspended tenant (3), a
+    // forwarded address (4) and a subject the resolver cannot resolve (7a, 7b). None holds them.
+    for row in ROWS {
+        for case in [1, 2, 3, 7, 8] {
+            assert!(
+                !matches!(row.cells[case], PendingHeld),
+                "{} {:?}: case {} is held",
+                row.transport,
+                row.door,
+                CASES[case]
+            );
+        }
+    }
 }
 
 /// A rate limit's refusal is recorded nowhere but its metric, so every case-4 cell that
@@ -1158,6 +1189,9 @@ fn storage(dir: &std::path::Path) -> std::collections::HashMap<String, StorageSe
 /// A running server.
 struct Rig {
     base:     String,
+    /// The Arrow Flight endpoint, on every rig but the row-level-security one.
+    #[cfg(feature = "arrow")]
+    flight:   Option<String>,
     http:     reqwest::Client,
     issuer:   TestIssuer,
     sessions: Arc<TokenRevocationManager>,
@@ -1260,6 +1294,17 @@ async fn rig(shape: Shape) -> Option<Rig> {
         config = on_separated(db, config);
     }
     if !rls {
+        let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        config.bind_addr = any_port;
+        #[cfg(feature = "arrow")]
+        {
+            config.flight_bind_addr = any_port;
+            // Read when the Flight service is built.
+            std::env::set_var(
+                "FLIGHT_SESSION_SECRET",
+                "p1643-transport-matrix-flight-session-secret",
+            );
+        }
         config.tenancy.runtime.enabled = true;
         // The rig's requests are sent to 127.0.0.1, which the default tenant answers on.
         config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
@@ -1309,19 +1354,46 @@ async fn rig(shape: Shape) -> Option<Rig> {
     }
     .with_revocation_manager(Arc::clone(&sessions));
     let ledger = server.mount_ledger();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(async move {
-        server
-            .serve_on_listener(listener, async {
-                let _ = rx.await;
-            })
-            .await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let within = std::time::Duration::from_secs(10);
+    // Every rig but the row-level-security one is served as the binary serves, so Arrow
+    // Flight listens too, on a port of its own.
+    let bound = (!rls).then(|| server.bound_addresses());
+    let base = if let Some(bound) = &bound {
+        tokio::spawn(async move {
+            server
+                .serve_with_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        let http = bound.http_within(within).await.expect("HTTP binds a port within 10s");
+        format!("http://{http}")
+    } else {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            server
+                .serve_on_listener(listener, async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        format!("http://127.0.0.1:{port}")
+    };
+    #[cfg(feature = "arrow")]
+    let flight = match &bound {
+        Some(bound) => {
+            let flight = bound.flight_within(within).await.expect("Flight binds a port within 10s");
+            Some(format!("http://{flight}"))
+        },
+        None => None,
+    };
     let rig = Rig {
-        base: format!("http://127.0.0.1:{port}"),
+        base,
+        #[cfg(feature = "arrow")]
+        flight,
         http: reqwest::Client::new(),
         issuer,
         sessions,
@@ -1832,6 +1904,19 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
     let foreign = answer(&rig, Door::StorageObject, other_tenant, "owned.txt").await;
     let absent = answer(&rig, Door::StorageObject, other_tenant, "never-stored.txt").await;
     assert_eq!(foreign, absent, "another tenant's object answers unlike an absent one");
+
+    // Arrow Flight, on its own listener: the owner is served, then cases 1, 2 and 3.
+    #[cfg(feature = "arrow")]
+    {
+        flight_serves_the_owner(&rig, &own, &mut failures).await;
+        for (case, token) in [
+            (0, None),
+            (1, Some(ended.as_str())),
+            (2, Some(suspended.as_str())),
+        ] {
+            check_flight(&rig, case, token, &mut failures).await;
+        }
+    }
     assert_no_failures(&failures);
 }
 
@@ -1907,6 +1992,23 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
         // The first request is under the limit, so the refusal below is the limit's.
         assert_ne!(answers[0].0, 429, "{} {:?}: refused before the limit", row.transport, row.door);
         assert_cell(row, 3, cell, answers.last().unwrap());
+        check_audit(row, 3, &[], &mut failures);
+    }
+    // Arrow Flight: its calls are charged to their verified caller, so a forwarded address
+    // in a call's metadata cannot move them to another budget.
+    #[cfg(feature = "arrow")]
+    {
+        let row = flight_row();
+        rig.under_the_limit(Shape::RateLimited).await;
+        let flight = rig.flight.as_deref().unwrap();
+        let mut answers = Vec::new();
+        for client in 0..5 {
+            let forwarded = format!("203.0.113.{client}");
+            drain();
+            answers.push(flight_call(flight, Some(&own), Some(&forwarded), ITEMS).await);
+        }
+        assert_eq!(answers[0], "1 rows", "arrow_flight: refused before the limit");
+        assert_flight(row, 3, row.cells[3], answers.last().unwrap());
         check_audit(row, 3, &[], &mut failures);
     }
     assert_no_failures(&failures);
@@ -2088,6 +2190,12 @@ async fn case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transp
         }
     }
     assert!(measured >= 14, "cases 7a and 7b are measured on seven doors: {measured}");
+    #[cfg(feature = "arrow")]
+    {
+        flight_serves_the_owner(&rig, &own, &mut failures).await;
+        check_flight(&rig, 7, Some(&unknown), &mut failures).await;
+        check_flight(&rig, 8, Some(&outage), &mut failures).await;
+    }
     assert_no_failures(&failures);
 }
 
@@ -3163,41 +3271,67 @@ async fn mcp_answers(
 /// code and message, or the rows it streamed.
 #[cfg(feature = "arrow")]
 async fn flight_answer(surface: &Surface, token: &str, query: &str) -> String {
+    flight_call(&surface.flight, Some(token), None, query).await
+}
+
+/// A Flight `do_get` of `query` at `endpoint`, over a session opened with `token` (a
+/// handshake with no credential without one), the handshake and the call each carrying
+/// `forwarded` as their forwarded address when given: the status code and message of the handshake
+/// or the call that refused it, or the rows it streamed.
+#[cfg(feature = "arrow")]
+async fn flight_call(
+    endpoint: &str,
+    token: Option<&str>,
+    forwarded: Option<&str>,
+    query: &str,
+) -> String {
     use fraiseql_arrow::{
         arrow_flight::{
             HandshakeRequest, Ticket, decode::FlightRecordBatchStream, error::FlightError,
             flight_service_client::FlightServiceClient,
         },
-        tonic::{Request, transport::Endpoint},
+        tonic::{Request, Status, transport::Endpoint},
     };
     use futures::{StreamExt as _, TryStreamExt as _};
 
+    let refused = |status: &Status| format!("{:?} {}", status.code(), status.message());
     let client = || async {
-        let channel =
-            Endpoint::from_shared(surface.flight.clone()).unwrap().connect().await.unwrap();
+        let channel = Endpoint::from_shared(endpoint.to_string()).unwrap().connect().await.unwrap();
         FlightServiceClient::new(channel)
     };
     let handshake = HandshakeRequest {
         protocol_version: 0,
-        payload:          format!("Bearer {token}").into_bytes().into(),
+        payload:          token
+            .map_or_else(String::new, |token| format!("Bearer {token}"))
+            .into_bytes()
+            .into(),
     };
-    let mut answers = client()
-        .await
-        .handshake(futures::stream::iter([handshake]))
-        .await
-        .unwrap()
-        .into_inner();
-    let session = answers.next().await.expect("the handshake answered").unwrap().payload;
-    let session = String::from_utf8(session.to_vec()).unwrap();
+    let mut handshake = Request::new(futures::stream::iter([handshake]));
+    if let Some(forwarded) = forwarded {
+        handshake.metadata_mut().insert("x-forwarded-for", forwarded.parse().unwrap());
+        handshake.metadata_mut().insert("x-real-ip", forwarded.parse().unwrap());
+    }
+    let mut answers = match client().await.handshake(handshake).await {
+        Ok(answers) => answers.into_inner(),
+        Err(status) => return refused(&status),
+    };
+    let session = match answers.next().await {
+        Some(Ok(answer)) => String::from_utf8(answer.payload.to_vec()).unwrap(),
+        Some(Err(status)) => return refused(&status),
+        None => return "the handshake answered nothing".to_string(),
+    };
     let ticket = json!({ "type": "GraphQLQuery", "query": query }).to_string();
     let mut request = Request::new(Ticket {
         ticket: ticket.into_bytes().into(),
     });
-    request
-        .metadata_mut()
-        .insert("authorization", format!("Bearer {session}").parse().unwrap());
+    let metadata = request.metadata_mut();
+    metadata.insert("authorization", format!("Bearer {session}").parse().unwrap());
+    if let Some(forwarded) = forwarded {
+        metadata.insert("x-forwarded-for", forwarded.parse().unwrap());
+        metadata.insert("x-real-ip", forwarded.parse().unwrap());
+    }
     let streamed = match client().await.do_get(request).await {
-        Err(status) => return format!("{:?} {}", status.code(), status.message()),
+        Err(status) => return refused(&status),
         Ok(response) => response.into_inner().map_err(FlightError::from),
     };
     match FlightRecordBatchStream::new_from_flight_data(streamed)
@@ -3205,8 +3339,52 @@ async fn flight_answer(surface: &Surface, token: &str, query: &str) -> String {
         .await
     {
         Ok(batches) => format!("{} rows", batches.iter().map(|b| b.num_rows()).sum::<usize>()),
+        Err(FlightError::Tonic(status)) => refused(&status),
         Err(e) => format!("stream: {e}"),
     }
+}
+
+/// The Arrow Flight row.
+#[cfg(feature = "arrow")]
+fn flight_row() -> &'static Row {
+    ROWS.iter().find(|row| row.door == Door::ArrowFlight).unwrap()
+}
+
+/// The owner, `ACTIVE`'s caller, is served its row over Flight, and nothing is recorded:
+/// a refusal measured after it is the case's, not the door's.
+#[cfg(feature = "arrow")]
+async fn flight_serves_the_owner(rig: &Rig, own: &str, failures: &mut Vec<String>) {
+    drain();
+    let served = flight_call(rig.flight.as_deref().unwrap(), Some(own), None, ITEMS).await;
+    assert_eq!(served, "1 rows", "arrow_flight: the owner is not served its row");
+    check_served(flight_row(), failures);
+}
+
+/// Measure Flight's `case` from `token`, as its cell and its audit cell say.
+#[cfg(feature = "arrow")]
+async fn check_flight(rig: &Rig, case: usize, token: Option<&str>, failures: &mut Vec<String>) {
+    let row = flight_row();
+    match row.cells[case] {
+        PendingHeld | NotApplicable(_) => {},
+        cell @ FlightRefused(..) => {
+            drain();
+            let answer = flight_call(rig.flight.as_deref().unwrap(), token, None, ITEMS).await;
+            assert_flight(row, case, cell, &answer);
+            check_audit(row, case, &[], failures);
+        },
+        other => panic!("arrow_flight case {case}: no driver for {other:?}"),
+    }
+}
+
+/// Assert a Flight `cell` of `row` against `answer`.
+#[cfg(feature = "arrow")]
+fn assert_flight(row: &Row, case: usize, cell: Cell, answer: &str) {
+    let at = format!("{} {:?} — case {}", row.transport, row.door, CASES[case]);
+    let FlightRefused(code, words) = cell else {
+        panic!("{at}: {cell:?} is not a Flight refusal");
+    };
+    assert!(answer.starts_with(&format!("{code} ")), "{at}: want {code}, answered {answer}");
+    assert!(answer.contains(words), "{at}: {code} without '{words}': {answer}");
 }
 
 /// The frames a `graphql-transport-ws` subscribe naming each function-only operation is
