@@ -53,6 +53,28 @@ pub(crate) async fn identify_caller(
     peer: Option<std::net::IpAddr>,
     policy: &AdmissionPolicy,
 ) -> Result<admission::Identified, Refusal> {
+    let principal =
+        caller_principal(state, validator, tenant_claim, token, request_id, headers, peer).await?;
+    admission::identify(state, headers, peer, principal, policy).await
+}
+
+/// The principal an MCP caller's credential names, stamped with the transport: a
+/// service-account secret, else a validated Bearer token whose session is live. No
+/// credential, or no validator configured, is `None`.
+///
+/// # Errors
+///
+/// The refusal, recorded as from `peer`: an ambiguous credential, or an expired, invalid
+/// or ended token.
+async fn caller_principal(
+    state: &AppState,
+    validator: Option<&McpTokenValidator>,
+    tenant_claim: &str,
+    token: Option<String>,
+    request_id: String,
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
+) -> Result<Option<fraiseql_core::security::SecurityContext>, Refusal> {
     let origin = admission::Origin::new(state.client_address.of(headers, peer), None);
     // A service-account secret is decided before any bearer token is validated, and
     // one beside a bearer token is refused as ambiguous.
@@ -93,8 +115,7 @@ pub(crate) async fn identify_caller(
     // namespace, which the shared builder strips from token claims, so it is set here,
     // by the transport itself, and cannot be forged by a caller. The mutation runner
     // records it into the change-log row's `extra_metadata.transport`.
-    let principal = principal.map(|ctx| ctx.with_transport("mcp"));
-    admission::identify(state, headers, peer, principal, policy).await
+    Ok(principal.map(|ctx| ctx.with_transport("mcp")))
 }
 
 /// The transport peer of an HTTP request, when the server recorded it.
@@ -236,8 +257,9 @@ impl FraiseQLMcpService {
         self
     }
 
-    /// Identify the caller: a service-account secret, else a validated, unrevoked Bearer
-    /// token, then admission's steps for MCP (a static API key, enrichment).
+    /// Admit a tool call: the caller's credential, a service-account secret, else a
+    /// validated, unrevoked Bearer token, then [`admission::admit`] under MCP's policy (a
+    /// static API key, enrichment, the tenant and its dispatch).
     ///
     /// The caller pre-extracts `token` and `request_id` from the transport request
     /// *before* any `.await`, so the non-`Sync` HTTP request parts need not be held across
@@ -253,19 +275,26 @@ impl FraiseQLMcpService {
     ///
     /// The refusal, worded as every transport words it: an ambiguous credential, an
     /// expired, invalid or revoked token, an invalid API key, or a subject enrichment
-    /// denies or cannot resolve.
+    /// denies or cannot resolve; and a tenant refusal, sanitized as an engine error is.
     // Reason: the `Err` variant IS the protocol's rejection value — it is returned to
     // the client verbatim. Boxing it to shrink the `Result` would add an allocation
     // on every rejection and force each `?` site to unbox what it is about to return.
     #[allow(clippy::result_large_err)]
-    pub(super) async fn authenticate(
+    pub(super) async fn admit(
         &self,
         token: Option<String>,
         request_id: String,
         headers: &axum::http::HeaderMap,
         peer: Option<std::net::IpAddr>,
-    ) -> Result<admission::Identified, CallToolResult> {
-        identify_caller(
+    ) -> Result<admission::Admitted, CallToolResult> {
+        let sanitizer = &self.state.error_sanitizer;
+        let refuse = |refusal: Refusal| match refusal {
+            Refusal::Tenant(e) | Refusal::Dispatch(e) | Refusal::Cost(e) => {
+                error_result(&sanitize(sanitizer, &e))
+            },
+            other => error_result(other.message().unwrap_or_default()),
+        };
+        let principal = caller_principal(
             &self.state,
             self.validator.as_ref(),
             self.schema.tenant_claim(),
@@ -273,10 +302,17 @@ impl FraiseQLMcpService {
             request_id,
             headers,
             peer,
-            &AdmissionPolicy::MCP,
         )
         .await
-        .map_err(|refusal| error_result(refusal.message().unwrap_or_default()))
+        .map_err(refuse)?;
+        let facts = admission::RequestFacts {
+            headers,
+            peer,
+            principal,
+        };
+        admission::admit(&self.state, facts, &AdmissionPolicy::MCP)
+            .await
+            .map_err(refuse)
     }
 
     /// Authenticate, resolve the tenant, and run the tool call on that tenant's
@@ -317,29 +353,14 @@ impl FraiseQLMcpService {
         headers: &axum::http::HeaderMap,
         peer: Option<std::net::IpAddr>,
     ) -> CallToolResult {
-        let identified = match self.authenticate(token, request_id, headers, peer).await {
-            Ok(identified) => identified,
+        let admitted = match self.admit(token, request_id, headers, peer).await {
+            Ok(admitted) => admitted,
             Err(err_result) => return err_result,
         };
-        let security_context = identified.security_context();
-
+        let security_context = admitted.security_context();
+        let tenant = admitted.tenant();
+        let dispatch = admitted.dispatch();
         let sanitizer = &self.state.error_sanitizer;
-        let refuse = |refusal: Refusal| match refusal {
-            Refusal::Tenant(e) | Refusal::Dispatch(e) | Refusal::Cost(e) => {
-                error_result(&sanitize(sanitizer, &e))
-            },
-            other => error_result(other.message().unwrap_or_default()),
-        };
-
-        let tenant = match identified.tenant(&self.state, headers) {
-            Ok(tenant) => tenant,
-            Err(refusal) => return refuse(refusal),
-        };
-
-        let dispatch = match tenant.dispatch(&self.state) {
-            Ok(d) => d,
-            Err(refusal) => return refuse(refusal),
-        };
 
         // Per-thread continuity (#967), when the operator asked for it and the
         // deployment configured a store. Resolved *after* authentication, because

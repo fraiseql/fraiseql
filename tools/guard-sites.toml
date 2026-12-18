@@ -603,7 +603,7 @@ shard = "server-lib-auth"
 [[site]]
 id = "session.mcp"
 file = "crates/fraiseql-server/src/mcp/handler.rs"
-function = "identify_caller"
+function = "caller_principal"
 anchor = "admission::check_revocation(state, &user, &token, &session).await.inspect_err"
 mutant = "{ let _ = &session; Ok::<(), crate::admission::Refusal>(()) }.inspect_err"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
@@ -686,11 +686,11 @@ shard = "matrix"
 joint = "rest"
 
 [[site]]
-id = "dispatch.mcp"
-file = "crates/fraiseql-server/src/mcp/handler.rs"
-function = "call_tool_from"
-anchor = "match tenant.dispatch(&self.state) {"
-mutant = "match ({ let _ = &tenant; crate::admission::Tenant::of(&self.state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() }).dispatch(&self.state) {"
+id = "dispatch.admit"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "admit"
+anchor = "let dispatch = tenant.dispatch(state)?;"
+mutant = "let dispatch = ({ let _ = &tenant; crate::admission::Tenant::of(state, None, &axum::http::HeaderMap::new(), crate::admission::Origin::new(String::new(), None)).unwrap() }).dispatch(state)?;"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 

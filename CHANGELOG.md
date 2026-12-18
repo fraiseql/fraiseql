@@ -2331,6 +2331,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **`admission::admit`, with `RequestFacts` and `Admitted`; embedders only (#1643).**
+  `admit(state, facts, policy)` identifies a request, resolves its tenant and dispatches it,
+  each as the step of its own name does and records, and answers the request `Admitted`:
+  its principal, its tenant (whose cost budget is charged afterwards) and its dispatch,
+  which holds the tenant's concurrency permit. A transport that runs nothing of its own
+  between the steps calls it, as MCP's tool call now does; `/graphql` and the others that
+  do keep calling the steps.
+
 - **`[tenancy.runtime] default_hosts` and `unmapped_host`.** `default_hosts` lists the
   bare host names the default tenant answers anonymous requests on; an entry with a
   scheme, a port or a path refuses the configuration. `unmapped_host` (`"refuse"`, the

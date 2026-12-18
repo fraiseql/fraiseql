@@ -20,9 +20,11 @@ enum Routed {
     Delegates(&'static str),
     /// A private part of the named function, which records what it returns.
     Inner(&'static str),
+    /// The step returns the refusals of these steps, each of which records its own.
+    DelegatesEach(&'static [&'static str]),
 }
 
-use Routed::{Delegates, Inner, Records};
+use Routed::{Delegates, DelegatesEach, Inner, Records};
 
 /// The functions of `admission/mod.rs` that return a refusal, and how each is recorded.
 const STEPS: &[(&str, Routed)] = &[
@@ -37,6 +39,7 @@ const STEPS: &[(&str, Routed)] = &[
     ("dispatch", Records),
     ("charge", Records),
     ("refused", Records),
+    ("admit", DelegatesEach(&["identify", ".tenant", ".dispatch"])),
 ];
 
 /// A function: whether it is `pub`, whether it returns a refusal, and what it calls.
@@ -146,6 +149,14 @@ fn misrouted(functions: &Functions, name: &str, routed: Routed) -> Option<String
         Records => (!calls_recorder(function)).then(|| "calls no recorder".to_string()),
         Delegates(step) => (!function.calls.iter().any(|call| call.ends_with(step)))
             .then(|| format!("does not call `{step}`")),
+        DelegatesEach(steps) => {
+            let missing: Vec<&str> = steps
+                .iter()
+                .filter(|step| !function.calls.iter().any(|call| call == *step))
+                .copied()
+                .collect();
+            (!missing.is_empty()).then(|| format!("does not call {missing:?}"))
+        },
         Inner(caller) => {
             if function.public {
                 return Some("is public, so a transport can take its refusal unrecorded".into());
@@ -193,20 +204,23 @@ fn each_step_routes_its_refusal_as_classified() {
     assert!(misrouted.is_empty(), "{}", misrouted.join("\n"));
 }
 
-/// The guard fails on a step that stops calling the recorder, and on an inner part a second
-/// function calls.
+/// The guard fails on a step that stops calling the recorder, on an inner part a second
+/// function calls, and on a composition that skips a step it names.
 #[test]
 fn a_step_that_stops_recording_is_reported() {
     let src = r"
         pub fn dispatch() -> Result<(), Refusal> { inner() }
         fn inner() -> Result<(), Refusal> { Ok(()) }
         fn other() { inner(); }
+        pub async fn admit() -> Result<(), Refusal> { identify().await?; tenant.dispatch() }
     ";
     let mut functions = Functions::default();
     functions.visit_file(&syn::parse_file(src).unwrap());
     assert_eq!(misrouted(&functions, "dispatch", Records).unwrap(), "calls no recorder");
     let why = misrouted(&functions, "inner", Inner("dispatch")).unwrap();
     assert!(why.contains("other"), "{why}");
+    let why = misrouted(&functions, "admit", DelegatesEach(&["identify", ".tenant", ".dispatch"]));
+    assert_eq!(why.unwrap(), r#"does not call [".tenant"]"#);
 }
 
 /// A bearer token a transport validates itself is refused as an admission token refusal,

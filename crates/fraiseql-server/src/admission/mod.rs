@@ -13,12 +13,15 @@
 //! A step takes what the one before it produced, so a transport cannot reach the tenant
 //! without having identified the request. It can run its own steps between them: `/graphql`
 //! resolves and validates its document, and replays an idempotent mutation, before it
-//! dispatches. A transport only maps a [`Refusal`] to its wire. Where transports differ, the
-//! difference is a field of their [`AdmissionPolicy`], not a copy of a step.
+//! dispatches. A transport that runs nothing between them calls [`admit`], which runs the
+//! first three in order and answers the request [`Admitted`]. A transport only maps a [`Refusal`]
+//! to its wire. Where transports differ, the difference is a field of their [`AdmissionPolicy`],
+//! not a copy of a step.
 //!
 //! A step that refuses records the refusal itself, through [`audit::refused`], naming the
 //! request's [`Origin`]: the client address [`identify`] resolved, and the principal.
 
+mod admitted;
 pub mod audit;
 
 use axum::http::HeaderMap;
@@ -27,7 +30,7 @@ use fraiseql_core::security::{
 };
 use fraiseql_error::FraiseQLError;
 
-pub use self::audit::Origin;
+pub use self::{admitted::Admitted, audit::Origin};
 use crate::{
     routes::graphql::app_state::AppState,
     service_account::SaAuth,
@@ -310,6 +313,40 @@ impl Identified {
     pub fn tenant(&self, state: &AppState, headers: &HeaderMap) -> Result<Tenant, Refusal> {
         Tenant::of(state, self.security_context(), headers, self.origin.clone())
     }
+}
+
+/// What a transport knows of a request when it asks for its admission.
+#[derive(Debug)]
+pub struct RequestFacts<'a> {
+    /// The request's headers: its trace context, an API key, its tenant hints, and the
+    /// forwarded address a trusted proxy names.
+    pub headers:   &'a HeaderMap,
+    /// The transport peer the request came from.
+    pub peer:      Option<std::net::IpAddr>,
+    /// The principal the transport's authentication resolved, or `None` for none.
+    pub principal: Option<SecurityContext>,
+}
+
+/// Admit a request: [`identify`] it under `policy`, resolve its tenant
+/// ([`Identified::tenant`]), and dispatch it to that tenant ([`Tenant::dispatch`]).
+///
+/// For a transport that runs nothing of its own between the steps. One that does, as
+/// `/graphql` resolves its document before it dispatches, runs the steps itself. The
+/// tenant's cost budget is charged afterwards, through [`Admitted::tenant`], once the
+/// operation's cost is known.
+///
+/// # Errors
+///
+/// The refusal of the step that refused, recorded by that step.
+pub async fn admit(
+    state: &AppState,
+    facts: RequestFacts<'_>,
+    policy: &AdmissionPolicy,
+) -> Result<Admitted, Refusal> {
+    let identified = identify(state, facts.headers, facts.peer, facts.principal, policy).await?;
+    let tenant = identified.tenant(state, facts.headers)?;
+    let dispatch = tenant.dispatch(state)?;
+    Ok(Admitted::new(identified, tenant, dispatch))
 }
 
 /// The tenant a request runs as.

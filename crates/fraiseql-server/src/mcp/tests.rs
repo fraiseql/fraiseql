@@ -1363,12 +1363,12 @@ mod credential_tests {
         secret.insert("x-api-key", ACCOUNT_SECRET.parse().unwrap());
         let bearer = idp.token("alice", "jti-transport");
         for (token, headers) in [(Some(bearer), http::HeaderMap::new()), (None, secret)] {
-            let identified = service(&idp)
-                .authenticate(token, "req-1".to_string(), &headers, None)
+            let admitted = service(&idp)
+                .admit(token, "req-1".to_string(), &headers, None)
                 .await
                 .map_err(|refused| text(&refused))
                 .unwrap();
-            let transport = identified.security_context().and_then(|ctx| ctx.transport());
+            let transport = admitted.security_context().and_then(|ctx| ctx.transport());
             assert_eq!(transport, Some("mcp"));
         }
     }

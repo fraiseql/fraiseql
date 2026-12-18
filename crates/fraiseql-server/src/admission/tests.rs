@@ -19,7 +19,7 @@ use http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::{AdmissionPolicy, identify};
+use super::{AdmissionPolicy, Refusal, RequestFacts, admit, identify};
 use crate::{
     routes::graphql::{AppState, graphql_get_handler, graphql_handler},
     tenancy::{TenantExecutorRegistry, registry::TenantQuota},
@@ -343,4 +343,95 @@ fn a_denial_names_the_credential_its_principal_presented() {
             .collect();
         assert_eq!(types, [presented], "{provenance:?}");
     }
+}
+
+/// A state whose default executor answers `id: 1`, with tenant `acme` registered on one
+/// answering `id: 2`, `adjust`ed.
+fn tenancy_state(adjust: impl FnOnce(&TenantExecutorRegistry)) -> (AppState, Arc<Executor>) {
+    let state = AppState::new(executor(1));
+    let registry = TenantExecutorRegistry::new(Arc::clone(&state.executor));
+    let acme = executor(2);
+    registry.upsert_with_quota("acme", Arc::clone(&acme), TenantQuota::default());
+    adjust(&registry);
+    (state.with_tenant_registry(Arc::new(registry)), acme)
+}
+
+/// Headers naming tenant `acme`.
+fn naming_acme() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-tenant-id", "acme".parse().unwrap());
+    headers
+}
+
+/// `admit` runs identify, then the tenant, then dispatch: the request it admits runs as its
+/// principal, on its tenant's executor.
+#[tokio::test]
+async fn an_admitted_request_runs_as_its_principal_on_its_tenants_executor() {
+    let (state, acme) = tenancy_state(|_| {});
+    let headers = naming_acme();
+    let facts = RequestFacts {
+        headers:   &headers,
+        peer:      None,
+        principal: Some(principal().with_tenant("acme")),
+    };
+    let admitted = admit(&state, facts, &AdmissionPolicy::MCP).await.unwrap();
+    assert_eq!(admitted.tenant().key(), Some("acme"));
+    assert!(Arc::ptr_eq(&admitted.dispatch().executor, &acme), "acme's executor");
+    let subject = admitted.security_context().map(|ctx| ctx.user_id.as_str());
+    assert_eq!(subject, Some("u-1"));
+}
+
+/// What `admit` answers an anonymous request with `headers`, the registry `adjust`ed and a
+/// static API key configured, and the records it wrote (none without `auth`).
+async fn refusal_of(
+    headers: &HeaderMap,
+    adjust: impl FnOnce(&TenantExecutorRegistry),
+) -> (Refusal, Vec<String>) {
+    let (state, _) = tenancy_state(adjust);
+    let state = state.with_api_key_authenticator(Arc::new(
+        crate::api_key::static_key_authenticator("the-configured-key"),
+    ));
+    #[cfg(feature = "auth")]
+    super::audit::captured::take();
+    let facts = RequestFacts {
+        headers,
+        peer: None,
+        principal: None,
+    };
+    let refused = admit(&state, facts, &AdmissionPolicy::MCP).await.unwrap_err();
+    #[cfg(feature = "auth")]
+    let records = super::audit::captured::take();
+    #[cfg(not(feature = "auth"))]
+    let records = Vec::new();
+    (refused, records)
+}
+
+/// A refusal at any of the three steps is the step's, and recorded once: `admit` records
+/// nothing of its own.
+#[tokio::test]
+async fn admit_answers_each_steps_refusal_recorded_once() {
+    let once = |record: &str| {
+        if cfg!(feature = "auth") {
+            vec![record.to_string()]
+        } else {
+            Vec::new()
+        }
+    };
+
+    let mut key = naming_acme();
+    key.insert("x-api-key", "not-the-configured-key".parse().unwrap());
+    let (refused, records) = refusal_of(&key, |_| {}).await;
+    assert!(matches!(refused, Refusal::InvalidApiKey), "identify: {refused:?}");
+    assert_eq!(records, once("auth_failure@identify/api_key"), "identify");
+
+    let mut malformed = HeaderMap::new();
+    malformed.insert("x-tenant-id", "not a tenant key!".parse().unwrap());
+    let (refused, records) = refusal_of(&malformed, |_| {}).await;
+    assert!(matches!(refused, Refusal::Tenant(_)), "tenant: {refused:?}");
+    assert_eq!(records, once("admission_refused@tenant/jwt_token"), "tenant");
+
+    let (refused, records) =
+        refusal_of(&naming_acme(), |registry| registry.suspend("acme").unwrap()).await;
+    assert!(matches!(refused, Refusal::Dispatch(_)), "dispatch: {refused:?}");
+    assert_eq!(records, once("admission_refused@dispatch/jwt_token"), "dispatch");
 }
