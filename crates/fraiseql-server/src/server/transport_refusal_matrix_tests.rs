@@ -13,9 +13,8 @@
 //! 6. a field the caller's scope does not grant.
 //!
 //! Each row is a transport, one row per door where a transport has several. A cell is a
-//! refusal pinned as measured, a cell pinned in the transport's own suite, a known gap
-//! pinned to fail when it closes, `n/a` with its reason, or `pending (held)`. "Not 200"
-//! is never an expectation.
+//! refusal pinned as measured, a cell pinned in the transport's own suite, `n/a` with its
+//! reason, or `pending (held)`. "Not 200" is never an expectation.
 //!
 //! Each row also holds an audit cell per case: the one refusal record the measured request
 //! writes, no record and why, or the test in the transport's own suite that pins it. A
@@ -142,8 +141,6 @@ enum Cell {
     OmittedField,
     /// Pinned in the transport's own suite: `file::module::test`.
     PinnedBy(&'static str),
-    /// Served today, a documented gap, pinned by the named test to fail when it closes.
-    KnownGap(&'static str, &'static str),
     /// Does not apply, and why.
     NotApplicable(&'static str),
     /// The transport is held: no request is sent.
@@ -214,9 +211,7 @@ const RATE_LIMITED: Audit = Audit::None(
 );
 const SERVED: Audit = Audit::None("served: there is no refusal to record");
 
-use Cell::{
-    KnownGap, NotApplicable, OmittedField, OwnRowsOnly, PendingHeld, PinnedBy, Status, ToolError,
-};
+use Cell::{NotApplicable, OmittedField, OwnRowsOnly, PendingHeld, PinnedBy, Status, ToolError};
 
 const ROWS: &[Row] = &[
     Row {
@@ -485,24 +480,12 @@ const ROWS: &[Row] = &[
                 "grpc_transport_e2e_test::refusal_cells::\
                  a_token_whose_session_was_ended_is_unauthenticated",
             ),
-            KnownGap(
-                "#1550",
-                "grpc_transport_e2e_test::refusal_cells::\
-                 a_tokens_tenant_is_not_dispatched_known_gap_1550",
-            ),
+            PinnedBy(GRPC_REFUSED_UNDER_THE_RUNTIME),
             PinnedBy(
                 "grpc_transport_e2e_test::a_spoofed_forwarded_for_does_not_move_the_rate_limit_key",
             ),
-            KnownGap(
-                "#1550",
-                "grpc_transport_e2e_test::refusal_cells::\
-                 a_tokens_tenant_is_not_dispatched_known_gap_1550",
-            ),
-            KnownGap(
-                "#1550",
-                "grpc_transport_e2e_test::refusal_cells::\
-                 a_tokens_tenant_is_not_dispatched_known_gap_1550",
-            ),
+            PinnedBy(GRPC_REFUSED_UNDER_THE_RUNTIME),
+            PinnedBy(GRPC_REFUSED_UNDER_THE_RUNTIME),
             PendingHeld,
         ],
         audit:     [
@@ -512,10 +495,10 @@ const ROWS: &[Row] = &[
             Audit::PinnedBy(
                 "grpc_transport_e2e_test::refusal_cells::a_token_whose_session_was_ended_is_recorded",
             ),
-            Audit::None(TENANT_NOT_DISPATCHED),
+            Audit::None(REFUSED_BEFORE_A_PRINCIPAL),
             RATE_LIMITED,
-            Audit::None(TENANT_NOT_DISPATCHED),
-            Audit::None(TENANT_NOT_DISPATCHED),
+            Audit::None(REFUSED_BEFORE_A_PRINCIPAL),
+            Audit::None(REFUSED_BEFORE_A_PRINCIPAL),
             Audit::Held,
         ],
     },
@@ -599,8 +582,15 @@ const FLIGHT_NAMES_NO_TENANT: &str = "a Flight call names no tenant: the tenant 
 const TENANT_NAMESPACES: &str = "disjoint tenant namespaces: a tenant administrator's tenant is \
                                  an RBAC UUID, a runtime tenant's key is [A-Za-z0-9_], so \
                                  suspending one cannot name the other";
-const TENANT_NOT_DISPATCHED: &str =
-    "served today, the known gap above: the token's tenant is not dispatched, so not refused";
+/// The gRPC service serves the one executor it is built with and dispatches no tenant, so
+/// it is not served under the tenancy runtime, the deployment these cases are measured on:
+/// there, each call is refused `FAILED_PRECONDITION` before anything is read.
+const GRPC_REFUSED_UNDER_THE_RUNTIME: &str = "grpc_transport_e2e_test::tenancy_runtime::\
+                                              a_registry_installed_after_the_build_refuses_each_call_before_any_read";
+/// Why the refusal above writes no refusal record.
+const REFUSED_BEFORE_A_PRINCIPAL: &str = "refused before the principal is resolved, as a \
+                                          deployment the service is not built for: logged, \
+                                          and no caller's refusal is recorded";
 const NO_CALLER_CREDENTIAL: &str = "no caller credential: a function runs as its declared identity";
 const NO_CALLER_ADDRESS: &str = "no caller address: a function is not a network request";
 
@@ -680,25 +670,19 @@ fn a_transport_without_a_row_is_reported() {
     assert!(unmounted(&records).contains("graphql"));
 }
 
-/// Every `n/a` says why, every known gap names its issue, and the transport held is
-/// held across its whole row.
+/// Every `n/a` says why, and the transport held is held across its whole row.
 #[test]
 fn every_cell_that_is_not_a_refusal_says_why() {
     for row in ROWS {
         for (case, cell) in row.cells.iter().enumerate() {
             let at = format!("{} {:?} — case {}", row.transport, row.door, CASES[case]);
-            match cell {
-                NotApplicable(reason) => assert!(reason.len() > 20, "{at}: n/a without a reason"),
-                KnownGap(issue, _) => assert!(
-                    issue.starts_with('#') && issue[1..].chars().all(|c| c.is_ascii_digit()),
-                    "{at}: a known gap names its issue: {issue}"
-                ),
-                _ => {},
+            if let NotApplicable(reason) = cell {
+                assert!(reason.len() > 20, "{at}: n/a without a reason");
             }
             match row.audit[case] {
                 Audit::None(reason) => assert!(reason.len() > 20, "{at}: no record, no reason"),
                 Audit::Record(kind) => assert!(
-                    !matches!(cell, NotApplicable(_) | OwnRowsOnly | OmittedField | KnownGap(..)),
+                    !matches!(cell, NotApplicable(_) | OwnRowsOnly | OmittedField),
                     "{at}: a `{kind}` record for a request that is not refused"
                 ),
                 Audit::PinnedBy(_) | Audit::Held => {},
@@ -784,7 +768,7 @@ impl Pinned {
 /// audit cells'.
 fn pinned_elsewhere(row: &Row) -> Vec<&'static str> {
     let cells = row.cells.iter().filter_map(|cell| match cell {
-        PinnedBy(path) | KnownGap(_, path) => Some(*path),
+        PinnedBy(path) => Some(*path),
         _ => None,
     });
     let audit = row.audit.iter().filter_map(|audit| match audit {

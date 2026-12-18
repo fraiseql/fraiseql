@@ -3195,24 +3195,24 @@ mod refusal_cells {
         assert_eq!((status.as_deref(), served), (Some("16"), false));
     }
 
-    /// Cases 3 and 5, a known gap (#1550): the embedder seam takes no tenant registry, so
-    /// a token's tenant is never dispatched. A token bound to a tenant no registry holds
-    /// is served, and so is one naming another tenant in its request metadata. This test
-    /// fails when gRPC dispatches tenants; then the matrix's gRPC cells 3 and 5 become
-    /// refusals.
+    /// A service built for one tenant (`GrpcTenancy::Single`) serves the one executor it is
+    /// built with to every caller: neither the tenant a token is bound to nor a tenant named
+    /// in request metadata picks an executor (docs/architecture/grpc.md). The refusal matrix
+    /// measures cases 3 and 5 under the tenancy runtime instead, where each call is refused
+    /// (`tenancy_runtime::a_registry_installed_after_the_build_refuses_each_call_before_any_read`).
     #[tokio::test]
-    async fn a_tokens_tenant_is_not_dispatched_known_gap_1550() {
+    async fn a_single_tenant_service_serves_every_caller_from_its_one_executor() {
         let seam = Seam::start().await;
-        let unheld = format!("Bearer {}", seam.token("u-gap", "p1844notregistered"));
-        let (status, served) = seam.get_user(&[("authorization", unheld.clone())]).await;
-        assert_eq!((status.as_deref(), served), (Some("0"), true), "#1550 closed? update cell 3");
+        let bound = format!("Bearer {}", seam.token("u-single", "p1844notregistered"));
+        let (status, served) = seam.get_user(&[("authorization", bound.clone())]).await;
+        assert_eq!((status.as_deref(), served), (Some("0"), true), "the token's tenant");
         let (status, served) = seam
             .get_user(&[
-                ("authorization", unheld),
+                ("authorization", bound),
                 ("x-tenant-id", "p1844other".to_string()),
             ])
             .await;
-        assert_eq!((status.as_deref(), served), (Some("0"), true), "#1550 closed? update cell 5");
+        assert_eq!((status.as_deref(), served), (Some("0"), true), "a tenant in metadata");
     }
 
     // ── The record of each refusal ───────────────────────────────────────────────
