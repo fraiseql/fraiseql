@@ -22,6 +22,22 @@
 if [[ -z "${FRAISEQL_SOURCE_TOUCHED_AT:-}" && -n "${FRAISEQL_STAMP_ROOT:-}" ]]; then
     FRAISEQL_SOURCE_TOUCHED_AT="$(date +%s)"
     export FRAISEQL_SOURCE_TOUCHED_AT
+    # An integration leg's target volume is capped (FRAISEQL_TARGET_CAP_BYTES, set by
+    # integrationBaseOn): tools/ci-target-cap.sh clears it when it holds more, once per
+    # leg, before the leg's first exec builds. The volume keeps the leg's nonce, so the
+    # leg's later execs do not measure it again.
+    if [[ -n "${FRAISEQL_TARGET_CAP_BYTES:-}" ]]; then
+        fraiseql_cap_mark="${FRAISEQL_STAMP_ROOT%/}/target/.fraiseql-target-cap-leg"
+        if [[ -z "${FRAISEQL_LEG_NONCE:-}" \
+            || "$(cat "${fraiseql_cap_mark}" 2>/dev/null)" != "${FRAISEQL_LEG_NONCE}" ]]; then
+            env -u BASH_ENV bash "$(dirname "${BASH_SOURCE[0]}")/ci-target-cap.sh" \
+                "${FRAISEQL_STAMP_ROOT%/}/target" "${FRAISEQL_TARGET_CAP_BYTES}" \
+                || echo "::warning::ci-target-cap: exited $?; the target was left as it was" >&2
+            [[ -d "${FRAISEQL_STAMP_ROOT%/}/target" && ! -L "${FRAISEQL_STAMP_ROOT%/}/target" ]] \
+                && printf '%s' "${FRAISEQL_LEG_NONCE:-}" > "${fraiseql_cap_mark}"
+        fi
+        unset fraiseql_cap_mark
+    fi
     find "${FRAISEQL_STAMP_ROOT}" -mindepth 1 -path "${FRAISEQL_STAMP_ROOT%/}/target" -prune \
         -o -exec touch -h -d "@${FRAISEQL_SOURCE_TOUCHED_AT}" {} +
 fi

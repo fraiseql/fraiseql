@@ -1227,6 +1227,15 @@ const (
 	serverE2eTargetVol = "fraiseql-rust-target-integ4-1-92"
 )
 
+// integrationTargetCapGB caps an integration target volume, in GB: a leg that finds its
+// volume holding more clears it before building (tools/ci-target-cap.sh, run once per leg
+// by tools/ci-stamp-sources.sh). The engine keeps its cache under a 200 GB budget and,
+// past it, throws away the least recently used volumes whole. Two integration volumes
+// (lanes 0 and 1) at 70 GB each, plus the 14 GB preflight volume, leave about 46 GB for
+// the smaller volumes, image layers and exec results; uncapped, one integration volume
+// alone reached 237 GB and pushed the preflight volume out.
+const integrationTargetCapGB = 70
+
 // integrationTargetVol names integrationBase's target volume for a toolchain and a lane.
 func integrationTargetVol(toolchain string, lane int) string {
 	return laneVolume("fraiseql-rust-target-integ4-"+strings.ReplaceAll(toolchain, ".", "-"), lane)
@@ -4047,5 +4056,6 @@ func (m *FraiseqlCi) integrationBaseOn(
 		targetVol = integrationTargetVol(toolchain, lane)
 	}
 	return rustSource(base, source, targetVol).
+		WithEnvVariable("FRAISEQL_TARGET_CAP_BYTES", strconv.FormatInt(integrationTargetCapGB*1_000_000_000, 10)).
 		WithEnvVariable("RUST_LOG", "debug")
 }

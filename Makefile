@@ -1203,6 +1203,13 @@ lint-ci-source-stamp:
 test-ci-source-stamp-gate:
 	@bash tools/tests/ci_source_stamp_test.sh
 
+# An integration leg's target volume is capped (integrationTargetCapGB in .dagger/main.go):
+# once per leg, tools/ci-target-cap.sh clears a volume over the cap and leaves one under it
+# alone, never following a symlink out of it.
+.PHONY: test-ci-target-cap-gate
+test-ci-target-cap-gate:
+	@bash tools/tests/ci_target_cap_test.sh
+
 # Gate: a FraiseQL image named in documentation must be pullable.
 #
 # `deploy/deployment-security-guide.md` showed `image: fraiseql:1.8.0-hardened` — a bare
@@ -2138,6 +2145,9 @@ shell-gates: test-ci-stale-artifacts-gate
 # is mounted, by tools/ci-stamp-sources.sh (BASH_ENV); proved in a tree with no .git.
 shell-gates: lint-ci-source-stamp
 shell-gates: test-ci-source-stamp-gate
+
+# An integration leg clears its target volume once it holds more than its cap.
+shell-gates: test-ci-target-cap-gate
 shell-gates: lint-phases-citations
 shell-gates: test-phases-citations-gate
 shell-gates: lint-image-context
