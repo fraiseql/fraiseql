@@ -29,7 +29,8 @@ use Routed::{Delegates, DelegatesEach, Inner, Records};
 /// The functions of `admission/mod.rs` that return a refusal, and how each is recorded.
 const STEPS: &[(&str, Routed)] = &[
     ("service_account", Records),
-    ("check_revocation", Records),
+    // The body records once, as `TokenRevoked` at the step this one names.
+    ("check_revocation", Delegates("revocation::check_revocation")),
     ("identify", Records),
     ("authenticate_api_key", Inner("identify")),
     ("enrich_identity", Inner("identify")),

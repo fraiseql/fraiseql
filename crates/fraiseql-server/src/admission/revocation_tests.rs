@@ -1,12 +1,12 @@
 //! Request-path token-revocation enforcement (H8 + M-revoke-all).
 //!
-//! These exercise `check_revocation` — the exact post-validation step the middleware
-//! runs — with a real `OidcAuthState` + `TokenRevocationManager` and a crafted token.
-//! Driving the full middleware with a *valid* token needs a live JWKS endpoint
-//! (out of scope here, see `auth_regression_test.rs`), so the enforcement logic is
-//! tested at this seam. The wiring is driven on the real router: the required and
-//! admin planes by `server::routing::mount_authz_tests::required_plane_revocation`, the
-//! data plane by the transport refusal matrix.
+//! These exercise `check_revocation`, the post-validation step every transport runs, with
+//! a real `OidcAuthState` + `TokenRevocationManager` and a crafted token. Driving the full
+//! middleware with a *valid* token needs a live JWKS endpoint (out of scope here, see
+//! `auth_regression_test.rs`), so the enforcement logic is tested at this seam. The wiring
+//! is driven on the real router: the required and admin planes by
+//! `server::routing::mount_authz_tests::required_plane_revocation`, the data plane by the
+//! transport refusal matrix.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Reason: test code, panics are acceptable
 
 use std::{collections::HashMap, sync::Arc};
@@ -14,8 +14,13 @@ use std::{collections::HashMap, sync::Arc};
 use fraiseql_core::security::{AuthenticatedUser, OidcConfig, OidcValidator};
 use fraiseql_time::Timestamp;
 
-use super::{OidcAuthState, StatusCode, check_revocation};
-use crate::token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager};
+use super::{Origin, check_revocation};
+use crate::{
+    middleware::oidc_auth::{OidcAuthState, SessionTokenClaims, TenantClaim},
+    token_revocation::{
+        InMemoryRevocationStore, RevocationStore, TokenRejection, TokenRevocationManager,
+    },
+};
 
 fn validator() -> Arc<OidcValidator> {
     let config = OidcConfig {
@@ -50,6 +55,14 @@ fn user(sub: &str) -> AuthenticatedUser {
         extra_claims: HashMap::new(),
         provenance:   fraiseql_core::security::Provenance::BearerToken,
     }
+}
+
+/// [`check_revocation`] as the HTTP auth layer runs it, from an unnamed origin.
+async fn checked(
+    revocation: Option<&Arc<TokenRevocationManager>>,
+    token: &str,
+) -> Result<SessionTokenClaims, TokenRejection> {
+    check_revocation(revocation, &user("alice"), token, Origin::default, "authenticate").await
 }
 
 fn manager(store: Arc<dyn RevocationStore>) -> Arc<TokenRevocationManager> {
@@ -91,10 +104,10 @@ async fn a_revoked_jti_is_refused_whatever_type_iat_has() {
 
     for iat in [serde_json::json!(1000.5), serde_json::json!("1000")] {
         let token = token_with(&serde_json::json!({ "jti": "j1", "iat": iat }));
-        let response = check_revocation(revocation.as_ref(), &user("alice"), &token)
+        let rejection = checked(revocation.as_ref(), &token)
             .await
             .expect_err("a revoked jti must be refused");
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "iat = {iat}");
+        assert_eq!(rejection, TokenRejection::Revoked, "iat = {iat}");
     }
 }
 
@@ -109,13 +122,13 @@ async fn a_token_whose_jti_is_not_a_string_is_judged_by_its_iat() {
     let now = Timestamp::now().as_second();
 
     let before = token_with(&serde_json::json!({ "jti": 42, "iat": now - 100 }));
-    let response = check_revocation(revocation.as_ref(), &user("alice"), &before)
+    let rejection = checked(revocation.as_ref(), &before)
         .await
         .expect_err("a token issued before the revoke-all must be refused");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(rejection, TokenRejection::Revoked);
 
     let after = token_with(&serde_json::json!({ "jti": 42, "iat": now + 100 }));
-    let claims = check_revocation(revocation.as_ref(), &user("alice"), &after)
+    let claims = checked(revocation.as_ref(), &after)
         .await
         .expect("a token issued after the revoke-all must be accepted");
     assert_eq!(claims.iat, Some(now + 100));
@@ -123,11 +136,10 @@ async fn a_token_whose_jti_is_not_a_string_is_judged_by_its_iat() {
 
 #[tokio::test]
 async fn no_manager_is_a_noop_passthrough() {
-    let state = OidcAuthState::new(validator(), super::TenantClaim(Arc::from("tenant_id")));
-    let claims =
-        check_revocation(state.revocation.as_ref(), &user("alice"), &token(Some("j1"), Some(1000)))
-            .await
-            .expect("with no revocation manager the check is a pure claims decode");
+    let state = OidcAuthState::new(validator(), TenantClaim(Arc::from("tenant_id")));
+    let claims = checked(state.revocation.as_ref(), &token(Some("j1"), Some(1000)))
+        .await
+        .expect("with no revocation manager the check is a pure claims decode");
     assert_eq!(claims.jti.as_deref(), Some("j1"));
     assert_eq!(claims.iat, Some(1000));
 }
@@ -136,16 +148,13 @@ async fn no_manager_is_a_noop_passthrough() {
 async fn revoked_jti_is_rejected_on_the_request_path() {
     let store = Arc::new(InMemoryRevocationStore::new());
     store.revoke("j1", 3600).await.unwrap();
-    let state = OidcAuthState::new(validator(), super::TenantClaim(Arc::from("tenant_id")))
+    let state = OidcAuthState::new(validator(), TenantClaim(Arc::from("tenant_id")))
         .with_revocation(Some(manager(store)));
 
     // H8: before this wiring the middleware decoded the jti but never consulted the
     // revocation store, so a revoked token was accepted.
-    let result =
-        check_revocation(state.revocation.as_ref(), &user("alice"), &token(Some("j1"), Some(1000)))
-            .await;
-    let response = result.expect_err("a revoked jti must be rejected");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let result = checked(state.revocation.as_ref(), &token(Some("j1"), Some(1000))).await;
+    assert_eq!(result.expect_err("a revoked jti must be rejected"), TokenRejection::Revoked);
 }
 
 #[tokio::test]
@@ -153,30 +162,57 @@ async fn revoke_all_epoch_rejects_pre_epoch_token_accepts_post_epoch() {
     let store = Arc::new(InMemoryRevocationStore::new());
     store.revoke_all_for_user("alice", 3600).await.unwrap();
     let now = Timestamp::now().as_second();
-    let state = OidcAuthState::new(validator(), super::TenantClaim(Arc::from("tenant_id")))
+    let state = OidcAuthState::new(validator(), TenantClaim(Arc::from("tenant_id")))
         .with_revocation(Some(manager(Arc::clone(&store) as Arc<dyn RevocationStore>)));
 
     // A token issued before the revoke-all epoch is rejected even though its jti was
     // never individually revoked (M-revoke-all).
     assert!(
-        check_revocation(
-            state.revocation.as_ref(),
-            &user("alice"),
-            &token(Some("j-old"), Some(now - 100))
-        )
-        .await
-        .is_err(),
+        checked(state.revocation.as_ref(), &token(Some("j-old"), Some(now - 100)))
+            .await
+            .is_err(),
         "a token issued before revoke-all must be rejected"
     );
     // A token issued after the epoch is accepted.
     assert!(
-        check_revocation(
-            state.revocation.as_ref(),
-            &user("alice"),
-            &token(Some("j-new"), Some(now + 100))
-        )
-        .await
-        .is_ok(),
+        checked(state.revocation.as_ref(), &token(Some("j-new"), Some(now + 100)))
+            .await
+            .is_ok(),
         "a token issued after revoke-all must be accepted"
     );
+}
+
+/// A refused token is recorded once, at the step its caller names and from the origin it
+/// builds; an accepted token, or one checked with no manager, builds no origin and
+/// records nothing.
+#[cfg(feature = "auth")]
+#[tokio::test]
+async fn a_refusal_is_recorded_once_at_the_callers_step() {
+    let store = Arc::new(InMemoryRevocationStore::new());
+    store.revoke("j1", 3600).await.unwrap();
+    let revocation = Some(manager(store));
+    let take = super::audit::captured::take;
+    take();
+
+    for step in ["authenticate", "check_revocation"] {
+        let refused = check_revocation(
+            revocation.as_ref(),
+            &user("alice"),
+            &token(Some("j1"), Some(1000)),
+            Origin::default,
+            step,
+        )
+        .await;
+        assert_eq!(refused.unwrap_err(), TokenRejection::Revoked);
+        assert_eq!(take(), [format!("auth_failure@{step}/jwt_token")]);
+    }
+
+    let unbuilt = || -> Origin { panic!("an accepted token builds no origin") };
+    for (manager, jti) in [(revocation.as_ref(), "j2"), (None, "j1")] {
+        let accepted =
+            check_revocation(manager, &user("alice"), &token(Some(jti), Some(1000)), unbuilt, "x")
+                .await;
+        assert!(accepted.is_ok(), "{jti}");
+    }
+    assert!(take().is_empty(), "an accepted token is not recorded");
 }

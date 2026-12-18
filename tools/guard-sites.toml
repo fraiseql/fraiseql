@@ -582,8 +582,8 @@ reason = "writes are the trusted source scheduler's, which stamps the tenant; no
 id = "session.http.optional"
 file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
 function = "oidc_auth_middleware"
-anchor = "check_revocation(auth_state.revocation.as_ref(), &user, &token)"
-mutant = "check_revocation(None, &user, &token)"
+anchor = "revocation::check_revocation(\n                        auth_state.revocation.as_ref(),"
+mutant = "revocation::check_revocation(\n                        None,"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
@@ -591,8 +591,8 @@ shard = "matrix"
 id = "session.http.required"
 file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
 function = "authenticate_required"
-anchor = "match check_revocation(auth_state.revocation.as_ref(), &user, &token).await"
-mutant = "match check_revocation(None, &user, &token).await"
+anchor = "match revocation::check_revocation(\n                auth_state.revocation.as_ref(),"
+mutant = "match revocation::check_revocation(\n                None,"
 killers = [
   "a_revoked_token_is_refused_on_the_required_plane",
   "a_revoke_all_is_honoured_on_the_required_plane",
@@ -622,8 +622,8 @@ shard = "matrix"
 id = "session.grpc"
 file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
 function = "validate_bearer"
-anchor = "if crate::middleware::oidc_auth::check_revocation(revocation, &user, token)"
-mutant = "if false && crate::middleware::oidc_auth::check_revocation(revocation, &user, token)"
+anchor = "if crate::admission::revocation::check_revocation("
+mutant = "if false && crate::admission::revocation::check_revocation("
 killers = ["refusal_cells::a_token_whose_session_was_ended_is_unauthenticated"]
 shard = "grpc"
 
@@ -631,8 +631,8 @@ shard = "grpc"
 id = "session.admission"
 file = "crates/fraiseql-server/src/admission/mod.rs"
 function = "check_revocation"
-anchor = "crate::middleware::oidc_auth::check_revocation(state.revocation_manager.as_ref(), user, token)"
-mutant = "crate::middleware::oidc_auth::check_revocation(None, user, token)"
+anchor = "revocation::check_revocation(\n        state.revocation_manager.as_ref(),"
+mutant = "revocation::check_revocation(\n        None,"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
@@ -5411,11 +5411,11 @@ killers = [
 shard = "grpc"
 
 [[site]]
-id = "audit.grpc.session"
-file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
-function = "validate_bearer"
-anchor = "audit::refused(&Refusal::TokenRevoked, origin, AUTHENTICATE, None);"
-mutant = "let _ = origin;"
+id = "audit.revocation"
+file = "crates/fraiseql-server/src/admission/revocation.rs"
+function = "check_revocation"
+anchor = "audit::refused(&Refusal::TokenRevoked, &origin(), step, None);"
+mutant = "let _ = (&origin, step);"
 killers = ["a_token_whose_session_was_ended_is_recorded"]
 shard = "grpc"
 

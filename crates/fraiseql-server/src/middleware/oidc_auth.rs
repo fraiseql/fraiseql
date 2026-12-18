@@ -18,6 +18,7 @@ use crate::{
     admission::{
         Refusal,
         audit::{self, Origin},
+        revocation,
     },
     middleware::{ClientAddress, admin_scope::ADMIN_SCOPE},
     token_revocation::{TokenRejection, TokenRevocationManager},
@@ -139,11 +140,13 @@ impl OidcAuthState {
     /// Who sent `request`, as the record of its refusal here names them: its client
     /// address, and no principal, since none authenticated.
     fn origin(&self, request: &Request<Body>) -> Origin {
-        let peer = request
-            .extensions()
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|info| info.0.ip());
-        unauthenticated_origin(&self.client_address, request.headers(), peer)
+        self.origin_of(request.headers(), peer(request))
+    }
+
+    /// [`Self::origin`], from what it reads of the request; a request body is not `Sync`,
+    /// so a future that builds the origin later holds these instead of the request.
+    fn origin_of(&self, headers: &axum::http::HeaderMap, peer: Option<std::net::IpAddr>) -> Origin {
+        unauthenticated_origin(&self.client_address, headers, peer)
     }
 
     /// Record a refusal of `request` for its credential, classed as `reason`, that no
@@ -186,6 +189,14 @@ impl OidcAuthState {
         self.revocation = revocation;
         self
     }
+}
+
+/// The address a request's connection came from, when the server recorded it.
+fn peer(request: &Request<Body>) -> Option<std::net::IpAddr> {
+    request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip())
 }
 
 /// Request extension containing the authenticated user.
@@ -248,55 +259,6 @@ fn revocation_rejected_response(rejection: &TokenRejection) -> Response {
         body,
     )
         .into_response()
-}
-
-/// Enforce token revocation for an already-validated bearer token.
-///
-/// Decodes `jti`/`iat` from the token (safe via `insecure_decode` — the caller has
-/// already verified signature/expiry/audience) and, when a revocation manager is present,
-/// rejects the request if the token's `jti` is revoked or its `iat` predates the user's
-/// `revoke-all` epoch. Returns the decoded claims (for `SessionJti` /
-/// [`SessionTokenClaims`]) on success, or a 401 response to short-circuit the request.
-/// With no revocation manager it is a pure claims-decode.
-///
-/// **This is the single revocation seam for request-entry authentication.**
-/// [`oidc_auth_middleware`] calls it for every bearer it validates, whether an external
-/// provider or the server's own issuer (`[auth_issuer]`) signed it.
-// Reason: the `Err` variant IS the protocol's rejection value — it is returned to
-// the client verbatim. Boxing it to shrink the `Result` would add an allocation
-// on every rejection and force each `?` site to unbox what it is about to return.
-#[allow(clippy::result_large_err)]
-pub(crate) async fn check_revocation(
-    revocation: Option<&Arc<TokenRevocationManager>>,
-    user: &AuthenticatedUser,
-    token: &str,
-) -> Result<SessionTokenClaims, Response> {
-    // The validator has already checked the token; this only reads the two claims the
-    // revocation check needs. Each is read on its own: a claim of an unexpected type
-    // counts as absent and leaves the other one readable.
-    let claims = jsonwebtoken::dangerous::insecure_decode::<
-        serde_json::Map<String, serde_json::Value>,
-    >(token)
-    .ok()
-    .map(|d| d.claims);
-    let claim = |name: &str| claims.as_ref().and_then(|c| c.get(name));
-    let jti = claim("jti").and_then(serde_json::Value::as_str).map(str::to_owned);
-    let iat = claim("iat").and_then(serde_json::Value::as_i64);
-
-    if let Some(revocation) = revocation {
-        if let Err(rejection) =
-            revocation.check_token(jti.as_deref(), user.user_id.as_str(), iat).await
-        {
-            tracing::debug!(
-                user_id = %user.user_id,
-                ?rejection,
-                "Token rejected by revocation check"
-            );
-            return Err(revocation_rejected_response(&rejection));
-        }
-    }
-
-    Ok(SessionTokenClaims { jti, iat })
 }
 
 /// Extract the bearer token from a raw `Cookie` header value.
@@ -431,22 +393,20 @@ pub async fn oidc_auth_middleware(
                     );
                     // Enforce token revocation (single-`jti` + `revoke-all` epoch) and
                     // surface the `jti` claim for downstream handlers that need to revoke
-                    // the caller's current session.  `check_revocation` re-decodes the
-                    // already-validated token (safe via `insecure_decode`).
-                    let claims =
-                        match check_revocation(auth_state.revocation.as_ref(), &user, &token).await
-                        {
-                            Ok(claims) => claims,
-                            Err(response) => {
-                                audit::refused(
-                                    &Refusal::TokenRevoked,
-                                    &auth_state.origin(&request),
-                                    STEP,
-                                    None,
-                                );
-                                return response;
-                            },
-                        };
+                    // the caller's current session.
+                    let (headers, peer) = (request.headers(), peer(&request));
+                    let claims = match revocation::check_revocation(
+                        auth_state.revocation.as_ref(),
+                        &user,
+                        &token,
+                        || auth_state.origin_of(headers, peer),
+                        STEP,
+                    )
+                    .await
+                    {
+                        Ok(claims) => claims,
+                        Err(rejection) => return revocation_rejected_response(&rejection),
+                    };
                     request.extensions_mut().insert(AuthUser(user));
                     request.extensions_mut().insert(auth_state.tenant_claim.clone());
                     request.extensions_mut().insert(SessionJti(claims.jti.clone()));
@@ -593,13 +553,18 @@ async fn authenticate_required(
         Ok(user) => {
             // Enforce token revocation on the admin/required planes too — a revoked token
             // must be rejected everywhere, not only on the data plane.
-            let claims = match check_revocation(auth_state.revocation.as_ref(), &user, &token).await
+            let (headers, peer) = (request.headers(), peer(request));
+            let claims = match revocation::check_revocation(
+                auth_state.revocation.as_ref(),
+                &user,
+                &token,
+                || auth_state.origin_of(headers, peer),
+                STEP,
+            )
+            .await
             {
                 Ok(claims) => claims,
-                Err(response) => {
-                    audit::refused(&Refusal::TokenRevoked, &auth_state.origin(request), STEP, None);
-                    return Err(response);
-                },
+                Err(rejection) => return Err(revocation_rejected_response(&rejection)),
             };
             request.extensions_mut().insert(AuthUser(user.clone()));
             request.extensions_mut().insert(auth_state.tenant_claim.clone());
@@ -677,10 +642,6 @@ pub async fn required_auth_middleware(
         Err(response) => response,
     }
 }
-
-#[cfg(test)]
-#[path = "oidc_auth_revocation_tests.rs"]
-mod revocation_tests;
 
 #[cfg(all(test, feature = "auth"))]
 #[path = "oidc_auth_audit_tests.rs"]

@@ -578,12 +578,16 @@ impl DynamicGrpcService {
             audit::refused(&Refusal::from_token_error(&e), origin, AUTHENTICATE, None);
             refused()
         })?;
-        if crate::middleware::oidc_auth::check_revocation(revocation, &user, token)
-            .await
-            .is_err()
+        if crate::admission::revocation::check_revocation(
+            revocation,
+            &user,
+            token,
+            || origin.clone(),
+            AUTHENTICATE,
+        )
+        .await
+        .is_err()
         {
-            debug!(user_id = %user.user_id, "gRPC token is revoked");
-            audit::refused(&Refusal::TokenRevoked, origin, AUTHENTICATE, None);
             return Err(refused());
         }
         Ok(user)

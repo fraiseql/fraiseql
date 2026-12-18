@@ -23,6 +23,7 @@
 
 mod admitted;
 pub mod audit;
+pub(crate) mod revocation;
 
 use axum::http::HeaderMap;
 use fraiseql_core::security::{
@@ -269,11 +270,16 @@ pub async fn check_revocation(
     token: &str,
     origin: &Origin,
 ) -> Result<(), Refusal> {
-    crate::middleware::oidc_auth::check_revocation(state.revocation_manager.as_ref(), user, token)
-        .await
-        .map(|_| ())
-        .map_err(|_| Refusal::TokenRevoked)
-        .inspect_err(|refusal| audit::refused(refusal, origin, "check_revocation", None))
+    revocation::check_revocation(
+        state.revocation_manager.as_ref(),
+        user,
+        token,
+        || origin.clone(),
+        "check_revocation",
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| Refusal::TokenRevoked)
 }
 
 /// A request whose principal is known: authenticated, stamped and enriched.
