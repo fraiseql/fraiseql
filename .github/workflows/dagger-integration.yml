@@ -7,14 +7,15 @@ name: Dagger — integration
 # the self-hosted runner (fraiseql-8core) at ~$0/min, reusing the box's
 # cargo/target/sccache cache volumes (warm = fast). See docs/contributing/dagger-parity-notes.md Phase 04.
 #
-# max-parallel: 4 — one suite per runner, one runner per lane. A suite builds into
+# max-parallel: 3 — one suite per runner, one runner per lane. A suite builds into
 # target cache volumes mounted PRIVATE (integrationBase, plus the http-e2e and
 # federation server builds), so two suites on one engine queue on one volume. Each
 # runner therefore has a lane, FRAISEQL_CI_LANE in its environment, and each lane has
 # volumes of its own (`<volume>-lane-N`, as feature-combos.go names its lanes). Unset
 # is lane 0: the unsuffixed volumes every run used before lanes. Each box runs its own
-# engine, so lanes need only differ between runners on the same box. Four runners
-# take this workflow: enclume-1, enclume-2, forge and forge-2 (lane 1). A runner
+# engine, so lanes need only differ between runners on the same box. Three runners
+# take this workflow: enclume-1 and the dev box's two runners (the second on lane 1);
+# enclume-2 is the test leg's own (`fraiseql-test`), with no fraiseql-8core. A runner
 # added to a box needs a lane no other runner on that box has, and max-parallel
 # follows the total; two runners on one lane queue. RAM has not been the limit
 # (94 GiB on forge; enclume has 32 GB, unmeasured under a suite). Disk is: each lane
@@ -116,15 +117,16 @@ jobs:
     timeout-minutes: ${{ fromJSON('{"examples":20,"federation":33,"federation-compose":20,"http-e2e":28,"nats":20,"observers":182,"postgres":100,"quickstart":21,"redis":62,"saml":30,"server":182,"server-storage":20,"storage":42,"tls":24,"vault":20,"wire":20}')[matrix.suite] || 60 }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 3
       matrix:
         # Longest first. A push queues every suite at once and max-parallel takes them
         # in this order, so a long suite listed late starts a round later and sets the
-        # run's finish: redis (47 min) used to start after six others. With the four
-        # longest first, the run ends near total/4 instead of a long suite's start plus
-        # its length. Order from the timeout table above (slowest measured runs, and the
-        # projections for server and observers); re-sort when it is re-derived.
-        suite: [postgres, redis, observers, server, federation, saml, http-e2e, tls, quickstart, storage, nats, wire, vault, server-storage, federation-compose, examples]
+        # run's finish. With the three longest first, the run ends near total/3 instead
+        # of a long suite's start plus its length. Order from the median successful job
+        # runtimes, 2026-12-16..18 (minutes): server 45, observers 37, postgres 34,
+        # redis 16, saml 7.4, federation 5.6, storage 5.5, then each under 4; re-sort
+        # when they move.
+        suite: [server, observers, postgres, redis, saml, federation, storage, server-storage, http-e2e, examples, tls, nats, vault, quickstart, wire, federation-compose]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
 

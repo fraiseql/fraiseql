@@ -69,10 +69,12 @@ jobs:
     needs: already-passed
     if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
     name: feature matrix
-    # fraiseql-heavy only: its combos fan across per-lane target volumes, and keeping
+    # fraiseql-8core and fraiseql-heavy together, which enclume-1 alone carries: enclume-2
+    # is the test leg's own runner, and the dev box's runners have no fraiseql-heavy.
+    # Its combos fan across per-lane target volumes, and keeping
     # the leg on one box keeps those volumes warm (cold on forge it ran ~20 min, ~6 on
     # archbox).
-    runs-on: [self-hosted, fraiseql-heavy]
+    runs-on: [self-hosted, fraiseql-8core, fraiseql-heavy]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6

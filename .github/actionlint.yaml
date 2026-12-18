@@ -6,10 +6,13 @@ self-hosted-runner:
     # Shared by every self-hosted runner (archbox and forge): a job on this
     # label lands on whichever box is free.
     - fraiseql-8core
-    # The heavy legs (test, perf, feature matrix, image) pin here: on forge (Xeon
+    # The heavy legs (feature matrix, image, sweeps) pin here: on the dev box (Xeon
     # E5-1650 v4) they run 2-3x slower. Carried by enclume-1 (OVH RISE-LE-3, Ryzen 7
     # 5800X, 16 threads, 32 GB), its own Docker and Dagger engine, lane 0.
     - fraiseql-heavy
+    # enclume-2 only: `test (stable)` alone pins here, so no integration suite or other
+    # heavy leg holds that runner when a push queues it.
+    - fraiseql-test
     # archbox only (i7-13700K). No leg pins here any more; its runners are to be
     # retired after a week of measurements on fraiseql-heavy.
     - archbox

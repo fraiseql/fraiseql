@@ -66,10 +66,11 @@ jobs:
     needs: already-passed
     if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
     name: test (stable)
-    # fraiseql-heavy only: on forge this leg runs ~1.7x slower and would become the
+    # fraiseql-test only: on the dev box this leg runs ~1.7x slower and would become the
     # longest job of every push, and on the 4-core runner it did not finish inside its
     # 90 minutes (run 47139032324). Pinning it also keeps one Dagger cache warm for it.
-    runs-on: [self-hosted, fraiseql-heavy]
+    # enclume-2 alone carries the label, and it takes no integration suite.
+    runs-on: [self-hosted, fraiseql-test]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
