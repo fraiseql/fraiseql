@@ -51,12 +51,13 @@ jobs:
     # has no test leg to compete with. It is a lint/compile gate that starts at once,
     # so forge's slower cores land nowhere near the push's critical path.
     runs-on: [self-hosted, forge]
-    # 60 is a floor for a cold run, not a measured maximum. Warm first attempts
-    # take 11-21 min (job runtime, queue excluded, measured for #1885), but 45 has
-    # cancelled two runs on forge: on 2026-10-06, a cold compile on a runner
-    # shared with a non-CI workload, and on 2026-11-01, a cold build of a changed
-    # tree still in `clippy --workspace --all-features`. Neither completed, so no
-    # cold runtime is measured; re-derive this from measured completions.
+    # 60 is the limit the runner enforces on job runtime (queue excluded). Measured
+    # 2026-12-11..18 on this runner: 21-40 min while the doc gates read a fresh doc
+    # directory, climbing to 46-60 min (six runs cancelled at 60) as the cache
+    # volume's target/doc gathered stale search-index files, which made `make rustdoc`
+    # and `make rustdoc-default` 49 of 58 min. Both targets now start with
+    # `cargo clean --doc`. Integration legs on the same box add about 5-15 min. Re-derive
+    # this from measured completions.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6

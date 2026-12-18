@@ -404,10 +404,15 @@ clippy:
 test-clippy-release-gate:
 	@bash tools/tests/clippy_release_test.sh
 
-# Rustdoc with every feature, warnings denied.
+# Rustdoc with every feature, warnings denied. Each doc gate starts from an empty doc
+# directory: rustdoc leaves behind search-index files a previous run wrote, so a reused
+# target directory gains about 120 per run and each rustdoc call slows as they gather
+# (the doc gates on a CI cache volume grew from 2 to 17 min this way). Clearing also means
+# a run with no source change still documents, and so still checks, every crate.
 .PHONY: rustdoc
 rustdoc: export RUSTDOCFLAGS := -D warnings
 rustdoc:
+	cargo clean --doc
 	cargo doc --workspace --all-features --no-deps
 
 # Rustdoc with default features (the links `--all-features` resolves), then
@@ -415,6 +420,7 @@ rustdoc:
 .PHONY: rustdoc-default
 rustdoc-default: export RUSTDOCFLAGS := -D warnings
 rustdoc-default:
+	cargo clean --doc
 	cargo doc --workspace --no-deps --keep-going
 	bash tools/check-rustdoc-feature-sets.sh
 
