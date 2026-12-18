@@ -135,6 +135,18 @@ impl WasmRuntime {
         wasm_config.wasm_relaxed_simd(false);
         wasm_config.wasm_bulk_memory(true);
         wasm_config.wasm_component_model(true);
+        // A guest is a `wasm32-wasip2` component without Wasm GC, typed function
+        // references, exceptions or the async component ABI; one that needs any of them
+        // is refused at load. `gc_support(false)` takes the GC heap out of the engine,
+        // `externref` included. A typed function reference is accepted while either the
+        // GC proposal or function references is on, so both are off. Exceptions run on
+        // the GC heap. `concurrency_support(false)` takes out the async ABI and the
+        // component-model features built on it.
+        wasm_config.gc_support(false);
+        wasm_config.wasm_gc(false);
+        wasm_config.wasm_function_references(false);
+        wasm_config.wasm_exceptions(false);
+        wasm_config.concurrency_support(false);
 
         let engine = wasmtime::Engine::new(&wasm_config).map_err(|e| {
             fraiseql_error::FraiseQLError::Validation {
@@ -173,10 +185,11 @@ impl WasmRuntime {
         let start = std::time::Instant::now();
         let timeout = limits.max_duration;
 
-        // Load the component from bytecode
+        // Load the component from bytecode. `{e:#}` keeps the cause: alone, `{e}` is
+        // "failed to parse WebAssembly module" whatever the module lacks.
         let component = wasmtime::component::Component::new(&self.engine, &module.bytecode)
             .map_err(|e| fraiseql_error::FraiseQLError::Validation {
-                message: format!("Failed to load WASM component: {e}"),
+                message: format!("Failed to load WASM component: {e:#}"),
                 path:    None,
             })?;
 
@@ -552,3 +565,6 @@ mod tests;
 
 #[cfg(test)]
 mod runtime_surface_tests;
+
+#[cfg(test)]
+mod feature_set_tests;

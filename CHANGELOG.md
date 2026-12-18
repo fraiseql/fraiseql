@@ -18,6 +18,19 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A WASM function is a component without Wasm GC, exceptions, typed function references
+  or the async component ABI.** The WASM runtime's engine now leaves out the Wasm GC
+  proposal and its heap (`externref` included), typed function references, exceptions, and
+  the component model's async ABI with the features built on it (`future`, `stream`, async
+  lifts and lowers). A component that uses any of them is refused when it is loaded, and the
+  error names what it uses: the load error now carries its cause instead of "failed to parse
+  WebAssembly module" alone. A `wasm32-wasip2` component that Rust, componentize-py or
+  TinyGo build by default uses none of them, and loads as before.
+  **Migration:** nothing to do for those toolchains. A component built by a compiler that
+  emits Wasm GC or exceptions (Kotlin/Wasm, Dart, wasm_of_ocaml and others), or against a
+  WASI 0.3 world, is refused at load: build it without those features, or move the function
+  to the Deno runtime.
+
 - **The canonical `docker-compose.yml` runs the server on a role that is not the database's
   superuser.** The postgres service created `fraiseql` as POSTGRES_USER, that is as the
   database's superuser, and the server logged in as it, so the stack could not run anything

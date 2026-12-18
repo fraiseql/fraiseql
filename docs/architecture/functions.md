@@ -324,7 +324,7 @@ module by its `runtime` field:
 
 | Runtime | Feature | Authoring | Notes |
 |---------|---------|-----------|-------|
-| **WASM** (`RuntimeType::Wasm`) | `functions-runtime` | any language → `wasm32-wasip2` component | wasmtime, component model |
+| **WASM** (`RuntimeType::Wasm`) | `functions-runtime` | a `wasm32-wasip2` component (no Wasm GC, no Wasm exceptions, no async component ABI) | wasmtime, component model |
 | **Deno** (`RuntimeType::Deno`) | `functions-runtime-deno` | JavaScript & TypeScript | V8 isolate. `TypeScript` types are stripped to JS before execution (`deno_ast`/swc), gated by `DenoConfig.enable_typescript` (on by default). |
 
 Both reach the same **I/O-capable host surface** through
