@@ -39,8 +39,9 @@
 #
 # ── What this supplies, and what it deliberately does not ────────────────────
 #
-# It supplies exactly what an operator supplies: a database password, a path to a
-# compiled schema, and a path to a fraiseql.toml. Nothing else.
+# It supplies exactly what an operator supplies: the engine's database password, the
+# database superuser's password, a path to a compiled schema, and a path to a
+# fraiseql.toml. Nothing else.
 #
 # It does NOT supply the port, the bind address, or a healthcheck. Those belong
 # to the image, and a gate that supplies them agrees with the image by
@@ -92,8 +93,12 @@ PUBLISHED_IMAGES="ghcr.io/fraiseql/server fraiseql/server"
 # with a number rather than with the artifact, which is the #1216 shape one level up.
 APP_SERVICE="fraiseql"
 DB_SERVICE="postgres"
-# The one-shot service that creates first-party auth's role (Phase C).
-AUTH_ROLE_SERVICE="auth-role"
+# The one-shot service that creates the stack's roles: the engine's on every `up`, and
+# first-party auth's and the control role's when their passwords are supplied (Phase C).
+ROLES_SERVICE="roles"
+# The engine's role, which DATABASE_URL logs in as. It is not the database's superuser:
+# a server with `[control.database]` refuses to boot on an engine that is one.
+ENGINE_ROLE="fraiseql"
 
 # The host side of each published port is `${VAR:-default}` in the compose file, so a
 # collision on a shared host does not make the stack unstartable. These are the names
@@ -166,15 +171,18 @@ cors_origins = ["http://localhost"]
 TOML
 
 DB_PASSWORD="compose-stack-${SLUG}"
+# The database's own superuser, which the roles service creates the other roles as.
+DB_ADMIN_PASSWORD="compose-admin-${SLUG}"
 
 # Empty until B1 finds the shipped default host port already taken; write_env reads
 # both, so they must exist before the first call under `set -u`.
 APP_HOST_PORT_OVERRIDE=""
 DB_HOST_PORT_OVERRIDE=""
 
-# Phase C's inputs: first-party auth on a role of its own. Empty outside Phase C, so
-# write_env writes exactly the three inputs above until then.
+# Phase C's inputs: first-party auth and the control state, each on a role of its own.
+# Empty outside Phase C, so write_env writes exactly the four inputs above until then.
 AUTH_DB_PASSWORD_INPUT=""
+CONTROL_DB_PASSWORD_INPUT=""
 SCHEMA_INPUT="$PWD/$FIXTURE_SCHEMA"
 CONFIG_INPUT="$CONFIG_TOML"
 PREEXISTING_IMAGE_ID=""
@@ -187,7 +195,7 @@ die()  { echo "COMPOSE-STACK FAILED: $*" >&2; exit 1; }
 # Compose, always with the same project and env-file. `--env-file` rather than
 # the ambient `.env`: a developer's own `.env` in the repo root would otherwise
 # silently become part of what is under test.
-dc() { env -u AUTH_DB_PASSWORD docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+dc() { env -u AUTH_DB_PASSWORD -u CONTROL_DB_PASSWORD docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
 
 cleanup() {
   local rc=$?
@@ -199,8 +207,8 @@ cleanup() {
     dc logs --no-color --tail=100 "$APP_SERVICE" 2>&1 || true
     echo "--- ${DB_SERVICE} logs (tail) ---"
     dc logs --no-color --tail=30 "$DB_SERVICE" 2>&1 || true
-    echo "--- ${AUTH_ROLE_SERVICE} logs (tail) ---"
-    dc logs --no-color --tail=30 "$AUTH_ROLE_SERVICE" 2>&1 || true
+    echo "--- ${ROLES_SERVICE} logs (tail) ---"
+    dc logs --no-color --tail=30 "$ROLES_SERVICE" 2>&1 || true
     if cid="$(dc ps -aq "$APP_SERVICE" 2>/dev/null)" && [ -n "$cid" ]; then
       echo "--- ${APP_SERVICE} state ---"
       docker inspect -f 'exit={{.State.ExitCode}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}<none>{{end}}' "$cid" 2>&1 || true
@@ -241,14 +249,17 @@ echo "  project: $PROJECT"
 # Phase A — offline. Cheap, and it fails before a container is ever started.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The three inputs an operator must supply, and nothing more.
+# The four inputs an operator must supply, and nothing more.
 write_env() {
   : > "$ENV_FILE"
   [ "${1:-}" = "no-password" ] || echo "DB_PASSWORD=$DB_PASSWORD" >> "$ENV_FILE"
+  [ "${1:-}" = "no-admin-password" ] || echo "DB_ADMIN_PASSWORD=$DB_ADMIN_PASSWORD" >> "$ENV_FILE"
   [ "${1:-}" = "no-schema" ]   || echo "FRAISEQL_SCHEMA_FILE=$SCHEMA_INPUT" >> "$ENV_FILE"
   [ "${1:-}" = "no-config" ]   || echo "FRAISEQL_CONFIG_FILE=$CONFIG_INPUT" >> "$ENV_FILE"
   # Optional: the auth role's password (Phase C).
   [ -z "$AUTH_DB_PASSWORD_INPUT" ] || echo "AUTH_DB_PASSWORD=$AUTH_DB_PASSWORD_INPUT" >> "$ENV_FILE"
+  # Optional: the control role's password (Phase C).
+  [ -z "$CONTROL_DB_PASSWORD_INPUT" ] || echo "CONTROL_DB_PASSWORD=$CONTROL_DB_PASSWORD_INPUT" >> "$ENV_FILE"
   # Set only when B1 found the shipped default already taken on this host.
   [ -z "${APP_HOST_PORT_OVERRIDE:-}" ] || echo "${APP_HOST_PORT_VAR}=$APP_HOST_PORT_OVERRIDE" >> "$ENV_FILE"
   [ -z "${DB_HOST_PORT_OVERRIDE:-}" ]  || echo "${DB_HOST_PORT_VAR}=$DB_HOST_PORT_OVERRIDE" >> "$ENV_FILE"
@@ -258,7 +269,8 @@ write_env() {
 # is trying to leave unset. Compose reads the shell environment ahead of
 # --env-file, so without this the negative cases below could silently pass.
 compose_config() {
-  env -u DB_PASSWORD -u FRAISEQL_SCHEMA_FILE -u FRAISEQL_CONFIG_FILE -u AUTH_DB_PASSWORD \
+  env -u DB_PASSWORD -u DB_ADMIN_PASSWORD -u FRAISEQL_SCHEMA_FILE -u FRAISEQL_CONFIG_FILE \
+    -u AUTH_DB_PASSWORD -u CONTROL_DB_PASSWORD \
     docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config "$@"
 }
 
@@ -268,6 +280,7 @@ step "A1/A6  the stack REFUSES to come up without each input, with an instructio
 # six previous stacks did.
 declare -A MISSING=(
   ["no-password"]="DB_PASSWORD"
+  ["no-admin-password"]="DB_ADMIN_PASSWORD"
   ["no-schema"]="FRAISEQL_SCHEMA_FILE"
   ["no-config"]="FRAISEQL_CONFIG_FILE"
 )
@@ -295,9 +308,9 @@ write_env
 resolved="$WORKDIR/resolved.json"
 if ! compose_config --format json > "$resolved" 2>"$WORKDIR/resolve.err"; then
   sed 's/^/       /' "$WORKDIR/resolve.err" >&2
-  die "$COMPOSE_FILE does not resolve with all three inputs supplied"
+  die "$COMPOSE_FILE does not resolve with all four inputs supplied"
 fi
-echo "  all three supplied -> resolves"
+echo "  all four supplied -> resolves"
 
 WORKSPACE_VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/p' Cargo.toml | sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -1)"
 [ -n "$WORKSPACE_VERSION" ] || die "could not read the workspace version out of Cargo.toml"
@@ -520,6 +533,9 @@ AUTH_URL_VAR="AUTH_DATABASE_URL"
 AUTH_URL_REFUSAL="[auth.database] url_env names \`${AUTH_URL_VAR}\`, which is empty"
 AUTH_PASSWORD_VALUE="compose-auth-${SLUG}"
 ADMIN_TOKEN="compose-stack-admin-token-${SLUG}-0123456789abcdef"
+CONTROL_ROLE="fraiseql_control"
+CONTROL_URL_VAR="FRAISEQL_CONTROL_DATABASE_URL"
+CONTROL_PASSWORD_VALUE="compose-control-${SLUG}"
 AUTH_SCHEMA="$WORKDIR/schema.auth.compiled.json"
 AUTH_CONFIG="$WORKDIR/fraiseql.auth.toml"
 
@@ -534,54 +550,73 @@ if "auth" in schema:
 schema["auth"] = {"database": {"url_env": sys.argv[3]}}
 json.dump(schema, open(sys.argv[2], "w"))
 PY
-# An enabled `[scim]` is the auth surface: it needs only the admin token and `[scim]`,
-# both in the operator's own file, and makes the boot create auth's tables over auth's pool.
+# An enabled `[scim]` is the auth surface: it needs the admin token and `[scim]`, both in
+# the operator's own file, and makes the boot create auth's tables over auth's pool. The
+# admin token keeps its state in schema `fraiseql_control`, on the control role, so the
+# file names that role's variable too (docs/operations/control-database.md).
 cat > "$AUTH_CONFIG" <<TOML
 cors_origins = ["http://localhost"]
 admin_token = "${ADMIN_TOKEN}"
 
 [scim]
 enabled = true
+
+[control.database]
+url_env = "${CONTROL_URL_VAR}"
 TOML
 
-step "C1/C3  AUTH_DB_PASSWORD adds the role service and the variable, and nothing else"
+step "C1/C3  AUTH_DB_PASSWORD and CONTROL_DB_PASSWORD each add a role and its variable, and nothing else"
 SCHEMA_INPUT="$AUTH_SCHEMA"; CONFIG_INPUT="$AUTH_CONFIG"
-AUTH_DB_PASSWORD_INPUT="$AUTH_PASSWORD_VALUE"
+AUTH_DB_PASSWORD_INPUT="$AUTH_PASSWORD_VALUE"; CONTROL_DB_PASSWORD_INPUT="$CONTROL_PASSWORD_VALUE"
 write_env
 compose_config --format json > "$WORKDIR/resolved.auth.json" \
-  || die "$COMPOSE_FILE does not resolve with AUTH_DB_PASSWORD supplied"
-AUTH_DB_PASSWORD_INPUT=""
+  || die "$COMPOSE_FILE does not resolve with AUTH_DB_PASSWORD and CONTROL_DB_PASSWORD supplied"
+AUTH_DB_PASSWORD_INPUT=""; CONTROL_DB_PASSWORD_INPUT=""
 write_env
 compose_config --format json > "$WORKDIR/resolved.noauth.json" \
-  || die "$COMPOSE_FILE does not resolve without AUTH_DB_PASSWORD"
+  || die "$COMPOSE_FILE does not resolve without AUTH_DB_PASSWORD and CONTROL_DB_PASSWORD"
 python3 - "$WORKDIR/resolved.auth.json" "$WORKDIR/resolved.noauth.json" "$APP_SERVICE" \
-  "$AUTH_ROLE_SERVICE" "$AUTH_URL_VAR" "$AUTH_ROLE" "$AUTH_PASSWORD_VALUE" <<'PY' \
-  || fail "the auth role's wiring is not what an operator needs (see above)"
+  "$ROLES_SERVICE" "$DB_SERVICE" "$ENGINE_ROLE" "$DB_PASSWORD" \
+  "AUTH_DB_PASSWORD:$AUTH_URL_VAR:$AUTH_ROLE:$AUTH_PASSWORD_VALUE" \
+  "CONTROL_DB_PASSWORD:$CONTROL_URL_VAR:$CONTROL_ROLE:$CONTROL_PASSWORD_VALUE" <<'PY' \
+  || fail "the roles' wiring is not what an operator needs (see above)"
 import json, sys
-with_auth, without, app, svc, var, role, password = (
-    json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), *sys.argv[3:])
+with_roles, without = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+app, svc, db, engine, engine_password = sys.argv[3:8]
+optional = [arg.split(":", 3) for arg in sys.argv[8:]]
 bad = 0
 def env(cfg, name):
     e = cfg["services"][name].get("environment") or {}
     return dict(x.split("=", 1) for x in e) if isinstance(e, list) else e
-expected = f"postgresql://{role}:{password}@postgres:5432/fraiseql"
-got = env(with_auth, app).get(var)
-if got != expected:
-    print(f"FAIL: with AUTH_DB_PASSWORD, {app}'s {var} is {got!r}, not the auth role's URL"); bad += 1
-got = env(without, app).get(var, "")
-if got:
-    print(f"FAIL: without AUTH_DB_PASSWORD, {app}'s {var} is set ({len(got)} characters)"); bad += 1
-if svc not in with_auth["services"]:
-    print(f"FAIL: no {svc} service creates the auth role"); bad += 1
+# The engine logs in as a role of its own, which is not the database's superuser: the
+# image creates POSTGRES_USER as the superuser, and the roles service creates the engine.
+url = env(without, app).get("DATABASE_URL")
+if url != f"postgresql://{engine}:{engine_password}@postgres:5432/fraiseql":
+    print(f"FAIL: {app}'s DATABASE_URL is {url!r}, not the engine role {engine!r}'s URL"); bad += 1
+superuser = env(without, db).get("POSTGRES_USER")
+if superuser in (None, "", engine):
+    print(f"FAIL: {db}'s POSTGRES_USER is {superuser!r}: the engine's role {engine!r} would be the"
+          f" database's superuser, and a server with [control.database] refuses that"); bad += 1
+for password_var, var, role, password in optional:
+    expected = f"postgresql://{role}:{password}@postgres:5432/fraiseql"
+    got = env(with_roles, app).get(var)
+    if got != expected:
+        print(f"FAIL: with {password_var}, {app}'s {var} is {got!r}, not the {role} role's URL"); bad += 1
+    got = env(without, app).get(var, "")
+    if got:
+        print(f"FAIL: without {password_var}, {app}'s {var} is set ({len(got)} characters)"); bad += 1
+if svc not in without["services"]:
+    print(f"FAIL: no {svc} service creates the stack's roles"); bad += 1
 else:
-    if with_auth["services"][svc].get("ports"):
+    if without["services"][svc].get("ports"):
         print(f"FAIL: {svc} publishes a port; a one-shot role service needs none"); bad += 1
-    cond = ((with_auth["services"][app].get("depends_on") or {}).get(svc) or {}).get("condition")
+    cond = ((without["services"][app].get("depends_on") or {}).get(svc) or {}).get("condition")
     if cond != "service_completed_successfully":
         print(f"FAIL: {app} does not wait for {svc} to complete (condition {cond!r})"); bad += 1
 if not bad:
-    print(f"  with AUTH_DB_PASSWORD: {svc} runs first, {app} gets {var}")
-    print(f"  without it: {var} is empty")
+    print(f"  {app} logs in as {engine}; the database's superuser is {superuser}")
+    for password_var, var, role, _ in optional:
+        print(f"  with {password_var}: {svc} runs first, {app} gets {var}; without it, {var} is empty")
 raise SystemExit(1 if bad else 0)
 PY
 # Phase B serves the fixture without auth; Phase C switches back.
@@ -684,7 +719,7 @@ case " $img_exposed " in
        publishes a dead port and can never become healthy (#1216)." ;;
 esac
 
-step "B3/B7  bring up the database service"
+step "B3/B7  bring up the database service, and the engine's role in it"
 dc up -d "$DB_SERVICE"
 db_cid="$(dc ps -q "$DB_SERVICE")"
 [ -n "$db_cid" ] || die "the $DB_SERVICE service did not produce a container"
@@ -698,13 +733,33 @@ for _ in $(seq 1 90); do
 done
 [ "$db_ready" -eq 1 ] || die "the $DB_SERVICE container never reported healthy"
 echo "  $DB_SERVICE healthy"
+# The engine's role is the roles service's to create: the database's superuser is
+# another role, which only that service logs in as.
+dc up -d "$ROLES_SERVICE"
+roles_cid="$(dc ps -aq "$ROLES_SERVICE")"
+[ -n "$roles_cid" ] || die "the $ROLES_SERVICE service did not produce a container"
+roles_rc="$(docker wait "$roles_cid")"
+if [ "$roles_rc" != 0 ]; then
+  dc logs --no-color --tail=30 "$ROLES_SERVICE" 2>&1 | sed 's/^/    /' >&2 || true
+  die "the $ROLES_SERVICE service exited $roles_rc"
+fi
+# As the engine, the way it reaches the database; the statement reads only the catalog.
+psql_db() { dc exec -T "$DB_SERVICE" psql -U "$ENGINE_ROLE" -d fraiseql -v ON_ERROR_STOP=1 "$@"; }
+engine="$(psql_db -tAc "SELECT r.rolsuper::text || ',' || r.rolbypassrls::text || ',' || pg_get_userbyid(d.datdba)
+  FROM pg_roles r, pg_database d WHERE r.rolname = current_user AND d.datname = current_database()" \
+  | tr -d '[:space:]')"
+[ "$engine" = "false,false,$ENGINE_ROLE" ] \
+  || die "the engine's role $ENGINE_ROLE is not an ordinary role owning the database
+       (superuser, exempt from row-level security, database owner = '$engine'). A server
+       with [control.database] refuses to boot on an engine that is a superuser or
+       ignores row-level security."
+echo "  $ROLES_SERVICE created $ENGINE_ROLE: not a superuser, not exempt from row-level security, owner of database fraiseql"
 
 step "B4/B7  seed a FRESH schema under ON_ERROR_STOP=1, and count the rows"
 # Drop and rebuild first, and assert the count. docker/e2e/init-postgres.sql is
 # CREATE TABLE IF NOT EXISTS plus a bare INSERT: against a dirty database it
 # applies partially and reports success (#1214). From an empty schema the count
 # below is a real assertion.
-psql_db() { dc exec -T "$DB_SERVICE" psql -U fraiseql -d fraiseql -v ON_ERROR_STOP=1 "$@"; }
 psql_db -q -c 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;' >/dev/null
 psql_db -q -f - < "$FIXTURE_SQL" >/dev/null
 rows="$(psql_db -tAc 'SELECT count(*) FROM tb_e2e_user' | tr -d '[:space:]')"
@@ -818,7 +873,9 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase C — first-party auth on a role of its own. `[auth.database]` names the
 # variable holding the auth role's URL; the stack creates that role and sets the
-# variable when, and only when, the operator supplies AUTH_DB_PASSWORD.
+# variable when, and only when, the operator supplies AUTH_DB_PASSWORD. The admin
+# token SCIM needs keeps its state on the control role, which CONTROL_DB_PASSWORD
+# adds the same way.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Wait for the app container to be healthy (0) or for its logs to carry `$1`, the
@@ -840,6 +897,8 @@ app_health_or_log() {   # app_health_or_log <text the refusal names>
 
 step "C2/C3  DISCRIMINATOR — [auth.database] without AUTH_DB_PASSWORD refuses to boot"
 SCHEMA_INPUT="$AUTH_SCHEMA"; CONFIG_INPUT="$AUTH_CONFIG"; AUTH_DB_PASSWORD_INPUT=""
+# The control role is supplied, so the refusal below can only be auth's.
+CONTROL_DB_PASSWORD_INPUT="$CONTROL_PASSWORD_VALUE"
 write_env
 dc up -d
 if app_health_or_log "$AUTH_URL_REFUSAL"; then
@@ -848,11 +907,11 @@ fi
 echo "  refused, naming $AUTH_URL_VAR"
 auth_roles="$(psql_db -tAc "SELECT count(*) FROM pg_roles WHERE rolname = '$AUTH_ROLE'" | tr -d '[:space:]')"
 [ "$auth_roles" = 0 ] \
-  || die "$AUTH_ROLE exists although AUTH_DB_PASSWORD is unset: $AUTH_ROLE_SERVICE created a role nobody asked for"
-echo "  and $AUTH_ROLE_SERVICE created no role"
+  || die "$AUTH_ROLE exists although AUTH_DB_PASSWORD is unset: $ROLES_SERVICE created a role nobody asked for"
+echo "  and $ROLES_SERVICE created no role"
 grep -F "$AUTH_URL_REFUSAL" "$WORKDIR/app.log" | tail -1 | sed 's/^/    /'
 
-step "C3/C3  with AUTH_DB_PASSWORD the role is created, and auth runs on it"
+step "C3/C3  with AUTH_DB_PASSWORD the role is created, and auth runs on it; the control state runs on its own role"
 AUTH_DB_PASSWORD_INPUT="$AUTH_PASSWORD_VALUE"
 write_env
 dc up -d
@@ -868,16 +927,27 @@ tables="$(psql_db -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'auth'
 owners="$(psql_db -tAc "SELECT string_agg(DISTINCT tableowner::text, ',') FROM pg_tables WHERE schemaname = 'auth'" | tr -d '[:space:]')"
 [ "$owners" = "$AUTH_ROLE" ] || die "the auth tables belong to '$owners', not $AUTH_ROLE"
 echo "  all $tables tables in schema auth belong to $AUTH_ROLE"
+# The same proof for the control state: the admin token's tables are created over the
+# control pool, so with the engine's URL they would belong to the engine.
+control_tables="$(psql_db -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'fraiseql_control'" | tr -d '[:space:]')"
+[ "${control_tables:-0}" -gt 0 ] \
+  || die "schema fraiseql_control holds no table: the boot did not create the control tables"
+control_owners="$(psql_db -tAc "SELECT string_agg(DISTINCT tableowner::text, ',') FROM pg_tables WHERE schemaname = 'fraiseql_control'" | tr -d '[:space:]')"
+[ "$control_owners" = "$CONTROL_ROLE" ] \
+  || die "the fraiseql_control tables belong to '$control_owners', not $CONTROL_ROLE"
+echo "  all $control_tables tables in schema fraiseql_control belong to $CONTROL_ROLE"
 # On a volume that already holds the role: the service runs on every `up`.
-dc run --rm --no-deps "$AUTH_ROLE_SERVICE" >"$WORKDIR/auth-role-rerun.out" 2>&1 \
-  || { sed 's/^/    /' "$WORKDIR/auth-role-rerun.out"; die "$AUTH_ROLE_SERVICE failed on a database that already holds $AUTH_ROLE"; }
-echo "  $AUTH_ROLE_SERVICE re-runs cleanly against the existing role"
+dc run --rm --no-deps "$ROLES_SERVICE" >"$WORKDIR/roles-rerun.out" 2>&1 \
+  || { sed 's/^/    /' "$WORKDIR/roles-rerun.out"; die "$ROLES_SERVICE failed on a database that already holds its roles"; }
+echo "  $ROLES_SERVICE re-runs cleanly against the existing roles"
 dc logs --no-color > "$WORKDIR/all.log" 2>&1 \
   || die "could not read the stack's logs to check them for the password"
-if grep -qF "$AUTH_PASSWORD_VALUE" "$WORKDIR/all.log"; then
-  die "the stack's logs carry the auth role's password"
-fi
-echo "  no service logged the auth role's password"
+for secret in "$AUTH_PASSWORD_VALUE" "$CONTROL_PASSWORD_VALUE" "$DB_ADMIN_PASSWORD"; do
+  if grep -qF "$secret" "$WORKDIR/all.log"; then
+    die "the stack's logs carry a role's password"
+  fi
+done
+echo "  no service logged the auth role's, the control role's or the superuser's password"
 
 if [ "$failures" -ne 0 ]; then
   die "$failures check(s) failed."
@@ -888,5 +958,7 @@ echo "compose-stack OK (run ${RUN_ID}): the canonical stack refuses each missing
 echo "names only pinned images this project publishes at the workspace version, restates"
 echo "nothing the image owns, came up on the image this branch builds, became healthy on"
 echo "the image's OWN healthcheck, answered through its published host port, and returned"
-echo "a row inserted after it was already serving. With [auth.database] it refused to boot"
-echo "until AUTH_DB_PASSWORD was supplied, then created the auth role and ran auth on it."
+echo "a row inserted after it was already serving, on an engine role that is not the"
+echo "database's superuser. With [auth.database] it refused to boot until AUTH_DB_PASSWORD"
+echo "was supplied, then created the auth role and ran auth on it, and the control state"
+echo "on the control role."
