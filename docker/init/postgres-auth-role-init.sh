@@ -10,7 +10,9 @@
 # Idempotent: a role that exists keeps its attributes and gets only its password set, so
 # it runs on every `docker compose up`, against a volume that already holds the role.
 #
-# Owned once and run by three things, so none can drift from the others:
+# Owned once and run by three things, so none can drift from the others. The control
+# role of the canonical stack is the same kind of role, so `postgres-roles-init.sh`
+# creates it with this script too.
 #   * `docker/docker-compose.test.yml` and `pgService` in `.dagger/main.go`, as an initdb
 #     script, like `postgres-replication-init.sh`: a two-role layout that existed on only
 #     one test rig would make the auth suites green on one and red on the other. Suites

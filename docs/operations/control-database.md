@@ -106,6 +106,114 @@ GRANT CONNECT, CREATE ON DATABASE app TO fraiseql_control;
 Grant the engine's role nothing on `fraiseql_control`, and do not make it a member of the
 control role.
 
+### In Docker Compose
+
+The canonical `docker-compose.yml` creates the control role when `.env` sets
+`CONTROL_DB_PASSWORD`:
+
+```sh
+# .env
+CONTROL_DB_PASSWORD=<password>
+```
+
+On every `docker compose up`, the one-shot `roles` service logs in as the database's
+superuser, `postgres` (whose password is `DB_ADMIN_PASSWORD`), and creates the roles: the
+engine's `fraiseql` as an ordinary role that owns the database, and `fraiseql_control` with
+`CONNECT` and `CREATE` on it. The server then starts with `FRAISEQL_CONTROL_DATABASE_URL`
+naming the control role, so the configuration file the stack mounts, which the server
+reads, says:
+
+```toml
+# server.toml, the file the stack mounts
+[control.database]
+url_env = "FRAISEQL_CONTROL_DATABASE_URL"
+```
+
+Without `CONTROL_DB_PASSWORD`, `FRAISEQL_CONTROL_DATABASE_URL` is empty: a server with none of
+the four settings above runs as before, and one with `[control.database]` refuses to boot,
+naming the variable.
+
+#### A volume an earlier release initialised
+
+Before the `roles` service, the stack's postgres service created `fraiseql` as the database's
+superuser, and the server logged in as it. On such a volume the `roles` service cannot log
+in, because the volume holds no `postgres`, and PostgreSQL refuses to make `fraiseql` an
+ordinary role: the role the database was initialised with must stay a superuser. Rename it to
+`postgres` and create `fraiseql` anew, with the old stack stopped and only its database
+running:
+
+```sh
+docker compose up -d postgres
+# As the old superuser: a second superuser, because a role cannot rename itself.
+docker compose exec postgres psql -U fraiseql -d fraiseql -c 'CREATE ROLE fraiseql_upgrade SUPERUSER LOGIN'
+# As that role: the old superuser becomes `postgres`, with DB_ADMIN_PASSWORD.
+docker compose exec postgres psql -U fraiseql_upgrade -d fraiseql \
+  -c 'ALTER ROLE fraiseql RENAME TO postgres' \
+  -c "ALTER ROLE postgres PASSWORD '<DB_ADMIN_PASSWORD>'"
+docker compose exec postgres psql -U postgres -d fraiseql -c 'DROP ROLE fraiseql_upgrade'
+```
+
+Then set `DB_ADMIN_PASSWORD` in `.env` and run `docker compose up -d`. The `roles` service
+creates `fraiseql` as an ordinary role, with `DB_PASSWORD`, and makes it the database's owner.
+What the old superuser created still belongs to `postgres`; give it to the engine:
+
+```sh
+docker compose exec -T postgres psql -U postgres -d fraiseql -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+DECLARE
+    item record;
+BEGIN
+    FOR item IN
+        SELECT format('ALTER SCHEMA %I OWNER TO fraiseql', n.nspname) AS statement
+          FROM pg_namespace n
+         WHERE n.nspowner = 'postgres'::regrole
+           AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+        UNION ALL
+        SELECT format('ALTER %s %I.%I OWNER TO fraiseql',
+                      CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                                     WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE'
+                                     ELSE 'TABLE' END,
+                      n.nspname, c.relname)
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relowner = 'postgres'::regrole
+           AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+           AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+           -- a column's sequence follows its table, and an extension keeps its objects
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                            WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+                              AND d.deptype IN ('a', 'i', 'e'))
+        UNION ALL
+        SELECT format('ALTER ROUTINE %s OWNER TO fraiseql', p.oid::regprocedure)
+          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE p.proowner = 'postgres'::regrole
+           AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                            WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                              AND d.deptype = 'e')
+        UNION ALL
+        SELECT format('ALTER %s %s OWNER TO fraiseql',
+                      CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, t.oid::regtype)
+          FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+         WHERE t.typowner = 'postgres'::regrole
+           -- a domain, an enum, a range, or a composite type of its own (not a table's row)
+           AND (t.typtype IN ('d', 'e', 'r')
+                OR (t.typtype = 'c'
+                    AND (SELECT c.relkind FROM pg_class c WHERE c.oid = t.typrelid) = 'c'))
+           AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                            WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid
+                              AND d.deptype = 'e')
+    LOOP
+        EXECUTE item.statement;
+    END LOOP;
+END
+$$;
+SQL
+```
+
+The tables, views, sequences, functions and types of the schemas you created belong to
+`fraiseql` afterwards. An extension stays with `postgres`, which created it.
+
 ### In development
 
 `fraiseql run --admin-database-url` creates the control role too, from the URL in the

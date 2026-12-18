@@ -103,7 +103,7 @@ The canonical `docker-compose.yml` creates the auth role when `.env` sets `AUTH_
 AUTH_DB_PASSWORD=<password>
 ```
 
-On every `docker compose up`, the one-shot `auth-role` service creates `fraiseql_auth` if the
+On every `docker compose up`, the one-shot `roles` service creates `fraiseql_auth` if the
 database does not hold it yet, sets its password, and grants it `CONNECT` and `CREATE` on the
 database. The server then starts with `AUTH_DATABASE_URL` naming that role, so the
 `fraiseql.toml` the stack mounts says:

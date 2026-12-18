@@ -18,6 +18,24 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **The canonical `docker-compose.yml` runs the server on a role that is not the database's
+  superuser.** The postgres service created `fraiseql` as POSTGRES_USER, that is as the
+  database's superuser, and the server logged in as it, so the stack could not run anything
+  that needs the control role (an admin token, SCIM, bucket policies, API keys or token
+  revocations kept in the database): a server with `[control.database]` refuses an engine
+  that is a superuser. The database's superuser is now `postgres`, with the new required
+  input `DB_ADMIN_PASSWORD`, and a one-shot `roles` service, which replaces `auth-role`,
+  creates `fraiseql` on every `up` as an ordinary role that owns database `fraiseql`, with
+  `DB_PASSWORD`. It also creates `fraiseql_auth` when `AUTH_DB_PASSWORD` is set, as before,
+  and the control role `fraiseql_control` when the new optional `CONTROL_DB_PASSWORD` is set,
+  in which case the server gets `FRAISEQL_CONTROL_DATABASE_URL`.
+  **Migration:** a new stack needs only `DB_ADMIN_PASSWORD` in `.env`. On a volume an earlier
+  release initialised, `fraiseql` is the role the database was initialised with, which
+  PostgreSQL keeps a superuser: `ALTER ROLE fraiseql NOSUPERUSER` is refused. Rename it to
+  `postgres` from a second superuser, set `DB_ADMIN_PASSWORD`, run `docker compose up -d`, and
+  hand what it created to the new `fraiseql`; the statements are in
+  `docs/operations/control-database.md`, "A volume an earlier release initialised".
+
 - **Under `[tenancy.runtime]`, an anonymous request on a host no tenant is mapped to is
   answered `421 Misdirected Request`.** A request with no token and no `X-Tenant-ID` used to
   be served by the default tenant on any host the domain map did not hold, including a
