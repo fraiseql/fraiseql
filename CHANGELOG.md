@@ -5080,6 +5080,11 @@ disagreed, and the promise was the part that was wrong.
   the `runtime-wasm` feature of `fraiseql-functions`, which `fraiseql-server` enables through
   `functions-runtime`.
 
+- **wasmtime and wasmtime-wasi 51.0.2 (RUSTSEC-2026-0691, -0692 and -0693).** The lock
+  moves wasmtime, wasmtime-wasi and their internal crates (pulley, wiggle) from 51.0.1 to
+  51.0.2, and cranelift from 0.138.1 to 0.138.2. Nothing else in the lock moves and the
+  minimum Rust version stays 1.100.0.
+
 - **ed25519-dalek 3 in `fraiseql-webhooks`; RUSTSEC-2026-0620 accepted for the nats path.**
   Discord webhook verification moves from ed25519-dalek 2 to 3 with no change to its API or
   test vectors, so the default build carries curve25519-dalek 5.1.0 only, the fixed release.
