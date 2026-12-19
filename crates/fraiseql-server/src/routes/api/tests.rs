@@ -586,8 +586,14 @@ mod metadata_tests {
         let executor = Arc::new(Executor::read_only(schema, Arc::new(StubAdapter)));
         let state = AppState::new(executor);
 
-        let axum::Json(resp) =
-            metadata_handler(State(state), OptionalSecurityContext(None)).await.unwrap();
+        let axum::Json(resp) = metadata_handler(
+            State(state),
+            axum::http::HeaderMap::new(),
+            None,
+            OptionalSecurityContext(None),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(resp.status, "success");
 
@@ -611,8 +617,14 @@ mod metadata_tests {
         let executor = Arc::new(Executor::read_only(schema, Arc::new(StubAdapter)));
         let state = AppState::new(executor);
 
-        let axum::Json(resp) =
-            metadata_handler(State(state), OptionalSecurityContext(None)).await.unwrap();
+        let axum::Json(resp) = metadata_handler(
+            State(state),
+            axum::http::HeaderMap::new(),
+            None,
+            OptionalSecurityContext(None),
+        )
+        .await
+        .unwrap();
         let json = serde_json::to_value(&resp).unwrap();
 
         assert_eq!(
@@ -974,6 +986,14 @@ mod schema_identity_tests {
     };
 
     fn router(resolver: IdentityResolver) -> Router {
+        router_reading(resolver, crate::middleware::ClientAddress::default())
+    }
+
+    /// [`router`], reading a client's address by `client_address`.
+    fn router_reading(
+        resolver: IdentityResolver,
+        client_address: crate::middleware::ClientAddress,
+    ) -> Router {
         let schema = CompiledSchema::from_json(
             &serde_json::json!({
                 "types": [
@@ -997,11 +1017,13 @@ mod schema_identity_tests {
         )
         .expect("fixture schema loads");
         let state = AppState::new(Arc::new(Executor::new(schema, Arc::new(FailingAdapter::new()))))
-            .with_identity_resolver(Arc::new(resolver));
+            .with_identity_resolver(Arc::new(resolver))
+            .with_client_address(client_address);
         Router::new()
             .route("/api/v1/schema.graphql", get(export_sdl_handler))
             .route("/api/v1/schema.json", get(export_json_handler))
             .route("/api/v1/schema/metadata", get(metadata_handler))
+            .route("/introspection", get(crate::routes::introspection::introspection_handler))
             .with_state(state)
             .layer(Extension(AuthUser(AuthenticatedUser {
                 user_id:      UserId("u1".to_string()),
@@ -1083,6 +1105,111 @@ mod schema_identity_tests {
         let with_role =
             router(identity_fixtures::resolver_granting_roles(serde_json::json!("auditor")));
         assert_eq!(metadata_keys(&with_role).await, ["Ledger", "Ledger.note"]);
+    }
+
+    /// Every schema read, the three exports and `/introspection`.
+    const READS: [&str; 4] = [
+        "/api/v1/schema.graphql",
+        "/api/v1/schema.json",
+        "/api/v1/schema/metadata",
+        "/introspection",
+    ];
+
+    /// The peer each request in [`records`] comes from.
+    const PEER: &str = "203.0.113.7";
+
+    /// The records a read of `uri` by `u1` from [`PEER`] writes, with `resolver`.
+    async fn records(
+        resolver: IdentityResolver,
+        uri: &str,
+    ) -> (StatusCode, Vec<fraiseql_auth::audit::logger::AuditEntry>) {
+        records_through(router(resolver), Request::builder().uri(uri)).await
+    }
+
+    /// The records `request`, from [`PEER`], writes on `router`.
+    async fn records_through(
+        router: Router,
+        request: http::request::Builder,
+    ) -> (StatusCode, Vec<fraiseql_auth::audit::logger::AuditEntry>) {
+        let mut request = request.body(Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+                PEER.parse().unwrap(),
+                40_000,
+            )));
+        crate::admission::audit::captured::take_entries();
+        let status = router.oneshot(request).await.expect("the router answers").status();
+        (status, crate::admission::audit::captured::take_entries())
+    }
+
+    /// A schema read the resolver refuses is recorded at `identify` as every transport
+    /// records it: one record naming the subject, the refusal's reason and the client.
+    #[tokio::test]
+    async fn a_refused_schema_read_is_recorded_at_identify() {
+        let refusals = [
+            (crate::admission::Refusal::IdentityDenied, StatusCode::FORBIDDEN, "auth_failure"),
+            (
+                crate::admission::Refusal::IdentityUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "admission_refused",
+            ),
+        ];
+        for (refusal, answer, event) in refusals {
+            for uri in READS {
+                let resolver = match refusal {
+                    crate::admission::Refusal::IdentityDenied => {
+                        identity_fixtures::resolver_returning(&[])
+                    },
+                    _ => identity_fixtures::resolver_unavailable(),
+                };
+                let (status, entries) = records(resolver, uri).await;
+                assert_eq!(status, answer, "{uri}");
+                assert_eq!(entries.len(), 1, "{uri}: one record for one refusal: {entries:?}");
+                let entry = &entries[0];
+                assert_eq!(entry.event_type.as_str(), event, "{uri}: {entry:?}");
+                assert_eq!(entry.operation, crate::admission::audit::IDENTIFY, "{uri}: {entry:?}");
+                assert_eq!(
+                    entry.error_message.as_deref(),
+                    Some(refusal.audit_reason()),
+                    "{uri}: {entry:?}"
+                );
+                assert_eq!(entry.subject.as_deref(), Some("u1"), "{uri}: {entry:?}");
+                let context = entry.context.as_deref().unwrap_or_default();
+                assert!(context.contains(&format!("peer_ip=\"{PEER}\"")), "{uri}: {context}");
+            }
+        }
+    }
+
+    /// Behind a trusted proxy, a refused schema read's record names the client the proxy
+    /// reports, by the server's proxy rule.
+    #[tokio::test]
+    async fn a_refused_schema_read_names_the_client_a_trusted_proxy_reports() {
+        let rule =
+            crate::middleware::ClientAddress::new(true, &[format!("{PEER}/32").parse().unwrap()]);
+        for uri in READS {
+            let router = router_reading(identity_fixtures::resolver_returning(&[]), rule.clone());
+            let request = Request::builder().uri(uri).header("x-forwarded-for", "198.51.100.4");
+            let (status, entries) = records_through(router, request).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(entries.len(), 1, "{uri}: {entries:?}");
+            let context = entries[0].context.as_deref().unwrap_or_default();
+            assert!(context.contains("peer_ip=\"198.51.100.4\""), "{uri}: {context}");
+        }
+    }
+
+    /// A schema read the resolver admits writes no record.
+    #[tokio::test]
+    async fn an_admitted_schema_read_writes_no_record() {
+        for uri in READS {
+            let resolver = identity_fixtures::resolver_returning(&[
+                ("actor_id", serde_json::json!("a-1")),
+                ("actor_role", serde_json::json!("manager")),
+            ]);
+            let (status, entries) = records(resolver, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(entries.is_empty(), "{uri}: {entries:?}");
+        }
     }
 }
 

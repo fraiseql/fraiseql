@@ -14,7 +14,7 @@
 use axum::{
     Json,
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use fraiseql_core::{
@@ -23,11 +23,12 @@ use fraiseql_core::{
         InterfaceDefinition, MutationDefinition, QueryDefinition, SubscriptionDefinition,
         TypeDefinition, UnionDefinition,
     },
-    security::SecurityContext,
+    security::{EnrichmentOutcome, SecurityContext},
 };
 use serde::Serialize;
 
 use crate::{
+    admission::{self, AdmissionPolicy, Refusal},
     extractors::OptionalSecurityContext,
     routes::{
         api::types::{ApiError, ApiResponse},
@@ -98,32 +99,32 @@ impl From<CompiledSchema> for SchemaExport {
     }
 }
 
-/// The caller with its identity resolved, or the refusal every transport answers a
-/// denied subject (403) or a resolver outage (503) with.
-#[cfg_attr(not(feature = "auth"), allow(clippy::unused_async))] // Reason: resolution only exists with `auth`
+/// The connection a schema read arrived on, when the server was started with its peer
+/// addresses.
+pub(crate) type Peer = Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
+
+/// The caller as admission identifies it, from the principal the auth layer produced, or
+/// the refusal every transport answers a denied subject (403) or a resolver outage (503)
+/// with. Admission records a refusal at `identify`, naming the client `headers` and `peer`
+/// give by the server's proxy rule.
 pub(crate) async fn resolved_caller(
     state: &AppState,
+    headers: &HeaderMap,
+    peer: Peer,
     caller: Option<SecurityContext>,
 ) -> Result<Option<SecurityContext>, ApiError> {
-    #[cfg(feature = "auth")]
-    {
-        let mut caller = caller;
-        match crate::identity::resolve_request_identity(&state.identity, caller.as_mut()).await {
-            crate::identity::EnrichmentOutcome::Proceed => Ok(caller),
-            crate::identity::EnrichmentOutcome::Denied => {
-                Err(ApiError::new(crate::identity::EnrichmentOutcome::DENIED_MESSAGE, "FORBIDDEN"))
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(address))| address.ip());
+    admission::identify(state, headers, peer, caller, &AdmissionPolicy::SCHEMA)
+        .await
+        .map(admission::Identified::into_security_context)
+        .map_err(|refusal| match refusal {
+            Refusal::IdentityUnavailable => {
+                ApiError::new(EnrichmentOutcome::UNAVAILABLE_MESSAGE, "SERVICE_UNAVAILABLE")
             },
-            crate::identity::EnrichmentOutcome::Unavailable => Err(ApiError::new(
-                crate::identity::EnrichmentOutcome::UNAVAILABLE_MESSAGE,
-                "SERVICE_UNAVAILABLE",
-            )),
-        }
-    }
-    #[cfg(not(feature = "auth"))]
-    {
-        let _ = state;
-        Ok(caller)
-    }
+            // A denied subject. The schema policy reads no API key and runs no tenant step,
+            // so no other refusal reaches here; were one to, it is refused all the same.
+            _ => ApiError::new(EnrichmentOutcome::DENIED_MESSAGE, "FORBIDDEN"),
+        })
 }
 
 /// Export compiled schema as GraphQL SDL.
@@ -138,9 +139,11 @@ pub(crate) async fn resolved_caller(
 /// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
 pub async fn export_sdl_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
 ) -> Result<Response, ApiError> {
-    let caller = resolved_caller(&state, caller).await?;
+    let caller = resolved_caller(&state, &headers, peer, caller).await?;
     let schema_sdl = state.executor().schema_for(caller.as_ref()).raw_schema();
     Ok((StatusCode::OK, schema_sdl).into_response())
 }
@@ -159,9 +162,11 @@ pub async fn export_sdl_handler(
 /// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
 pub async fn export_json_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
 ) -> Result<Json<ApiResponse<JsonSchemaResponse>>, ApiError> {
-    let caller = resolved_caller(&state, caller).await?;
+    let caller = resolved_caller(&state, &headers, peer, caller).await?;
     let response = JsonSchemaResponse {
         schema: SchemaExport::from(state.executor().schema_for(caller.as_ref())),
     };

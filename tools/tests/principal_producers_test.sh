@@ -29,7 +29,7 @@ tree() {
   put "${srv}/admission/mod.rs" $'pub fn identify() {\n    identify_from();\n}\nfn identify_from() {\n    enrich_identity();\n}\nfn enrich_identity() {\n    resolve_request_identity();\n}'
   put "${srv}/admission/admitter.rs" $'impl Admitter {\n    pub fn identify_call() {\n        super::identify_from();\n    }\n\n    pub fn other() {\n        identify_from();\n    }\n}'
   put "${srv}/routes/graphql/handler/stages.rs" $'pub fn admit() {\n    admission::identify();\n}'
-  put "${srv}/routes/api/schema.rs" $'pub(crate) async fn resolved_caller() {\n    resolve_request_identity();\n}'
+  put "${srv}/routes/api/schema.rs" $'pub(crate) async fn resolved_caller() {\n    admission::identify();\n}'
   for deferred in extractors.rs api_key/mod.rs service_account.rs routes/api/admin_sql.rs \
     routes/api/tenant_admin.rs observers/handlers.rs observers/scope.rs; do
     put "${srv}/${deferred}" 'fn f(c: OptionalSecurityContext) {}'
@@ -61,8 +61,8 @@ tree; put "${srv}/routes/api/metadata.rs" $'pub async fn h(OptionalSecurityConte
 expect 0 "OK: every principal producer resolves" "3. a producer resolving through resolved_caller passes"
 
 tree; put "${srv}/routes/api/schema.rs" $'pub(crate) async fn resolved_caller() {\n    Ok(caller)\n}'
-expect 1 "resolved_caller in ${srv}/routes/api/schema.rs no longer calls resolve_request_identity" \
-  "4. resolved_caller that stops running the seam fails"
+expect 1 "resolved_caller in ${srv}/routes/api/schema.rs no longer calls admission::identify" \
+  "4. resolved_caller that stops entering admission fails"
 
 tree; put "${srv}/routes/api/tenant_admin.rs" $'fn f(c: OptionalSecurityContext) {\n    resolved_caller(c);\n}'
 expect 1 "allowlist entry ${srv}/routes/api/tenant_admin.rs now resolves its principal" \

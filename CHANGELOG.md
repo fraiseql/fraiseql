@@ -3125,6 +3125,17 @@ disagreed, and the promise was the part that was wrong.
   with the same error, and the refusal is recorded once at the `identify` step. The
   connection stays open.
 
+- **A refused schema read is recorded at the `identify` step, as on every transport
+  (#1643).** `/introspection`, `/api/v1/schema.graphql`, `/api/v1/schema.json` and
+  `/api/v1/schema/metadata` identify their caller through admission. A caller the identity
+  resolver denies writes one `auth_failure` record at `identify`, and one it cannot answer
+  for writes one `admission_refused` record there; each names the subject and the client
+  address by the server's proxy rule. The answer is unchanged: `403` or `503`, with the same
+  words.
+  **Migration:** nothing to change. An audit log receives one record per refused schema
+  read, so a client that keeps reading the schema as a subject the resolver refuses adds
+  records at that rate.
+
 - **`PUT /api/v1/admin/domains/{domain}` stores the domain as a request's `Host` is
   compared.** Letter case, one trailing dot and a port are ignored, so a domain mapped
   again under another spelling replaces its mapping, as an exact repeat does. A domain

@@ -71,9 +71,10 @@ PRODUCER='(SecurityContext::(from_user|from_token_claims|service_account)|build_
 #                             depend on fraiseql-server, so it calls the object-safe
 #                             `IdentityEnricher` seam through a helper of its own.
 #   resolved_caller           the schema read surfaces' helper (exports, metadata, REST
-#                             introspection): it runs the seam and maps its refusals to
-#                             the read API's 403 / 503. Accepted only while its body
-#                             still calls the seam (checked below).
+#                             introspection): it identifies the caller through
+#                             `admission::identify` and maps its refusals to the read
+#                             API's 403 / 503. Accepted only while its body still calls
+#                             it (checked below).
 #
 # ⚠ The third name was added *because this gate did not demand its own pruning*. #1349
 # was fixed, both KNOWN entries started resolving, and the staleness check below stayed
@@ -270,11 +271,11 @@ if ! body_of enrich_identity "$admission" | grep -cE "resolve_request_identity\s
   exit 1
 fi
 
-# `resolved_caller` is accepted on the same condition: its body must still run the seam.
+# `resolved_caller` is accepted on the same condition: its body must still enter admission.
 schema='crates/fraiseql-server/src/routes/api/schema.rs'
-if ! body_of resolved_caller "$schema" | grep -cE "resolve_request_identity\s*\(" >/dev/null; then
-  echo "ERROR: resolved_caller in $schema no longer calls resolve_request_identity."
-  echo "RESOLVER accepts resolved_caller only because it runs the enrichment seam."
+if ! body_of resolved_caller "$schema" | grep -cE "admission::identify\s*\(" >/dev/null; then
+  echo "ERROR: resolved_caller in $schema no longer calls admission::identify."
+  echo "RESOLVER accepts resolved_caller only because it runs admission's identification."
   exit 1
 fi
 
