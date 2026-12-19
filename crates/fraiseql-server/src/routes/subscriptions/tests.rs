@@ -474,6 +474,31 @@ mod row_visibility_596 {
         let refused = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
         assert!(refused.is_err(), "an outage refuses: {refused:?}");
     }
+
+    /// A subject the resolver denies, or cannot answer for, at subscribe time is refused
+    /// the subscription whatever roles it carries, as `/graphql` refuses its request. The
+    /// control: the same principal, resolved, holds the policy's every-row role.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_subject_the_resolver_refuses_is_refused_whatever_roles_it_carries() {
+        let admin = principal("alice", &[], &["admin"]);
+        for (resolver, what) in [
+            (crate::identity::tests::resolver_returning(&[]), "denied"),
+            (crate::identity::tests::resolver_unavailable(), "outage"),
+        ] {
+            let state = resolving_against(resolver);
+            let refused =
+                resolve_subscription_rls(&state, None, "orderUpdated", Some(&admin)).await;
+            assert!(refused.is_err(), "{what}: {refused:?}");
+        }
+
+        let state = resolving_against(crate::identity::tests::resolver_returning(&[
+            ("actor_id", serde_json::json!("a-1")),
+            ("actor_role", serde_json::json!("viewer")),
+        ]));
+        let every_row = resolve_subscription_rls(&state, None, "orderUpdated", Some(&admin)).await;
+        assert_eq!(every_row.expect("resolved → ok"), Vec::new(), "the role sees every row");
+    }
 }
 
 /// `create_next_message` wire-contract (#425): the Change-Spine envelope rides in
@@ -1538,6 +1563,319 @@ mod recheck_scoping {
         assert_eq!(served.manager.subscription_count(), 1, "the operation still runs");
         let frames = publish(&served, &mut socket, &["mine-4"]).await;
         assert_eq!(frames.len(), 1, "still delivered once: {frames:?}");
+    }
+
+    /// Each subscription is admitted as its subject is identified at that moment, from the
+    /// principal the auth layer produced, as `/graphql` identifies each request: a subject the
+    /// resolver denies, or cannot answer for, after the upgrade is refused the subscription
+    /// whatever roles it carries, and a role the resolver withdraws is not applied to it.
+    mod at_subscribe {
+        use fraiseql_core::security::EnrichmentOutcome;
+
+        use super::*;
+        use crate::identity::tests::{SubjectAnswer, switchable_subject_resolver};
+
+        /// The subscriber as the upgrade admits it: what the resolver grants, and the roles
+        /// its token carries.
+        #[derive(Clone, Copy, Debug)]
+        enum Shape {
+            /// No owner (the resolver grants roles only), and no role that lifts the filter.
+            NoOwner,
+            /// Its own actor, and no role that lifts the filter.
+            Owner,
+            /// Its own actor, and the filter-lifting role in its token.
+            TokenRole,
+            /// Its own actor, and the filter-lifting role from the resolver.
+            ResolvedRole,
+        }
+
+        /// A re-check interval no test outlives.
+        const NEVER: Duration = Duration::from_secs(3600);
+
+        impl Shape {
+            fn grants(self) -> SubjectAnswer {
+                let role = match self {
+                    Self::NoOwner | Self::Owner | Self::TokenRole => "viewer",
+                    Self::ResolvedRole => "dispatcher",
+                };
+                SubjectAnswer::Grants {
+                    actor_id: json!(ACTOR),
+                    role:     json!(role),
+                }
+            }
+
+            fn token_roles(self) -> Value {
+                match self {
+                    Self::TokenRole => json!(["dispatcher"]),
+                    _ => json!([]),
+                }
+            }
+        }
+
+        struct Subscriber {
+            url:     String,
+            manager: Arc<SubscriptionManager>,
+            subject: Arc<crate::identity::tests::SwitchableSubject>,
+            reload:  tokio::sync::watch::Sender<u64>,
+        }
+
+        /// `/ws` admitting `shape`, re-checked every `recheck` (zero: never).
+        async fn serve_subscriber(shape: Shape, recheck: Duration) -> Subscriber {
+            let schema = schema();
+            let maps_owner = !matches!(shape, Shape::NoOwner);
+            let (resolver, subject) = switchable_subject_resolver(shape.grants(), maps_owner);
+            let rows = ORDERS
+                .iter()
+                .map(|(id, _)| fraiseql_core::db::types::JsonbValue::new(order(id)))
+                .collect();
+            let executor = Arc::new(Executor::new(
+                schema.clone(),
+                Arc::new(FailingAdapter::new().answering_by_id().with_response("v_order", rows)),
+            ));
+            let identity = RequestIdentity::default().with_resolver(Arc::clone(&resolver));
+            identity.refresh_role_names(&schema);
+            let policies = Arc::new(build_subscription_policies(&schema));
+            let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
+            let planner = Arc::clone(&executor);
+            let (reload, reloads) = tokio::sync::watch::channel(0);
+            let state = SubscriptionState::new(Arc::clone(&manager))
+                .with_app(
+                    AppState::new(Arc::clone(&executor))
+                        .with_identity_resolver(Arc::clone(&resolver)),
+                )
+                .with_identity(identity)
+                .with_live_subscription_policies(Some(Arc::new(move || Arc::clone(&policies))))
+                .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+                .with_policy_reload(Some(reloads))
+                .with_auth_recheck_interval(recheck);
+            let user = AuthenticatedUser {
+                user_id:      UserId::new(SUBJECT),
+                scopes:       vec![],
+                expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+                    + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+                email:        None,
+                display_name: None,
+                extra_claims: HashMap::from([("roles".to_string(), shape.token_roles())]),
+                provenance:   Provenance::BearerToken,
+            };
+            let app = axum::Router::new()
+                .route("/ws", axum::routing::get(subscription_handler))
+                .layer(axum::Extension(AuthUser(user)))
+                .with_state(state);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+            Subscriber {
+                url: format!("ws://{addr}/ws"),
+                manager,
+                subject,
+                reload,
+            }
+        }
+
+        /// Connected and acknowledged: the upgrade has admitted the subscriber.
+        async fn acknowledged(subscriber: &Subscriber) -> Socket {
+            let mut request = subscriber.url.as_str().into_client_request().unwrap();
+            request.headers_mut().insert(
+                "sec-websocket-protocol",
+                tungstenite::http::HeaderValue::from_static("graphql-transport-ws"),
+            );
+            let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+            send(&mut socket, json!({ "type": "connection_init" })).await;
+            let ack = next(&mut socket).await;
+            assert_eq!(ack["type"], "connection_ack", "{ack}");
+            socket
+        }
+
+        async fn subscribe(socket: &mut Socket, id: &str) {
+            send(socket, json!({ "id": id, "type": "subscribe", "payload": { "query": QUERY } }))
+                .await;
+        }
+
+        /// The one record written since the last take: `refusal`'s, at the `identify` step,
+        /// from the subscriber, as `/graphql` records it.
+        fn take_the_identify_refusal(refusal: &crate::admission::Refusal) {
+            let entries = crate::admission::audit::captured::take_entries();
+            assert_eq!(entries.len(), 1, "one record for one refusal: {entries:?}");
+            let entry = &entries[0];
+            assert_eq!(entry.operation, crate::admission::audit::IDENTIFY, "{entry:?}");
+            assert_eq!(entry.error_message.as_deref(), Some(refusal.audit_reason()), "{entry:?}");
+            assert_eq!(entry.subject.as_deref(), Some(SUBJECT), "{entry:?}");
+        }
+
+        /// The refusals, by the answer that gives them: the error code and words of
+        /// `/graphql`.
+        const REFUSALS: [(&str, &str); 2] = [
+            ("FORBIDDEN", EnrichmentOutcome::DENIED_MESSAGE),
+            ("SERVICE_UNAVAILABLE", EnrichmentOutcome::UNAVAILABLE_MESSAGE),
+        ];
+
+        fn refusal(code: &str) -> crate::admission::Refusal {
+            if code == "FORBIDDEN" {
+                crate::admission::Refusal::IdentityDenied
+            } else {
+                crate::admission::Refusal::IdentityUnavailable
+            }
+        }
+
+        fn refusing(code: &str) -> SubjectAnswer {
+            if code == "FORBIDDEN" {
+                SubjectAnswer::Denies
+            } else {
+                SubjectAnswer::Fails
+            }
+        }
+
+        /// The subscription's answer is `/graphql`'s refusal, and the operation never runs.
+        async fn assert_refused(
+            subscriber: &Subscriber,
+            socket: &mut Socket,
+            code: &str,
+            message: &str,
+            what: &str,
+        ) {
+            let answer = next(socket).await;
+            assert_eq!(answer["type"], "error", "{what}: {answer}");
+            assert_eq!(answer["id"], "1", "{what}: {answer}");
+            assert_eq!(answer["payload"][0]["extensions"]["code"], code, "{what}: {answer}");
+            assert_eq!(answer["payload"][0]["message"], message, "{what}: {answer}");
+            assert_eq!(subscriber.manager.subscription_count(), 0, "{what}: never runs");
+        }
+
+        /// `shape`, refused at subscribe with `code` when the resolver answers so after the
+        /// upgrade, and recorded once as `/graphql` records it; no re-check runs in between.
+        async fn refused_at_subscribe(shape: Shape, code: &str, recheck: Duration) {
+            let message = refusal(code).message().unwrap();
+            let what = format!("{shape:?} / {code}");
+            let subscriber = serve_subscriber(shape, recheck).await;
+            let mut socket = acknowledged(&subscriber).await;
+            drop(crate::admission::audit::captured::take_entries());
+            subscriber.subject.answer(refusing(code));
+            subscribe(&mut socket, "1").await;
+            assert_refused(&subscriber, &mut socket, code, message, &what).await;
+            take_the_identify_refusal(&refusal(code));
+        }
+
+        #[tokio::test]
+        async fn no_owner_denied_is_refused() {
+            refused_at_subscribe(Shape::NoOwner, "FORBIDDEN", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn no_owner_unanswered_is_refused() {
+            refused_at_subscribe(Shape::NoOwner, "SERVICE_UNAVAILABLE", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn an_owner_denied_is_refused() {
+            refused_at_subscribe(Shape::Owner, "FORBIDDEN", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn an_owner_unanswered_is_refused() {
+            refused_at_subscribe(Shape::Owner, "SERVICE_UNAVAILABLE", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn a_token_role_denied_is_refused() {
+            refused_at_subscribe(Shape::TokenRole, "FORBIDDEN", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn a_token_role_unanswered_is_refused() {
+            refused_at_subscribe(Shape::TokenRole, "SERVICE_UNAVAILABLE", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn a_resolved_role_denied_is_refused() {
+            refused_at_subscribe(Shape::ResolvedRole, "FORBIDDEN", NEVER).await;
+        }
+
+        #[tokio::test]
+        async fn a_resolved_role_unanswered_is_refused() {
+            refused_at_subscribe(Shape::ResolvedRole, "SERVICE_UNAVAILABLE", NEVER).await;
+        }
+
+        /// With the periodic re-check off, a subscription is still refused for a subject
+        /// the resolver refuses after the upgrade: nothing waits for a re-check.
+        #[tokio::test]
+        async fn with_no_periodic_recheck_a_refused_subject_is_still_refused() {
+            for shape in [Shape::TokenRole, Shape::ResolvedRole] {
+                for (code, _) in REFUSALS {
+                    refused_at_subscribe(shape, code, Duration::ZERO).await;
+                }
+            }
+        }
+
+        /// A filter-lifting role the resolver withdraws after the upgrade does not lift a new
+        /// subscription's filter, though the resolver still admits the subject: the
+        /// subscription sees its own rows only.
+        #[tokio::test]
+        async fn a_role_withdrawn_after_the_upgrade_does_not_lift_a_new_subscription() {
+            let subscriber = serve_subscriber(Shape::ResolvedRole, NEVER).await;
+            let mut socket = acknowledged(&subscriber).await;
+            subscriber.subject.answer(Shape::Owner.grants());
+            subscribe(&mut socket, "1").await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while subscriber.manager.subscription_count() != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the subscription is registered");
+            for id in ["theirs-1", "mine-1"] {
+                subscriber.manager.publish_event(SubscriptionEvent::new(
+                    "Order",
+                    id,
+                    SubscriptionOperation::Create,
+                    order(id),
+                ));
+            }
+            let frame = next(&mut socket).await;
+            assert_eq!(delivered(&frame), Some("mine-1"), "its own rows only: {frame}");
+        }
+
+        /// A policy reload derives each running subscription again as its subject is
+        /// identified then: a subject the resolver now refuses has every subscription ended
+        /// with `/graphql`'s refusal, recorded once.
+        #[tokio::test]
+        async fn a_reload_ends_the_subscriptions_of_a_subject_refused_since() {
+            for (code, message) in REFUSALS {
+                let subscriber = serve_subscriber(Shape::ResolvedRole, NEVER).await;
+                let mut socket = acknowledged(&subscriber).await;
+                subscribe(&mut socket, "1").await;
+                subscribe(&mut socket, "2").await;
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while subscriber.manager.subscription_count() != 2 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("both subscriptions are registered");
+                drop(crate::admission::audit::captured::take_entries());
+                subscriber.subject.answer(refusing(code));
+                subscriber.reload.send_modify(|n| *n += 1);
+                let mut ended = Vec::new();
+                for _ in 0..2 {
+                    let answer = next(&mut socket).await;
+                    assert_eq!(answer["type"], "error", "{code}: {answer}");
+                    assert_eq!(answer["payload"][0]["extensions"]["code"], code, "{answer}");
+                    assert_eq!(answer["payload"][0]["message"], message, "{answer}");
+                    ended.push(answer["id"].as_str().unwrap().to_owned());
+                }
+                ended.sort();
+                assert_eq!(ended, ["1", "2"], "{code}: every subscription ends");
+                assert_eq!(subscriber.manager.subscription_count(), 0, "{code}: none runs");
+                take_the_identify_refusal(&refusal(code));
+            }
+        }
     }
 }
 

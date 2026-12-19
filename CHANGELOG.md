@@ -3112,6 +3112,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **Each `/ws` subscription is admitted as its subject is identified at that moment.**
+  A `subscribe` message, and each running subscription when row policies are reloaded,
+  identifies the connection's subject again from the principal the auth layer produced,
+  as `/graphql` identifies each request. A subscription is refused when the identity
+  resolver denies the subject or cannot answer at subscribe time, whatever roles the
+  principal carries, with `/graphql`'s `FORBIDDEN` or `SERVICE_UNAVAILABLE` and words,
+  recorded at the `identify` step. A subscription is planned and scoped with the roles and
+  fields the resolver grants then. A connection stays open: its other subscriptions run on
+  until the periodic re-check, or a reload, finds the same.
+
 - **`PUT /api/v1/admin/domains/{domain}` stores the domain as a request's `Host` is
   compared.** Letter case, one trailing dot and a port are ignored, so a domain mapped
   again under another spelling replaces its mapping, as an exact repeat does. A domain

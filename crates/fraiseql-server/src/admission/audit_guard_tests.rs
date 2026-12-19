@@ -47,6 +47,8 @@ const STEPS: &[(&str, Routed)] = &[
     // The admitter a transport mounted beside the server holds: each step is one above.
     ("check_session", Delegates("revocation::check_revocation")),
     ("identify_call", Delegates("identify_from")),
+    // `/ws` mounted without the application identifies a subscription's principal.
+    ("enrich_for_policy", Delegates("identify_from")),
 ];
 
 /// A function: whether it is `pub`, whether it returns a refusal, and what it calls.

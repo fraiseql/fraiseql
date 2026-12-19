@@ -481,14 +481,15 @@ pub fn build_subscription_policies(schema: &CompiledSchema) -> HashMap<String, S
 /// - `Ok(vec![])` — the subscription declares no policy (back-compat) **or** the principal holds a
 ///   bypass role (full visibility);
 /// - `Ok(vec![(owner_field, identity_value)])` — a scoped subscriber sees only its rows;
-/// - `Err(reason)` — the policy applies but the identity is unresolvable; the caller **refuses**
-///   the subscription (fail-closed, never deliver-all).
+/// - `Err(error)` — the policy applies but the identity is unresolvable, or (on a `/ws` mounted
+///   without the application) the identity resolver refuses the subject; the caller **refuses** the
+///   subscription (fail-closed, never deliver-all).
 async fn resolve_subscription_rls(
     state: &SubscriptionState,
     tenant_executor: Option<&fraiseql_core::runtime::Executor>,
     subscription_name: &str,
     principal: Option<&SecurityContext>,
-) -> Result<Vec<(String, serde_json::Value)>, String> {
+) -> Result<Vec<(String, serde_json::Value)>, GraphQLError> {
     // #611: when a live source is installed, evaluate against the CURRENT schema's policies
     // so a hot-reloaded policy applies to this new subscription; otherwise the mount-time
     // snapshot. Fail-closed is preserved downstream: a policy that applies but whose owner
@@ -505,19 +506,26 @@ async fn resolve_subscription_rls(
         return Ok(Vec::new());
     };
 
-    // Enrich a copy of the principal so the owner boundary derives from the
-    // server-resolved `fraiseql.enriched.*` namespace, never a client claim. A failed
-    // or absent enrichment leaves the enriched field unresolvable → the derivation
-    // refuses below (fail-closed). Enrichment runs only for policy-declaring
-    // subscriptions, so unscoped streams pay nothing.
+    // The owner boundary derives from the server-resolved `fraiseql.enriched.*` namespace,
+    // never a client claim. With the application mounted, `principal` is the subject as
+    // admission identified it for this subscription. Without it, the principal is identified
+    // here, for policy-declaring subscriptions only, so unscoped streams pay nothing. A
+    // subject the resolver denies, or cannot answer for, is refused either way, before any
+    // role is read; an identity with no owner field refuses at derivation (fail-closed).
     #[cfg(feature = "auth")]
-    let enriched = crate::admission::enrich_for_policy(&state.identity, principal).await;
+    let identified = match state.app {
+        Some(_) => None,
+        None => crate::admission::enrich_for_policy(&state.identity, principal)
+            .await
+            .map_err(|refusal| refusal_error(&refusal))?,
+    };
     #[cfg(feature = "auth")]
-    let effective = enriched.as_ref().or(principal);
+    let effective = identified.as_ref().or(principal);
     #[cfg(not(feature = "auth"))]
     let effective = principal;
 
     derive_policy_conditions(policy, effective)
+        .map_err(|reason| GraphQLError::with_code(reason, "SUBSCRIPTION_REFUSED"))
 }
 
 /// Adapt a policy's seam-neutral [`OwnerCondition`] to the `/ws` seam's `(field, value)`
@@ -1001,7 +1009,7 @@ async fn handle_subscription_connection(
                             &mut active_operations,
                             &mut sender,
                             tenant.as_ref(),
-                            principal.current(),
+                            &principal,
                             &ConnectionLocale { headers: &headers, init_payload: init_payload.as_ref() },
                         ).await {
                             // Best-effort: connection is already being closed.
@@ -1065,6 +1073,9 @@ async fn handle_subscription_connection(
 
             changed = policy_watch_changed(&mut policy_reload), if policy_reload.is_some() => {
                 if changed {
+                    // Each operation is derived again as its subject is identified now, as a
+                    // new subscription is; a refused subject ends every operation.
+                    let identified = principal.identified_now().await;
                     rederive_operations_after_policy_reload(
                         &state,
                         &codec,
@@ -1072,7 +1083,7 @@ async fn handle_subscription_connection(
                         &mut active_operations,
                         &connection_id,
                         tenant.as_ref(),
-                        principal.current(),
+                        identified.as_ref().map(Option::as_ref).map_err(refusal_error),
                     ).await;
                 } else {
                     // Sender gone (state torn down): stop watching, keep serving.
@@ -1115,7 +1126,7 @@ async fn handle_subscription_connection(
                     &mut active_operations,
                     &connection_id,
                     tenant.as_ref(),
-                    principal.current(),
+                    Ok(principal.current()),
                 ).await;
                 #[cfg(test)]
                 state.rechecks_done.send_modify(|done| *done += 1);
@@ -1279,7 +1290,9 @@ async fn drain_signalled(rx: &mut Option<tokio::sync::watch::Receiver<bool>>) ->
 /// after the reload, and its new plan replaces the old one in place; a plan the reload
 /// refuses terminates it the same way.
 ///
-/// The periodic re-check runs it too, with the principal as identified at that check.
+/// `principal` is the subject as identified now: by the periodic re-check that runs it, or
+/// by admission for a reload. A subject refused there (`Err`) ends every operation with
+/// that refusal.
 async fn rederive_operations_after_policy_reload(
     state: &SubscriptionState,
     codec: &ProtocolCodec,
@@ -1287,7 +1300,7 @@ async fn rederive_operations_after_policy_reload(
     active_operations: &mut HashMap<String, ActiveOperation>,
     connection_id: &str,
     tenant: Option<&Tenant>,
-    principal: Option<&SecurityContext>,
+    principal: Result<Option<&SecurityContext>, GraphQLError>,
 ) {
     // A tenant's operations are planned again against the tenant's executor serving now;
     // a tenant suspended or removed since ends them, as a refused plan does.
@@ -1309,24 +1322,42 @@ async fn rederive_operations_after_policy_reload(
         // Ruling AC 7: a planned operation is planned again against the executor serving
         // now, with the same document, variables and principal. A plan the reload refuses
         // ends the operation exactly as a refused row-visibility derivation does.
+        let refused = |reason: String| GraphQLError::with_code(reason, "SUBSCRIPTION_REFUSED");
+        let principal = match &principal {
+            Ok(principal) => *principal,
+            Err(refusal) => {
+                end_operation(
+                    state,
+                    codec,
+                    sender,
+                    active_operations,
+                    connection_id,
+                    &op_id,
+                    sub_id,
+                    refusal.clone(),
+                )
+                .await;
+                continue;
+            },
+        };
         let planner = match &tenant_executor {
             Ok(Some(executor)) => Ok(Some(Arc::clone(executor))),
             Ok(None) => Ok(state.live_executor.as_ref().map(|live| live())),
-            Err(refusal) => Err(refusal_error(refusal).message),
+            Err(refusal) => Err(refusal_error(refusal)),
         };
         let replanned = match (planned_from, planner) {
-            (_, Err(reason)) => Some(Err(reason)),
+            (_, Err(error)) => Some(Err(error)),
             ((document, variables), Ok(Some(executor))) => {
                 match executor.plan_subscription(&document, Some(&variables), principal) {
                     Ok(plan) => Some(Ok(Arc::new(plan))),
-                    Err(refusal) => Some(Err(refusal.to_string())),
+                    Err(refusal) => Some(Err(refused(refusal.to_string()))),
                 }
             },
             (_, Ok(None)) => None,
         };
         let scoped_by = tenant_executor.as_ref().ok().and_then(Option::as_deref);
         let derived = match replanned {
-            Some(Err(reason)) => Err(reason),
+            Some(Err(error)) => Err(error),
             Some(Ok(plan)) => resolve_subscription_rls(state, scoped_by, &name, principal)
                 .await
                 .map(|conditions| (conditions, Some(plan))),
@@ -1336,7 +1367,7 @@ async fn rederive_operations_after_policy_reload(
         };
         match derived.and_then(|(conditions, plan)| {
             if let Some(plan) = plan {
-                state.manager.replace_plan(sub_id, plan).map_err(|e| e.to_string())?;
+                state.manager.replace_plan(sub_id, plan).map_err(|e| refused(e.to_string()))?;
             }
             Ok(conditions)
         }) {
@@ -1352,7 +1383,7 @@ async fn rederive_operations_after_policy_reload(
                     active_operations.remove(&op_id);
                 }
             },
-            Err(reason) => {
+            Err(error) => {
                 warn!(
                     connection_id = %connection_id,
                     operation_id = %op_id,
@@ -1360,21 +1391,44 @@ async fn rederive_operations_after_policy_reload(
                     "Hot-reloaded row-visibility policy refused an active subscription \
                      (fail-closed); terminating the operation"
                 );
-                active_operations.remove(&op_id);
-                let error = ServerMessage::error(
+                end_operation(
+                    state,
+                    codec,
+                    sender,
+                    active_operations,
+                    connection_id,
                     &op_id,
-                    vec![GraphQLError::with_code(reason, "SUBSCRIPTION_REFUSED")],
-                );
-                if let Err(e) = send_server_message(codec, sender, error).await {
-                    debug!(connection_id = %connection_id, error = %e, "Could not send policy refusal to client");
-                }
-                if let Err(e) = state.manager.unsubscribe(sub_id) {
-                    debug!(connection_id = %connection_id, operation_id = %op_id, error = %e, "Failed to unsubscribe policy-refused operation");
-                }
-                state.lifecycle.on_unsubscribe(&op_id, connection_id).await;
+                    sub_id,
+                    error,
+                )
+                .await;
             },
         }
     }
+}
+
+/// End an active operation now refused, with `error`: the client is told, and the
+/// operation is unsubscribed.
+#[allow(clippy::too_many_arguments)] // Reason: the connection's parts an operation is ended through
+async fn end_operation(
+    state: &SubscriptionState,
+    codec: &ProtocolCodec,
+    sender: &mut futures::stream::SplitSink<WebSocket, Message>,
+    active_operations: &mut HashMap<String, ActiveOperation>,
+    connection_id: &str,
+    op_id: &str,
+    sub_id: SubscriptionId,
+    error: GraphQLError,
+) {
+    active_operations.remove(op_id);
+    let error = ServerMessage::error(op_id, vec![error]);
+    if let Err(e) = send_server_message(codec, sender, error).await {
+        debug!(connection_id = %connection_id, error = %e, "Could not send policy refusal to client");
+    }
+    if let Err(e) = state.manager.unsubscribe(sub_id) {
+        debug!(connection_id = %connection_id, operation_id = %op_id, error = %e, "Failed to unsubscribe policy-refused operation");
+    }
+    state.lifecycle.on_unsubscribe(op_id, connection_id).await;
 }
 
 /// Handle a client message.
@@ -1390,7 +1444,7 @@ async fn handle_client_message(
     active_operations: &mut HashMap<String, ActiveOperation>,
     sender: &mut futures::stream::SplitSink<WebSocket, Message>,
     tenant: Option<&Tenant>,
-    principal: Option<&SecurityContext>,
+    principal: &StreamPrincipal,
     locale: &ConnectionLocale<'_>,
 ) -> Result<(), CloseCode> {
     let tenant_id = tenant.and_then(Tenant::key);
@@ -1452,6 +1506,24 @@ async fn handle_client_message(
                     return Ok(());
                 }
             }
+
+            // The subscription is admitted as its subject is identified now, from the
+            // principal the auth layer produced, as `/graphql` identifies each request: a
+            // subject the identity resolver denies, or cannot answer for, is refused, and a
+            // role or field it no longer grants is not applied. Recorded by admission.
+            let identified = match principal.identified_now().await {
+                Ok(identified) => identified,
+                Err(refusal) => {
+                    WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
+                    warn!(connection_id = %connection_id, ?refusal, "Admission refused the subscription's subject");
+                    let error = ServerMessage::error(&op_id, vec![refusal_error(&refusal)]);
+                    if let Err(e) = send_server_message(codec, sender, error).await {
+                        debug!(connection_id = %connection_id, error = %e, "Could not send admission refusal to client");
+                    }
+                    return Ok(());
+                },
+            };
+            let principal = identified.as_ref();
 
             // The tenant's own executor, when the connection runs as a tenant: its schema
             // validates, authorizes, plans and scopes this subscription.
@@ -1802,17 +1874,14 @@ async fn handle_client_message(
             .await
             {
                 Ok(conditions) => conditions,
-                Err(reason) => {
+                Err(refused) => {
                     WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
                     warn!(
                         connection_id = %connection_id,
                         subscription = %subscription_name,
                         "Row-visibility policy refused the subscription (fail-closed)"
                     );
-                    let error = ServerMessage::error(
-                        &op_id,
-                        vec![GraphQLError::with_code(reason, "SUBSCRIPTION_REFUSED")],
-                    );
+                    let error = ServerMessage::error(&op_id, vec![refused]);
                     if let Err(send_err) = send_server_message(codec, sender, error).await {
                         debug!(connection_id = %connection_id, error = %send_err, "Could not send row-visibility refusal to client");
                     }

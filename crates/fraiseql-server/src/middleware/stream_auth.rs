@@ -341,6 +341,46 @@ impl StreamPrincipal {
         self.guard.applies()
     }
 
+    /// The subject as admission identifies it now, from the principal the auth layer
+    /// produced, as `/graphql` identifies each request: what a new operation on the
+    /// response is planned and scoped as. The response keeps serving [`Self::current`];
+    /// only a [`Self::recheck`] replaces it. A response with nothing to identify the
+    /// subject again with (no application state) answers [`Self::current`].
+    ///
+    /// # Errors
+    ///
+    /// The refusal [`identify`](crate::admission::identify) gives, which records it:
+    /// [`Refusal::IdentityDenied`](crate::admission::Refusal::IdentityDenied) when the
+    /// identity resolver denies the subject,
+    /// [`Refusal::IdentityUnavailable`](crate::admission::Refusal::IdentityUnavailable) when
+    /// it cannot answer. [`Refusal::IdentityDenied`](crate::admission::Refusal::IdentityDenied)
+    /// too, recorded here, when a response opened by a principal finds its subject identified
+    /// as no one.
+    pub async fn identified_now(
+        &self,
+    ) -> Result<Option<SecurityContext>, crate::admission::Refusal> {
+        let Some(identity) = self.guard.identity.as_ref() else {
+            return Ok(self.principal.clone());
+        };
+        let identified = crate::admission::identify(
+            &identity.app,
+            &identity.headers,
+            identity.peer,
+            identity.authenticated.clone(),
+            &identity.policy,
+        )
+        .await?;
+        let origin = identified.origin().clone();
+        match identified.into_security_context() {
+            None if self.principal.is_some() => {
+                let refusal = crate::admission::Refusal::IdentityDenied;
+                audit::refused(&refusal, &origin, audit::IDENTIFY, None);
+                Err(refusal)
+            },
+            now => Ok(now),
+        }
+    }
+
     /// Cheap per-delivery check: the principal's token has not expired.
     ///
     /// # Errors

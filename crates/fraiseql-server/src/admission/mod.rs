@@ -24,8 +24,8 @@
 //! gRPC, which an embedder mounts beside the server and which so holds no [`AppState`], is
 //! lent what these steps read as one `Admitter`, and runs them through it.
 //!
-//! `/ws` resolves its principal again for each subscription that declares a row policy, to
-//! derive the policy's owner, through `enrich_for_policy`.
+//! `/ws` identifies its principal again for each subscription, from the principal the auth
+//! layer produced, so a subscription is planned and scoped as its subject is identified now.
 
 mod admitted;
 #[cfg(feature = "grpc")]
@@ -659,36 +659,38 @@ async fn enrich_identity(
     }
 }
 
-/// A copy of `principal` resolved against `identity` for a subscription's row policy
-/// (#596): the server-resolved `fraiseql.enriched.*` field its owner is derived from, and the
-/// roles matched against those the policy lets see every row. `None` when there is no
-/// principal, or nothing to resolve it against.
+/// `principal` identified against `identity` for a subscription's row policy (#596), on a
+/// `/ws` mounted without the application: the server-resolved `fraiseql.enriched.*` field
+/// its owner is derived from, and the roles matched against those the policy lets see every
+/// row. `None` when there is no principal, or nothing to identify it against. A `/ws`
+/// mounted with the application identifies each subscription's principal through
+/// [`identify`] instead, from the principal the auth layer produced.
 ///
-/// A denial or an outage is not a refusal here. The resolve is all-or-nothing, so the copy
-/// then carries no enriched field, and a policy keyed on one refuses the subscription at
-/// derivation. Nothing is recorded: the connection was identified at its upgrade, which
-/// records a refusal, and a subscription with no policy reads no enriched field.
+/// # Errors
+///
+/// [`Refusal::IdentityDenied`] or [`Refusal::IdentityUnavailable`] when the resolver denies
+/// the subject or cannot answer, recorded at the `identify` step: the subscription is
+/// refused, as `/graphql` refuses a request, whatever roles the principal carries.
 #[cfg(feature = "auth")]
 pub(crate) async fn enrich_for_policy(
     identity: &crate::identity::RequestIdentity,
     principal: Option<&SecurityContext>,
-) -> Option<SecurityContext> {
-    if identity.is_empty() {
-        return None;
+) -> Result<Option<SecurityContext>, Refusal> {
+    if identity.is_empty() || principal.is_none() {
+        return Ok(None);
     }
-    let mut ctx = principal?.clone();
-    match crate::identity::resolve_request_identity(identity, Some(&mut ctx)).await {
-        crate::identity::EnrichmentOutcome::Proceed => {},
-        outcome @ (crate::identity::EnrichmentOutcome::Denied
-        | crate::identity::EnrichmentOutcome::Unavailable) => {
-            tracing::debug!(
-                user_id = %ctx.user_id,
-                ?outcome,
-                "Subscription principal resolved no enriched identity; its policy derives from none"
-            );
+    identify_from(
+        Sources {
+            identity,
+            api_keys: None,
         },
-    }
-    Some(ctx)
+        String::new(),
+        &HeaderMap::new(),
+        principal.cloned(),
+        &AdmissionPolicy::SUBSCRIPTION,
+    )
+    .await
+    .map(Identified::into_security_context)
 }
 
 #[cfg(test)]

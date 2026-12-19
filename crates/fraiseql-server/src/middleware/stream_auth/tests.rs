@@ -184,6 +184,28 @@ mod key_cadence {
         assert_eq!(records, ["auth_failure@identify/api_key"], "{records:?}");
     }
 
+    /// A new operation is admitted as the subject is identified now: the subject the
+    /// response holds, identified again, is what it runs as; one identified now as no one
+    /// is refused, recorded once at `identify`, and never run as an anonymous reader.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_new_operation_runs_as_the_subject_is_identified_now() {
+        let (principal, store) = stream(KEY).await;
+        let now = principal.identified_now().await.expect("the key authenticates");
+        assert!(now.is_some(), "identified as the key's subject");
+        assert_eq!(store.0.load(std::sync::atomic::Ordering::SeqCst), 1, "identified now");
+        drop(crate::admission::audit::captured::take());
+
+        let (held, _store) = stream(KEY).await;
+        let mut principal = held;
+        principal.guard.identity.as_mut().unwrap().headers = HeaderMap::new();
+        let refused = principal.identified_now().await;
+        assert!(matches!(refused, Err(crate::admission::Refusal::IdentityDenied)), "{refused:?}");
+        let records = crate::admission::audit::captured::take();
+        assert_eq!(records.len(), 1, "recorded once: {records:?}");
+        assert!(records[0].contains("@identify/"), "{records:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_zero_interval_looks_a_key_up_at_every_recheck() {
         let (mut principal, _store) = stream(KEY).await;

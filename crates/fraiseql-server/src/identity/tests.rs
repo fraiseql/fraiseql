@@ -552,6 +552,80 @@ pub fn switchable_roles_resolver(role: Value) -> (Arc<IdentityResolver>, Arc<Swi
     (Arc::new(resolver), store)
 }
 
+/// What the store of [`switchable_subject_resolver`] answers for subject `a-1` now.
+#[derive(Clone)]
+pub enum SubjectAnswer {
+    /// A row: the actor id and the role granted.
+    Grants {
+        /// The `actor_id` column.
+        actor_id: Value,
+        /// The `role` column.
+        role:     Value,
+    },
+    /// No row: the resolver denies the subject.
+    Denies,
+    /// The store cannot be reached: the resolver cannot answer.
+    Fails,
+}
+
+/// The store of [`switchable_subject_resolver`].
+pub struct SwitchableSubject(std::sync::Mutex<SubjectAnswer>);
+
+impl SwitchableSubject {
+    /// Answer `answer` from the next resolve on.
+    pub fn answer(&self, answer: SubjectAnswer) {
+        *self.0.lock().unwrap() = answer;
+    }
+}
+
+impl IdentityStore for SwitchableSubject {
+    fn fetch_rows<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<Vec<serde_json::Map<String, Value>>, ResolveError>> {
+        let answer = self.0.lock().unwrap().clone();
+        Box::pin(async move {
+            match answer {
+                SubjectAnswer::Grants { actor_id, role } => {
+                    Ok(vec![row(&[("actor_id", actor_id), ("role", role)])])
+                },
+                SubjectAnswer::Denies => Ok(Vec::new()),
+                SubjectAnswer::Fails => Err(ResolveError::new("db unreachable")),
+            }
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _sql: &'a str,
+        _binds: &'a [Value],
+    ) -> BoxFuture<'a, Result<(), ResolveError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A resolver answering what the returned [`SwitchableSubject`] holds now, with no cache,
+/// so each resolve reads the answer of that moment. It maps `actor_id` to the field of the
+/// same name when `maps_owner`, and only grants roles otherwise.
+pub fn switchable_subject_resolver(
+    answer: SubjectAnswer,
+    maps_owner: bool,
+) -> (Arc<IdentityResolver>, Arc<SwitchableSubject>) {
+    let store = Arc::new(SwitchableSubject(std::sync::Mutex::new(answer)));
+    let map: &[(&str, &str)] = if maps_owner {
+        &[("actor_id", "actor_id")]
+    } else {
+        &[]
+    };
+    let mut cfg = config("SELECT actor_id, role FROM tb_actor WHERE sub = $sub", map);
+    cfg.roles = Some("role".to_owned());
+    cfg.cache_ttl_secs = 0;
+    cfg.negative_ttl_secs = 0;
+    let resolver = IdentityResolver::new(cfg, Arc::clone(&store) as Arc<dyn IdentityStore>);
+    (Arc::new(resolver), store)
+}
+
 /// The store of [`counting_resolver`]: one row for any subject, counting the reads.
 pub struct CountingStore(pub std::sync::atomic::AtomicUsize);
 
