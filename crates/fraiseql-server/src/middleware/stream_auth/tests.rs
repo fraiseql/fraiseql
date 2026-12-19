@@ -59,14 +59,17 @@ mod key_cadence {
     use std::{sync::Arc, time::Duration};
 
     use axum::http::HeaderMap;
-    use fraiseql_core::{runtime::Executor, schema::CompiledSchema};
+    use fraiseql_core::{runtime::Executor, schema::CompiledSchema, security::SecurityContext};
     use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
     use super::super::{StreamAuthGuard, StreamPrincipal, StreamRefusal};
     use crate::{
         admission::{AdmissionPolicy, INVALID_API_KEY},
         api_key::{ApiKeyResult, static_key_authenticator},
-        identity::tests::{CountingStore, counting_resolver},
+        identity::tests::{
+            CountingStore, SubjectAnswer, SwitchableSubject, counting_resolver,
+            switchable_subject_resolver,
+        },
         routes::graphql::AppState,
     };
 
@@ -190,7 +193,7 @@ mod key_cadence {
     #[cfg(feature = "auth")]
     #[tokio::test]
     async fn a_new_operation_runs_as_the_subject_is_identified_now() {
-        let (principal, store) = stream(KEY).await;
+        let (mut principal, store) = stream(KEY).await;
         let now = principal.identified_now().await.expect("the key authenticates");
         assert!(now.is_some(), "identified as the key's subject");
         assert_eq!(store.0.load(std::sync::atomic::Ordering::SeqCst), 1, "identified now");
@@ -204,6 +207,102 @@ mod key_cadence {
         let records = crate::admission::audit::captured::take();
         assert_eq!(records.len(), 1, "recorded once: {records:?}");
         assert!(records[0].contains("@identify/"), "{records:?}");
+    }
+
+    /// A response admitted by [`KEY`] whose subject the resolver answers `answer` for at
+    /// the upgrade, served as the upgrade identified it; and the switch on the resolver's
+    /// answer.
+    async fn identified_at_upgrade(
+        answer: SubjectAnswer,
+    ) -> (StreamPrincipal, Arc<SwitchableSubject>) {
+        let (resolver, subject) = switchable_subject_resolver(answer, true);
+        let executor = Executor::new(CompiledSchema::default(), Arc::new(FailingAdapter::new()));
+        let mut app = AppState::new(Arc::new(executor))
+            .with_api_key_authenticator(Arc::new(static_key_authenticator(KEY)))
+            .with_identity_resolver(resolver);
+        app.stream_key_recheck_interval = EVERY;
+        let upgraded = crate::admission::identify(
+            &app,
+            &headers(KEY),
+            Some(PEER),
+            None,
+            &AdmissionPolicy::REST,
+        )
+        .await
+        .expect("the upgrade admits the key's subject")
+        .into_security_context();
+        let guard = StreamAuthGuard::new(upgraded.as_ref(), None, None).with_identity(
+            Some(&app),
+            &headers(KEY),
+            Some(PEER),
+            None,
+            AdmissionPolicy::REST,
+        );
+        (StreamPrincipal::new(guard, upgraded), subject)
+    }
+
+    /// The resolver's answer: the subject's owner is `actor`.
+    fn owned_by(actor: &str) -> SubjectAnswer {
+        SubjectAnswer::Grants {
+            actor_id: serde_json::json!(actor),
+            role:     serde_json::json!("viewer"),
+        }
+    }
+
+    /// The owner `principal` carries, what a row policy scopes an operation on. A key's
+    /// subject holds the key's roles: the resolver grants it fields, never roles.
+    fn owner(principal: Option<&SecurityContext>) -> Option<serde_json::Value> {
+        principal
+            .expect("a principal")
+            .attributes
+            .get(&format!("{}actor_id", fraiseql_core::security::ENRICHED_NAMESPACE_PREFIX))
+            .cloned()
+    }
+
+    /// An identification for a new operation is the response's: the principal it serves
+    /// is the one found, and a later re-check that is not due keeps it, so nothing derived
+    /// after it goes back to what the upgrade found.
+    #[tokio::test(start_paused = true)]
+    async fn a_recheck_that_is_not_due_keeps_the_latest_identification() {
+        let (mut principal, subject) = identified_at_upgrade(owned_by("a-1")).await;
+        assert_eq!(owner(principal.current()), Some(serde_json::json!("a-1")));
+        subject.answer(owned_by("a-2"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        principal.identified_now().await.expect("still admitted");
+        let since = Some(serde_json::json!("a-2"));
+        assert_eq!(owner(principal.current()), since, "served as found");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        principal.recheck().await.expect("still admitted");
+        assert_eq!(owner(principal.current()), since, "kept at a re-check not due");
+    }
+
+    /// A re-check that is not due answers the latest identification: what every running
+    /// operation is derived again from, an older one included.
+    #[tokio::test(start_paused = true)]
+    async fn a_recheck_that_is_not_due_answers_the_latest_identification() {
+        let (mut principal, subject) = identified_at_upgrade(owned_by("a-1")).await;
+        subject.answer(owned_by("a-2"));
+        principal.identified_now().await.expect("still admitted");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let rederived_from = principal.recheck().await.expect("still admitted").cloned();
+        assert_eq!(owner(rederived_from.as_ref()), Some(serde_json::json!("a-2")));
+    }
+
+    /// An identification for a new operation is a lookup: the next one is due an interval
+    /// after it, so the re-check that would have looked the key up looks nothing up.
+    #[tokio::test(start_paused = true)]
+    async fn an_identification_defers_the_next_lookup() {
+        let (mut principal, store) = stream(KEY).await;
+        tokio::time::advance(JUST_BEFORE).await;
+        principal.identified_now().await.expect("the key authenticates");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        principal.recheck().await.expect("the key authenticates");
+        assert_eq!(lookups(&principal), 1, "the identification was the interval's lookup");
+        assert_eq!(
+            store.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the subject is identified once in the interval"
+        );
     }
 
     #[tokio::test(start_paused = true)]

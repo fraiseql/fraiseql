@@ -1876,6 +1876,50 @@ mod recheck_scoping {
                 take_the_identify_refusal(&refusal(code));
             }
         }
+
+        /// A subject refused at a new subscription is refused for the connection's running
+        /// ones too: each ends with the same refusal, recorded once, and the connection
+        /// stays open for a subscription the subject is admitted to later.
+        #[tokio::test]
+        async fn a_refusal_at_subscribe_ends_the_connections_other_subscriptions() {
+            for (code, message) in REFUSALS {
+                let subscriber = serve_subscriber(Shape::ResolvedRole, NEVER).await;
+                let mut socket = acknowledged(&subscriber).await;
+                subscribe(&mut socket, "1").await;
+                subscribe(&mut socket, "2").await;
+                registered(&subscriber, 2).await;
+                drop(crate::admission::audit::captured::take_entries());
+                subscriber.subject.answer(refusing(code));
+                subscribe(&mut socket, "3").await;
+                let mut ended = Vec::new();
+                for _ in 0..3 {
+                    let answer = next(&mut socket).await;
+                    assert_eq!(answer["type"], "error", "{code}: {answer}");
+                    assert_eq!(answer["payload"][0]["extensions"]["code"], code, "{answer}");
+                    assert_eq!(answer["payload"][0]["message"], message, "{answer}");
+                    ended.push(answer["id"].as_str().unwrap().to_owned());
+                }
+                ended.sort();
+                assert_eq!(ended, ["1", "2", "3"], "{code}: refused, and the others end");
+                assert_eq!(subscriber.manager.subscription_count(), 0, "{code}: none runs");
+                take_the_identify_refusal(&refusal(code));
+
+                subscriber.subject.answer(Shape::ResolvedRole.grants());
+                subscribe(&mut socket, "4").await;
+                registered(&subscriber, 1).await;
+            }
+        }
+
+        /// Wait until `count` subscriptions are registered.
+        async fn registered(subscriber: &Subscriber, count: usize) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while subscriber.manager.subscription_count() != count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{count} subscription(s) registered"));
+        }
     }
 }
 

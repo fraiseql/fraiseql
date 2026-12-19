@@ -102,18 +102,23 @@ impl KeyLookup {
         }
     }
 
-    /// Whether a lookup is due now; when it is, the next is due one interval from now.
+    /// Whether a lookup is due now; when it is, it counts as run.
     fn take(&mut self) -> bool {
-        let now = tokio::time::Instant::now();
-        if now < self.due {
+        if tokio::time::Instant::now() < self.due {
             return false;
         }
-        self.due = now + self.every;
+        self.ran();
+        true
+    }
+
+    /// A lookup ran, whichever path identified the subject: the next is due one interval
+    /// from now.
+    fn ran(&mut self) {
+        self.due = tokio::time::Instant::now() + self.every;
         #[cfg(test)]
         {
             self.done += 1;
         }
-        true
     }
 }
 
@@ -303,12 +308,14 @@ enum Reidentified {
 
 /// The one principal a long-lived response is served as, and the guard that re-checks it.
 ///
-/// Each re-check replaces the principal with the one the subject is identified as now, so
-/// a transport that re-derives what it serves from [`Self::current`] after every
-/// [`Self::recheck`] stops applying a role or field the resolver no longer grants, with no
-/// reconnect. The re-derivation runs on every re-check: nothing compares the old principal
-/// with the new one, so a re-check that changes nothing re-derives the same answer and the
-/// client sees nothing of it.
+/// It is the response's only identity. Every identification of the subject replaces it
+/// with the principal found: a [`Self::recheck`], and [`Self::identified_now`] for a new
+/// operation or a policy reload. Nothing else holds one, so it never goes back to an older
+/// identification: a re-check whose lookup is not due keeps the latest. A transport that
+/// re-derives what it serves from [`Self::current`] after each of them stops applying a
+/// role or field the resolver no longer grants, with no reconnect. The re-derivation runs
+/// every time: nothing compares the old principal with the new one, so an identification
+/// that changes nothing re-derives the same answer and the client sees nothing of it.
 #[derive(Clone)]
 pub struct StreamPrincipal {
     guard:     StreamAuthGuard,
@@ -341,11 +348,14 @@ impl StreamPrincipal {
         self.guard.applies()
     }
 
-    /// The subject as admission identifies it now, from the principal the auth layer
-    /// produced, as `/graphql` identifies each request: what a new operation on the
-    /// response is planned and scoped as. The response keeps serving [`Self::current`];
-    /// only a [`Self::recheck`] replaces it. A response with nothing to identify the
-    /// subject again with (no application state) answers [`Self::current`].
+    /// Identify the subject now, as admission identifies it from the principal the auth
+    /// layer produced, as `/graphql` identifies each request, and serve as what it found:
+    /// the principal a new operation is planned and scoped as, and every running one is
+    /// derived again from. The identification is the interval's key lookup, so the next
+    /// one is due an interval from now. A response with nothing to identify the subject
+    /// again with (no application state) answers [`Self::current`].
+    ///
+    /// A refusal leaves the principal as it was; the transport ends what runs as it.
     ///
     /// # Errors
     ///
@@ -357,10 +367,10 @@ impl StreamPrincipal {
     /// too, recorded here, when a response opened by a principal finds its subject identified
     /// as no one.
     pub async fn identified_now(
-        &self,
-    ) -> Result<Option<SecurityContext>, crate::admission::Refusal> {
-        let Some(identity) = self.guard.identity.as_ref() else {
-            return Ok(self.principal.clone());
+        &mut self,
+    ) -> Result<Option<&SecurityContext>, crate::admission::Refusal> {
+        let Some(identity) = self.guard.identity.as_mut() else {
+            return Ok(self.principal.as_ref());
         };
         let identified = crate::admission::identify(
             &identity.app,
@@ -369,7 +379,11 @@ impl StreamPrincipal {
             identity.authenticated.clone(),
             &identity.policy,
         )
-        .await?;
+        .await;
+        if let Some(lookup) = identity.key_lookup.as_mut() {
+            lookup.ran();
+        }
+        let identified = identified?;
         let origin = identified.origin().clone();
         match identified.into_security_context() {
             None if self.principal.is_some() => {
@@ -377,7 +391,10 @@ impl StreamPrincipal {
                 audit::refused(&refusal, &origin, audit::IDENTIFY, None);
                 Err(refusal)
             },
-            now => Ok(now),
+            now => {
+                self.principal = now;
+                Ok(self.principal.as_ref())
+            },
         }
     }
 
@@ -399,8 +416,9 @@ impl StreamPrincipal {
         Ok(())
     }
 
-    /// Re-check the principal and serve as the subject is identified now. The caller
-    /// re-derives what it serves from the answer, every time.
+    /// Re-check the principal and serve as the subject is identified now; when its key's
+    /// lookup is not due, as the latest identification found it. The caller re-derives
+    /// what it serves from the answer, every time.
     ///
     /// # Errors
     ///

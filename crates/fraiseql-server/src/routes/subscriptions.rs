@@ -1009,7 +1009,7 @@ async fn handle_subscription_connection(
                             &mut active_operations,
                             &mut sender,
                             tenant.as_ref(),
-                            &principal,
+                            &mut principal,
                             &ConnectionLocale { headers: &headers, init_payload: init_payload.as_ref() },
                         ).await {
                             // Best-effort: connection is already being closed.
@@ -1073,9 +1073,11 @@ async fn handle_subscription_connection(
 
             changed = policy_watch_changed(&mut policy_reload), if policy_reload.is_some() => {
                 if changed {
-                    // Each operation is derived again as its subject is identified now, as a
-                    // new subscription is; a refused subject ends every operation.
-                    let identified = principal.identified_now().await;
+                    // Each operation is derived again as its subject is identified now, which
+                    // the connection serves as from then on; a refused subject ends every
+                    // operation.
+                    let identified =
+                        principal.identified_now().await.map_err(|refusal| refusal_error(&refusal));
                     rederive_operations_after_policy_reload(
                         &state,
                         &codec,
@@ -1083,7 +1085,7 @@ async fn handle_subscription_connection(
                         &mut active_operations,
                         &connection_id,
                         tenant.as_ref(),
-                        identified.as_ref().map(Option::as_ref).map_err(refusal_error),
+                        identified,
                     ).await;
                 } else {
                     // Sender gone (state torn down): stop watching, keep serving.
@@ -1302,6 +1304,14 @@ async fn rederive_operations_after_policy_reload(
     tenant: Option<&Tenant>,
     principal: Result<Option<&SecurityContext>, GraphQLError>,
 ) {
+    let principal = match principal {
+        Ok(principal) => principal,
+        Err(refusal) => {
+            end_every_operation(state, codec, sender, active_operations, connection_id, &refusal)
+                .await;
+            return;
+        },
+    };
     // A tenant's operations are planned again against the tenant's executor serving now;
     // a tenant suspended or removed since ends them, as a refused plan does.
     let tenant_executor = tenant_executor(state, tenant);
@@ -1323,23 +1333,6 @@ async fn rederive_operations_after_policy_reload(
         // now, with the same document, variables and principal. A plan the reload refuses
         // ends the operation exactly as a refused row-visibility derivation does.
         let refused = |reason: String| GraphQLError::with_code(reason, "SUBSCRIPTION_REFUSED");
-        let principal = match &principal {
-            Ok(principal) => *principal,
-            Err(refusal) => {
-                end_operation(
-                    state,
-                    codec,
-                    sender,
-                    active_operations,
-                    connection_id,
-                    &op_id,
-                    sub_id,
-                    refusal.clone(),
-                )
-                .await;
-                continue;
-            },
-        };
         let planner = match &tenant_executor {
             Ok(Some(executor)) => Ok(Some(Arc::clone(executor))),
             Ok(None) => Ok(state.live_executor.as_ref().map(|live| live())),
@@ -1431,6 +1424,34 @@ async fn end_operation(
     state.lifecycle.on_unsubscribe(op_id, connection_id).await;
 }
 
+/// End every active operation with `refusal`: its subject is refused.
+async fn end_every_operation(
+    state: &SubscriptionState,
+    codec: &ProtocolCodec,
+    sender: &mut futures::stream::SplitSink<WebSocket, Message>,
+    active_operations: &mut HashMap<String, ActiveOperation>,
+    connection_id: &str,
+    refusal: &GraphQLError,
+) {
+    let running: Vec<(String, SubscriptionId)> = active_operations
+        .iter()
+        .map(|(op_id, op)| (op_id.clone(), op.subscription_id))
+        .collect();
+    for (op_id, sub_id) in running {
+        end_operation(
+            state,
+            codec,
+            sender,
+            active_operations,
+            connection_id,
+            &op_id,
+            sub_id,
+            refusal.clone(),
+        )
+        .await;
+    }
+}
+
 /// Handle a client message.
 ///
 /// Returns `Ok(())` on success, or `Err(CloseCode)` if the connection should be closed.
@@ -1444,7 +1465,7 @@ async fn handle_client_message(
     active_operations: &mut HashMap<String, ActiveOperation>,
     sender: &mut futures::stream::SplitSink<WebSocket, Message>,
     tenant: Option<&Tenant>,
-    principal: &StreamPrincipal,
+    principal: &mut StreamPrincipal,
     locale: &ConnectionLocale<'_>,
 ) -> Result<(), CloseCode> {
     let tenant_id = tenant.and_then(Tenant::key);
@@ -1508,22 +1529,33 @@ async fn handle_client_message(
             }
 
             // The subscription is admitted as its subject is identified now, from the
-            // principal the auth layer produced, as `/graphql` identifies each request: a
-            // subject the identity resolver denies, or cannot answer for, is refused, and a
-            // role or field it no longer grants is not applied. Recorded by admission.
-            let identified = match principal.identified_now().await {
+            // principal the auth layer produced, as `/graphql` identifies each request, and
+            // the connection serves as what that found from then on: a role or field the
+            // resolver no longer grants is not applied. A subject it denies, or cannot answer
+            // for, is refused this subscription and every running one, recorded once by
+            // admission; the connection stays open.
+            let principal = match principal.identified_now().await {
                 Ok(identified) => identified,
                 Err(refusal) => {
                     WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
                     warn!(connection_id = %connection_id, ?refusal, "Admission refused the subscription's subject");
-                    let error = ServerMessage::error(&op_id, vec![refusal_error(&refusal)]);
+                    let refusal = refusal_error(&refusal);
+                    let error = ServerMessage::error(&op_id, vec![refusal.clone()]);
                     if let Err(e) = send_server_message(codec, sender, error).await {
                         debug!(connection_id = %connection_id, error = %e, "Could not send admission refusal to client");
                     }
+                    end_every_operation(
+                        state,
+                        codec,
+                        sender,
+                        active_operations,
+                        connection_id,
+                        &refusal,
+                    )
+                    .await;
                     return Ok(());
                 },
             };
-            let principal = identified.as_ref();
 
             // The tenant's own executor, when the connection runs as a tenant: its schema
             // validates, authorizes, plans and scopes this subscription.
