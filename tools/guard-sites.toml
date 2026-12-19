@@ -6,7 +6,13 @@
 
 [[family]]
 name = "session"
-patterns = ['\bcheck_revocation\s*\(']
+# The revocation check, and the admitter's step a transport mounted beside the server calls.
+patterns = ['\bcheck_revocation\s*\(', '\bcheck_session\s*\(']
+
+[[family]]
+name = "cost-meter"
+# The meter a request's reads are charged to, from a tenant registry's cost budgets.
+patterns = ['\bregistry_cost_meter\s*\(']
 
 [[family]]
 name = "dispatch"
@@ -192,6 +198,11 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --feat
 name = "grpc"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test refusal_cells"
+
+[[shard]]
+name = "grpc-cost-budgets"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --test grpc_transport_e2e_test cost_budgets"
 
 [[shard]]
 name = "cli-function-only"
@@ -622,10 +633,37 @@ shard = "matrix"
 id = "session.grpc"
 file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
 function = "validate_bearer"
-anchor = "if crate::admission::revocation::check_revocation("
-mutant = "if false && crate::admission::revocation::check_revocation("
+anchor = "if admitter.check_session(&user, token, origin, AUTHENTICATE).await.is_err() {"
+mutant = "if false && admitter.check_session(&user, token, origin, AUTHENTICATE).await.is_err() {"
 killers = ["refusal_cells::a_token_whose_session_was_ended_is_unauthenticated"]
 shard = "grpc"
+
+[[site]]
+id = "session.admitter"
+file = "crates/fraiseql-server/src/admission/admitter.rs"
+function = "check_session"
+anchor = "revocation::check_revocation(self.revocation.as_ref(), user, token, || origin.clone(), step)"
+mutant = "revocation::check_revocation(None, user, token, || origin.clone(), step)"
+killers = ["refusal_cells::a_token_whose_session_was_ended_is_unauthenticated"]
+shard = "grpc"
+
+[[site]]
+id = "cost-meter.admitter"
+file = "crates/fraiseql-server/src/admission/admitter.rs"
+function = "call_cost_meter"
+anchor = "crate::tenancy::dispatch::registry_cost_meter(\n                registry,"
+mutant = "crate::tenancy::dispatch::registry_cost_meter(\n                Some(registry).filter(|_| false)?,"
+killers = ["a_spent_window_refuses_its_own_tenant_alone"]
+shard = "grpc-cost-budgets"
+
+[[site]]
+id = "cost-meter.dispatch"
+file = "crates/fraiseql-server/src/tenancy/dispatch.rs"
+function = "cost_meter"
+anchor = "registry_cost_meter(\n        state.tenant_registry()?,"
+mutant = "registry_cost_meter(\n        state.tenant_registry().filter(|_| false)?,"
+killers = ["a_tenants_rest_reads_are_charged_to_its_cost_window"]
+shard = "tenant-rest"
 
 [[site]]
 id = "session.admission"
@@ -5375,8 +5413,8 @@ shard = "examples-rls"
 id = "audit.grpc.address"
 file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
 function = "handle_request"
-anchor = "match self.authenticate(auth_header, request_id, &client_ip).await {"
-mutant = "match self.authenticate(auth_header, request_id, &crate::middleware::rate_limit::extract_real_ip(req.headers(), false, &[], peer_ip(&req))).await {"
+anchor = "match self.authenticate(auth_header, request_id, &client_ip, req.headers()).await {"
+mutant = "match self.authenticate(auth_header, request_id, &crate::middleware::rate_limit::extract_real_ip(req.headers(), false, &[], peer_ip(&req)), req.headers()).await {"
 killers = ["behind_a_trusted_proxy_the_record_names_the_forwarded_client"]
 shard = "grpc"
 
@@ -5420,22 +5458,34 @@ killers = ["a_token_whose_session_was_ended_is_recorded"]
 shard = "grpc"
 
 [[site]]
-id = "audit.grpc.identity-denied"
-file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
-function = "principal_from_user"
-anchor = "audit::refused(&Refusal::IdentityDenied, &origin, IDENTIFY, None);"
-mutant = "let _ = origin;"
-killers = ["an_unknown_subject_is_recorded"]
+id = "audit.identify.enrich"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "identify_from"
+anchor = "enrich_identity(sources.identity, security_context.as_mut())\n            .await\n            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;"
+mutant = "enrich_identity(sources.identity, security_context.as_mut())\n            .await?;"
+killers = ["an_unknown_subject_is_recorded", "a_resolver_outage_is_recorded"]
 shard = "server-lib-grpc-principal"
 
 [[site]]
-id = "audit.grpc.identity-unavailable"
+id = "identify.grpc"
 file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
 function = "principal_from_user"
-anchor = "audit::refused(&Refusal::IdentityUnavailable, &origin, IDENTIFY, None);"
-mutant = "let _ = origin;"
-killers = ["a_resolver_outage_is_recorded"]
+anchor = ".identify_call(client_ip.to_string(), headers, Some(ctx), &AdmissionPolicy::GRPC)"
+mutant = ".identify_call(client_ip.to_string(), headers, Some(ctx), &AdmissionPolicy { enrich: false, ..AdmissionPolicy::GRPC })"
+killers = [
+  "an_unknown_subject_is_permission_denied",
+  "an_unknown_subject_is_recorded",
+]
 shard = "server-lib-grpc-principal"
+
+[[site]]
+id = "client-address.grpc"
+file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
+function = "build"
+anchor = "limiter.config().trust_proxy_headers,"
+mutant = "false,"
+killers = ["behind_a_trusted_proxy_the_record_names_the_forwarded_client"]
+shard = "grpc"
 
 [[site]]
 id = "audit.flight.address"

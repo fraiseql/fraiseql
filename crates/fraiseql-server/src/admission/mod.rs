@@ -20,8 +20,13 @@
 //!
 //! A step that refuses records the refusal itself, through [`audit::refused`], naming the
 //! request's [`Origin`]: the client address [`identify`] resolved, and the principal.
+//!
+//! gRPC, which an embedder mounts beside the server and which so holds no [`AppState`], is
+//! lent what these steps read as one `Admitter`, and runs them through it.
 
 mod admitted;
+#[cfg(feature = "grpc")]
+mod admitter;
 pub mod audit;
 pub(crate) mod revocation;
 
@@ -31,6 +36,8 @@ use fraiseql_core::security::{
 };
 use fraiseql_error::FraiseQLError;
 
+#[cfg(feature = "grpc")]
+pub(crate) use self::admitter::Admitter;
 pub use self::{admitted::Admitted, audit::Origin};
 use crate::{
     routes::graphql::app_state::AppState,
@@ -77,6 +84,13 @@ impl AdmissionPolicy {
     pub const GRAPHQL: Self = Self {
         api_key:     true,
         stamp_trace: true,
+        enrich:      true,
+    };
+    /// A gRPC call. The transport authenticates its bearer itself and reads no API key, and
+    /// stamps no trace context onto the principal.
+    pub const GRPC: Self = Self {
+        api_key:     false,
+        stamp_trace: false,
         enrich:      true,
     };
     /// An MCP tool call, over HTTP or stdio.
@@ -533,10 +547,41 @@ pub async fn identify(
     security_context: Option<SecurityContext>,
     policy: &AdmissionPolicy,
 ) -> Result<Identified, Refusal> {
-    let mut origin = Origin::new(state.client_address.of(headers, peer), security_context.as_ref());
+    identify_from(
+        Sources {
+            #[cfg(feature = "auth")]
+            identity: &state.identity,
+            api_keys: state.api_key_authenticator.as_ref(),
+        },
+        state.client_address.of(headers, peer),
+        headers,
+        security_context,
+        policy,
+    )
+    .await
+}
+
+/// What identification reads: the server's, or what an [`Admitter`] was lent.
+struct Sources<'a> {
+    /// What a principal resolves against.
+    #[cfg(feature = "auth")]
+    identity: &'a crate::identity::RequestIdentity,
+    /// The static API keys, when the deployment configures them.
+    api_keys: Option<&'a std::sync::Arc<crate::api_key::ApiKeyAuthenticator>>,
+}
+
+/// [`identify`]'s body, for a request from the client at `address`.
+async fn identify_from(
+    sources: Sources<'_>,
+    address: String,
+    headers: &HeaderMap,
+    security_context: Option<SecurityContext>,
+    policy: &AdmissionPolicy,
+) -> Result<Identified, Refusal> {
+    let mut origin = Origin::new(address, security_context.as_ref());
     let mut security_context = security_context;
     if policy.api_key && security_context.is_none() {
-        security_context = authenticate_api_key(state, headers)
+        security_context = authenticate_api_key(sources.api_keys, headers)
             .await
             .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;
         // A key that authenticated is the principal a later refusal names.
@@ -547,7 +592,7 @@ pub async fn identify(
     }
     #[cfg(feature = "auth")]
     if policy.enrich {
-        enrich_identity(state, security_context.as_mut())
+        enrich_identity(sources.identity, security_context.as_mut())
             .await
             .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;
     }
@@ -559,10 +604,10 @@ pub async fn identify(
 
 /// The principal a static API key on `headers` names, or `None` when none is presented.
 async fn authenticate_api_key(
-    state: &AppState,
+    api_keys: Option<&std::sync::Arc<crate::api_key::ApiKeyAuthenticator>>,
     headers: &HeaderMap,
 ) -> Result<Option<SecurityContext>, Refusal> {
-    let Some(ref authenticator) = state.api_key_authenticator else {
+    let Some(authenticator) = api_keys else {
         return Ok(None);
     };
     match authenticator.authenticate(headers).await {
@@ -601,10 +646,10 @@ fn stamp_trace_context(
 /// no subject and proceeds unchanged.
 #[cfg(feature = "auth")]
 async fn enrich_identity(
-    state: &AppState,
+    identity: &crate::identity::RequestIdentity,
     security_context: Option<&mut SecurityContext>,
 ) -> Result<(), Refusal> {
-    match crate::identity::resolve_request_identity(&state.identity, security_context).await {
+    match crate::identity::resolve_request_identity(identity, security_context).await {
         crate::identity::EnrichmentOutcome::Proceed => Ok(()),
         crate::identity::EnrichmentOutcome::Denied => Err(Refusal::IdentityDenied),
         crate::identity::EnrichmentOutcome::Unavailable => Err(Refusal::IdentityUnavailable),

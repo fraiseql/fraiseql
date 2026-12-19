@@ -58,7 +58,12 @@ PRODUCER='(SecurityContext::(from_user|from_token_claims|service_account)|build_
 #                             admission enters it. It runs the seam when the transport's
 #                             policy enriches, and is accepted only while its body still
 #                             reaches the seam (checked below).
-#   stages::admit             the GraphQL admission stage `/graphql` and SSE both enter.
+#   .identify_call            the same step, entered through the `Admitter` a transport
+#                             mounted beside the server is lent (gRPC). Matched as a
+#                             method call. It shares `admission::identify`'s body, and is
+#                             accepted only while it still enters that body (checked
+#                             below).
+#   stages::admit            the GraphQL admission stage `/graphql` and SSE both enter.
 #                             It calls `admission::identify`, and is accepted only while it
 #                             does (checked below). Matched qualified, because a bare
 #                             `admit(` is a word any future module could reuse.
@@ -76,7 +81,7 @@ PRODUCER='(SecurityContext::(from_user|from_token_claims|service_account)|build_
 # A staleness check that cannot see the fix it is waiting for is the failure mode it
 # exists to prevent. The non-vacuity checks at the bottom assert each of these three is
 # a real seam, so a name here cannot become a second implementation of the rule.
-RESOLVER='(resolve_request_identity|admission::identify|resolve_identity|stages::admit|resolved_caller)\s*\('
+RESOLVER='(resolve_request_identity|admission::identify|\.identify_call|resolve_identity|stages::admit|resolved_caller)\s*\('
 
 # Producers that legitimately do not resolve, each for a stated structural reason.
 # This is not a severity ladder — an entry here is a claim that the resolve happens
@@ -226,19 +231,37 @@ if ! grep -rqE "fn resolve_identity" crates/fraiseql-arrow/src; then
   exit 1
 fi
 
-# `admission::identify` is accepted above as a name for "resolves", which is only true while
-# its body still runs the seam through `enrich_identity`, and `enrich_identity` still calls
-# `resolve_request_identity`. If either stopped, admission would be a second implementation
-# of the rule, and this gate would be blessing the drift it exists to prevent. Checked on
-# the function bodies, not the file, because the file defines both and a file-wide grep
-# would be satisfied forever.
+# `admission::identify` and the admitter's `identify_call` are accepted above as names for
+# "resolves", which is only true while each still enters `identify_from`, that body still
+# runs the seam through `enrich_identity`, and `enrich_identity` still calls
+# `resolve_request_identity`. If any link stopped, admission would be a second
+# implementation of the rule, and this gate would be blessing the drift it exists to
+# prevent. Checked on the function bodies, not the file, because the file defines them all
+# and a file-wide grep would be satisfied forever.
 admission='crates/fraiseql-server/src/admission/mod.rs'
+admitter='crates/fraiseql-server/src/admission/admitter.rs'
+# A function's body: from its `fn` line to the closing brace at that line's indentation,
+# so a method ends at its own brace rather than its impl's.
 body_of() {
-  awk -v name="$1" '$0 ~ ("fn " name "\\(") { inside = 1 } inside { print } inside && /^}/ { exit }' "$2"
+  awk -v name="$1" '
+    !inside && $0 ~ ("fn " name "\\(") { inside = 1; match($0, /^[[:space:]]*/); end = substr($0, 1, RLENGTH) "}" }
+    inside { print }
+    inside && $0 == end { exit }
+  ' "$2"
 }
-if ! body_of identify "$admission" | grep -cE "enrich_identity\s*\(" >/dev/null; then
-  echo "ERROR: admission::identify in $admission no longer calls enrich_identity."
+if ! body_of identify "$admission" | grep -cE "identify_from\s*\(" >/dev/null; then
+  echo "ERROR: admission::identify in $admission no longer calls identify_from."
   echo "RESOLVER accepts admission::identify only because it runs the enrichment seam."
+  exit 1
+fi
+if ! body_of identify_call "$admitter" | grep -cE "identify_from\s*\(" >/dev/null; then
+  echo "ERROR: Admitter::identify_call in $admitter no longer calls identify_from."
+  echo "RESOLVER accepts identify_call only because it runs admission's identification."
+  exit 1
+fi
+if ! body_of identify_from "$admission" | grep -cE "enrich_identity\s*\(" >/dev/null; then
+  echo "ERROR: identify_from in $admission no longer calls enrich_identity."
+  echo "RESOLVER accepts admission::identify and identify_call only because it runs the seam."
   exit 1
 fi
 if ! body_of enrich_identity "$admission" | grep -cE "resolve_request_identity\s*\(" >/dev/null; then

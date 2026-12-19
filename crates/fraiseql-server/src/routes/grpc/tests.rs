@@ -989,7 +989,7 @@ mod revocation {
         let manager = Arc::new(TokenRevocationManager::new(store, false, false, 3600));
         DynamicGrpcService::validate_bearer(
             &idp.validator(true),
-            Some(&manager),
+            &crate::admission::Admitter::default().with_revocation(Some(manager)),
             &idp.token("alice", jti),
             &crate::admission::Origin::new("198.51.100.9".to_string(), None),
         )
@@ -1015,17 +1015,25 @@ mod principal_production {
     use fraiseql_core::{security::AuthenticatedUser, types::UserId};
     use serde_json::json;
 
-    use crate::{identity::tests as identity_fixtures, routes::grpc::DynamicGrpcService};
+    use crate::{
+        admission::Admitter, identity::tests as identity_fixtures, routes::grpc::DynamicGrpcService,
+    };
 
     /// The service type is only a carrier here: `principal_from_user` is an associated
-    /// function that takes the identity explicitly, so `A` is never touched.
+    /// function that takes the admitter explicitly, so `A` is never touched.
     type Svc = DynamicGrpcService;
 
-    /// What a deployment with only `[identity.enrichment]` resolves against.
-    fn with_resolver(
-        resolver: crate::identity::IdentityResolver,
-    ) -> crate::identity::RequestIdentity {
-        crate::identity::RequestIdentity::default().with_resolver(std::sync::Arc::new(resolver))
+    /// What a deployment with only `[identity.enrichment]` admits against.
+    fn with_resolver(resolver: crate::identity::IdentityResolver) -> Admitter {
+        admitter(
+            crate::identity::RequestIdentity::default()
+                .with_resolver(std::sync::Arc::new(resolver)),
+        )
+    }
+
+    /// An admitter resolving principals against `identity`.
+    fn admitter(identity: crate::identity::RequestIdentity) -> Admitter {
+        Admitter::new(identity, crate::middleware::ClientAddress::default())
     }
 
     /// A validated token's user, carrying the `org_id` claim a multi-tenant
@@ -1053,11 +1061,12 @@ mod principal_production {
         // tenant and every `SessionVariableSource::Jwt` mapping resolved to nothing on
         // gRPC. Asserted without a resolver, because it is true with enrichment off.
         let ctx = Svc::principal_from_user(
-            &crate::identity::RequestIdentity::default(),
+            &admitter(crate::identity::RequestIdentity::default()),
             &user(),
             "req-1".to_string(),
             "org_id",
             "198.51.100.9",
+            &http::HeaderMap::new(),
         )
         .await
         .expect("no resolver configured — nothing to refuse");
@@ -1091,6 +1100,7 @@ mod principal_production {
             "req-2".to_string(),
             "org_id",
             "198.51.100.9",
+            &http::HeaderMap::new(),
         )
         .await
         .expect("a subject the actor table knows must proceed");
@@ -1120,6 +1130,7 @@ mod principal_production {
             "req-3".to_string(),
             "org_id",
             "198.51.100.9",
+            &http::HeaderMap::new(),
         )
         .await
         .expect_err("a subject the actor table does not know must be refused");
@@ -1143,6 +1154,7 @@ mod principal_production {
             "req-4".to_string(),
             "org_id",
             "198.51.100.9",
+            &http::HeaderMap::new(),
         )
         .await
         .expect_err("a resolver outage must never fall through to an unscoped query");
@@ -1179,6 +1191,7 @@ mod principal_production {
             "req-5".to_string(),
             "org_id",
             "198.51.100.15",
+            &http::HeaderMap::new(),
         )
         .await;
         assert!(refused.is_err(), "a subject the actor table does not know is refused");
@@ -1203,6 +1216,7 @@ mod principal_production {
             "req-6".to_string(),
             "org_id",
             "198.51.100.16",
+            &http::HeaderMap::new(),
         )
         .await;
         assert!(refused.is_err(), "a resolver outage is refused");
@@ -1229,6 +1243,7 @@ mod principal_production {
             "req-7".to_string(),
             "org_id",
             "198.51.100.17",
+            &http::HeaderMap::new(),
         )
         .await;
         assert!(resolved.is_ok());

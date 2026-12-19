@@ -22,17 +22,13 @@ use tonic::{body::Body as TonicBody, server::NamedService};
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
 use crate::{
-    admission::{Origin, Refusal, audit},
+    admission::{AdmissionPolicy, Admitter, Origin, Refusal, audit},
     middleware::{
-        RateLimiter,
+        ClientAddress, RateLimiter,
         oidc_auth::{ABSENT, MALFORMED, STEP as AUTHENTICATE},
     },
     tenancy::registry::TenantExecutorRegistry,
 };
-
-/// The step an identity refusal is recorded at.
-#[cfg(feature = "auth")]
-const IDENTIFY: &str = audit::IDENTIFY;
 
 // ---------------------------------------------------------------------------
 // Service bundle returned by `GrpcServiceBuilder::build()`
@@ -85,36 +81,28 @@ pub struct DynamicGrpcService {
     /// Optional shared rate limiter (same instance used by GraphQL/REST).
     /// When present, requests are throttled per-IP and per-user before dispatch.
     rate_limiter:    Option<Arc<RateLimiter>>,
-    /// What a principal resolves against (#1336, #1632): `AppState::identity`, passed in
-    /// for the same reason `executor` is: this transport is mounted by an embedder, and
-    /// anything it builds for itself is a copy that drifts from the one the deployment
-    /// configured.
-    #[cfg(feature = "auth")]
-    identity:        crate::identity::RequestIdentity,
-    /// The deployment's token-revocation store (GHSA-7482-9g53-rj7f), checked after a
-    /// token validates, as both HTTP auth middlewares check it.
-    revocation:      Option<Arc<crate::token_revocation::TokenRevocationManager>>,
+    /// Admission, from what the embedder lent: the identity a principal resolves against
+    /// (`AppState::identity`, #1336, #1632), the client-address rule of the lent rate
+    /// limiter, the deployment's token-revocation store, and the tenant registry whose cost
+    /// budgets a call is charged to, keyed on the authenticated principal's tenant claim.
+    /// Lent rather than built here for the reason `executor` is: anything this transport
+    /// built for itself would be a copy that drifts from the one the deployment configured.
+    admitter:        Admitter,
     /// The deployment's error sanitizer (#1638): the instance `/graphql` uses, passed in
     /// rather than built here, so a status message carries what a GraphQL error would.
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,
-    /// The tenant registry whose cost budgets a call is charged to, keyed on the
-    /// authenticated principal's tenant claim. A call is refused while it serves tenants.
-    cost_budgets:    Option<Arc<TenantExecutorRegistry>>,
 }
 
 impl Clone for DynamicGrpcService {
     fn clone(&self) -> Self {
         Self {
-            executor: Arc::clone(&self.executor),
-            dispatch: Arc::clone(&self.dispatch),
-            pool: Arc::clone(&self.pool),
-            service_name: Arc::clone(&self.service_name),
-            oidc_validator: self.oidc_validator.as_ref().map(Arc::clone),
-            rate_limiter: self.rate_limiter.as_ref().map(Arc::clone),
-            cost_budgets: self.cost_budgets.as_ref().map(Arc::clone),
-            #[cfg(feature = "auth")]
-            identity: self.identity.clone(),
-            revocation: self.revocation.as_ref().map(Arc::clone),
+            executor:        Arc::clone(&self.executor),
+            dispatch:        Arc::clone(&self.dispatch),
+            pool:            Arc::clone(&self.pool),
+            service_name:    Arc::clone(&self.service_name),
+            oidc_validator:  self.oidc_validator.as_ref().map(Arc::clone),
+            rate_limiter:    self.rate_limiter.as_ref().map(Arc::clone),
+            admitter:        self.admitter.clone(),
             error_sanitizer: Arc::clone(&self.error_sanitizer),
         }
     }
@@ -144,7 +132,7 @@ impl DynamicGrpcService {
         // The registry lent at build may have been installed in a server's state since:
         // from then on the deployment runs the tenancy runtime, which this service does not
         // serve. Refused before the principal is resolved or anything is read.
-        if lent_to_a_tenancy_runtime(self.cost_budgets.as_ref()) {
+        if self.admitter.lent_to_a_tenancy_runtime() {
             warn!(method = %method, "gRPC call refused: the service's registry serves tenants");
             return grpc_error_response(
                 tonic::Code::FailedPrecondition,
@@ -176,10 +164,10 @@ impl DynamicGrpcService {
 
         // The client this call comes from, read once: its rate-limit bucket and the record
         // of a refusal name this one value.
-        let client_ip = self.client_address(&req);
+        let client_ip = self.admitter.client_address(req.headers(), peer_ip(&req));
 
         let security_context: Option<SecurityContext> =
-            match self.authenticate(auth_header, request_id, &client_ip).await {
+            match self.authenticate(auth_header, request_id, &client_ip, req.headers()).await {
                 Ok(ctx) => ctx,
                 Err(resp) => return resp,
             };
@@ -234,7 +222,7 @@ impl DynamicGrpcService {
         };
         // One meter per call: the call's budget charges it, and so do the reads its
         // `before:mutation` hooks make, so one per-request total bounds them all.
-        let meter = self.cost_meter(security_context.as_ref());
+        let meter = self.admitter.call_cost_meter(security_context.as_ref());
         crate::request_scope::scoped(
             scope,
             fraiseql_core::security::RequestReadMeter::from_meter(meter.clone()),
@@ -504,6 +492,7 @@ impl DynamicGrpcService {
         auth_header: Option<String>,
         request_id: String,
         client_ip: &str,
+        headers: &http::HeaderMap,
     ) -> std::result::Result<Option<SecurityContext>, http::Response<TonicBody>> {
         let Some(validator) = self.oidc_validator.as_ref() else {
             return Ok(None); // Auth not configured — allow anonymous access.
@@ -534,17 +523,15 @@ impl DynamicGrpcService {
             },
         };
 
-        let user =
-            Self::validate_bearer(validator, self.revocation.as_ref(), &token, &origin).await?;
+        let user = Self::validate_bearer(validator, &self.admitter, &token, &origin).await?;
         debug!(user_id = %user.user_id, "gRPC user authenticated");
         Self::principal_from_user(
-            #[cfg(feature = "auth")]
-            &self.identity,
+            &self.admitter,
             &user,
             request_id,
             self.executor.public_schema().tenant_claim(),
-            #[cfg(feature = "auth")]
             client_ip,
+            headers,
         )
         .await
         .map(Some)
@@ -566,7 +553,7 @@ impl DynamicGrpcService {
     #[allow(clippy::result_large_err)]
     async fn validate_bearer(
         validator: &OidcValidator,
-        revocation: Option<&Arc<crate::token_revocation::TokenRevocationManager>>,
+        admitter: &Admitter,
         token: &str,
         origin: &Origin,
     ) -> std::result::Result<fraiseql_core::security::AuthenticatedUser, http::Response<TonicBody>>
@@ -578,16 +565,7 @@ impl DynamicGrpcService {
             audit::refused(&Refusal::from_token_error(&e), origin, AUTHENTICATE, None);
             refused()
         })?;
-        if crate::admission::revocation::check_revocation(
-            revocation,
-            &user,
-            token,
-            || origin.clone(),
-            AUTHENTICATE,
-        )
-        .await
-        .is_err()
-        {
+        if admitter.check_session(&user, token, origin, AUTHENTICATE).await.is_err() {
             return Err(refused());
         }
         Ok(user)
@@ -615,16 +593,16 @@ impl DynamicGrpcService {
     /// # Errors
     ///
     /// `PERMISSION_DENIED` when the identity is denied, `UNAVAILABLE` when resolution
-    /// fails transiently — the gRPC spellings of the same two answers every other
-    /// transport gives, with the same generic bodies. Each is recorded as the principal's,
-    /// from `client_ip`, at the step admission resolves identities at.
-    #[cfg_attr(not(feature = "auth"), allow(clippy::unused_async_trait_impl))] // Reason: the `auth` arm awaits identity resolution
+    /// fails transiently: the gRPC spellings of the same two answers every other
+    /// transport gives, with the same generic bodies. Admission records each as the
+    /// principal's, from `client_ip`, at the step it resolves identities at.
     async fn principal_from_user(
-        #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
+        admitter: &Admitter,
         user: &fraiseql_core::security::AuthenticatedUser,
         request_id: String,
         tenant_claim: &str,
-        #[cfg(feature = "auth")] client_ip: &str,
+        client_ip: &str,
+        headers: &http::HeaderMap,
     ) -> std::result::Result<SecurityContext, Box<http::Response<TonicBody>>> {
         let ctx = fraiseql_core::security::SecurityContext::from_token_claims(
             user,
@@ -632,33 +610,33 @@ impl DynamicGrpcService {
             Some(tenant_claim),
         )
         .with_transport("grpc");
-        // Shadowed rather than declared `mut` up front: without `auth` there is no
-        // resolver and nothing mutates it, and an unconditional `mut` warns in that
-        // arm — the arm `--all-features` never builds.
-        #[cfg(feature = "auth")]
-        let ctx = {
-            let mut ctx = ctx;
-            match crate::identity::resolve_request_identity(identity, Some(&mut ctx)).await {
-                crate::identity::EnrichmentOutcome::Proceed => ctx,
-                crate::identity::EnrichmentOutcome::Denied => {
-                    let origin = Origin::new(client_ip.to_string(), Some(&ctx));
-                    audit::refused(&Refusal::IdentityDenied, &origin, IDENTIFY, None);
-                    return Err(Box::new(grpc_error_response(
-                        tonic::Code::PermissionDenied,
-                        crate::identity::EnrichmentOutcome::DENIED_MESSAGE,
-                    )));
-                },
-                crate::identity::EnrichmentOutcome::Unavailable => {
-                    let origin = Origin::new(client_ip.to_string(), Some(&ctx));
-                    audit::refused(&Refusal::IdentityUnavailable, &origin, IDENTIFY, None);
-                    return Err(Box::new(grpc_error_response(
-                        tonic::Code::Unavailable,
-                        crate::identity::EnrichmentOutcome::UNAVAILABLE_MESSAGE,
-                    )));
-                },
-            }
-        };
-        Ok(ctx)
+        admitter
+            .identify_call(client_ip.to_string(), headers, Some(ctx), &AdmissionPolicy::GRPC)
+            .await
+            .map_err(|refusal| Box::new(identity_refusal_response(&refusal)))
+            .and_then(|identified| {
+                identified.into_security_context().ok_or_else(|| {
+                    // Identification keeps the principal it is given: one went in.
+                    Box::new(grpc_error_response(tonic::Code::Internal, "Internal error"))
+                })
+            })
+    }
+}
+
+/// The status an identity refusal is answered with: `PERMISSION_DENIED` for a denial,
+/// which a client must not retry, and `UNAVAILABLE` for an outage, which it should. The
+/// gRPC policy authenticates no API key, so no other refusal reaches here; one that did
+/// would be answered as the denial it is.
+fn identity_refusal_response(refusal: &Refusal) -> http::Response<TonicBody> {
+    match refusal {
+        Refusal::IdentityUnavailable => grpc_error_response(
+            tonic::Code::Unavailable,
+            fraiseql_core::security::EnrichmentOutcome::UNAVAILABLE_MESSAGE,
+        ),
+        _ => grpc_error_response(
+            tonic::Code::PermissionDenied,
+            fraiseql_core::security::EnrichmentOutcome::DENIED_MESSAGE,
+        ),
     }
 }
 
@@ -698,41 +676,6 @@ pub(crate) const fn grpc_code_for(error: &FraiseQLError) -> tonic::Code {
 }
 
 impl DynamicGrpcService {
-    /// The client `req` comes from, by the HTTP transports' rule: the forwarded
-    /// client when the lent limiter trusts the proxy it came through, the transport peer
-    /// otherwise, `unknown` when there is no peer.
-    fn client_address<B>(&self, req: &http::Request<B>) -> String {
-        let (trust_proxy, trusted_cidrs) =
-            self.rate_limiter.as_ref().map_or((false, &[][..]), |limiter| {
-                (limiter.config().trust_proxy_headers, &limiter.config().trusted_proxy_cidrs[..])
-            });
-        crate::middleware::rate_limit::extract_real_ip(
-            req.headers(),
-            trust_proxy,
-            trusted_cidrs,
-            peer_ip(req),
-        )
-    }
-
-    /// The meter a call is charged to, beside `per_request_max`: the cost budgets of the
-    /// caller's tenant when a registry was lent and holds one. The tenant is the
-    /// authenticated principal's claim, and nothing else: a tenant named in request
-    /// metadata is not one the caller has proved it belongs to, and charging it would let
-    /// any caller spend another tenant's window.
-    fn cost_meter(
-        &self,
-        security_context: Option<&SecurityContext>,
-    ) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
-        self.cost_budgets.as_ref().zip(security_context).and_then(|(registry, ctx)| {
-            let tenant = ctx.tenant_id.as_ref()?;
-            crate::tenancy::dispatch::registry_cost_meter(
-                registry,
-                tenant.0.as_str(),
-                Some(ctx.actor_type()),
-            )
-        })
-    }
-
     /// The status for an engine error: its code, and its text as the deployment's
     /// sanitizer lets a client see it (#1638).
     fn engine_error(&self, error: FraiseQLError) -> http::Response<TonicBody> {
@@ -874,12 +817,6 @@ impl tower::Service<http::Request<TonicBody>> for DynamicGrpcService {
 // ---------------------------------------------------------------------------
 // Service construction
 // ---------------------------------------------------------------------------
-
-/// Whether `registry`, the one lent to charge cost budgets, is one a server's requests
-/// dispatch tenants through: the deployment runs the tenancy runtime.
-fn lent_to_a_tenancy_runtime(registry: Option<&Arc<TenantExecutorRegistry>>) -> bool {
-    registry.is_some_and(|registry| registry.serves_tenants())
-}
 
 /// Whether the deployment a [`GrpcServiceBuilder`]'s service is mounted in runs the tenancy
 /// runtime (`[tenancy.runtime]`): the choice every embedder states when it builds one.
@@ -1023,7 +960,21 @@ impl GrpcServiceBuilder {
             _ => return Ok(None),
         };
 
-        if tenancy == GrpcTenancy::Runtime || lent_to_a_tenancy_runtime(cost_budgets.as_ref()) {
+        let admitter = Admitter::new(
+            #[cfg(feature = "auth")]
+            identity,
+            // The HTTP transports' rule: the forwarded client when the lent limiter trusts
+            // the proxy a call came through, the transport peer otherwise.
+            rate_limiter.as_ref().map_or_else(ClientAddress::default, |limiter| {
+                ClientAddress::new(
+                    limiter.config().trust_proxy_headers,
+                    &limiter.config().trusted_proxy_cidrs,
+                )
+            }),
+        )
+        .with_revocation(revocation)
+        .with_cost_budgets(cost_budgets);
+        if tenancy == GrpcTenancy::Runtime || admitter.lent_to_a_tenancy_runtime() {
             return Err(FraiseQLError::validation(
                 "gRPC: the service serves the one executor it is built with to every caller \
                  and dispatches no tenants, so it is not built for a deployment that runs the \
@@ -1036,7 +987,7 @@ impl GrpcServiceBuilder {
             .as_ref()
             .and_then(|s| s.cost_budget.as_ref())
             .and_then(|c| c.per_tenant_per_minute_default);
-        if tenant_window.is_some() && cost_budgets.is_none() {
+        if tenant_window.is_some() && !admitter.has_cost_budgets() {
             return Err(FraiseQLError::validation(
                 "gRPC: `[security.cost_budget] per_tenant_per_minute_default` is set, and the \
                  service was built without the tenant registry that charges it. Lend it with \
@@ -1133,11 +1084,8 @@ impl GrpcServiceBuilder {
             service_name: service_name.clone().into(),
             oidc_validator,
             rate_limiter,
-            #[cfg(feature = "auth")]
-            identity,
-            revocation,
+            admitter,
             error_sanitizer,
-            cost_budgets,
         };
 
         Ok(Some(GrpcServices {

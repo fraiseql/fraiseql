@@ -26,7 +26,8 @@ tree() {
   rm -rf "$ws"
   put "${srv}/identity/mod.rs" 'pub async fn resolve_request_identity() {}'
   put "crates/fraiseql-arrow/src/service.rs" 'fn resolve_identity() {}'
-  put "${srv}/admission/mod.rs" $'pub fn identify() {\n    enrich_identity();\n}\nfn enrich_identity() {\n    resolve_request_identity();\n}'
+  put "${srv}/admission/mod.rs" $'pub fn identify() {\n    identify_from();\n}\nfn identify_from() {\n    enrich_identity();\n}\nfn enrich_identity() {\n    resolve_request_identity();\n}'
+  put "${srv}/admission/admitter.rs" $'impl Admitter {\n    pub fn identify_call() {\n        super::identify_from();\n    }\n\n    pub fn other() {\n        identify_from();\n    }\n}'
   put "${srv}/routes/graphql/handler/stages.rs" $'pub fn admit() {\n    admission::identify();\n}'
   put "${srv}/routes/api/schema.rs" $'pub(crate) async fn resolved_caller() {\n    resolve_request_identity();\n}'
   for deferred in extractors.rs api_key/mod.rs service_account.rs routes/api/admin_sql.rs \
@@ -72,6 +73,21 @@ expect 0 "OK: every principal producer resolves" "6. a resolver call in an entry
 
 tree; rm "${ws}/${srv}/observers/scope.rs"
 expect 1 "allowlist entry ${srv}/observers/scope.rs does not exist" "7. a missing allowlist entry fails"
+
+tree; put "${srv}/routes/grpc/mod.rs" $'fn p(u: U) {\n    let ctx = SecurityContext::from_token_claims(u);\n    admitter\n        .identify_call(ctx)\n        .await;\n}'
+expect 0 "OK: every principal producer resolves" "8. a producer resolving through the admitter's identify_call passes"
+
+tree; put "${srv}/admission/admitter.rs" $'impl Admitter {\n    pub fn identify_call() {\n        Ok(identified)\n    }\n\n    pub fn other() {\n        identify_from();\n    }\n}'
+expect 1 "Admitter::identify_call in ${srv}/admission/admitter.rs no longer calls identify_from" \
+  "9. identify_call that stops entering identify_from fails, though a later method still does"
+
+tree; put "${srv}/admission/mod.rs" $'pub fn identify() {\n    identify_from();\n}\nfn identify_from() {\n    Ok(identified)\n}\nfn enrich_identity() {\n    resolve_request_identity();\n}'
+expect 1 "identify_from in ${srv}/admission/mod.rs no longer calls enrich_identity" \
+  "10. identify_from that stops running the seam fails"
+
+tree; put "${srv}/admission/mod.rs" $'pub fn identify() {\n    Ok(identified)\n}\nfn identify_from() {\n    enrich_identity();\n}\nfn enrich_identity() {\n    resolve_request_identity();\n}'
+expect 1 "admission::identify in ${srv}/admission/mod.rs no longer calls identify_from" \
+  "11. admission::identify that stops entering identify_from fails"
 
 if [ "$failures" -ne 0 ]; then
   echo "principal producers gate: ${failures} case(s) FAILED"

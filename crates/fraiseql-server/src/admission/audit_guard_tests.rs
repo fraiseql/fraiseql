@@ -1,6 +1,7 @@
 //! Every refusal admission returns is recorded: a guard on the source.
 //!
-//! Each function of `admission/mod.rs` that returns a [`Refusal`](super::Refusal) is
+//! Each function of `admission/mod.rs` and of the [`Admitter`](super::Admitter) that
+//! returns a [`Refusal`](super::Refusal) is
 //! classified below, and the classification is checked against what its body calls. A new
 //! step that returns a refusal fails [`every_step_that_refuses_is_classified`] until it is
 //! classified, and a step classified as recording fails
@@ -26,14 +27,16 @@ enum Routed {
 
 use Routed::{Delegates, DelegatesEach, Inner, Records};
 
-/// The functions of `admission/mod.rs` that return a refusal, and how each is recorded.
+/// The functions of `admission/mod.rs` and `admission/admitter.rs` that return a refusal,
+/// and how each is recorded.
 const STEPS: &[(&str, Routed)] = &[
     ("service_account", Records),
     // The body records once, as `TokenRevoked` at the step this one names.
     ("check_revocation", Delegates("revocation::check_revocation")),
-    ("identify", Records),
-    ("authenticate_api_key", Inner("identify")),
-    ("enrich_identity", Inner("identify")),
+    ("identify", Delegates("identify_from")),
+    ("identify_from", Records),
+    ("authenticate_api_key", Inner("identify_from")),
+    ("enrich_identity", Inner("identify_from")),
     ("tenant", Delegates("Tenant::of")),
     ("of", Records),
     ("executor", Records),
@@ -41,6 +44,9 @@ const STEPS: &[(&str, Routed)] = &[
     ("charge", Records),
     ("refused", Records),
     ("admit", DelegatesEach(&["identify", ".tenant", ".dispatch"])),
+    // The admitter a transport mounted beside the server holds: each step is one above.
+    ("check_session", Delegates("revocation::check_revocation")),
+    ("identify_call", Delegates("identify_from")),
 ];
 
 /// A function: whether it is `pub`, whether it returns a refusal, and what it calls.
@@ -131,9 +137,9 @@ fn functions_of(path: &std::path::Path) -> Functions {
 }
 
 fn admission() -> Functions {
-    let functions = functions_of(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/admission/mod.rs"),
-    );
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/admission");
+    let mut functions = functions_of(&dir.join("mod.rs"));
+    functions.0.extend(functions_of(&dir.join("admitter.rs")).0);
     let repeated = functions.repeated();
     assert!(repeated.is_empty(), "defined twice, so not classifiable by name: {repeated:?}");
     functions

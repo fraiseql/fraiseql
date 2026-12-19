@@ -765,12 +765,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
             ResultRead => NotApplicable(NO_STORED_RESULT),
             // Each call's budget carries the meter of the authenticated principal's tenant,
-            // and every method charges it before the database is asked: a read and a
-            // stream their read's score, once, and a mutation its write score.
+            // which admission's `Admitter` lends, and every method charges it before the
+            // database is asked: a read and a stream their read's score, once, and a
+            // mutation its write score.
             TenantCostBudget => Applied(at(
                 "fraiseql-server/src/routes/grpc/mod.rs",
-                "cost_meter",
-                "dispatch::registry_cost_meter",
+                "handle_request",
+                ".call_cost_meter",
             )),
             FunctionQueryReadCost => NotApplicable(
                 "no call runs a function-backed query: the descriptor registers no method for \
