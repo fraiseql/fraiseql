@@ -4873,6 +4873,19 @@ killers = [
 shard = "server-lib-stream-records"
 
 [[site]]
+id = "revocation.stream.recheck"
+file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
+function = "StreamAuthGuard::reidentify"
+anchor = "(self.revocation.as_ref(), self.sub.as_deref(), self.claims.as_ref())"
+mutant = "(self.revocation.as_ref().filter(|_| false), self.sub.as_deref(), self.claims.as_ref())"
+killers = [
+  "a_revoked_token_is_recorded_once_at_the_recheck_that_closes",
+  "a_revoked_token_is_recorded_at_the_recheck_that_ends_the_delivery",
+  "a_revoked_token_is_recorded_at_the_recheck_that_ends_the_stream",
+]
+shard = "server-lib-stream-records"
+
+[[site]]
 id = "audit.stream.revoked"
 file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
 function = "StreamAuthGuard::reidentify"

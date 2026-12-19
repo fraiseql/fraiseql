@@ -257,8 +257,13 @@ impl StreamAuthGuard {
             // (a revoked token, a missing required jti, or a store outage under
             // fail-closed) terminates.
             // Recorded as the auth layer records a token its revocation check refuses.
-            if let Err(rejection) =
-                revocation.check_token(claims.jti.as_deref(), sub, claims.iat).await
+            if let Err(rejection) = crate::admission::revocation::check_claims(
+                revocation,
+                claims.jti.as_deref(),
+                sub,
+                claims.iat,
+            )
+            .await
             {
                 self.record(Kind::AuthFailure, crate::admission::TOKEN_REVOKED, principal);
                 return Err(StreamRefusal::Unauthenticated(rejection.reason()));
