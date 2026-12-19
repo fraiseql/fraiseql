@@ -132,6 +132,15 @@ impl AdmissionPolicy {
         stamp_trace: false,
         enrich:      true,
     };
+    /// A caller stored with deferred work, admitted again when the work runs: an async
+    /// operation run by its worker, a function dispatch replayed by the ledger's sweep. Its
+    /// credential is re-verified before identification, so no API key is read, and the
+    /// work carries no request whose trace context could be stamped.
+    pub const STORED_CALLER: Self = Self {
+        api_key:     false,
+        stamp_trace: false,
+        enrich:      true,
+    };
     /// A `/ws` upgrade, and each periodic re-check of the connection it opens. The auth
     /// layer in front of `/ws` authenticates the connection (a bearer token or a service
     /// account), so no API key is read here.
@@ -568,6 +577,7 @@ pub async fn identify(
         headers,
         security_context,
         policy,
+        None,
     )
     .await
 }
@@ -581,20 +591,22 @@ struct Sources<'a> {
     api_keys: Option<&'a std::sync::Arc<crate::api_key::ApiKeyAuthenticator>>,
 }
 
-/// [`identify`]'s body, for a request from the client at `address`.
+/// [`identify`]'s body, for a request from the client at `address` that named `requested`
+/// as its tenant, when that is known before identification.
 async fn identify_from(
     sources: Sources<'_>,
     address: String,
     headers: &HeaderMap,
     security_context: Option<SecurityContext>,
     policy: &AdmissionPolicy,
+    requested: Option<&str>,
 ) -> Result<Identified, Refusal> {
     let mut origin = Origin::new(address, security_context.as_ref());
     let mut security_context = security_context;
     if policy.api_key && security_context.is_none() {
         security_context = authenticate_api_key(sources.api_keys, headers)
             .await
-            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;
+            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, requested))?;
         // A key that authenticated is the principal a later refusal names.
         origin = origin.as_principal(security_context.as_ref());
     }
@@ -605,7 +617,7 @@ async fn identify_from(
     if policy.enrich {
         enrich_identity(sources.identity, security_context.as_mut())
             .await
-            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;
+            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, requested))?;
     }
     Ok(Identified {
         origin: origin.as_principal(security_context.as_ref()),
@@ -696,9 +708,39 @@ pub(crate) async fn enrich_for_policy(
         &HeaderMap::new(),
         principal.cloned(),
         &AdmissionPolicy::SUBSCRIPTION,
+        None,
     )
     .await
     .map(Identified::into_security_context)
+}
+
+/// Identify `principal`, a caller stored with deferred work whose credential has just been
+/// re-verified, against `identity` when the work runs: from `address`, the work's own (the
+/// async worker or the function ledger's replay), in tenant `requested`, the one the work
+/// was recorded for. A refusal is recorded once, at the `identify` step, as a request's is.
+///
+/// # Errors
+///
+/// [`Refusal::IdentityDenied`] or [`Refusal::IdentityUnavailable`], recorded.
+#[cfg(feature = "auth")]
+pub(crate) async fn identify_stored(
+    identity: &crate::identity::RequestIdentity,
+    address: &str,
+    requested: &str,
+    principal: SecurityContext,
+) -> Result<Identified, Refusal> {
+    identify_from(
+        Sources {
+            identity,
+            api_keys: None,
+        },
+        address.to_owned(),
+        &HeaderMap::new(),
+        Some(principal),
+        &AdmissionPolicy::STORED_CALLER,
+        Some(requested),
+    )
+    .await
 }
 
 #[cfg(test)]

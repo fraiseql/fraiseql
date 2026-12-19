@@ -1,7 +1,8 @@
 //! The revocation check every transport runs on a bearer token it has validated.
 //!
 //! [`check_revocation`] is its one definition: the HTTP auth layer, gRPC and
-//! [`super::check_revocation`] call it, each naming the step its refusal is recorded at.
+//! [`super::check_revocation`] call it, each naming the step its refusal is recorded at. It
+//! asks the store through [`check_claims`], which a stored caller's replay calls too.
 
 use std::sync::Arc;
 
@@ -47,7 +48,7 @@ pub async fn check_revocation(
 
     if let Some(revocation) = revocation {
         if let Err(rejection) =
-            revocation.check_token(jti.as_deref(), user.user_id.as_str(), iat).await
+            check_claims(revocation, jti.as_deref(), user.user_id.as_str(), iat).await
         {
             tracing::debug!(
                 user_id = %user.user_id,
@@ -60,6 +61,26 @@ pub async fn check_revocation(
     }
 
     Ok(SessionTokenClaims { jti, iat })
+}
+
+/// Refuse the session a bearer token's `jti` and `iat` name for subject `sub`: revoked by
+/// its `jti`, or by a "revoke all sessions" that postdates its `iat`.
+///
+/// It is the one revocation check every bearer token passes: a token presented now, through
+/// [`check_revocation`], and one stored with deferred work, whose claims were kept when its
+/// request was admitted. It records nothing; its caller records a refusal at its own step.
+///
+/// # Errors
+///
+/// The manager's [`TokenRejection`]: the session is revoked, the `jti` the manager requires
+/// is missing, or the store cannot answer.
+pub async fn check_claims(
+    revocation: &TokenRevocationManager,
+    jti: Option<&str>,
+    sub: &str,
+    iat: Option<i64>,
+) -> Result<(), TokenRejection> {
+    revocation.check_token(jti, sub, iat).await
 }
 
 #[cfg(test)]

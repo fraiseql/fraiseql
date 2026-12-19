@@ -49,6 +49,8 @@ const STEPS: &[(&str, Routed)] = &[
     ("identify_call", Delegates("identify_from")),
     // `/ws` mounted without the application identifies a subscription's principal.
     ("enrich_for_policy", Delegates("identify_from")),
+    // A caller stored with deferred work, identified again when the work runs.
+    ("identify_stored", Delegates("identify_from")),
 ];
 
 /// A function: whether it is `pub`, whether it returns a refusal, and what it calls.

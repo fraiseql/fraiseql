@@ -193,13 +193,12 @@ pub(crate) async fn replayed_caller(
         #[cfg(feature = "auth")]
         &replay.identity,
         fraiseql_time::Timestamp::now(),
+        crate::admission::audit::FUNCTION,
+        tenant,
     )
     .await
     .map(Some)
-    .map_err(|refusal| {
-        refusal.record(recorded, crate::admission::audit::FUNCTION, tenant);
-        refusal.to_string()
-    })
+    .map_err(|refusal| refusal.to_string())
 }
 
 async fn replay_one(

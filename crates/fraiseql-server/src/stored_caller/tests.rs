@@ -69,9 +69,16 @@ async fn readmit(
     checks: CallerChecks<'_>,
     identity: &RequestIdentity,
 ) -> Result<SecurityContext, String> {
-    readmit_stored_caller(caller, checks, identity, Timestamp::now())
-        .await
-        .map_err(|refusal| refusal.to_string())
+    readmit_stored_caller(
+        caller,
+        checks,
+        identity,
+        Timestamp::now(),
+        crate::admission::audit::ASYNC_WORKER,
+        None,
+    )
+    .await
+    .map_err(|refusal| refusal.to_string())
 }
 
 const fn revocation(manager: &TokenRevocationManager) -> CallerChecks<'_> {
@@ -207,4 +214,173 @@ async fn a_service_account_whose_secret_was_rotated_is_not_admitted() {
     };
     let reason = readmit(&caller, checks, &identity(Some("actor"))).await.unwrap_err();
     assert!(reason.contains("changed its credential"), "{reason}");
+}
+
+// ── What a refusal is recorded as ───────────────────────────────────────────────────────
+
+/// A record as the audit log receives it, without its timestamp.
+type Recorded = (String, String, Option<String>, String, bool, Option<String>, Option<String>);
+
+/// Admit `caller` again for work that runs from `address` in tenant `requested`, and the
+/// records the refusal writes.
+async fn records_of(
+    caller: &Value,
+    checks: CallerChecks<'_>,
+    identity: &RequestIdentity,
+    now: Timestamp,
+    address: &str,
+    requested: Option<&str>,
+) -> Vec<Recorded> {
+    let _ = crate::admission::audit::captured::take_entries();
+    let _ = readmit_stored_caller(caller, checks, identity, now, address, requested).await;
+    crate::admission::audit::captured::take_entries()
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.event_type.as_str().to_owned(),
+                entry.secret_type.as_str().to_owned(),
+                entry.subject,
+                entry.operation,
+                entry.success,
+                entry.error_message,
+                entry.context,
+            )
+        })
+        .collect()
+}
+
+/// Each class of refusal a stored caller meets, and the admitted control.
+#[derive(Debug, Clone, Copy)]
+enum Class {
+    Admitted,
+    Expired,
+    Revoked,
+    Uncheckable,
+    AccountChanged,
+    Denied,
+    Unavailable,
+}
+
+/// The doors a stored caller is admitted again at: the async worker, in tenant `acme`,
+/// and the function ledger's replay, in the default tenant.
+const DOORS: [(&str, Option<&str>); 2] = [
+    (crate::admission::audit::ASYNC_WORKER, Some("acme")),
+    (crate::admission::audit::FUNCTION, None),
+];
+
+/// The one record of each refusal class, at each door, as `(door, records)`.
+async fn each_refusal_recorded() -> Vec<(String, Class, Vec<Recorded>)> {
+    let (store, manager) = manager();
+    let live = stored_caller(&bearer("j-live"), None).unwrap();
+    let revoked = stored_caller(&bearer("j-ended"), None).unwrap();
+    store.revoke("j-ended", 3600).await.unwrap();
+    let bare = serde_json::to_value(bearer("j-live")).unwrap();
+    let account = recorded_service_account(&accounts(SECRET));
+    let rotated = accounts("a-rotated-secret-value");
+    let rotated = CallerChecks {
+        revocation:       None,
+        service_accounts: Some(&rotated),
+    };
+    let unavailable = RequestIdentity::default()
+        .with_resolver(Arc::new(crate::identity::tests::resolver_unavailable()));
+    let now = Timestamp::now();
+    let later = now + SignedDuration::from_hours(2);
+    let mut out = Vec::new();
+    for (address, requested) in DOORS {
+        let cases: [(Class, &Value, CallerChecks<'_>, &RequestIdentity, Timestamp); 7] = [
+            (Class::Admitted, &live, revocation(&manager), &identity(Some("actor")), now),
+            (Class::Expired, &live, revocation(&manager), &identity(Some("actor")), later),
+            (Class::Revoked, &revoked, revocation(&manager), &identity(Some("actor")), now),
+            (Class::Uncheckable, &bare, revocation(&manager), &identity(Some("actor")), now),
+            (Class::AccountChanged, &account, rotated, &identity(Some("actor")), now),
+            (Class::Denied, &live, revocation(&manager), &identity(None), now),
+            (Class::Unavailable, &live, revocation(&manager), &unavailable, now),
+        ];
+        for (class, caller, checks, identity, at) in cases {
+            let records = records_of(caller, checks, identity, at, address, requested).await;
+            out.push((address.to_owned(), class, records));
+        }
+    }
+    out
+}
+
+/// Each refusal of a stored caller writes one record, the same at each door but for the
+/// address and the requested tenant it names; an admitted caller writes none.
+#[tokio::test]
+async fn each_refusal_of_a_stored_caller_writes_its_one_record() {
+    let by = |secret: &str, event: &str, reason: &str, sub: &str, step: &str, ctx: &str| {
+        (
+            event.to_owned(),
+            secret.to_owned(),
+            Some(sub.to_owned()),
+            step.to_owned(),
+            false,
+            Some(reason.to_owned()),
+            Some(ctx.to_owned()),
+        )
+    };
+    let rec = |event: &str, reason: &str, sub: &str, step: &str, ctx: &str| -> Recorded {
+        by("jwt_token", event, reason, sub, step, ctx)
+    };
+    let mut mismatches = Vec::new();
+    for (door, class, records) in each_refusal_recorded().await {
+        let requested = if door == crate::admission::audit::FUNCTION {
+            "(default)"
+        } else {
+            "acme"
+        };
+        let ctx = |tenant: &str| {
+            format!(r#"peer_ip="{door}"; tenant="{tenant}"; requested_tenant="{requested}""#)
+        };
+        let expected: Vec<Recorded> = match class {
+            Class::Admitted => Vec::new(),
+            Class::Expired => vec![rec(
+                "auth_failure",
+                crate::admission::TOKEN_EXPIRED,
+                SUB,
+                "check_revocation",
+                &ctx("(default)"),
+            )],
+            Class::Revoked => vec![rec(
+                "auth_failure",
+                crate::admission::TOKEN_REVOKED,
+                SUB,
+                "check_revocation",
+                &ctx("(default)"),
+            )],
+            Class::Uncheckable => vec![rec(
+                "auth_failure",
+                "caller not re-verifiable",
+                SUB,
+                "check_revocation",
+                &ctx("(default)"),
+            )],
+            Class::AccountChanged => vec![by(
+                "service_account",
+                "auth_failure",
+                "service account changed",
+                "service_account:svc",
+                "check_revocation",
+                &ctx("acme"),
+            )],
+            Class::Denied => vec![rec(
+                "auth_failure",
+                fraiseql_core::security::EnrichmentOutcome::DENIED_MESSAGE,
+                SUB,
+                "identify",
+                &ctx("(default)"),
+            )],
+            Class::Unavailable => vec![rec(
+                "admission_refused",
+                "identity unavailable",
+                SUB,
+                "identify",
+                &ctx("(default)"),
+            )],
+        };
+        if records != expected {
+            mismatches.push(format!("{door} {class:?}:\n  got  {records:?}\n  want {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }

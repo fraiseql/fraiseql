@@ -58,7 +58,8 @@ pub(crate) struct CallerChecks<'a> {
 /// (D1, "caller, bounded").
 ///
 /// - A bearer token: not expired at `now`, and it passes the request path's revocation check
-///   (`check_token`, single-token and subject-wide) with the `jti` and `iat` it carried.
+///   (admission's [`check_claims`](crate::admission::revocation::check_claims), single-token and
+///   subject-wide) with the `jti` and `iat` it carried.
 /// - A service account: still configured, with the same ceiling and the same secret.
 /// - Any other authenticator (an API key, a `run_as` job, an impersonation preview, a Flight
 ///   session), or none recorded: not re-verifiable here, so not acted for.
@@ -97,15 +98,20 @@ async fn replay_caller(
             if let Some(revocation) = checks.revocation {
                 let jti = principal.attributes.get("jti").and_then(serde_json::Value::as_str);
                 let iat = principal.attributes.get("iat").and_then(serde_json::Value::as_i64);
-                revocation.check_token(jti, principal.user_id.as_str(), iat).await.map_err(
-                    |_| {
-                        CallerRefusal::credential(
-                            crate::admission::TOKEN_REVOKED,
-                            "the caller's bearer token no longer passes the revocation check"
-                                .to_string(),
-                        )
-                    },
-                )?;
+                crate::admission::revocation::check_claims(
+                    revocation,
+                    jti,
+                    principal.user_id.as_str(),
+                    iat,
+                )
+                .await
+                .map_err(|_| {
+                    CallerRefusal::credential(
+                        crate::admission::TOKEN_REVOKED,
+                        "the caller's bearer token no longer passes the revocation check"
+                            .to_string(),
+                    )
+                })?;
             }
         },
         Some(Provenance::ServiceAccount) => {
@@ -149,7 +155,7 @@ const NOT_REVERIFIABLE: &str = "caller not re-verifiable";
 const ACCOUNT_CHANGED: &str = "service account changed";
 
 /// Why a stored caller is not acted for again. Its words, [`Display`](std::fmt::Display),
-/// are what the deferred work fails with; [`record`](Self::record) writes its record.
+/// are what the deferred work fails with. [`readmit_stored_caller`] has recorded it.
 #[derive(Debug)]
 pub(crate) enum CallerRefusal {
     /// The caller's credential no longer admits it, or cannot be checked again.
@@ -172,50 +178,29 @@ impl CallerRefusal {
         Self::Credential { class, reason }
     }
 
-    /// Record this refusal of the caller stored as `caller`, by the work that runs for it
-    /// from `address`, in tenant `requested`: a credential's an authentication failure at
-    /// `check_revocation`, identity's at `identify`, as admission records them for a
-    /// request.
-    pub(crate) fn record(
-        &self,
-        caller: &serde_json::Value,
-        address: &str,
-        requested: Option<&str>,
-    ) {
+    /// Record this refusal of the caller's credential, the caller stored as `caller`, by the
+    /// work that runs for it from `address`, in tenant `requested`: an authentication
+    /// failure at `check_revocation`, as admission records a revoked token for a request.
+    /// An identity refusal is recorded by admission, at `identify`.
+    fn record(&self, caller: &serde_json::Value, address: &str, requested: &str) {
         use crate::admission::audit;
+        let class = match self {
+            Self::Credential { class, .. } => class,
+            #[cfg(feature = "auth")]
+            Self::IdentityDenied | Self::IdentityUnavailable => return,
+        };
         let principal = serde_json::from_value::<StoredCaller>(caller.clone())
             .map(|stored| stored.principal)
             .or_else(|_| serde_json::from_value::<SecurityContext>(caller.clone()))
             .ok();
         let origin = audit::Origin::new(address.to_string(), principal.as_ref());
-        let requested = Some(requested.unwrap_or(audit::DEFAULT_TENANT_NAME));
-        match self {
-            Self::Credential { class, .. } => audit::record(
-                audit::Kind::AuthFailure,
-                class,
-                &origin,
-                "check_revocation",
-                requested,
-            ),
-            #[cfg(feature = "auth")]
-            Self::IdentityDenied => {
-                audit::refused(
-                    &crate::admission::Refusal::IdentityDenied,
-                    &origin,
-                    audit::IDENTIFY,
-                    requested,
-                );
-            },
-            #[cfg(feature = "auth")]
-            Self::IdentityUnavailable => {
-                audit::refused(
-                    &crate::admission::Refusal::IdentityUnavailable,
-                    &origin,
-                    audit::IDENTIFY,
-                    requested,
-                );
-            },
-        }
+        audit::record(
+            audit::Kind::AuthFailure,
+            class,
+            &origin,
+            "check_revocation",
+            Some(requested),
+        );
     }
 }
 
@@ -243,36 +228,56 @@ impl std::fmt::Display for CallerRefusal {
 ///    The roles its token carried are kept. A service account keeps its configured fields: they are
 ///    part of its authenticated principal, and step 1 has just compared them with the configuration
 ///    now.
-/// 3. The principal is resolved through the request path's identity resolution: assigned roles and
-///    enrichment, refused as `/graphql` refuses them.
+/// 3. The principal is identified through admission
+///    ([`identify_stored`](crate::admission::identify_stored)): assigned roles and enrichment,
+///    refused as `/graphql` refuses them.
+///
+/// The work runs from `address` (the async worker or the function ledger's replay) in tenant
+/// `requested`, `None` for the default one. A refusal is recorded once, naming both: a
+/// credential's at `check_revocation`, identity's at `identify`.
 ///
 /// # Errors
 ///
-/// Why the caller is not acted for, which [`CallerRefusal::record`] records.
+/// Why the caller is not acted for, recorded.
 pub(crate) async fn readmit_stored_caller(
     caller: &serde_json::Value,
     checks: CallerChecks<'_>,
     #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
     now: fraiseql_time::Timestamp,
+    address: &str,
+    requested: Option<&str>,
 ) -> Result<SecurityContext, CallerRefusal> {
+    let requested = requested.unwrap_or(crate::admission::audit::DEFAULT_TENANT_NAME);
     let uncheckable =
         || CallerRefusal::credential(NOT_REVERIFIABLE, UNCHECKABLE_CALLER.to_string());
-    if serde_json::from_value::<StoredCaller>(caller.clone()).is_err() {
-        return Err(uncheckable());
-    }
-    let mut principal = replay_caller(Some(caller), checks, now).await?.ok_or_else(uncheckable)?;
+    let credential = async {
+        if serde_json::from_value::<StoredCaller>(caller.clone()).is_err() {
+            return Err(uncheckable());
+        }
+        replay_caller(Some(caller), checks, now).await?.ok_or_else(uncheckable)
+    };
+    let mut principal = credential
+        .await
+        .inspect_err(|refusal| refusal.record(caller, address, requested))?;
     if principal.provenance() == Some(Provenance::BearerToken) {
         clear_enrichment(&mut principal);
     }
     #[cfg(feature = "auth")]
     {
-        use crate::identity::EnrichmentOutcome;
-        match crate::identity::resolve_request_identity(identity, Some(&mut principal)).await {
-            EnrichmentOutcome::Proceed => {},
-            EnrichmentOutcome::Denied => return Err(CallerRefusal::IdentityDenied),
-            EnrichmentOutcome::Unavailable => return Err(CallerRefusal::IdentityUnavailable),
-        }
+        use crate::admission::Refusal;
+        principal = crate::admission::identify_stored(identity, address, requested, principal)
+            .await
+            .map_err(|refusal| match refusal {
+                Refusal::IdentityUnavailable => CallerRefusal::IdentityUnavailable,
+                _ => CallerRefusal::IdentityDenied,
+            })?
+            .into_security_context()
+            // A principal went in, so one comes out; were none to, it is not acted for.
+            .ok_or_else(uncheckable)
+            .inspect_err(|refusal| refusal.record(caller, address, requested))?;
     }
+    #[cfg(not(feature = "auth"))]
+    let _ = address;
     Ok(principal)
 }
 

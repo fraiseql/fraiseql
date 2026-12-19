@@ -79,12 +79,13 @@ pub(crate) async fn execute_claimed(
         #[cfg(feature = "auth")]
         &state.identity,
         fraiseql_time::Timestamp::now(),
+        audit::ASYNC_WORKER,
+        op.tenant_key.as_deref(),
     )
     .await
     {
         Ok(ctx) => ctx,
         Err(refusal) => {
-            refusal.record(&op.security_context, audit::ASYNC_WORKER, op.tenant_key.as_deref());
             record_failure(
                 &store,
                 op.op_id,

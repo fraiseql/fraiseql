@@ -460,6 +460,11 @@ crate = "crates/fraiseql-storage"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-storage --lib -- metadata::tests uploads::tests --test-threads=1"
 
 [[shard]]
+name = "server-lib-stored-caller"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- stored_caller:: --test-threads=1"
+
+[[shard]]
 name = "server-lib-admission"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- admission:: --test-threads=1"
@@ -2654,8 +2659,8 @@ shard = "async-operations"
 id = "audit.async-worker.readmit"
 file = "crates/fraiseql-server/src/async_operations/worker.rs"
 function = "execute_claimed"
-anchor = "refusal.record(&op.security_context, audit::ASYNC_WORKER, op.tenant_key.as_deref());"
-mutant = "let _ = &refusal;"
+anchor = "audit::ASYNC_WORKER,\n        op.tenant_key.as_deref(),"
+mutant = "audit::FUNCTION,\n        op.tenant_key.as_deref(),"
 killers = [
   "standing_changed_after_submission::a_token_revoked_after_submission_is_not_admitted",
   "standing_changed_after_submission::a_subject_deprovisioned_after_submission_is_not_admitted",
@@ -2663,11 +2668,34 @@ killers = [
 shard = "async-operations"
 
 [[site]]
+id = "audit.stored-caller.credential"
+file = "crates/fraiseql-server/src/stored_caller.rs"
+function = "readmit_stored_caller"
+anchor = "let mut principal = credential\n        .await\n        .inspect_err(|refusal| refusal.record(caller, address, requested))?;"
+mutant = "let mut principal = credential\n        .await?;"
+killers = [
+  "stored_caller::tests::each_refusal_of_a_stored_caller_writes_its_one_record",
+]
+shard = "server-lib-stored-caller"
+
+[[site]]
+id = "revocation.stored-caller.replay"
+file = "crates/fraiseql-server/src/stored_caller.rs"
+function = "replay_caller"
+anchor = "if let Some(revocation) = checks.revocation {"
+mutant = "if let Some(revocation) = checks.revocation.filter(|_| false) {"
+killers = [
+  "stored_caller::replay_tests::a_bearer_caller_whose_token_was_revoked_is_not_acted_for",
+  "stored_caller::tests::each_refusal_of_a_stored_caller_writes_its_one_record",
+]
+shard = "server-lib-stored-caller"
+
+[[site]]
 id = "audit.function.replay"
 file = "crates/fraiseql-server/src/function_dispatch.rs"
 function = "replayed_caller"
-anchor = "refusal.record(recorded, crate::admission::audit::FUNCTION, tenant);"
-mutant = "let _ = (recorded, tenant);"
+anchor = "crate::admission::audit::FUNCTION,\n        tenant,"
+mutant = "crate::admission::audit::ASYNC_WORKER,\n        tenant,"
 killers = [
   "function_dispatch::tests::refusal_records::a_replayed_caller_whose_token_expired_is_recorded_from_the_function",
 ]
@@ -5461,7 +5489,7 @@ shard = "grpc"
 id = "audit.identify.enrich"
 file = "crates/fraiseql-server/src/admission/mod.rs"
 function = "identify_from"
-anchor = "enrich_identity(sources.identity, security_context.as_mut())\n            .await\n            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, None))?;"
+anchor = "enrich_identity(sources.identity, security_context.as_mut())\n            .await\n            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, requested))?;"
 mutant = "enrich_identity(sources.identity, security_context.as_mut())\n            .await?;"
 killers = ["an_unknown_subject_is_recorded", "a_resolver_outage_is_recorded"]
 shard = "server-lib-grpc-principal"
