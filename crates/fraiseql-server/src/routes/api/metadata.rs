@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::HeaderMap};
 use fraiseql_core::schema::{CompiledSchema, FieldDenyPolicy};
 use serde::Serialize;
 
@@ -21,7 +21,7 @@ use crate::{
     extractors::OptionalSecurityContext,
     routes::{
         api::{
-            schema::resolved_caller,
+            schema::{Peer, resolved_caller},
             types::{ApiError, ApiResponse},
         },
         graphql::AppState,
@@ -99,9 +99,11 @@ pub struct MetadataResponse {
 /// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
 pub async fn metadata_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
 ) -> Result<Json<ApiResponse<MetadataResponse>>, ApiError> {
-    let caller = resolved_caller(&state, caller).await?;
+    let caller = resolved_caller(&state, &headers, peer, caller).await?;
     let metadata = flatten_field_metadata(&state.executor().schema_for(caller.as_ref()));
     Ok(Json(ApiResponse {
         status: "success".to_string(),

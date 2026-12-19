@@ -3,14 +3,17 @@
 #[cfg(all(test, feature = "auth"))]
 mod tests;
 
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::HeaderMap};
 use serde::Serialize;
 use tracing::debug;
 
 use crate::{
     extractors::OptionalSecurityContext,
     routes::{
-        api::{schema::resolved_caller, types::ApiError},
+        api::{
+            schema::{Peer, resolved_caller},
+            types::ApiError,
+        },
         graphql::AppState,
     },
 };
@@ -90,11 +93,13 @@ pub struct MutationInfo {
 /// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
 pub async fn introspection_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    peer: Peer,
     OptionalSecurityContext(security_context): OptionalSecurityContext,
 ) -> Result<Json<IntrospectionResponse>, ApiError> {
     debug!("Introspection requested");
 
-    let caller = resolved_caller(&state, security_context).await?;
+    let caller = resolved_caller(&state, &headers, peer, security_context).await?;
     let schema = state.executor().schema_for(caller.as_ref());
 
     let types: Vec<TypeInfo> = schema

@@ -33,10 +33,6 @@ pub use dispatch::RateLimiter;
 pub use handler_budgets::{graphql_validation_error_limiter, mfa_verify_limiter};
 pub use identity::VerifiedSubject;
 pub use key::build_rate_limit_key;
-// The MFA verify budget keys its client by the HTTP rule; gRPC (#1638) reads it through
-// a `ClientAddress`.
-#[cfg(feature = "auth")]
-pub(crate) use middleware_fn::extract_real_ip;
 pub use middleware_fn::{ClientAddress, RateLimitExceeded, rate_limit_middleware};
 // Re-export redis metrics for use by the metrics endpoint
 #[cfg(feature = "redis-rate-limiting")]

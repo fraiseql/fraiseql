@@ -116,6 +116,14 @@ impl AdmissionPolicy {
         stamp_trace: false,
         enrich:      true,
     };
+    /// A read of the schema as its caller may see it: `/introspection`, the SDL and JSON
+    /// exports and the security metadata. It reads the principal the auth layer produced
+    /// and no API key.
+    pub const SCHEMA: Self = Self {
+        api_key:     false,
+        stamp_trace: false,
+        enrich:      true,
+    };
     /// A request to the storage API. Its buckets and their policies are not tenant-scoped,
     /// but the request is still dispatched to its tenant, so a suspended or unregistered
     /// tenant is refused as on every other transport.
