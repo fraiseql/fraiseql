@@ -417,6 +417,63 @@ mod row_visibility_596 {
         let r = resolve_subscription_rls(&state, None, "orderUpdated", None).await;
         assert!(r.is_err(), "snapshot policy still fails closed for an anonymous sub: {r:?}");
     }
+
+    /// A subscription scoped by the actor the resolver maps the subject to.
+    #[cfg(feature = "auth")]
+    fn resolving_against(resolver: crate::identity::IdentityResolver) -> SubscriptionState {
+        let mut snapshot = HashMap::new();
+        snapshot.insert(
+            "orderUpdated".to_string(),
+            SubscriptionPolicy {
+                identity_field: "actor_id".to_string(),
+                ..policy()
+            },
+        );
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
+        SubscriptionState::new(manager)
+            .with_subscription_policies(Arc::new(snapshot))
+            .with_identity(
+                crate::identity::RequestIdentity::default().with_resolver(Arc::new(resolver)),
+            )
+    }
+
+    /// The subscriber's owner is the actor the resolver maps it to at subscribe time.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_resolved_subscriber_is_scoped_to_the_actor_it_resolves_to() {
+        let state = resolving_against(crate::identity::tests::resolver_returning(&[
+            ("actor_id", serde_json::json!("a-1")),
+            ("actor_role", serde_json::json!("viewer")),
+        ]));
+        let alice = principal("alice", &[], &[]);
+        let scoped = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
+        assert_eq!(
+            scoped.expect("a resolved subject → ok"),
+            vec![("owner_id".to_string(), serde_json::json!("a-1"))]
+        );
+    }
+
+    /// A subject the resolver denies merges no enriched field, so its policy-declaring
+    /// subscription is refused at derivation.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_subject_the_resolver_denies_is_refused_a_scoped_subscription() {
+        let state = resolving_against(crate::identity::tests::resolver_returning(&[]));
+        let alice = principal("alice", &[], &[]);
+        let refused = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
+        assert!(refused.is_err(), "a denied subject is refused: {refused:?}");
+    }
+
+    /// A resolver that cannot answer merges no enriched field either: the subscription is
+    /// refused, never served unscoped.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_resolver_outage_refuses_a_scoped_subscription() {
+        let state = resolving_against(crate::identity::tests::resolver_unavailable());
+        let alice = principal("alice", &[], &[]);
+        let refused = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
+        assert!(refused.is_err(), "an outage refuses: {refused:?}");
+    }
 }
 
 /// `create_next_message` wire-contract (#425): the Change-Spine envelope rides in

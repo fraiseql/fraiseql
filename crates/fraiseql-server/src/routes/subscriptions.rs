@@ -511,34 +511,13 @@ async fn resolve_subscription_rls(
     // refuses below (fail-closed). Enrichment runs only for policy-declaring
     // subscriptions, so unscoped streams pay nothing.
     #[cfg(feature = "auth")]
-    let enriched = enrich_principal(state, principal).await;
+    let enriched = crate::admission::enrich_for_policy(&state.identity, principal).await;
     #[cfg(feature = "auth")]
     let effective = enriched.as_ref().or(principal);
     #[cfg(not(feature = "auth"))]
     let effective = principal;
 
     derive_policy_conditions(policy, effective)
-}
-
-/// Enrich a clone of the principal's `SecurityContext` (#539). Best-effort: on a denial
-/// or resolver outage the enriched fields are simply absent, so a policy-declaring
-/// subscription fails closed at derivation. Returns `None` when there is no principal
-/// or nothing to resolve it against.
-#[cfg(feature = "auth")]
-async fn enrich_principal(
-    state: &SubscriptionState,
-    principal: Option<&SecurityContext>,
-) -> Option<SecurityContext> {
-    if state.identity.is_empty() {
-        return None;
-    }
-    let mut ctx = principal?.clone();
-    // Through the one seam (#1336), so `/ws` cannot drift from the other transports on
-    // what resolving means. The outcome is still discarded here, deliberately: a
-    // subscription's fail-closed happens at derivation, where an absent enriched field
-    // refuses the policy — see this function's doc comment.
-    let _ = crate::identity::resolve_request_identity(&state.identity, Some(&mut ctx)).await;
-    Some(ctx)
 }
 
 /// Adapt a policy's seam-neutral [`OwnerCondition`] to the `/ws` seam's `(field, value)`

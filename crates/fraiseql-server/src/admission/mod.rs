@@ -23,6 +23,9 @@
 //!
 //! gRPC, which an embedder mounts beside the server and which so holds no [`AppState`], is
 //! lent what these steps read as one `Admitter`, and runs them through it.
+//!
+//! `/ws` resolves its principal again for each subscription that declares a row policy, to
+//! derive the policy's owner, through `enrich_for_policy`.
 
 mod admitted;
 #[cfg(feature = "grpc")]
@@ -654,6 +657,38 @@ async fn enrich_identity(
         crate::identity::EnrichmentOutcome::Denied => Err(Refusal::IdentityDenied),
         crate::identity::EnrichmentOutcome::Unavailable => Err(Refusal::IdentityUnavailable),
     }
+}
+
+/// A copy of `principal` resolved against `identity` for a subscription's row policy
+/// (#596): the server-resolved `fraiseql.enriched.*` field its owner is derived from, and the
+/// roles matched against those the policy lets see every row. `None` when there is no
+/// principal, or nothing to resolve it against.
+///
+/// A denial or an outage is not a refusal here. The resolve is all-or-nothing, so the copy
+/// then carries no enriched field, and a policy keyed on one refuses the subscription at
+/// derivation. Nothing is recorded: the connection was identified at its upgrade, which
+/// records a refusal, and a subscription with no policy reads no enriched field.
+#[cfg(feature = "auth")]
+pub(crate) async fn enrich_for_policy(
+    identity: &crate::identity::RequestIdentity,
+    principal: Option<&SecurityContext>,
+) -> Option<SecurityContext> {
+    if identity.is_empty() {
+        return None;
+    }
+    let mut ctx = principal?.clone();
+    match crate::identity::resolve_request_identity(identity, Some(&mut ctx)).await {
+        crate::identity::EnrichmentOutcome::Proceed => {},
+        outcome @ (crate::identity::EnrichmentOutcome::Denied
+        | crate::identity::EnrichmentOutcome::Unavailable) => {
+            tracing::debug!(
+                user_id = %ctx.user_id,
+                ?outcome,
+                "Subscription principal resolved no enriched identity; its policy derives from none"
+            );
+        },
+    }
+    Some(ctx)
 }
 
 #[cfg(test)]
