@@ -69,6 +69,6 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     match crate::admission::credential::authorization(headers) {
         Authorization::Bearer(token) => Some(token.to_owned()),
         Authorization::Malformed(_) => None,
-        Authorization::Absent => crate::middleware::oidc_auth::extract_access_token_cookie(headers),
+        Authorization::Absent => crate::admission::credential::access_cookie(headers),
     }
 }

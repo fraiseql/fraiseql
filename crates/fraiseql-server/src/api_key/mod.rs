@@ -151,12 +151,9 @@ impl ApiKeyAuthenticator {
 
     /// Authenticate a request using the API key header.
     pub async fn authenticate(&self, headers: &HeaderMap) -> ApiKeyResult {
-        let raw_key = match headers.get(&self.header_name) {
-            Some(v) => match v.to_str() {
-                Ok(s) if !s.is_empty() => s,
-                _ => return ApiKeyResult::NotPresent,
-            },
-            None => return ApiKeyResult::NotPresent,
+        let Some(raw_key) = crate::admission::credential::header_secret(headers, &self.header_name)
+        else {
+            return ApiKeyResult::NotPresent;
         };
 
         // Strip optional "ApiKey " prefix (case-insensitive, for Authorization

@@ -746,7 +746,8 @@ mod oidc_auth_tests {
 
     use axum::http::header;
 
-    use super::super::oidc_auth::{AuthUser, OidcAuthState, extract_access_token_cookie};
+    use super::super::oidc_auth::{AuthUser, OidcAuthState};
+    use crate::admission::credential::access_cookie;
 
     #[test]
     fn test_auth_user_clone() {
@@ -783,7 +784,7 @@ mod oidc_auth_tests {
             "__Host-access_token=my.jwt.token; Path=/; SameSite=Strict".parse().unwrap(),
         );
 
-        let token = extract_access_token_cookie(&headers);
+        let token = access_cookie(&headers);
         assert_eq!(token.as_deref(), Some("my.jwt.token"));
     }
 
@@ -792,7 +793,7 @@ mod oidc_auth_tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(header::COOKIE, "__Host-access_token=\"my.jwt.token\"".parse().unwrap());
 
-        let token = extract_access_token_cookie(&headers);
+        let token = access_cookie(&headers);
         assert_eq!(token.as_deref(), Some("my.jwt.token"));
     }
 
@@ -801,14 +802,14 @@ mod oidc_auth_tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(header::COOKIE, "session=abc; other=xyz".parse().unwrap());
 
-        let token = extract_access_token_cookie(&headers);
+        let token = access_cookie(&headers);
         assert!(token.is_none());
     }
 
     #[test]
     fn test_cookie_fallback_no_cookie_header_returns_none() {
         let headers = axum::http::HeaderMap::new();
-        let token = extract_access_token_cookie(&headers);
+        let token = access_cookie(&headers);
         assert!(token.is_none());
     }
 
@@ -820,7 +821,7 @@ mod oidc_auth_tests {
             "session=abc; __Host-access_token=correct.token; csrf=xyz".parse().unwrap(),
         );
 
-        let token = extract_access_token_cookie(&headers);
+        let token = access_cookie(&headers);
         assert_eq!(token.as_deref(), Some("correct.token"));
     }
 
@@ -862,7 +863,7 @@ mod oidc_auth_tests {
             for value in values {
                 headers.append(header::COOKIE, axum::http::HeaderValue::from_bytes(value).unwrap());
             }
-            assert_eq!(extract_access_token_cookie(&headers).as_deref(), expected, "{form}");
+            assert_eq!(access_cookie(&headers).as_deref(), expected, "{form}");
         }
     }
 }

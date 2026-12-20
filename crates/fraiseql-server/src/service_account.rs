@@ -166,10 +166,7 @@ impl ServiceAccountAuthenticator {
     /// callers to reject a request that also carries a JWT (ambiguous identity).
     #[must_use]
     pub fn header_present(&self, headers: &HeaderMap) -> bool {
-        headers
-            .get(&self.header_name)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| !s.is_empty())
+        crate::admission::credential::header_secret(headers, &self.header_name).is_some()
     }
 
     /// Authenticate a request. Returns the service account's [`SecurityContext`] on an
@@ -177,10 +174,7 @@ impl ServiceAccountAuthenticator {
     /// present-but-unmatched (the caller cannot distinguish the two — no oracle).
     #[must_use]
     pub fn authenticate(&self, headers: &HeaderMap) -> Option<Box<SecurityContext>> {
-        let raw = headers.get(&self.header_name)?.to_str().ok()?;
-        if raw.is_empty() {
-            return None;
-        }
+        let raw = crate::admission::credential::header_secret(headers, &self.header_name)?;
         // Strip an optional `ApiKey ` / `Bearer ` prefix on the value (ASCII, byte-safe).
         let secret = strip_scheme_prefix(raw);
         let presented = sha256_hash(secret.as_bytes());

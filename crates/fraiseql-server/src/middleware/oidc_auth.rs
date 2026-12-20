@@ -262,25 +262,6 @@ fn revocation_rejected_response(rejection: &TokenRejection) -> Response {
         .into_response()
 }
 
-/// Extract the bearer token from a raw `Cookie` header value.
-///
-/// Looks for `__Host-access_token=<value>` in the semicolon-separated cookie
-/// string and returns the token value, stripping RFC 6265 double-quotes if
-/// present.  Returns `None` if the cookie is absent.
-///
-/// [`oidc_auth_middleware`] reads it when no `Authorization` header is present and the
-/// mount accepts the cookie ([`OidcAuthState::access_cookie`]), for browser flows where
-/// the JWT is stored in an `HttpOnly` cookie inaccessible to client-side script.
-pub(crate) fn extract_access_token_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|cookies| {
-        cookies.split(';').find_map(|part| {
-            let part = part.trim();
-            part.strip_prefix("__Host-access_token=")
-                .map(|v| v.trim_matches('"').to_owned())
-        })
-    })
-}
-
 /// OIDC authentication middleware.
 ///
 /// Validates JWT tokens from the `Authorization: Bearer` header using
@@ -316,9 +297,9 @@ pub async fn oidc_auth_middleware(
     // the mount accepts it.
     // The token is extracted as an owned String to avoid borrow conflicts with
     // request.extensions_mut() later in this function.
-    let token_string: Option<String> =
+    let token_string: Option<(String, TokenSource)> =
         match extract_bearer_or_cookie(request.headers(), auth_state.access_cookie) {
-            TokenExtraction::Found(token) => Some(token),
+            TokenExtraction::Found(token, source) => Some((token, source)),
             TokenExtraction::Malformed => {
                 tracing::debug!("Invalid Authorization header format");
                 auth_state.record(&request, MALFORMED);
@@ -367,8 +348,8 @@ pub async fn oidc_auth_middleware(
             // Auth is optional, continue without user context
             next.run(request).await
         },
-        Some(token) => {
-            if from_cookie(&request) && refused_in_cookie(&auth_state, &token).await {
+        Some((token, source)) => {
+            if source == TokenSource::Cookie && refused_in_cookie(&auth_state, &token).await {
                 auth_state.record(&request, REFUSED_IN_COOKIE);
                 return cookie_refusal(&auth_state);
             }
@@ -436,18 +417,23 @@ pub async fn oidc_auth_middleware(
 
 /// Outcome of pulling a bearer token from a request (header first, cookie fallback).
 enum TokenExtraction {
-    /// A token string was found (`Authorization: Bearer …` or `__Host-access_token`).
-    Found(String),
+    /// A token string was found, and where (`Authorization: Bearer …` or
+    /// `__Host-access_token`).
+    Found(String, TokenSource),
     /// An `Authorization` header was present but not in `Bearer <token>` form.
     Malformed,
     /// No token in either the header or the `__Host-access_token` cookie.
     Absent,
 }
 
-/// Whether the token a request carries came from the cookie: one was found, and with no
-/// `Authorization` header the cookie is the only place it can have come from.
-fn from_cookie(request: &Request<Body>) -> bool {
-    !request.headers().contains_key(header::AUTHORIZATION)
+/// Where a found token came from: a cookie-refusal check applies to a token read from the
+/// cookie, and to no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenSource {
+    /// The `Authorization` header.
+    Header,
+    /// The `__Host-access_token` cookie, read only when no `Authorization` header is sent.
+    Cookie,
 }
 
 /// Whether `token`, read from the cookie, is one this mount refuses there.
@@ -478,11 +464,15 @@ fn extract_bearer_or_cookie(
     access_cookie: bool,
 ) -> TokenExtraction {
     match crate::admission::credential::authorization(headers) {
-        Authorization::Bearer(token) => TokenExtraction::Found(token.to_owned()),
+        Authorization::Bearer(token) => {
+            TokenExtraction::Found(token.to_owned(), TokenSource::Header)
+        },
         Authorization::Malformed(_) => TokenExtraction::Malformed,
-        Authorization::Absent if access_cookie => match extract_access_token_cookie(headers) {
-            Some(token) => TokenExtraction::Found(token),
-            None => TokenExtraction::Absent,
+        Authorization::Absent if access_cookie => {
+            match crate::admission::credential::access_cookie(headers) {
+                Some(token) => TokenExtraction::Found(token, TokenSource::Cookie),
+                None => TokenExtraction::Absent,
+            }
         },
         Authorization::Absent => TokenExtraction::Absent,
     }
@@ -508,31 +498,32 @@ async fn authenticate_required(
     auth_state: &OidcAuthState,
     request: &mut Request<Body>,
 ) -> Result<AuthenticatedUser, Response> {
-    let token = match extract_bearer_or_cookie(request.headers(), auth_state.access_cookie) {
-        TokenExtraction::Found(token) => token,
-        TokenExtraction::Malformed => {
-            tracing::debug!("Admin/required auth: malformed Authorization header");
-            auth_state.record(request, MALFORMED);
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"".to_string())],
-                "Invalid Authorization header format",
-            )
-                .into_response());
-        },
-        TokenExtraction::Absent => {
-            tracing::debug!("Admin/required auth: no token (header or cookie)");
-            auth_state.record(request, ABSENT);
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, bearer_challenge(auth_state.validator.issuer()))],
-                "Authentication required",
-            )
-                .into_response());
-        },
-    };
+    let (token, source) =
+        match extract_bearer_or_cookie(request.headers(), auth_state.access_cookie) {
+            TokenExtraction::Found(token, source) => (token, source),
+            TokenExtraction::Malformed => {
+                tracing::debug!("Admin/required auth: malformed Authorization header");
+                auth_state.record(request, MALFORMED);
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"".to_string())],
+                    "Invalid Authorization header format",
+                )
+                    .into_response());
+            },
+            TokenExtraction::Absent => {
+                tracing::debug!("Admin/required auth: no token (header or cookie)");
+                auth_state.record(request, ABSENT);
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, bearer_challenge(auth_state.validator.issuer()))],
+                    "Authentication required",
+                )
+                    .into_response());
+            },
+        };
 
-    if from_cookie(request) && refused_in_cookie(auth_state, &token).await {
+    if source == TokenSource::Cookie && refused_in_cookie(auth_state, &token).await {
         auth_state.record(request, REFUSED_IN_COOKIE);
         return Err(cookie_refusal(auth_state));
     }
@@ -633,3 +624,7 @@ pub async fn required_auth_middleware(
 #[cfg(all(test, feature = "auth"))]
 #[path = "oidc_auth_audit_tests.rs"]
 mod audit_tests;
+
+#[cfg(test)]
+#[path = "oidc_auth_provenance_tests.rs"]
+mod provenance_tests;

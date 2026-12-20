@@ -475,7 +475,7 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --feat
 [[shard]]
 name = "server-lib-credential"
 crate = "crates/fraiseql-server"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- admission::credential::"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- admission::credential:: service_account::tests:: api_key::reader_tests middleware::tests::oidc_auth_tests:: middleware::oidc_auth::"
 
 [[shard]]
 name = "server-lib-flight-admission"
@@ -5736,6 +5736,89 @@ function = "authorization"
 anchor = "headers.get(header::AUTHORIZATION).map(axum::http::HeaderValue::as_bytes),"
 mutant = "headers.get_all(header::AUTHORIZATION).iter().last().map(axum::http::HeaderValue::as_bytes),"
 killers = ["of_two_headers_the_first_is_read"]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.server.header-secret-empty"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "header_secret"
+anchor = ".filter(|secret| !secret.is_empty())"
+mutant = ".filter(|_| true)"
+killers = [
+  "each_form_of_the_secret_header_is_read_as_sent",
+  "each_form_of_the_key_header_is_read_as_sent",
+]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.server.header-secret-readable"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "header_secret"
+anchor = ".and_then(|value| value.to_str().ok())"
+mutant = ".and_then(|value| value.to_str().ok().or(Some(\"x\")))"
+killers = [
+  "each_form_of_the_secret_header_is_read_as_sent",
+  "each_form_of_the_key_header_is_read_as_sent",
+]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.server.access-cookie-first"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "access_cookie"
+anchor = "headers.get(header::COOKIE)"
+mutant = "headers.get_all(header::COOKIE).iter().last()"
+killers = ["each_form_of_the_cookie_headers_is_read_as_sent"]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.server.access-cookie-quotes"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "access_cookie"
+anchor = ".map(|v| v.trim_matches('\"').to_owned())"
+mutant = ".map(|v| v.to_owned())"
+killers = ["each_form_of_the_cookie_headers_is_read_as_sent"]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.oidc.provenance-cookie"
+file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
+function = "extract_bearer_or_cookie"
+anchor = "Some(token) => TokenExtraction::Found(token, TokenSource::Cookie),"
+mutant = "Some(token) => TokenExtraction::Found(token, TokenSource::Header),"
+killers = [
+  "a_token_is_from_the_cookie_exactly_when_no_authorization_header_is_sent",
+  "a_token_the_access_cookie_may_not_carry_is_recorded",
+]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.oidc.provenance-header"
+file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
+function = "extract_bearer_or_cookie"
+anchor = "TokenExtraction::Found(token.to_owned(), TokenSource::Header)"
+mutant = "TokenExtraction::Found(token.to_owned(), if token.is_empty() { TokenSource::Header } else { TokenSource::Cookie })"
+killers = [
+  "a_token_is_from_the_cookie_exactly_when_no_authorization_header_is_sent",
+]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.oidc.cookie-refusal-data"
+file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
+function = "oidc_auth_middleware"
+anchor = "if source == TokenSource::Cookie && refused_in_cookie(&auth_state, &token).await {"
+mutant = "if source == TokenSource::Header && refused_in_cookie(&auth_state, &token).await {"
+killers = ["a_token_the_access_cookie_may_not_carry_is_recorded"]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.oidc.cookie-refusal-required"
+file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
+function = "authenticate_required"
+anchor = "if source == TokenSource::Cookie && refused_in_cookie(auth_state, &token).await {"
+mutant = "if source == TokenSource::Header && refused_in_cookie(auth_state, &token).await {"
+killers = ["a_token_the_access_cookie_may_not_carry_is_recorded"]
 shard = "server-lib-credential"
 
 [[site]]
