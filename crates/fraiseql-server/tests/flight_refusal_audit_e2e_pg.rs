@@ -209,9 +209,14 @@ impl Rig {
     /// The handshake answering `payload`, from `client` through the proxy: the session
     /// token, or the refusal.
     async fn handshake(&self, payload: &str, client: &str) -> Result<String, Status> {
+        self.handshake_bytes(payload.as_bytes(), client).await
+    }
+
+    /// The handshake answering a `payload` of any bytes, from `client` through the proxy.
+    async fn handshake_bytes(&self, payload: &[u8], client: &str) -> Result<String, Status> {
         let mut request = Request::new(futures::stream::iter([HandshakeRequest {
             protocol_version: 0,
-            payload:          payload.as_bytes().to_vec().into(),
+            payload:          payload.to_vec().into(),
         }]));
         forwarded(&mut request, client);
         let mut answers = self.client().await.handshake(request).await?.into_inner();
@@ -302,9 +307,10 @@ fn assert_unauthenticated<T: std::fmt::Debug>(outcome: Result<T, Status>, what: 
     assert_eq!(status.code(), Code::Unauthenticated, "{what}: {status}");
 }
 
-/// The handshake's own refusals: no bearer, a payload that is not one, a token that does
-/// not validate, one past its validity, one revoked. Each is one record naming its client,
-/// as presenting a bearer token.
+/// The handshake's own refusals: no bearer, a payload that is not one, a payload with a byte
+/// outside visible ASCII (not UTF-8, not ASCII, a control byte, a trailing line break), a
+/// token that does not validate, one past its validity, one revoked. Each is one record
+/// naming its client, as presenting a bearer token.
 #[tokio::test]
 async fn each_handshake_refusal_is_recorded_once_naming_its_client() {
     let Some(url) = url_or_skip("each_handshake_refusal_is_recorded_once_naming_its_client") else {
@@ -314,28 +320,57 @@ async fn each_handshake_refusal_is_recorded_once_naming_its_client() {
     let revoked = rig.mint("p3d-jti-revoked", 3600);
     rig.revocation.revoke("p3d-jti-revoked", 3600).await.unwrap();
     let expired = rig.mint("p3d-jti-expired", -3600);
-    let cases: [(&str, String, &str); 5] = [
-        ("198.51.100.11", String::new(), "Authentication required"),
+    let kept = rig.mint("p3d-jti-non-ascii", 3600);
+    let bearer = |token: &str| format!("Bearer {token}").into_bytes();
+    let cases: [(&str, Vec<u8>, &str, &str); 9] = [
+        ("198.51.100.11", Vec::new(), "", "Authentication required"),
         (
             "198.51.100.12",
-            "Basic p3d-flight-marker-basic".to_string(),
-            "Invalid Authorization header format",
+            b"Basic p3d-flight-marker-basic".to_vec(),
+            "p3d-flight-marker-basic",
+            MALFORMED,
         ),
+        // Not UTF-8: once decoded lossily into a token that did not validate.
+        (
+            "198.51.100.16",
+            [b"Bearer ".as_slice(), &[0xff, 0xfe], kept.as_bytes()].concat(),
+            &kept,
+            MALFORMED,
+        ),
+        // UTF-8, but not ASCII.
+        ("198.51.100.17", bearer(&format!("{kept}\u{e9}")), &kept, MALFORMED),
+        // ASCII, but a control byte inside the token.
+        ("198.51.100.18", bearer(&kept.replacen('.', "\u{1}.", 1)), &kept, MALFORMED),
+        // A token that validates, followed by a line break: no header value carries one.
+        ("198.51.100.19", bearer(&format!("{kept}\r\n")), &kept, MALFORMED),
         (
             "198.51.100.13",
-            "Bearer p3d-flight-marker-not-a-token".to_string(),
+            bearer("p3d-flight-marker-not-a-token"),
+            "p3d-flight-marker-not-a-token",
             "Token is invalid",
         ),
-        ("198.51.100.14", format!("Bearer {expired}"), "Token has expired"),
-        ("198.51.100.15", format!("Bearer {revoked}"), "Token has been revoked"),
+        ("198.51.100.14", bearer(&expired), &expired, "Token has expired"),
+        ("198.51.100.15", bearer(&revoked), &revoked, "Token has been revoked"),
     ];
-    for (client, payload, reason) in &cases {
-        assert_unauthenticated(rig.handshake(payload, client).await, client);
-        let secret = payload.split_whitespace().last().unwrap_or_default();
+    for (client, payload, secret, reason) in &cases {
+        let refused = rig.handshake_bytes(payload, client).await;
+        if *reason == MALFORMED {
+            let refused = refused.expect_err(client);
+            assert_eq!(
+                (refused.code(), refused.message()),
+                (Code::Unauthenticated, "Invalid authentication format"),
+                "{client}"
+            );
+        } else {
+            assert_unauthenticated(refused, client);
+        }
         let secrets: &[&str] = if secret.is_empty() { &[] } else { &[secret] };
         assert_eq!(the_record_from(client, secrets), auth_failure("jwt_token", reason), "{client}");
     }
 }
+
+/// What a payload that is not a bearer credential is recorded as.
+const MALFORMED: &str = "Invalid Authorization header format";
 
 /// A session call's refusals: no session, a header that is not one, a session that does
 /// not validate, a session whose bearer was revoked after it opened. Each is one record

@@ -9,7 +9,7 @@ use arrow_flight::{
     PollInfo, SchemaAsIpc, SchemaResult,
 };
 use prost::bytes::Bytes;
-use tonic::{Request, Response, Status, Streaming};
+use tonic::{Request, Response, Status, Streaming, metadata::AsciiMetadataValue};
 use tracing::{error, info, warn};
 
 use super::{
@@ -106,13 +106,18 @@ pub(super) async fn handshake(
         },
     };
 
-    // Extract JWT from payload
-    let payload_str = String::from_utf8_lossy(&handshake_request.payload);
-
-    // Extract token from "Bearer <token>" format
-    let Some(token) = fraiseql_core::security::bearer_credential(&payload_str).map(str::to_owned)
+    // The payload is `Bearer <token>`, read by the rule an `authorization` metadata value is
+    // read by: visible ASCII and horizontal tab only. A payload with any other byte (not
+    // UTF-8, not ASCII, a control byte, a line break) is no bearer credential: it is refused
+    // as malformed, as such an `authorization` header is.
+    let payload = AsciiMetadataValue::try_from(handshake_request.payload.as_ref()).ok();
+    let Some(token) = payload
+        .as_ref()
+        .and_then(|value| value.to_str().ok())
+        .and_then(fraiseql_core::security::bearer_credential)
+        .map(str::to_owned)
     else {
-        warn!("Handshake: Missing 'Bearer' prefix in authentication payload");
+        warn!("Handshake: the authentication payload is not a bearer credential");
         gate.record(
             if handshake_request.payload.is_empty() {
                 CallRefusal::Absent(Credential::Bearer)

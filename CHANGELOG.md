@@ -3112,6 +3112,19 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **The Arrow Flight handshake refuses a payload with a byte outside visible ASCII as malformed.**
+  The handshake payload is now read by the rule an `authorization` value is read by on
+  Flight's other calls: visible ASCII and horizontal tab only. A handshake payload with any
+  other byte, control bytes and line breaks included, whether or not it decodes as UTF-8, is
+  refused as a credential that is not a bearer token: `UNAUTHENTICATED` with "Invalid
+  authentication format" instead of "Invalid token", and recorded once as an `auth_failure`
+  at `authenticate` with "Invalid Authorization header format" instead of "Token is
+  invalid".
+  **Migration:** a client that sends `Bearer <token>` with nothing after the token changes
+  nothing: a JWT is visible ASCII. A client that ends the payload with a line break or
+  another control byte must drop it. An audit query that counted such handshakes under
+  "Token is invalid" finds them under "Invalid Authorization header format".
+
 - **Each `/ws` subscription is admitted as its subject is identified at that moment.**
   A `subscribe` message, and each running subscription when row policies are reloaded,
   identifies the connection's subject again from the principal the auth layer produced,

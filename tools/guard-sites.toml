@@ -5669,6 +5669,24 @@ killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
 shard = "flight-audit"
 
 [[site]]
+id = "credential.flight.handshake-header-value"
+file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
+function = "handshake"
+anchor = "let payload = AsciiMetadataValue::try_from(handshake_request.payload.as_ref()).ok();"
+mutant = 'let payload = AsciiMetadataValue::try_from(String::from_utf8_lossy(&handshake_request.payload).replace(|c: char| c.is_ascii_control(), "")).ok();'
+killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
+shard = "flight-audit"
+
+[[site]]
+id = "credential.flight.handshake-visible-ascii"
+file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
+function = "handshake"
+anchor = ".and_then(|value| value.to_str().ok())"
+mutant = ".and_then(|value| std::str::from_utf8(value.as_bytes()).ok())"
+killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
+shard = "flight-audit"
+
+[[site]]
 id = "audit.flight.installed"
 file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
 function = "wire_policy"
