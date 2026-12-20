@@ -154,6 +154,41 @@ async fn a_token_whose_session_was_ended_is_recorded() {
     }
 }
 
+/// An empty access cookie is no credential: refused, and recorded, as a request that sends
+/// none. A cookie in a second `Cookie` header is read: the token it carries is refused there
+/// as one the cookie may not carry, not as no credential.
+#[tokio::test]
+async fn an_empty_access_cookie_is_none_and_one_in_a_second_header_is_read() {
+    let idp = TestIdp::start().await;
+    let token = idp.token("alice", "j-live");
+    for plane in PLANES {
+        for (form, headers, reason) in [
+            (
+                "an empty cookie",
+                vec![("cookie", "__Host-access_token=".to_owned())],
+                super::ABSENT,
+            ),
+            (
+                "the cookie in a second header",
+                vec![
+                    ("cookie", "a=1".to_owned()),
+                    ("cookie", format!("__Host-access_token={token}")),
+                ],
+                super::REFUSED_IN_COOKIE,
+            ),
+        ] {
+            let answer = send(&idp, plane, &headers).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?} {form}");
+            assert_eq!(answer.printed.len(), 1, "{plane:?} {form}: {:?}", answer.printed);
+            assert!(
+                answer.printed[0].contains(&format!("{reason:?}")),
+                "{plane:?} {form}: {:?}",
+                answer.printed
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_token_the_access_cookie_may_not_carry_is_recorded() {
     let idp = TestIdp::start().await;

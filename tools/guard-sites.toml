@@ -5808,20 +5808,44 @@ killers = [
 shard = "server-lib-credential"
 
 [[site]]
-id = "credential.server.access-cookie-first"
+id = "credential.server.access-cookie-every-header"
 file = "crates/fraiseql-server/src/admission/credential.rs"
 function = "access_cookie"
-anchor = "headers.get(header::COOKIE)"
-mutant = "headers.get_all(header::COOKIE).iter().last()"
+anchor = ".get_all(header::COOKIE)\n        .into_iter()"
+mutant = ".get_all(header::COOKIE)\n        .into_iter()\n        .take(1)"
+killers = [
+  "each_form_of_the_cookie_headers_is_read_as_sent",
+  "an_empty_access_cookie_is_none_and_one_in_a_second_header_is_read",
+]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.server.access-cookie-unreadable-header"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "access_cookie"
+anchor = ".filter_map(|value| value.to_str().ok())"
+mutant = ".map_while(|value| value.to_str().ok())"
 killers = ["each_form_of_the_cookie_headers_is_read_as_sent"]
+shard = "server-lib-credential"
+
+[[site]]
+id = "credential.server.access-cookie-empty"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "access_cookie"
+anchor = ".find(|token| !token.is_empty())"
+mutant = ".next()"
+killers = [
+  "each_form_of_the_cookie_headers_is_read_as_sent",
+  "an_empty_access_cookie_is_none_and_one_in_a_second_header_is_read",
+]
 shard = "server-lib-credential"
 
 [[site]]
 id = "credential.server.access-cookie-quotes"
 file = "crates/fraiseql-server/src/admission/credential.rs"
 function = "access_cookie"
-anchor = ".map(|v| v.trim_matches('\"').to_owned())"
-mutant = ".map(|v| v.to_owned())"
+anchor = ".map(|value| value.trim_matches('\"'))"
+mutant = ".map(|value| value.trim_matches('\\0'))"
 killers = ["each_form_of_the_cookie_headers_is_read_as_sent"]
 shard = "server-lib-credential"
 

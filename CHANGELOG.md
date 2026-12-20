@@ -3112,6 +3112,18 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **The access cookie is read from every `Cookie` header, and an empty one is no
+  credential.** Where a mount reads the `__Host-access_token` cookie, and where the rate
+  limiter keys a request on its subject, the cookie is found in any `Cookie` header the
+  request sends, in order, as an HTTP/2 client may send each pair in its own header. A
+  cookie whose value is empty, quoted or not, counts as none, and the next one is read: a
+  request whose only access cookie is empty is a request with no credential, refused and
+  recorded with `Authentication required` instead of `Token is invalid` (or served
+  anonymously where the plane allows it). A `Cookie` header that is not visible ASCII holds
+  no access cookie; the next header is still read.
+  **Migration:** a browser that sends a non-empty access cookie changes nothing. An audit query that counted empty access cookies under "Token is
+  invalid" finds them under "Authentication required".
+
 - **MCP and SCIM refuse an `Authorization` header that is not a bearer credential as
   malformed, and record it.** Under `[mcp] require_auth`, and on the SCIM provisioning
   routes, an `Authorization` header of another scheme, with an empty credential, or with a

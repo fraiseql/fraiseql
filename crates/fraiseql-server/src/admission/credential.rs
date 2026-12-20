@@ -36,22 +36,25 @@ pub fn header_secret<'h>(headers: &'h HeaderMap, name: &HeaderName) -> Option<&'
 
 /// The token in the `__Host-access_token` cookie.
 ///
-/// Read from the first `Cookie` header: the first such pair in it, its RFC 6265 double
-/// quotes stripped. An empty value is an empty token. `None` when the first `Cookie` header
-/// holds no such pair, or is not visible ASCII.
+/// Read from every `Cookie` header, in order, as one list of pairs (an HTTP/2 client may
+/// send each pair in its own header): the first such pair whose value, its RFC 6265 double
+/// quotes stripped, is not empty. An empty value counts as no pair, and a `Cookie` header
+/// that is not visible ASCII holds none. `None` when no header holds such a pair.
 ///
 /// The OIDC layer reads it when no `Authorization` header is sent and the mount accepts the
 /// cookie, for browser flows where the JWT is stored in an `HttpOnly` cookie inaccessible
 /// to client-side script; the rate limiter reads it to key a request on its subject.
 #[must_use]
 pub fn access_cookie(headers: &HeaderMap) -> Option<String> {
-    headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|cookies| {
-        cookies.split(';').find_map(|part| {
-            let part = part.trim();
-            part.strip_prefix("__Host-access_token=")
-                .map(|v| v.trim_matches('"').to_owned())
-        })
-    })
+    headers
+        .get_all(header::COOKIE)
+        .into_iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|part| part.trim().strip_prefix("__Host-access_token="))
+        .map(|value| value.trim_matches('"'))
+        .find(|token| !token.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

@@ -825,15 +825,27 @@ mod oidc_auth_tests {
         assert_eq!(token.as_deref(), Some("correct.token"));
     }
 
-    /// Each form the `Cookie` headers take, as the access-cookie reader reads them: the
-    /// first `Cookie` header only, the first `__Host-access_token` in it, its quotes
-    /// stripped, an empty value read as an empty token.
+    /// Each form the `Cookie` headers take, as the access-cookie reader reads them: every
+    /// `Cookie` header in order, the first `__Host-access_token` whose value is not empty,
+    /// its quotes stripped; an empty value, and a header that is not visible ASCII, hold
+    /// none.
     #[test]
     fn each_form_of_the_cookie_headers_is_read_as_sent() {
-        let cases: [(&str, Vec<&[u8]>, Option<&str>); 10] = [
+        let cases: [(&str, Vec<&[u8]>, Option<&str>); 14] = [
             ("no cookie header", vec![], None),
             ("the access cookie", vec![b"__Host-access_token=t0k"], Some("t0k")),
-            ("an empty value", vec![b"__Host-access_token="], Some("")),
+            ("an empty value", vec![b"__Host-access_token="], None),
+            ("an empty quoted value", vec![b"__Host-access_token=\"\""], None),
+            (
+                "an empty value, then a value",
+                vec![b"__Host-access_token=; __Host-access_token=two"],
+                Some("two"),
+            ),
+            (
+                "an empty value, then a value in a second header",
+                vec![b"__Host-access_token=", b"__Host-access_token=two"],
+                Some("two"),
+            ),
             ("a quoted value", vec![b"__Host-access_token=\"t0k\""], Some("t0k")),
             (
                 "spaces around the pair",
@@ -846,7 +858,11 @@ mod oidc_auth_tests {
                 Some("one"),
             ),
             ("another name's prefix", vec![b"x__Host-access_token=t0k"], None),
-            ("in a second cookie header", vec![b"a=1", b"__Host-access_token=t0k"], None),
+            (
+                "in a second cookie header",
+                vec![b"a=1", b"__Host-access_token=t0k"],
+                Some("t0k"),
+            ),
             (
                 "in a first and a second header",
                 vec![b"__Host-access_token=one", b"__Host-access_token=two"],
@@ -856,6 +872,14 @@ mod oidc_auth_tests {
                 "a first header that is not visible ASCII",
                 vec![b"a=\xf6; __Host-access_token=t0k"],
                 None,
+            ),
+            (
+                "a first header that is not visible ASCII, the cookie in a second",
+                vec![
+                    b"a=\xf6; __Host-access_token=one",
+                    b"__Host-access_token=two",
+                ],
+                Some("two"),
             ),
         ];
         for (form, values, expected) in cases {
