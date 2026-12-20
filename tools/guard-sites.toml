@@ -429,10 +429,13 @@ name = "actor-predicate"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test actor_predicate_e2e_pg -- --test-threads=1"
 
+# The refusal matrix and the cross-instance cache suites share one database and run one test
+# at a time, in the `matrix` shard and in their own serial step; run here beside the rest of
+# `server::` they contend and fail. No site in this shard names a killer in either.
 [[shard]]
 name = "server-lib-boot"
 crate = "crates/fraiseql-server"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --lib -- server:: token_revocation:: inbound::webhook::"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --lib -- server:: token_revocation:: inbound::webhook:: --skip server::transport_refusal_matrix_tests:: --skip server::cache_cross_instance_pg_tests::"
 
 [[shard]]
 name = "server-lib-observers-nats"
