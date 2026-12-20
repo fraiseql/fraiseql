@@ -18,6 +18,7 @@ use crate::{
     admission::{
         Refusal,
         audit::{self, Origin},
+        credential::Authorization,
         revocation,
     },
     middleware::{ClientAddress, admin_scope::ADMIN_SCOPE},
@@ -315,33 +316,21 @@ pub async fn oidc_auth_middleware(
     // the mount accepts it.
     // The token is extracted as an owned String to avoid borrow conflicts with
     // request.extensions_mut() later in this function.
-    let token_string: Option<String> = {
-        let auth_header = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok());
-
-        match auth_header {
-            Some(header_value) => {
-                let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
-                    tracing::debug!("Invalid Authorization header format");
-                    auth_state.record(&request, MALFORMED);
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        [(
-                            header::WWW_AUTHENTICATE,
-                            "Bearer error=\"invalid_request\"".to_string(),
-                        )],
-                        "Invalid Authorization header format",
-                    )
-                        .into_response();
-                };
-                Some(token.to_owned())
+    let token_string: Option<String> =
+        match extract_bearer_or_cookie(request.headers(), auth_state.access_cookie) {
+            TokenExtraction::Found(token) => Some(token),
+            TokenExtraction::Malformed => {
+                tracing::debug!("Invalid Authorization header format");
+                auth_state.record(&request, MALFORMED);
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"".to_string())],
+                    "Invalid Authorization header format",
+                )
+                    .into_response();
             },
-            None if auth_state.access_cookie => extract_access_token_cookie(request.headers()),
-            None => None,
-        }
-    };
+            TokenExtraction::Absent => None,
+        };
 
     // #1650: a service account presents its secret on `x-api-key` and no bearer token.
     // It is resolved here, before the `required` check, or it never reaches anything.
@@ -481,23 +470,21 @@ fn cookie_refusal(auth_state: &OidcAuthState) -> Response {
 }
 
 /// Extract the bearer token from the `Authorization` header, falling back to the
-/// `__Host-access_token` cookie when `access_cookie`. Distinguishes a malformed header
-/// from an absent token so callers can return the right 401 body.
+/// `__Host-access_token` cookie when `access_cookie` and no `Authorization` header is sent.
+/// Distinguishes a malformed header (one whose value is not visible ASCII included) from an
+/// absent token so callers can return the right 401 body.
 fn extract_bearer_or_cookie(
     headers: &axum::http::HeaderMap,
     access_cookie: bool,
 ) -> TokenExtraction {
-    let auth_header = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
-    match auth_header {
-        Some(value) => match fraiseql_core::security::bearer_credential(value) {
-            Some(token) => TokenExtraction::Found(token.to_owned()),
-            None => TokenExtraction::Malformed,
-        },
-        None if access_cookie => match extract_access_token_cookie(headers) {
+    match crate::admission::credential::authorization(headers) {
+        Authorization::Bearer(token) => TokenExtraction::Found(token.to_owned()),
+        Authorization::Malformed => TokenExtraction::Malformed,
+        Authorization::Absent if access_cookie => match extract_access_token_cookie(headers) {
             Some(token) => TokenExtraction::Found(token),
             None => TokenExtraction::Absent,
         },
-        None => TokenExtraction::Absent,
+        Authorization::Absent => TokenExtraction::Absent,
     }
 }
 

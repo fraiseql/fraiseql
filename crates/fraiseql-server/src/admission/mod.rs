@@ -31,6 +31,7 @@ mod admitted;
 #[cfg(feature = "grpc")]
 mod admitter;
 pub mod audit;
+pub mod credential;
 #[cfg(feature = "arrow")]
 pub(crate) mod flight;
 pub(crate) mod revocation;

@@ -534,17 +534,15 @@ async fn identify_storage_caller(
     (Option<fraiseql_storage::StorageUser>, Option<admission::Identified>),
     Box<axum::response::Response>,
 > {
-    use axum::{
-        http::{StatusCode, header},
-        response::IntoResponse,
-    };
+    use axum::{http::StatusCode, response::IntoResponse};
 
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(fraiseql_core::security::bearer_credential)
-        .map(str::to_owned)
-        .or_else(|| crate::middleware::oidc_auth::extract_access_token_cookie(headers));
+    let token = match admission::credential::authorization(headers) {
+        admission::credential::Authorization::Bearer(token) => Some(token.to_owned()),
+        admission::credential::Authorization::Absent
+        | admission::credential::Authorization::Malformed => {
+            crate::middleware::oidc_auth::extract_access_token_cookie(headers)
+        },
+    };
     if let Some(admin) = token.as_deref().and_then(|token| storage_admin_user(token, storage_token))
     {
         return Ok((Some(admin), None));

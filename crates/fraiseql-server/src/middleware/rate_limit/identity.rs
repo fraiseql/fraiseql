@@ -26,8 +26,10 @@
 
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, header};
+use axum::http::HeaderMap;
 use fraiseql_core::security::OidcValidator;
+
+use crate::admission::credential::Authorization;
 
 /// The validator a per-user rate-limit decision verifies its subject with.
 ///
@@ -58,12 +60,15 @@ impl VerifiedSubject {
     }
 }
 
-/// The bearer token, from the `Authorization` header or the `__Host-access_token`
-/// cookie — the same two places [`crate::middleware::oidc_auth_middleware`] looks, so a
-/// request cannot be authenticated by the transport and anonymous to the limiter.
+/// The bearer token, from the `Authorization` header or, when none is sent, the
+/// `__Host-access_token` cookie — the same two places
+/// [`crate::middleware::oidc_auth_middleware`] looks, so a request cannot be authenticated
+/// by the transport and anonymous to the limiter. A header that is not a bearer credential
+/// names no subject: the transport refuses it.
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
-    match headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        Some(value) => fraiseql_core::security::bearer_credential(value).map(ToOwned::to_owned),
-        None => crate::middleware::oidc_auth::extract_access_token_cookie(headers),
+    match crate::admission::credential::authorization(headers) {
+        Authorization::Bearer(token) => Some(token.to_owned()),
+        Authorization::Malformed => None,
+        Authorization::Absent => crate::middleware::oidc_auth::extract_access_token_cookie(headers),
     }
 }

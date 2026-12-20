@@ -164,12 +164,11 @@ async fn scim_auth_middleware(
 ) -> Response {
     // Read as every transport reads a bearer credential: the `Bearer` scheme exactly, and a
     // credential that is not empty. Anything else is refused naming the form expected.
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(fraiseql_core::security::bearer_credential)
-        .map(str::to_string);
+    let token = match crate::admission::credential::authorization(request.headers()) {
+        crate::admission::credential::Authorization::Bearer(token) => Some(token.to_string()),
+        crate::admission::credential::Authorization::Absent
+        | crate::admission::credential::Authorization::Malformed => None,
+    };
 
     let Some(token) = token else {
         return (

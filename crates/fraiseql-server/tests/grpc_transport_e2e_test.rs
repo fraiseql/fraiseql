@@ -3297,6 +3297,28 @@ mod refusal_cells {
         );
     }
 
+    /// An `Authorization` header whose value is not visible ASCII is refused and recorded
+    /// as one that is not a bearer credential, without its bytes.
+    #[tokio::test]
+    async fn a_header_that_is_not_visible_ascii_is_recorded_as_malformed() {
+        const MARKER: &str = "p3c-marker-not-visible-ascii";
+        let seam = Seam::start().await;
+        let header = format!("Bearer {MARKER}\u{f6}");
+        let (status, _) =
+            seam.get_user_from(Some("203.0.113.38"), &[("authorization", header)]).await;
+        assert_eq!(status.as_deref(), Some("16"));
+        let (event, step, reason, subject) = the_record_from("203.0.113.38", &[MARKER]);
+        assert_eq!(
+            (event.as_str(), step.as_str(), reason.as_deref(), subject),
+            (
+                "auth_failure",
+                "authenticate",
+                Some("Invalid Authorization header format"),
+                None
+            )
+        );
+    }
+
     /// A bearer credential that is not a token is recorded, without its bytes.
     #[tokio::test]
     async fn a_credential_that_is_not_a_token_is_recorded() {

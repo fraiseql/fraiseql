@@ -229,3 +229,73 @@ async fn no_record_carries_the_credential_presented() {
         }
     }
 }
+
+/// An `Authorization` value that is not visible ASCII, as a well-formed bearer credential.
+fn not_visible_ascii() -> (&'static str, String) {
+    ("authorization", "Bearer t\u{f6}ken".to_string())
+}
+
+/// An `Authorization` header whose value is not visible ASCII is refused as one that is not
+/// a bearer credential, on both planes, with that refusal's words in its one record.
+#[tokio::test]
+async fn an_authorization_header_that_is_not_visible_ascii_is_refused_as_malformed() {
+    let idp = TestIdp::start().await;
+    for plane in PLANES {
+        let answer = send(&idp, plane, &[not_visible_ascii()]).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?}");
+        assert_eq!(answer.records, ["auth_failure@authenticate/jwt_token"], "{plane:?}");
+        assert!(answer.printed[0].contains(super::MALFORMED), "{plane:?}: {:?}", answer.printed);
+    }
+}
+
+/// The access cookie is read only when no `Authorization` header is sent: a header whose
+/// value is not visible ASCII is refused, and a token the cookie may not carry beside it is
+/// never read from the cookie.
+#[tokio::test]
+async fn a_header_that_is_not_visible_ascii_does_not_open_the_access_cookie() {
+    let idp = TestIdp::start().await;
+    for plane in PLANES {
+        let headers = [
+            not_visible_ascii(),
+            ("cookie", format!("__Host-access_token={}", idp.token("alice", "j-live"))),
+        ];
+        let answer = send(&idp, plane, &headers).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?}");
+        assert_eq!(answer.records, ["auth_failure@authenticate/jwt_token"], "{plane:?}");
+        assert!(answer.printed[0].contains(super::MALFORMED), "{plane:?}: {:?}", answer.printed);
+    }
+}
+
+/// Where authentication is optional, a request with no credential is served anonymously,
+/// and one whose `Authorization` value is not visible ASCII is refused, recorded once.
+#[tokio::test]
+async fn an_optional_plane_refuses_a_header_that_is_not_visible_ascii() {
+    let idp = TestIdp::start().await;
+    let state = OidcAuthState::new(idp.validator(false), TenantClaim(Arc::from("tenant_id")));
+    let app = Router::new()
+        .route("/", get(|| async { "served" }))
+        .layer(from_fn_with_state(state, oidc_auth_middleware));
+    let send = |headers: Vec<(&'static str, String)>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder().uri("/");
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            let mut request = request.body(Body::empty()).unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo::<SocketAddr>(format!("{PEER}:443").parse().unwrap()));
+            captured::take_entries();
+            let status = app.oneshot(request).await.unwrap().status();
+            (status, captured::take_entries())
+        }
+    };
+    let (status, records) = send(Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(records.is_empty(), "{records:?}");
+    let (status, records) = send(vec![not_visible_ascii()]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].error_message.as_deref(), Some(super::MALFORMED), "{records:?}");
+}

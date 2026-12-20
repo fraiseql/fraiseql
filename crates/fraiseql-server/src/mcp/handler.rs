@@ -130,10 +130,15 @@ pub(crate) fn peer_of(parts: &http::request::Parts) -> Option<std::net::IpAddr> 
 ///
 /// Returns the credential following `"Bearer "` for a well-formed
 /// `Authorization: Bearer <token>` header, or `None` when the header is absent,
-/// non-UTF-8, not a Bearer credential, or empty.
+/// not visible ASCII, not a Bearer credential, or empty.
 pub(crate) fn extract_bearer(headers: &http::HeaderMap) -> Option<String> {
-    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    fraiseql_core::security::bearer_credential(value).map(ToOwned::to_owned)
+    // A header that is not a bearer credential names no principal, as no header does: the
+    // credential gate refuses both alike.
+    match crate::admission::credential::authorization(headers) {
+        crate::admission::credential::Authorization::Bearer(token) => Some(token.to_owned()),
+        crate::admission::credential::Authorization::Absent
+        | crate::admission::credential::Authorization::Malformed => None,
+    }
 }
 
 /// Global counter for MCP tool calls (used by metrics endpoint).

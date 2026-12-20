@@ -132,6 +132,21 @@ async fn an_authorization_header_that_is_not_a_bearer_credential_is_recorded() {
     }
 }
 
+/// An `Authorization` header whose value is not visible ASCII is refused and recorded as one
+/// that is not a bearer credential, never as a missing one.
+#[tokio::test]
+async fn an_authorization_header_that_is_not_visible_ascii_is_recorded_as_malformed() {
+    for gate in GATES {
+        let answer = send(&app(gate, 5, None), Some(&format!("Bearer {MARKER}\u{f6}"))).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{gate:?}");
+        assert_eq!(
+            answer.records,
+            ["auth_failure@admin_authenticate/Invalid Authorization header format"],
+            "{gate:?}"
+        );
+    }
+}
+
 /// A token that authenticates no one is recorded, and so is the one whose failure spends
 /// the budget and is answered `429`. The accepted token is served, with no record.
 #[tokio::test]

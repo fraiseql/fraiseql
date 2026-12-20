@@ -5507,8 +5507,8 @@ shard = "examples-rls"
 id = "audit.grpc.address"
 file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
 function = "handle_request"
-anchor = "match self.authenticate(auth_header, request_id, &client_ip, req.headers()).await {"
-mutant = "match self.authenticate(auth_header, request_id, &crate::middleware::rate_limit::extract_real_ip(req.headers(), false, &[], peer_ip(&req)), req.headers()).await {"
+anchor = "match self.authenticate(request_id, &client_ip, req.headers()).await {"
+mutant = "match self.authenticate(request_id, &peer_ip(&req).map_or_else(String::new, |ip| ip.to_string()), req.headers()).await {"
 killers = ["behind_a_trusted_proxy_the_record_names_the_forwarded_client"]
 shard = "grpc"
 

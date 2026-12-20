@@ -1574,6 +1574,30 @@ mod verified_per_user_oidc_tests {
     }
 }
 
+mod verified_subject_reader_tests {
+    #![allow(clippy::unwrap_used)] // Reason: test code.
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    use super::super::identity::VerifiedSubject;
+    use crate::testing::idp::TestIdp;
+
+    /// The subject is read where the transport reads a credential: the access cookie only
+    /// when no `Authorization` header is sent. A header whose value is not visible ASCII,
+    /// which the transport refuses, names no subject, whatever the cookie holds; the cookie
+    /// alone names its token's subject.
+    #[tokio::test]
+    async fn a_header_that_is_not_visible_ascii_names_no_subject() {
+        let idp = TestIdp::start().await;
+        let subject = VerifiedSubject::Oidc(idp.validator(true));
+        let cookie = format!("__Host-access_token={}", idp.token("alice", "jti-alice"));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        assert_eq!(subject.subject(&headers).await.as_deref(), Some("alice"));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_bytes(b"Bearer t\xf6ken").unwrap());
+        assert_eq!(subject.subject(&headers).await, None);
+    }
+}
+
 // ── the middleware with the global limit off ─────────────────────────
 
 mod global_off_middleware_tests {

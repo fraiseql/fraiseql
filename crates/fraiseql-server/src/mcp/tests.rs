@@ -639,6 +639,18 @@ mod handler_tests {
         assert_eq!(extract_bearer(&headers), None);
     }
 
+    /// A value that is not visible ASCII is no credential, as another scheme is: the
+    /// credential gate refuses it with the words it gives a request carrying none.
+    #[test]
+    fn extract_bearer_none_for_a_value_that_is_not_visible_ascii() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_bytes(b"Bearer t\xf6ken").unwrap(),
+        );
+        assert_eq!(extract_bearer(&headers), None);
+    }
+
     #[test]
     fn extract_bearer_none_for_empty_token() {
         let mut headers = http::HeaderMap::new();

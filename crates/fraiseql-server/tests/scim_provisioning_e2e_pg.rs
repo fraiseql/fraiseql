@@ -214,7 +214,8 @@ async fn provisioning_and_admin_credentials_are_not_interchangeable() {
 }
 
 /// SCIM reads its credential as every transport does: `Bearer <token>`, the scheme exact.
-/// Any other scheme, no scheme, and an empty credential get one refusal, a 401 naming the
+/// Any other scheme, no scheme, an empty credential, and a value that is not visible ASCII
+/// get one refusal, a 401 naming the
 /// form it expects, rather than reaching the token store.
 #[tokio::test]
 async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
@@ -230,6 +231,7 @@ async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
         ("an upper-case scheme", format!("BEARER {}", rig.token)),
         ("no scheme", rig.token.clone()),
         ("an empty credential", "Bearer ".to_string()),
+        ("a value that is not visible ASCII", format!("Bearer {}\u{f6}", rig.token)),
     ] {
         let resp = rig
             .client

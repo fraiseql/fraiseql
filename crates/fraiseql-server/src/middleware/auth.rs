@@ -17,7 +17,10 @@ use axum::{
 use dashmap::DashMap;
 use subtle::ConstantTimeEq as _;
 
-use crate::{admission::audit, api::admin_principal::ForeignTenant};
+use crate::{
+    admission::{audit, credential::Authorization},
+    api::admin_principal::ForeignTenant,
+};
 
 /// Window length (in seconds) for the admin brute-force rate limiter.
 const ADMIN_AUTH_WINDOW_SECS: u64 = 60;
@@ -247,13 +250,8 @@ pub async fn bearer_auth_middleware(
     }
 
     // Extract Authorization header
-    let auth_header = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-
-    match auth_header {
-        None => {
+    match crate::admission::credential::authorization(request.headers()) {
+        Authorization::Absent => {
             record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
             return (
                 StatusCode::UNAUTHORIZED,
@@ -262,17 +260,16 @@ pub async fn bearer_auth_middleware(
             )
                 .into_response();
         },
-        Some(header_value) => {
-            let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
-                record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    [(header::WWW_AUTHENTICATE, "Bearer")],
-                    "Invalid Authorization header format. Expected: Bearer <token>",
-                )
-                    .into_response();
-            };
-
+        Authorization::Malformed => {
+            record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Invalid Authorization header format. Expected: Bearer <token>",
+            )
+                .into_response();
+        },
+        Authorization::Bearer(token) => {
             // Constant-time comparison to prevent timing attacks
             if !constant_time_compare(token, &auth_state.token) {
                 record_admin(audit::Kind::AuthFailure, INVALID, &peer_key);
@@ -357,25 +354,26 @@ pub async fn admin_principal_middleware(
         return (StatusCode::TOO_MANY_REQUESTS, "Too many failed auth attempts").into_response();
     }
 
-    let Some(header_value) =
-        request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
-    else {
-        record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "Missing Authorization header",
-        )
-            .into_response();
-    };
-    let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
-        record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "Invalid Authorization header format. Expected: Bearer <token>",
-        )
-            .into_response();
+    let token = match crate::admission::credential::authorization(request.headers()) {
+        Authorization::Bearer(token) => token,
+        Authorization::Absent => {
+            record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Missing Authorization header",
+            )
+                .into_response();
+        },
+        Authorization::Malformed => {
+            record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Invalid Authorization header format. Expected: Bearer <token>",
+            )
+                .into_response();
+        },
     };
 
     let principal = if constant_time_compare(token, &state.platform_token) {
@@ -582,28 +580,26 @@ pub async fn admin_dual_auth_middleware(
         return (StatusCode::TOO_MANY_REQUESTS, "Too many failed auth attempts").into_response();
     }
 
-    let Some(header_value) = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-    else {
-        record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "Missing Authorization header",
-        )
-            .into_response();
-    };
-
-    let Some(token) = fraiseql_core::security::bearer_credential(header_value) else {
-        record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "Invalid Authorization header format. Expected: Bearer <token>",
-        )
-            .into_response();
+    let token = match crate::admission::credential::authorization(request.headers()) {
+        Authorization::Bearer(token) => token,
+        Authorization::Absent => {
+            record_admin(audit::Kind::AuthFailure, MISSING, &peer_key);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Missing Authorization header",
+            )
+                .into_response();
+        },
+        Authorization::Malformed => {
+            record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Invalid Authorization header format. Expected: Bearer <token>",
+            )
+                .into_response();
+        },
     };
 
     let Some(privilege) = auth_state.classify(token) else {

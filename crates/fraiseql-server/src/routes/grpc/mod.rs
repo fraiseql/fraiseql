@@ -22,7 +22,7 @@ use tonic::{body::Body as TonicBody, server::NamedService};
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
 use crate::{
-    admission::{AdmissionPolicy, Admitter, Origin, Refusal, audit},
+    admission::{AdmissionPolicy, Admitter, Origin, Refusal, audit, credential::Authorization},
     middleware::{
         ClientAddress, RateLimiter,
         oidc_auth::{ABSENT, MALFORMED, STEP as AUTHENTICATE},
@@ -150,11 +150,6 @@ impl DynamicGrpcService {
         // ── Auth interceptor ──────────────────────────────────────────
         // Extract headers before any `.await` so the non-Sync request body
         // is not held across the token-validation await point.
-        let auth_header = req
-            .headers()
-            .get(http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
         let request_id = req
             .headers()
             .get("x-request-id")
@@ -167,7 +162,7 @@ impl DynamicGrpcService {
         let client_ip = self.admitter.client_address(req.headers(), peer_ip(&req));
 
         let security_context: Option<SecurityContext> =
-            match self.authenticate(auth_header, request_id, &client_ip, req.headers()).await {
+            match self.authenticate(request_id, &client_ip, req.headers()).await {
                 Ok(ctx) => ctx,
                 Err(resp) => return resp,
             };
@@ -480,16 +475,18 @@ impl DynamicGrpcService {
     /// `Err(response)` with gRPC `UNAUTHENTICATED` when auth is required but
     /// the token is missing or invalid.
     ///
-    /// The caller pre-extracts `auth_header` and `request_id` from the HTTP
-    /// request *before* any `.await`, so that `http::Request<TonicBody>` (which
-    /// is not `Sync`) need not be held across the token-validation await point.
+    /// The credential is read from `headers`' `Authorization` header: one that is not a
+    /// bearer credential is refused as malformed.
+    ///
+    /// The caller pre-extracts `request_id` and `headers` from the HTTP request, so that
+    /// `http::Request<TonicBody>` (which is not `Sync`) need not be held across the
+    /// token-validation await point.
     // Reason: the `Err` variant IS the protocol's rejection value — it is returned to
     // the client verbatim. Boxing it to shrink the `Result` would add an allocation
     // on every rejection and force each `?` site to unbox what it is about to return.
     #[allow(clippy::result_large_err)]
     async fn authenticate(
         &self,
-        auth_header: Option<String>,
         request_id: String,
         client_ip: &str,
         headers: &http::HeaderMap,
@@ -500,9 +497,9 @@ impl DynamicGrpcService {
         // Who the call came from, as a refusal's record names them: no principal yet.
         let origin = Origin::new(client_ip.to_string(), None);
 
-        let token = match auth_header.as_deref().map(fraiseql_core::security::bearer_credential) {
-            Some(Some(token)) => token.to_string(),
-            Some(None) => {
+        let token = match crate::admission::credential::authorization(headers) {
+            Authorization::Bearer(token) => token,
+            Authorization::Malformed => {
                 debug!("gRPC request has invalid Authorization header format");
                 audit::record(audit::Kind::AuthFailure, MALFORMED, &origin, AUTHENTICATE, None);
                 return Err(grpc_error_response(
@@ -510,7 +507,7 @@ impl DynamicGrpcService {
                     "Invalid Authorization header format",
                 ));
             },
-            None => {
+            Authorization::Absent => {
                 if validator.is_required() {
                     debug!("gRPC request missing required Authorization header");
                     audit::record(audit::Kind::AuthFailure, ABSENT, &origin, AUTHENTICATE, None);
@@ -523,7 +520,7 @@ impl DynamicGrpcService {
             },
         };
 
-        let user = Self::validate_bearer(validator, &self.admitter, &token, &origin).await?;
+        let user = Self::validate_bearer(validator, &self.admitter, token, &origin).await?;
         debug!(user_id = %user.user_id, "gRPC user authenticated");
         Self::principal_from_user(
             &self.admitter,

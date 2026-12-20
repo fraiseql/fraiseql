@@ -3125,6 +3125,18 @@ disagreed, and the promise was the part that was wrong.
   another control byte must drop it. An audit query that counted such handshakes under
   "Token is invalid" finds them under "Invalid Authorization header format".
 
+- **An `Authorization` header whose value is not visible ASCII is refused as one that is
+  not a bearer credential.** Every door behind the OIDC layer (`/graphql` and its event
+  stream, REST, async operations, the `/ws` upgrade, and the required and admin planes),
+  the admin token gates and gRPC answer it `401` (gRPC `UNAUTHENTICATED`) with
+  `Invalid Authorization header format`, and record one `auth_failure` as they record
+  another scheme. A mount that reads the access cookie reads it only when the request
+  sends no `Authorization` header. MCP and SCIM answer such a header as one carrying no
+  credential, and the rate limiter keys such a request on its client address.
+  **Migration:** a request meant to be served anonymously where authentication is
+  optional sends no `Authorization` header: a header that is sent must be a bearer
+  credential, `Bearer <token>` in visible ASCII.
+
 - **Each `/ws` subscription is admitted as its subject is identified at that moment.**
   A `subscribe` message, and each running subscription when row policies are reloaded,
   identifies the connection's subject again from the principal the auth layer produced,

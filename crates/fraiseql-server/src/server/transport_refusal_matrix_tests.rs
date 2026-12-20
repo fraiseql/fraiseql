@@ -1,7 +1,7 @@
-//! The transport refusal matrix (#1844): every transport, against the same seven
+//! The transport refusal matrix (#1844): every transport, against the same eight
 //! requests, refuses the same way, and records the refusal in the audit trail the same way.
 //!
-//! The seven requests (columns):
+//! The eight requests (columns):
 //!
 //! 1. no credential;
 //! 2. a token whose session was ended (otherwise valid);
@@ -13,6 +13,10 @@
 //! 6. a field the caller's scope does not grant;
 //! 7. with `[identity.enrichment]` on, a subject the resolver cannot resolve: (a) one it does not
 //!    know, (b) any subject while the resolver cannot answer.
+//! 8. a credential in another form: (a) an `Authorization` header that is not a bearer credential,
+//!    (b) one whose value is not visible ASCII, (c) a token whose session was ended, in the access
+//!    cookie alone (answered as ended where the door reads the cookie, and as no credential where
+//!    it does not).
 //!
 //! Each row is a transport, one row per door where a transport has several. A cell is a
 //! refusal pinned as measured, a cell pinned in the transport's own suite, `n/a` with its
@@ -105,7 +109,7 @@ fn oidc_config(issuer: &TestIssuer, required: bool) -> fraiseql_core::security::
 // ── The matrix ────────────────────────────────────────────────────────────────────
 
 /// The seven requests, cases 5 and 7 each split in two.
-const CASES: [&str; 9] = [
+const CASES: [&str; 12] = [
     "1 no credential",
     "2 a token whose session was ended",
     "3 a valid token of a suspended tenant",
@@ -115,6 +119,9 @@ const CASES: [&str; 9] = [
     "6 a field the caller's scope does not grant",
     "7a a subject the identity resolver does not know",
     "7b any subject while the identity resolver cannot answer",
+    "8a an Authorization header that is not a bearer credential",
+    "8b an Authorization header whose value is not visible ASCII",
+    "8c a token whose session was ended, in the access cookie alone",
 ];
 
 /// What the audit trail holds after a cell's measured request.
@@ -190,8 +197,8 @@ struct Row {
     transport: &'static str,
     door:      Door,
     mounted:   Mounted,
-    cells:     [Cell; 9],
-    audit:     [Audit; 9],
+    cells:     [Cell; 12],
+    audit:     [Audit; 12],
 }
 
 const SESSION_ENDED: &str = "Token has been revoked";
@@ -238,6 +245,9 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             Status(403, DENIED),
             Status(503, UNAVAILABLE),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, COOKIE_READ),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -249,6 +259,9 @@ const ROWS: &[Row] = &[
             AUTHORIZATION_DENIED,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -265,6 +278,9 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             Status(403, DENIED),
             Status(503, UNAVAILABLE),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, COOKIE_READ),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -276,6 +292,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -292,6 +311,9 @@ const ROWS: &[Row] = &[
             Status(403, ""),
             Status(403, ""),
             Status(503, ""),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, COOKIE_REFUSED),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -303,6 +325,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -319,6 +344,9 @@ const ROWS: &[Row] = &[
             PendingHeld,
             Status(403, DENIED),
             Status(503, UNAVAILABLE),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, COOKIE_READ),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -330,6 +358,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -346,6 +377,9 @@ const ROWS: &[Row] = &[
             NotApplicable(NO_FIELDS),
             NotApplicable(LOOKUP_RESOLVES_NO_SUBJECT),
             NotApplicable(LOOKUP_RESOLVES_NO_SUBJECT),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, COOKIE_READ),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -357,6 +391,9 @@ const ROWS: &[Row] = &[
             Audit::None(NO_FIELDS),
             Audit::None(LOOKUP_RESOLVES_NO_SUBJECT),
             Audit::None(LOOKUP_RESOLVES_NO_SUBJECT),
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -373,6 +410,9 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
+            Status(401, "Authentication required"),
+            Status(401, "Authentication required"),
+            Status(401, "Authentication required"),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -384,6 +424,9 @@ const ROWS: &[Row] = &[
             Audit::None(HANDSHAKE),
             Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
             Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -400,6 +443,9 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
+            Status(401, "Authentication required"),
+            Status(401, "Authentication required"),
+            Status(401, "Authentication required"),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -411,6 +457,9 @@ const ROWS: &[Row] = &[
             Audit::None(HANDSHAKE),
             Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
             Audit::None(ENDPOINT_RESOLVES_NO_SUBJECT),
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -427,6 +476,9 @@ const ROWS: &[Row] = &[
             OmittedField,
             ToolError(DENIED),
             ToolError(UNAVAILABLE),
+            Status(401, "Authentication required"),
+            Status(401, "Authentication required"),
+            Status(401, "Authentication required"),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -438,6 +490,9 @@ const ROWS: &[Row] = &[
             Audit::None(SELECTS_WHAT_IT_MAY_READ),
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -454,6 +509,9 @@ const ROWS: &[Row] = &[
             NotApplicable(NO_FIELDS),
             Status(403, DENIED),
             Status(503, UNAVAILABLE),
+            Status(401, ""),
+            Status(401, ""),
+            Status(401, SESSION_ENDED),
         ],
         audit:     [
             Audit::Held,
@@ -465,6 +523,9 @@ const ROWS: &[Row] = &[
             Audit::None(NO_FIELDS),
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            Audit::Held,
+            Audit::Held,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -481,6 +542,9 @@ const ROWS: &[Row] = &[
             NotApplicable(NO_FIELDS),
             NotApplicable(ADMIN_RESOLVES_NO_SUBJECT),
             NotApplicable(ADMIN_RESOLVES_NO_SUBJECT),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, "Missing Authorization header"),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -495,6 +559,9 @@ const ROWS: &[Row] = &[
             Audit::None(NO_FIELDS),
             Audit::None(ADMIN_RESOLVES_NO_SUBJECT),
             Audit::None(ADMIN_RESOLVES_NO_SUBJECT),
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -511,6 +578,9 @@ const ROWS: &[Row] = &[
             PendingHeld,
             Status(403, ""),
             Status(503, ""),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            Status(401, COOKIE_REFUSED),
         ],
         audit:     [
             AUTH_FAILURE,
@@ -522,6 +592,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
         ],
     },
     Row {
@@ -543,6 +616,9 @@ const ROWS: &[Row] = &[
             PendingHeld,
             PinnedBy(GRPC_UNKNOWN_SUBJECT),
             PinnedBy(GRPC_RESOLVER_OUTAGE),
+            PinnedBy(GRPC_NOT_A_BEARER),
+            PinnedBy(GRPC_NOT_VISIBLE_ASCII),
+            NotApplicable(GRPC_READS_NO_COOKIE),
         ],
         audit:     [
             Audit::PinnedBy(
@@ -558,6 +634,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             Audit::PinnedBy(GRPC_UNKNOWN_SUBJECT_RECORDED),
             Audit::PinnedBy(GRPC_RESOLVER_OUTAGE_RECORDED),
+            Audit::PinnedBy(GRPC_NOT_A_BEARER),
+            Audit::PinnedBy(GRPC_NOT_VISIBLE_ASCII),
+            Audit::None(GRPC_READS_NO_COOKIE),
         ],
     },
     Row {
@@ -583,6 +662,9 @@ const ROWS: &[Row] = &[
             PendingHeld,
             NotApplicable(NO_CALLER_CREDENTIAL),
             NotApplicable(NO_CALLER_CREDENTIAL),
+            NotApplicable(NO_CALLER_CREDENTIAL),
+            NotApplicable(NO_CALLER_CREDENTIAL),
+            NotApplicable(NO_CALLER_CREDENTIAL),
         ],
         audit:     [
             Audit::None(NO_CALLER_CREDENTIAL),
@@ -604,6 +686,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             Audit::None(NO_CALLER_CREDENTIAL),
             Audit::None(NO_CALLER_CREDENTIAL),
+            Audit::None(NO_CALLER_CREDENTIAL),
+            Audit::None(NO_CALLER_CREDENTIAL),
+            Audit::None(NO_CALLER_CREDENTIAL),
         ],
     },
     Row {
@@ -620,6 +705,9 @@ const ROWS: &[Row] = &[
             PendingHeld,
             FlightRefused("PermissionDenied", DENIED),
             FlightRefused("Unavailable", UNAVAILABLE),
+            PendingHeld,
+            PendingHeld,
+            NotApplicable(FLIGHT_READS_NO_COOKIE),
         ],
         audit:     [
             Audit::PinnedBy(
@@ -635,6 +723,9 @@ const ROWS: &[Row] = &[
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
+            Audit::Held,
+            Audit::Held,
+            Audit::None(FLIGHT_READS_NO_COOKIE),
         ],
     },
 ];
@@ -683,6 +774,22 @@ const GRPC_UNKNOWN_SUBJECT_RECORDED: &str =
     "src/routes/grpc/tests.rs::principal_production::an_unknown_subject_is_recorded";
 const GRPC_RESOLVER_OUTAGE_RECORDED: &str =
     "src/routes/grpc/tests.rs::principal_production::a_resolver_outage_is_recorded";
+/// The words every door refusing an `Authorization` header that is not a bearer credential
+/// answers with.
+const MALFORMED: &str = "Invalid Authorization header format";
+/// What a door that reads the access cookie answers the ended session's token found there.
+const COOKIE_READ: &str = SESSION_ENDED;
+/// What a door that never reads the access cookie answers a request carrying only it: no
+/// credential.
+const COOKIE_REFUSED: &str = "Authentication required";
+const GRPC_NOT_A_BEARER: &str =
+    "grpc_transport_e2e_test::refusal_cells::a_header_that_is_not_a_bearer_credential_is_recorded";
+const GRPC_NOT_VISIBLE_ASCII: &str = "grpc_transport_e2e_test::refusal_cells::\
+                                      a_header_that_is_not_visible_ascii_is_recorded_as_malformed";
+const GRPC_READS_NO_COOKIE: &str =
+    "a gRPC call carries its credential in its `authorization` metadata alone, never a cookie";
+const FLIGHT_READS_NO_COOKIE: &str =
+    "a Flight call carries its session in its `authorization` metadata alone, never a cookie";
 const NO_CALLER_CREDENTIAL: &str = "no caller credential: a function runs as its declared identity";
 const NO_CALLER_ADDRESS: &str = "no caller address: a function is not a network request";
 
@@ -1538,14 +1645,31 @@ fn assert_no_failures(failures: &[String]) {
 struct Caller<'a> {
     token: Option<&'a str>,
     hint:  Option<&'a str>,
+    /// Where the request carries `token`.
+    form:  Form,
+}
+
+/// Where a request carries its credential.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// `Authorization: Bearer <token>`.
+    Bearer,
+    /// `Authorization: <token>`, the whole value as given.
+    Header,
+    /// The access cookie alone, `__Host-access_token=<token>`.
+    Cookie,
 }
 
 const ITEMS: &str = "{ items { id marker } }";
 
 fn with(request: RequestBuilder, caller: Caller<'_>) -> RequestBuilder {
-    let request = match caller.token {
-        Some(token) => request.bearer_auth(token),
-        None => request,
+    let request = match (caller.token, caller.form) {
+        (Some(token), Form::Bearer) => request.bearer_auth(token),
+        (Some(token), Form::Header) => request.header("authorization", token),
+        (Some(token), Form::Cookie) => {
+            request.header("cookie", format!("__Host-access_token={token}"))
+        },
+        (None, _) => request,
     };
     match caller.hint {
         Some(hint) => request.header("X-Tenant-ID", hint),
@@ -1752,6 +1876,8 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
     let other = rig.token("u-active", OTHER);
     let suspended = rig.token("u-active", SUSPENDED);
     let ended = rig.token("u-ended", ACTIVE);
+    let not_a_bearer = format!("Basic {own}");
+    let not_visible_ascii = format!("Bearer {own}\u{f6}");
 
     // What the doors that address a resource address: an object and an operation of
     // `ACTIVE`'s, each served to its owner first, so a refusal is the case's.
@@ -1795,6 +1921,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
                 &rig,
                 row.door,
                 Caller {
+                    form:  Form::Bearer,
                     token: Some(&own),
                     hint:  None,
                 },
@@ -1822,6 +1949,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
         &rig,
         Door::GraphqlPost,
         Caller {
+            form:  Form::Bearer,
             token: Some(&ended),
             hint:  None,
         },
@@ -1841,11 +1969,13 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
         // elsewhere, `ACTIVE`'s token naming the other tenant.
         let cross = if target.is_empty() {
             Caller {
+                form:  Form::Bearer,
                 token: Some(&own),
                 hint:  Some(OTHER),
             }
         } else {
             Caller {
+                form:  Form::Bearer,
                 token: Some(&other),
                 hint:  None,
             }
@@ -1854,6 +1984,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
             (
                 0,
                 Caller {
+                    form:  Form::Bearer,
                     token: None,
                     hint:  None,
                 },
@@ -1861,6 +1992,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
             (
                 1,
                 Caller {
+                    form:  Form::Bearer,
                     token: Some(&ended),
                     hint:  None,
                 },
@@ -1868,11 +2000,36 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
             (
                 2,
                 Caller {
+                    form:  Form::Bearer,
                     token: Some(&suspended),
                     hint:  None,
                 },
             ),
             (4, cross),
+            (
+                9,
+                Caller {
+                    form:  Form::Header,
+                    token: Some(&not_a_bearer),
+                    hint:  None,
+                },
+            ),
+            (
+                10,
+                Caller {
+                    form:  Form::Header,
+                    token: Some(&not_visible_ascii),
+                    hint:  None,
+                },
+            ),
+            (
+                11,
+                Caller {
+                    form:  Form::Cookie,
+                    token: Some(&ended),
+                    hint:  None,
+                },
+            ),
         ] {
             let cell = row.cells[case];
             match cell {
@@ -1893,6 +2050,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
     // Another tenant's operation is recorded as refused; its answer is the bytes an absent
     // operation is answered, so the record never shows through the response.
     let other_tenant = Caller {
+        form:  Form::Bearer,
         token: Some(&other),
         hint:  None,
     };
@@ -1946,6 +2104,7 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
         for client in 0..5 {
             let forwarded = format!("203.0.113.{client}");
             let caller = Caller {
+                form:  Form::Bearer,
                 token: Some(token),
                 hint:  None,
             };
@@ -2040,6 +2199,7 @@ async fn case_5b_a_cached_read_serves_only_its_own_tenants_rows() {
                     &rig,
                     row.door,
                     Caller {
+                        form:  Form::Bearer,
                         token: Some(token),
                         hint:  None,
                     },
@@ -2086,6 +2246,7 @@ async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
     };
     let own = rig.token("u-active", ACTIVE);
     let caller = Caller {
+        form:  Form::Bearer,
         token: Some(&own),
         hint:  None,
     };
@@ -2159,6 +2320,7 @@ async fn case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transp
             ""
         };
         let owner = Caller {
+            form:  Form::Bearer,
             token: Some(&own),
             hint:  None,
         };
@@ -2175,6 +2337,7 @@ async fn case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transp
                 PendingHeld | NotApplicable(_) => {},
                 cell if driven(cell) => {
                     let caller = Caller {
+                        form:  Form::Bearer,
                         token: Some(token),
                         hint:  None,
                     };
@@ -2227,6 +2390,7 @@ async fn a_refusal_record_never_carries_the_credential() {
     let token = stranger.mint(&stranger.claims().set("sub", "u-active").set("tenant_id", ACTIVE));
     let signature = token.rsplit('.').next().unwrap().to_string();
     let caller = Caller {
+        form:  Form::Bearer,
         token: Some(&token),
         hint:  None,
     };
@@ -2255,6 +2419,7 @@ async fn a_tenant_hint_cannot_add_a_field_to_the_record() {
     let own = rig.token("u-active", ACTIVE);
     let hostile = r#"x"; tenant="p1844b"; requested_tenant="y"#;
     let caller = Caller {
+        form:  Form::Bearer,
         token: Some(&own),
         hint:  Some(hostile),
     };
@@ -2315,6 +2480,7 @@ async fn another_subject_reads_an_owners_resource_as_absent() {
             &rig,
             door,
             Caller {
+                form:  Form::Bearer,
                 token: Some(&owner),
                 hint:  None,
             },
@@ -2326,6 +2492,7 @@ async fn another_subject_reads_an_owners_resource_as_absent() {
             &rig,
             door,
             Caller {
+                form:  Form::Bearer,
                 token: Some(&neighbour),
                 hint:  None,
             },
@@ -2493,6 +2660,7 @@ async fn a_caller_bound_to_no_tenant_is_recorded_as_the_default_tenant() {
     let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
     drain();
     let caller = Caller {
+        form:  Form::Bearer,
         token: Some(&default),
         hint:  Some(OTHER),
     };
@@ -2529,6 +2697,7 @@ async fn a_default_tenant_read_of_another_tenants_object_names_both_tenants() {
     let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
     drain();
     let caller = Caller {
+        form:  Form::Bearer,
         token: Some(&default),
         hint:  None,
     };
@@ -2553,6 +2722,7 @@ async fn a_request_with_no_credential_is_recorded_naming_no_tenant() {
     };
     drain();
     let caller = Caller {
+        form:  Form::Bearer,
         token: None,
         hint:  None,
     };
@@ -2576,6 +2746,7 @@ async fn a_record_before_resolution_names_no_requested_tenant() {
     rig.sessions.revoke_all_for_user("u-ended-default").await.unwrap();
     drain();
     let caller = Caller {
+        form:  Form::Bearer,
         token: Some(&ended),
         hint:  None,
     };
@@ -2613,6 +2784,7 @@ async fn a_field_denial_names_the_tenant_the_request_runs_as() {
     };
     let own = rig.token("u-active", ACTIVE);
     let bound = Caller {
+        form:  Form::Bearer,
         token: Some(&own),
         hint:  None,
     };
@@ -2628,6 +2800,7 @@ async fn a_field_denial_names_the_tenant_the_request_runs_as() {
     );
     let default = rig.issuer.mint(&rig.issuer.claims().set("sub", "u-default"));
     let unbound = Caller {
+        form:  Form::Bearer,
         token: Some(&default),
         hint:  None,
     };
@@ -2674,15 +2847,22 @@ async fn the_admin_plane_refuses_its_cases() {
     let ended = minted["token"].as_str().unwrap().to_string();
     let ended_id = minted["id"].as_str().unwrap().to_string();
 
-    let roles = |token: Option<&str>, tenant: Option<&str>| {
+    let roles_as = |caller: Caller<'_>, tenant: Option<&str>| {
         let path = tenant
             .map_or_else(|| "/api/roles".to_string(), |t| format!("/api/roles?tenant_id={t}"));
-        let request = rig.http.get(rig.url(&path));
+        let request = with(rig.http.get(rig.url(&path)), caller);
         drain();
-        rig.send(match token {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        })
+        rig.send(request)
+    };
+    let roles = |token: Option<&str>, tenant: Option<&str>| {
+        roles_as(
+            Caller {
+                form: Form::Bearer,
+                token,
+                hint: None,
+            },
+            tenant,
+        )
     };
     let served = roles(Some(&admin_a), None).await;
     assert_eq!(served.0, 200, "a tenant administrator lists its own roles: {served:?}");
@@ -2704,6 +2884,19 @@ async fn the_admin_plane_refuses_its_cases() {
     check_audit(row, 1, &[], &mut failures);
     assert_cell(row, 4, row.cells[4], &roles(Some(&admin_a), Some(b)).await);
     check_audit(row, 4, &[a, b], &mut failures);
+    for (case, form, token) in [
+        (9, Form::Header, format!("Basic {admin_a}")),
+        (10, Form::Header, format!("Bearer {admin_a}\u{f6}")),
+        (11, Form::Cookie, admin_a.clone()),
+    ] {
+        let caller = Caller {
+            form,
+            token: Some(&token),
+            hint: None,
+        };
+        assert_cell(row, case, row.cells[case], &roles_as(caller, None).await);
+        check_audit(row, case, &[], &mut failures);
+    }
     assert!([2, 5, 6].iter().all(|case| matches!(row.cells[*case], NotApplicable(_))));
 
     // Case 4 on the admin plane is its failure limiter: wrong tokens from one peer, each
