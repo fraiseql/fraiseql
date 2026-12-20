@@ -2,13 +2,13 @@
 
 use fraiseql_core::{
     fraiseql_time::{Timestamp, jiff::SignedDuration},
-    security::{SecurityError, instant_from_claim},
+    security::{Authorization, Malformed, SecurityError, authorization_bytes, instant_from_claim},
 };
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
-use tonic::{Request, Status};
+use tonic::{Request, Status, metadata::MetadataValue};
 use tracing::warn;
 
-use super::{SessionSource, SessionTokenClaims};
+use super::{CallRefusal, Credential, SessionSource, SessionTokenClaims};
 
 /// Map security error to gRPC status.
 pub fn map_security_error_to_status(error: fraiseql_core::security::SecurityError) -> Status {
@@ -138,33 +138,36 @@ pub fn validate_session(
     ))
 }
 
-/// Extract session token from gRPC request metadata.
+/// The session token a call presents in its `authorization` metadata, classified as every
+/// `authorization` value is
+/// ([`fraiseql_core::security::authorization_bytes`]).
 ///
-/// Looks for "authorization" header in format: "Bearer <`session_token`>"
+/// # Errors
 ///
-/// # Arguments
-/// * `request` - Tonic gRPC request with metadata
-///
-/// # Returns
-/// * `Ok(String)` - Session token extracted from header
-/// * `Err(Status)` - Missing or malformed authorization header
+/// The refusal to record and the status to answer it with: no `authorization` metadata, a
+/// value that is not visible ASCII, or one that is not `Bearer <token>`, each in its own
+/// words.
 #[allow(clippy::result_large_err)] // Reason: tonic::Status is inherently large; boxing would add indirection in hot path
-pub fn extract_session_token<T>(request: &Request<T>) -> std::result::Result<String, Status> {
-    let metadata = request.metadata();
-
-    let auth_header = metadata.get("authorization").ok_or_else(|| {
-        Status::unauthenticated("Missing authorization header - perform handshake first")
-    })?;
-
-    let auth_str = auth_header
-        .to_str()
-        .map_err(|_| Status::unauthenticated("Invalid authorization header encoding"))?;
-
-    fraiseql_core::security::bearer_credential(auth_str)
-        .ok_or_else(|| {
-            Status::unauthenticated("Invalid authorization format, expected 'Bearer <token>'")
-        })
-        .map(ToOwned::to_owned)
+pub fn extract_session_token<T>(
+    request: &Request<T>,
+) -> std::result::Result<String, (CallRefusal, Status)> {
+    let value = request.metadata().get("authorization").map(MetadataValue::as_encoded_bytes);
+    let (refusal, words) = match authorization_bytes(value) {
+        Authorization::Bearer(token) => return Ok(token.to_owned()),
+        Authorization::Absent => (
+            CallRefusal::Absent(Credential::Session),
+            "Missing authorization header - perform handshake first",
+        ),
+        Authorization::Malformed(Malformed::NotVisibleAscii) => (
+            CallRefusal::Malformed(Credential::Session),
+            "Invalid authorization header encoding",
+        ),
+        Authorization::Malformed(Malformed::NotBearer) => (
+            CallRefusal::Malformed(Credential::Session),
+            "Invalid authorization format, expected 'Bearer <token>'",
+        ),
+    };
+    Err((refusal, Status::unauthenticated(words)))
 }
 
 #[cfg(test)]

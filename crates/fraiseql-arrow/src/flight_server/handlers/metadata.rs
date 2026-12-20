@@ -8,8 +8,9 @@ use arrow_flight::{
     Criteria, FlightDescriptor, FlightInfo, HandshakeRequest, HandshakeResponse, IpcMessage,
     PollInfo, SchemaAsIpc, SchemaResult,
 };
+use fraiseql_core::security::Authorization;
 use prost::bytes::Bytes;
-use tonic::{Request, Response, Status, Streaming, metadata::AsciiMetadataValue};
+use tonic::{Request, Response, Status, Streaming};
 use tracing::{error, info, warn};
 
 use super::{
@@ -106,27 +107,25 @@ pub(super) async fn handshake(
         },
     };
 
-    // The payload is `Bearer <token>`, read by the rule an `authorization` metadata value is
-    // read by: visible ASCII and horizontal tab only. A payload with any other byte (not
-    // UTF-8, not ASCII, a control byte, a line break) is no bearer credential: it is refused
-    // as malformed, as such an `authorization` header is.
-    let payload = AsciiMetadataValue::try_from(handshake_request.payload.as_ref()).ok();
-    let Some(token) = payload
-        .as_ref()
-        .and_then(|value| value.to_str().ok())
-        .and_then(fraiseql_core::security::bearer_credential)
-        .map(str::to_owned)
-    else {
-        warn!("Handshake: the authentication payload is not a bearer credential");
-        gate.record(
-            if handshake_request.payload.is_empty() {
-                CallRefusal::Absent(Credential::Bearer)
-            } else {
-                CallRefusal::Malformed(Credential::Bearer)
-            },
-            None,
-        );
-        return Err(Status::unauthenticated("Invalid authentication format"));
+    // The payload is `Bearer <token>`, classified as every `authorization` value is: a
+    // payload with a byte outside visible ASCII and horizontal tab (not UTF-8, not ASCII, a
+    // control byte, a line break), or not of that form, is no bearer credential. It is
+    // refused as malformed, as such an `authorization` header is.
+    let payload = handshake_request.payload.as_ref();
+    let token = match fraiseql_core::security::authorization_bytes(Some(payload)) {
+        Authorization::Bearer(token) => token.to_owned(),
+        Authorization::Absent | Authorization::Malformed(_) => {
+            warn!("Handshake: the authentication payload is not a bearer credential");
+            gate.record(
+                if payload.is_empty() {
+                    CallRefusal::Absent(Credential::Bearer)
+                } else {
+                    CallRefusal::Malformed(Credential::Bearer)
+                },
+                None,
+            );
+            return Err(Status::unauthenticated("Invalid authentication format"));
+        },
     };
 
     // CRITICAL: OIDC validator MUST be configured - authentication is mandatory

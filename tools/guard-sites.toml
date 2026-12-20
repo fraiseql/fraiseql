@@ -5674,22 +5674,55 @@ killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
 shard = "flight-audit"
 
 [[site]]
-id = "credential.flight.handshake-header-value"
+id = "credential.flight.handshake-classified"
 file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
 function = "handshake"
-anchor = "let payload = AsciiMetadataValue::try_from(handshake_request.payload.as_ref()).ok();"
-mutant = 'let payload = AsciiMetadataValue::try_from(String::from_utf8_lossy(&handshake_request.payload).replace(|c: char| c.is_ascii_control(), "")).ok();'
+anchor = "match fraiseql_core::security::authorization_bytes(Some(payload)) {"
+mutant = "match fraiseql_core::security::authorization_bytes(Some(String::from_utf8_lossy(payload).replace(|c: char| !c.is_ascii(), \"\").as_bytes())) {"
 killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
 shard = "flight-audit"
 
 [[site]]
-id = "credential.flight.handshake-visible-ascii"
-file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
-function = "handshake"
-anchor = ".and_then(|value| value.to_str().ok())"
-mutant = ".and_then(|value| std::str::from_utf8(value.as_bytes()).ok())"
-killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
-shard = "flight-audit"
+id = "credential.flight.call-classified"
+file = "crates/fraiseql-arrow/src/flight_server/auth.rs"
+function = "extract_session_token"
+anchor = "let (refusal, words) = match authorization_bytes(value) {"
+mutant = "let (refusal, words) = match authorization_bytes(value.filter(|bytes| bytes.starts_with(b\"Bearer\"))) {"
+killers = [
+  "a_header_that_is_not_a_bearer_credential_is_recorded",
+  "each_form_of_a_calls_authorization_is_read_answered_and_recorded",
+]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "credential.flight.call-absent"
+file = "crates/fraiseql-arrow/src/flight_server/auth.rs"
+function = "extract_session_token"
+anchor = "CallRefusal::Absent(Credential::Session),"
+mutant = "CallRefusal::Malformed(Credential::Session),"
+killers = [
+  "a_call_with_no_session_is_recorded_as_from_its_client",
+  "each_form_of_a_calls_authorization_is_read_answered_and_recorded",
+]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "credential.flight.call-not-visible"
+file = "crates/fraiseql-arrow/src/flight_server/auth.rs"
+function = "extract_session_token"
+anchor = "\"Invalid authorization header encoding\","
+mutant = "\"Invalid authorization format, expected 'Bearer <token>'\","
+killers = ["each_form_of_a_calls_authorization_is_read_answered_and_recorded"]
+shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "credential.flight.call-not-bearer"
+file = "crates/fraiseql-arrow/src/flight_server/auth.rs"
+function = "extract_session_token"
+anchor = "\"Invalid authorization format, expected 'Bearer <token>'\","
+mutant = "\"Invalid authorization header encoding\","
+killers = ["each_form_of_a_calls_authorization_is_read_answered_and_recorded"]
+shard = "arrow-lib-refusal-records"
 
 [[site]]
 id = "credential.authorization-bytes.absent"

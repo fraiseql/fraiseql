@@ -273,13 +273,9 @@ impl SessionGate {
     /// bearer credential, each recorded.
     #[allow(clippy::result_large_err)] // Reason: tonic::Status is inherently large, as on `extract_session_token`
     pub(super) fn call_token<T>(&self, request: &Request<T>) -> Result<String, Status> {
-        super::extract_session_token(request).inspect_err(|_| {
-            let refusal = if request.metadata().contains_key("authorization") {
-                super::CallRefusal::Malformed(super::Credential::Session)
-            } else {
-                super::CallRefusal::Absent(super::Credential::Session)
-            };
+        super::extract_session_token(request).map_err(|(refusal, status)| {
             self.record(refusal, None);
+            status
         })
     }
 
