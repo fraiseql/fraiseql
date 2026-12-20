@@ -3125,6 +3125,16 @@ disagreed, and the promise was the part that was wrong.
   another control byte must drop it. An audit query that counted such handshakes under
   "Token is invalid" finds them under "Invalid Authorization header format".
 
+- **Storage takes its credential from the `Authorization` header alone.** The storage
+  routes read no `__Host-access_token` cookie, for a user's token and for the
+  `storage_token` alike: a request carrying a token only there is a request with no
+  credential, answered as one. An `Authorization` header that is not a bearer credential
+  is answered `401` with `Invalid Authorization header format` and records one
+  `auth_failure`, as on every other door.
+  **Migration:** a deployment whose browser clients carry their token in the access
+  cookie sends it to storage as `Authorization: Bearer <token>`, or downloads private
+  objects through a presigned URL.
+
 - **An `Authorization` header whose value is not visible ASCII is refused as one that is
   not a bearer credential.** Every door behind the OIDC layer (`/graphql` and its event
   stream, REST, async operations, the `/ws` upgrade, and the required and admin planes),

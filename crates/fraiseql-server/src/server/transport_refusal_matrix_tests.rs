@@ -509,9 +509,10 @@ const ROWS: &[Row] = &[
             NotApplicable(NO_FIELDS),
             Status(403, DENIED),
             Status(503, UNAVAILABLE),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
+            // A token in the access cookie alone is no credential: answered as case 1.
             Status(401, ""),
-            Status(401, ""),
-            Status(401, SESSION_ENDED),
         ],
         audit:     [
             Audit::Held,
@@ -523,9 +524,10 @@ const ROWS: &[Row] = &[
             Audit::None(NO_FIELDS),
             AUTH_FAILURE,
             ADMISSION_REFUSED,
-            Audit::Held,
-            Audit::Held,
             AUTH_FAILURE,
+            AUTH_FAILURE,
+            // Answered as case 1, so recorded as case 1 is.
+            Audit::Held,
         ],
     },
     Row {

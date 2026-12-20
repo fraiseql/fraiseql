@@ -243,4 +243,78 @@ mod storage_admission {
         identify(&state, &[("authorization", "Bearer other")]).await.unwrap_err();
         assert_eq!(recorded(), ["auth_failure@validate/jwt_token"]);
     }
+
+    /// The answer to a request carrying `pairs`, with a validator, as `identify` words it.
+    async fn identify_validated(
+        state: &AppState,
+        validator: &fraiseql_core::security::OidcValidator,
+        pairs: &[(&str, &str)],
+    ) -> Result<Option<String>, (StatusCode, String)> {
+        match identify_storage_caller(
+            state,
+            Some(STORAGE_TOKEN),
+            Some(validator),
+            &headers(pairs),
+            None,
+        )
+        .await
+        {
+            Ok((user, _)) => Ok(user.and_then(|user| user.user_id)),
+            Err(response) => {
+                let status = response.status();
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                Err((status, String::from_utf8(body.to_vec()).unwrap()))
+            },
+        }
+    }
+
+    /// An `Authorization` header that is not a bearer credential is refused as every door
+    /// refuses it, and recorded, whatever the access cookie beside it holds.
+    #[tokio::test]
+    async fn a_header_that_is_not_a_bearer_credential_is_refused() {
+        let idp = crate::testing::idp::TestIdp::start().await;
+        let validator = idp.validator(false);
+        let state = state();
+        let cookie = format!("__Host-access_token={}", idp.token("alice", "j-live"));
+        let admin_cookie = format!("__Host-access_token={STORAGE_TOKEN}");
+        let not_a_bearer = format!("Basic {STORAGE_TOKEN}");
+        let not_visible_ascii = format!("Bearer {STORAGE_TOKEN}\u{f6}");
+        for header in [not_a_bearer.as_str(), not_visible_ascii.as_str(), "Bearer "] {
+            for cookie in [cookie.as_str(), admin_cookie.as_str()] {
+                let refused = identify_validated(
+                    &state,
+                    &validator,
+                    &[("authorization", header), ("cookie", cookie)],
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(
+                    refused,
+                    (StatusCode::UNAUTHORIZED, crate::middleware::oidc_auth::MALFORMED.to_string()),
+                    "{header:?} beside {cookie:?}"
+                );
+                #[cfg(feature = "auth")]
+                assert_eq!(recorded(), ["auth_failure@authenticate/jwt_token"], "{header:?}");
+            }
+        }
+    }
+
+    /// Storage reads no access cookie: a token there alone, a user's or the storage token,
+    /// is a request with no credential, answered as anonymous.
+    #[tokio::test]
+    async fn a_token_in_the_access_cookie_alone_is_no_credential() {
+        let idp = crate::testing::idp::TestIdp::start().await;
+        let validator = idp.validator(false);
+        let state = state();
+        let user = format!("__Host-access_token={}", idp.token("alice", "j-live"));
+        let admin = format!("__Host-access_token={STORAGE_TOKEN}");
+        for cookie in [user.as_str(), admin.as_str()] {
+            let caller = identify_validated(&state, &validator, &[("cookie", cookie)]).await;
+            assert_eq!(caller, Ok(None), "{cookie:?}");
+            let caller = identify(&state, &[("cookie", cookie)]).await;
+            assert_eq!(caller, Ok(None), "{cookie:?} without a validator");
+        }
+        #[cfg(feature = "auth")]
+        assert!(recorded().is_empty(), "a request with no credential is refused nothing");
+    }
 }

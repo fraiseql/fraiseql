@@ -510,8 +510,11 @@ async fn admit_storage_request(
 
 /// Identify a storage request's caller.
 ///
-/// The bearer token comes from the `Authorization` header or the `__Host-access_token`
-/// cookie. A token that matches the configured `storage_token` is the storage admin.
+/// The bearer token comes from the `Authorization` header alone. Storage reads no access
+/// cookie, as a mount declaring [`AccessCookie::Refused`](super::AccessCookie::Refused)
+/// does: its uploads take a body a form can send. A header that is not a bearer credential
+/// is refused as every door refuses it. A token that matches the configured
+/// `storage_token` is the storage admin.
 /// Otherwise the caller is identified as every transport identifies one: a service-account
 /// secret, else a validated, unrevoked bearer token, then admission's steps for storage
 /// (a static API key, enrichment). Without an OIDC validator, a token that is not the
@@ -534,13 +537,32 @@ async fn identify_storage_caller(
     (Option<fraiseql_storage::StorageUser>, Option<admission::Identified>),
     Box<axum::response::Response>,
 > {
-    use axum::{http::StatusCode, response::IntoResponse};
+    use axum::{
+        http::{StatusCode, header},
+        response::IntoResponse,
+    };
 
+    let origin = admission::Origin::new(state.client_address.of(headers, peer), None);
     let token = match admission::credential::authorization(headers) {
         admission::credential::Authorization::Bearer(token) => Some(token.to_owned()),
-        admission::credential::Authorization::Absent
-        | admission::credential::Authorization::Malformed => {
-            crate::middleware::oidc_auth::extract_access_token_cookie(headers)
+        admission::credential::Authorization::Absent => None,
+        admission::credential::Authorization::Malformed => {
+            use crate::middleware::oidc_auth::{MALFORMED, STEP};
+            admission::audit::record(
+                admission::audit::Kind::AuthFailure,
+                MALFORMED,
+                &origin,
+                STEP,
+                None,
+            );
+            return Err(Box::new(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"")],
+                    MALFORMED,
+                )
+                    .into_response(),
+            ));
         },
     };
     if let Some(admin) = token.as_deref().and_then(|token| storage_admin_user(token, storage_token))
@@ -548,7 +570,6 @@ async fn identify_storage_caller(
         return Ok((Some(admin), None));
     }
 
-    let origin = admission::Origin::new(state.client_address.of(headers, peer), None);
     let principal = admission::service_account(state, headers, token.is_some(), &origin)
         .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
     let (principal, claims) = match (principal, token, validator) {
