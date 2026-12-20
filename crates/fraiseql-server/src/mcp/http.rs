@@ -28,6 +28,10 @@ pub type McpHttpService = StreamableHttpService<FraiseQLMcpService, LocalSession
 /// The words a request to the endpoint that carries no credential is refused with.
 pub const CREDENTIAL_REQUIRED: &str = "Authentication required";
 
+/// The words a request whose `Authorization` header is not a bearer credential is refused
+/// with, as on every other door.
+pub const MALFORMED: &str = crate::middleware::oidc_auth::MALFORMED;
+
 /// What a credential is resolved against under `[mcp] require_auth`: the state (service
 /// accounts, API keys, the store of ended sessions, the schema's tenant claim) and the
 /// validator bearer tokens are checked by.
@@ -109,12 +113,28 @@ async fn require_credential(
     next: Next,
 ) -> Response {
     let McpCredentialGate { state, validator } = &*gate;
-    let token = extract_bearer(request.headers());
-    let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip());
+    if let admission::credential::Authorization::Malformed(_) =
+        admission::credential::authorization(request.headers())
+    {
+        let origin = crate::middleware::oidc_auth::unauthenticated_origin(
+            &state.client_address,
+            request.headers(),
+            peer,
+        );
+        crate::middleware::oidc_auth::record_unauthenticated(&origin, MALFORMED);
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"")],
+            MALFORMED,
+        )
+            .into_response();
+    }
+    let token = extract_bearer(request.headers());
+    let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();
     let identified = identify_caller(
         state,
         Some(validator),

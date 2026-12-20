@@ -78,18 +78,20 @@ const DEFAULT_COUNT: i64 = 100;
 #[derive(Clone)]
 pub struct ScimState {
     /// Pool the per-request, tenant-scoped store is built from.
-    pub pool:          sqlx::PgPool,
+    pub pool:           sqlx::PgPool,
     /// Provisioning-credential store.
-    pub tokens:        Arc<PgScimTokenStore>,
+    pub tokens:         Arc<PgScimTokenStore>,
     /// Session backend — deactivation revokes through it.
-    pub session_store: Arc<dyn SessionStore>,
+    pub session_store:  Arc<dyn SessionStore>,
     /// Denies a deactivated user's access tokens. `None` without
     /// `[security.token_revocation]`: they live out their lifetime.
-    pub denial:        Option<Arc<dyn fraiseql_auth::DenyAccessTokens>>,
+    pub denial:         Option<Arc<dyn fraiseql_auth::DenyAccessTokens>>,
     /// RBAC backend that SCIM groups are mirrored onto.
-    pub rbac:          Arc<RbacDbBackend>,
+    pub rbac:           Arc<RbacDbBackend>,
     /// Externally reachable base URL of the SCIM surface, used for `meta.location`.
-    pub base_url:      String,
+    pub base_url:       String,
+    /// How a refused request's client is named in its record, by the rate limiter's rule.
+    pub client_address: crate::middleware::ClientAddress,
 }
 
 impl std::fmt::Debug for ScimState {
@@ -149,9 +151,13 @@ fn store_error(e: &fraiseql_auth::AuthError) -> Response {
     }
 }
 
-/// The refusal of a request whose `Authorization` header is not `Bearer <token>`.
+/// The refusal of a request that sends no `Authorization` header.
 const CREDENTIAL_FORM_REQUIRED: &str =
     "Provisioning bearer token required: send `Authorization: Bearer <token>`";
+
+/// The refusal, and the record, of a request whose `Authorization` header is not a bearer
+/// credential, as on every other door.
+const MALFORMED: &str = crate::middleware::oidc_auth::MALFORMED;
 
 /// Authenticate the provisioning bearer token and attach the principal to the request.
 ///
@@ -163,11 +169,29 @@ async fn scim_auth_middleware(
     next: Next,
 ) -> Response {
     // Read as every transport reads a bearer credential: the `Bearer` scheme exactly, and a
-    // credential that is not empty. Anything else is refused naming the form expected.
+    // credential that is not empty. No header is refused naming the form expected; a header
+    // that is not a bearer credential is refused as malformed, and recorded.
     let token = match crate::admission::credential::authorization(request.headers()) {
         crate::admission::credential::Authorization::Bearer(token) => Some(token.to_string()),
-        crate::admission::credential::Authorization::Absent
-        | crate::admission::credential::Authorization::Malformed(_) => None,
+        crate::admission::credential::Authorization::Absent => None,
+        crate::admission::credential::Authorization::Malformed(_) => {
+            let peer = request
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|info| info.0.ip());
+            let origin = crate::middleware::oidc_auth::unauthenticated_origin(
+                &state.client_address,
+                request.headers(),
+                peer,
+            );
+            crate::middleware::oidc_auth::record_unauthenticated(&origin, MALFORMED);
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"")],
+                Json(error_response(401, MALFORMED, None)),
+            )
+                .into_response();
+        },
     };
 
     let Some(token) = token else {

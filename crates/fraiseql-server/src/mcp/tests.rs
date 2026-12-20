@@ -1119,6 +1119,43 @@ mod http_transport_tests {
         assert_eq!(session_count(&sessions).await, 0);
     }
 
+    /// An `Authorization` header that is not a bearer credential is refused as malformed, as
+    /// on every other door, and recorded once, naming no principal; an API key beside it
+    /// does not open the endpoint, and no session is opened.
+    #[tokio::test]
+    async fn a_header_that_is_not_a_bearer_credential_is_refused_as_malformed() {
+        use crate::admission::audit::captured;
+
+        let idp = TestIdp::start().await;
+        let endpoint = endpoint();
+        let sessions = Arc::new(LocalSessionManager::default());
+        for value in ["Basic dXNlcjpwYXNz", "Bearer ", "bearer x"] {
+            for key in [None, Some(STATIC_KEY)] {
+                let mut request =
+                    post("localhost", INITIALIZE, Some(("authorization", value.to_owned())));
+                if let Some(key) = key {
+                    request.headers_mut().insert("x-api-key", key.parse().unwrap());
+                }
+                captured::take_entries();
+                let (status, challenge, text) =
+                    send(required(&endpoint, &idp, &sessions), request).await;
+                let entries = captured::take_entries();
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{value} {key:?}: {text}");
+                assert_eq!(challenge.as_deref(), Some("Bearer error=\"invalid_request\""));
+                assert_eq!(text, super::super::http::MALFORMED, "{value} {key:?}");
+                assert_eq!(entries.len(), 1, "{value} {key:?}: {entries:?}");
+                assert_eq!(entries[0].operation, "authenticate", "{entries:?}");
+                assert_eq!(
+                    entries[0].error_message.as_deref(),
+                    Some(super::super::http::MALFORMED),
+                    "{entries:?}"
+                );
+                assert_eq!(entries[0].subject, None, "{entries:?}");
+            }
+        }
+        assert_eq!(session_count(&sessions).await, 0, "a refused request opened a session");
+    }
+
     /// The refusal does not touch a caller that has a credential: a bearer token, a static
     /// API key and a service-account secret each open exactly one session.
     #[tokio::test]

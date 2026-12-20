@@ -3112,6 +3112,18 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **MCP and SCIM refuse an `Authorization` header that is not a bearer credential as
+  malformed, and record it.** Under `[mcp] require_auth`, and on the SCIM provisioning
+  routes, an `Authorization` header of another scheme, with an empty credential, or with a
+  byte outside visible ASCII is answered `401` with `Invalid Authorization header format`
+  and the challenge `Bearer error="invalid_request"`, and records one `auth_failure` at
+  `authenticate` naming the client, as on every other door, whatever API key or
+  service-account secret is sent beside it. A request with no `Authorization` header is
+  answered by each door's rule for a missing credential.
+  **Migration:** a client that sends `Authorization: Bearer <token>`, or no `Authorization`
+  header, changes nothing. An MCP client that authenticates with an API key sends no
+  `Authorization` header beside it.
+
 - **The Arrow Flight handshake refuses a payload with a byte outside visible ASCII as malformed.**
   The handshake payload is now read by the rule an `authorization` value is read by on
   Flight's other calls: visible ASCII and horizontal tab only. A handshake payload with any

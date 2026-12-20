@@ -410,8 +410,8 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
-            Status(401, "Authentication required"),
-            Status(401, "Authentication required"),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
             Status(401, "Authentication required"),
         ],
         audit:     [
@@ -443,8 +443,8 @@ const ROWS: &[Row] = &[
             NotApplicable(HANDSHAKE),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
             NotApplicable(ENDPOINT_RESOLVES_NO_SUBJECT),
-            Status(401, "Authentication required"),
-            Status(401, "Authentication required"),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
             Status(401, "Authentication required"),
         ],
         audit:     [
@@ -476,8 +476,8 @@ const ROWS: &[Row] = &[
             OmittedField,
             ToolError(DENIED),
             ToolError(UNAVAILABLE),
-            Status(401, "Authentication required"),
-            Status(401, "Authentication required"),
+            Status(401, MALFORMED),
+            Status(401, MALFORMED),
             Status(401, "Authentication required"),
         ],
         audit:     [

@@ -36,8 +36,107 @@ mod router_construction {
             )),
             pool,
             base_url: "https://api.example.com/scim/v2".to_string(),
+            client_address: crate::middleware::ClientAddress::default(),
         };
         let _router = scim_router(state);
+    }
+}
+
+// ── credential ────────────────────────────────────────────────────────────────────
+
+mod credential {
+    //! The provisioning gate refuses a request by the credential it presents, before the
+    //! token store is asked.
+    #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
+
+    use std::{net::SocketAddr, sync::Arc};
+
+    use axum::{body::Body, extract::ConnectInfo, http::Request};
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt as _;
+
+    use crate::{
+        admission::audit::captured,
+        api::scim::{ScimState, scim_router},
+    };
+
+    /// The SCIM router over a pool no request here reaches.
+    fn router() -> axum::Router {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://scim:scim@127.0.0.1:1/scim")
+            .expect("lazy pool");
+        scim_router(ScimState {
+            tokens: Arc::new(fraiseql_auth::scim::PgScimTokenStore::new(pool.clone())),
+            session_store: Arc::new(fraiseql_auth::PostgresSessionStore::new(pool.clone())),
+            denial: None,
+            rbac: Arc::new(crate::api::rbac_management::db_backend::RbacDbBackend::new(
+                pool.clone(),
+            )),
+            pool,
+            base_url: "https://api.example.com/scim/v2".to_string(),
+            client_address: crate::middleware::ClientAddress::default(),
+        })
+    }
+
+    /// Status, `WWW-Authenticate`, body and records of a `GET /scim/v2/Users` sending
+    /// `authorization`, from `203.0.113.7`.
+    async fn send(authorization: Option<&[u8]>) -> (u16, String, String, Vec<String>) {
+        let mut request = Request::get("/scim/v2/Users");
+        if let Some(value) = authorization {
+            request = request
+                .header("authorization", axum::http::HeaderValue::from_bytes(value).unwrap());
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        let peer: SocketAddr = "203.0.113.7:443".parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        captured::take_entries();
+        let response = router().oneshot(request).await.unwrap();
+        let entries = captured::take_entries();
+        let status = response.status().as_u16();
+        let challenge = response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .map_or_else(String::new, |v| v.to_str().unwrap().to_owned());
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let records = entries
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}@{} {:?} {:?}",
+                    e.event_type.as_str(),
+                    e.operation,
+                    e.error_message,
+                    e.context
+                )
+            })
+            .collect();
+        (status, challenge, String::from_utf8_lossy(&body).into_owned(), records)
+    }
+
+    /// A header that is not a bearer credential, of another scheme or not visible ASCII, is
+    /// refused as malformed and recorded once, naming the client.
+    #[tokio::test]
+    async fn a_header_that_is_not_a_bearer_credential_is_refused_as_malformed_and_recorded() {
+        for value in [&b"Basic dXNlcjpwYXNz"[..], b"Bearer ", b"Bearer t\xf6ken"] {
+            let (status, challenge, body, records) = send(Some(value)).await;
+            assert_eq!(status, 401, "{value:?}: {body}");
+            assert_eq!(challenge, "Bearer error=\"invalid_request\"", "{value:?}");
+            assert!(body.contains(super::super::MALFORMED), "{value:?}: {body}");
+            assert_eq!(records.len(), 1, "{value:?}: {records:?}");
+            assert!(records[0].starts_with("auth_failure@authenticate "), "{records:?}");
+            assert!(records[0].contains(super::super::MALFORMED), "{records:?}");
+            assert!(records[0].contains("203.0.113.7"), "{records:?}");
+        }
+    }
+
+    /// No header is refused naming the form expected, as before, and writes no record.
+    #[tokio::test]
+    async fn no_header_is_refused_naming_the_form_expected() {
+        let (status, challenge, body, records) = send(None).await;
+        assert_eq!(status, 401, "{body}");
+        assert_eq!(challenge, "Bearer");
+        assert!(body.contains(super::super::CREDENTIAL_FORM_REQUIRED), "{body}");
+        assert!(records.is_empty(), "{records:?}");
     }
 }
 
