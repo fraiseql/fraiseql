@@ -35,6 +35,16 @@ pub fn secret_headers(state: &crate::routes::graphql::AppState) -> Vec<HeaderNam
     names
 }
 
+/// Whether `headers` present a credential, valid or not: an `Authorization` header, a
+/// `Cookie` header, or one of `secret_headers` ([`secret_headers`]).
+#[must_use]
+pub fn presented(headers: &HeaderMap, secret_headers: &[HeaderName]) -> bool {
+    [header::AUTHORIZATION, header::COOKIE]
+        .iter()
+        .chain(secret_headers)
+        .any(|name| headers.contains_key(name))
+}
+
 /// The secret a request carries on the header `name`: a service-account secret, an API key.
 ///
 /// The first value, as sent. `None` when the header is absent, not visible ASCII, or empty.

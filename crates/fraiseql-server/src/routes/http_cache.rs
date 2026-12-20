@@ -70,10 +70,7 @@ pub fn decide(answered: &Answered<'_>, headers: &HeaderMap, schema: &CompiledSch
     let Some(max_age) = answered.ttl.filter(|ttl| *ttl > 0) else {
         return Caching::NoStore;
     };
-    let credential = [header::AUTHORIZATION, header::COOKIE]
-        .iter()
-        .chain(answered.secret_headers)
-        .any(|name| headers.contains_key(name));
+    let credential = crate::admission::credential::presented(headers, answered.secret_headers);
     let session_header = schema
         .session_variables
         .variables

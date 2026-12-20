@@ -5746,9 +5746,9 @@ shard = "arrow-lib-refusal-records"
 
 [[site]]
 id = "http-cache.secret-headers-private"
-file = "crates/fraiseql-server/src/routes/http_cache.rs"
-function = "decide"
-anchor = ".chain(answered.secret_headers)"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "presented"
+anchor = ".chain(secret_headers)"
 mutant = ".chain(std::iter::once(&crate::service_account::SERVICE_ACCOUNT_HEADER))"
 killers = ["the_configured_api_key_header_is_a_credential"]
 shard = "server-lib-http-cache-secrets"
