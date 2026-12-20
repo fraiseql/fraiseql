@@ -707,8 +707,9 @@ const ROWS: &[Row] = &[
             PendingHeld,
             FlightRefused("PermissionDenied", DENIED),
             FlightRefused("Unavailable", UNAVAILABLE),
-            PendingHeld,
-            PendingHeld,
+            // The handshake payload is Flight's `Authorization` value.
+            FlightRefused("Unauthenticated", FLIGHT_MALFORMED),
+            FlightRefused("Unauthenticated", FLIGHT_MALFORMED),
             NotApplicable(FLIGHT_READS_NO_COOKIE),
         ],
         audit:     [
@@ -725,13 +726,15 @@ const ROWS: &[Row] = &[
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
-            Audit::Held,
-            Audit::Held,
+            AUTH_FAILURE,
+            AUTH_FAILURE,
             Audit::None(FLIGHT_READS_NO_COOKIE),
         ],
     },
 ];
 
+/// What the Flight handshake answers a payload that is not a bearer credential.
+const FLIGHT_MALFORMED: &str = "Invalid authentication format";
 const FLIGHT_NAMES_NO_TENANT: &str = "a Flight call names no tenant: the tenant is resolved \
                                       from the session's principal alone, with no request \
                                       hints, so a token of one tenant cannot ask for another";
@@ -2065,7 +2068,7 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
     let absent = answer(&rig, Door::StorageObject, other_tenant, "never-stored.txt").await;
     assert_eq!(foreign, absent, "another tenant's object answers unlike an absent one");
 
-    // Arrow Flight, on its own listener: the owner is served, then cases 1, 2 and 3.
+    // Arrow Flight, on its own listener: the owner is served, then cases 1, 2, 3, 8a and 8b.
     #[cfg(feature = "arrow")]
     {
         flight_serves_the_owner(&rig, &own, &mut failures).await;
@@ -2075,6 +2078,10 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
             (2, Some(suspended.as_str())),
         ] {
             check_flight(&rig, case, token, &mut failures).await;
+        }
+        // Cases 8a and 8b: the handshake payload, Flight's `Authorization` value, as given.
+        for (case, payload) in [(9, &not_a_bearer), (10, &not_visible_ascii)] {
+            check_flight_handshake(&rig, case, payload.as_bytes(), &mut failures).await;
         }
     }
     assert_no_failures(&failures);
@@ -3539,6 +3546,35 @@ async fn flight_call(
     }
 }
 
+/// A Flight handshake presenting `payload`, the whole payload as given: the status code
+/// and message it is refused with, or that it opened a session.
+#[cfg(feature = "arrow")]
+async fn flight_handshake(endpoint: &str, payload: &[u8]) -> String {
+    use fraiseql_arrow::{
+        arrow_flight::{HandshakeRequest, flight_service_client::FlightServiceClient},
+        tonic::{Request, transport::Endpoint},
+    };
+    use futures::StreamExt as _;
+
+    let channel = Endpoint::from_shared(endpoint.to_string()).unwrap().connect().await.unwrap();
+    let handshake = HandshakeRequest {
+        protocol_version: 0,
+        payload:          payload.to_vec().into(),
+    };
+    let answered = match FlightServiceClient::new(channel)
+        .handshake(Request::new(futures::stream::iter([handshake])))
+        .await
+    {
+        Ok(answers) => answers.into_inner().next().await,
+        Err(status) => Some(Err(status)),
+    };
+    match answered {
+        Some(Ok(_)) => "a session".to_string(),
+        Some(Err(status)) => format!("{:?} {}", status.code(), status.message()),
+        None => "the handshake answered nothing".to_string(),
+    }
+}
+
 /// The Arrow Flight row.
 #[cfg(feature = "arrow")]
 fn flight_row() -> &'static Row {
@@ -3569,6 +3605,22 @@ async fn check_flight(rig: &Rig, case: usize, token: Option<&str>, failures: &mu
         },
         other => panic!("arrow_flight case {case}: no driver for {other:?}"),
     }
+}
+
+/// Measure Flight's `case` from a handshake presenting `payload`, as its cell and its audit
+/// cell say.
+#[cfg(feature = "arrow")]
+async fn check_flight_handshake(
+    rig: &Rig,
+    case: usize,
+    payload: &[u8],
+    failures: &mut Vec<String>,
+) {
+    let row = flight_row();
+    drain();
+    let answer = flight_handshake(rig.flight.as_deref().unwrap(), payload).await;
+    assert_flight(row, case, row.cells[case], &answer);
+    check_audit(row, case, &[], failures);
 }
 
 /// Assert a Flight `cell` of `row` against `answer`.
