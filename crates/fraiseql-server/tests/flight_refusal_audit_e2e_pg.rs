@@ -322,7 +322,7 @@ async fn each_handshake_refusal_is_recorded_once_naming_its_client() {
     let expired = rig.mint("p3d-jti-expired", -3600);
     let kept = rig.mint("p3d-jti-non-ascii", 3600);
     let bearer = |token: &str| format!("Bearer {token}").into_bytes();
-    let cases: [(&str, Vec<u8>, &str, &str); 9] = [
+    let cases: [(&str, Vec<u8>, &str, &str); 12] = [
         ("198.51.100.11", Vec::new(), "", "Authentication required"),
         (
             "198.51.100.12",
@@ -343,6 +343,16 @@ async fn each_handshake_refusal_is_recorded_once_naming_its_client() {
         ("198.51.100.18", bearer(&kept.replacen('.', "\u{1}.", 1)), &kept, MALFORMED),
         // A token that validates, followed by a line break: no header value carries one.
         ("198.51.100.19", bearer(&format!("{kept}\r\n")), &kept, MALFORMED),
+        // The edges of visible ASCII: DEL is outside it; a tab is inside it, so a tab after
+        // the scheme is another scheme, and one inside a credential reaches the validator.
+        ("198.51.100.41", bearer(&format!("{kept}\u{7f}")), &kept, MALFORMED),
+        ("198.51.100.42", format!("Bearer\t{kept}").into_bytes(), &kept, MALFORMED),
+        (
+            "198.51.100.43",
+            bearer("p3d-flight-marker\tinner"),
+            "p3d-flight-marker\tinner",
+            "Token is invalid",
+        ),
         (
             "198.51.100.13",
             bearer("p3d-flight-marker-not-a-token"),

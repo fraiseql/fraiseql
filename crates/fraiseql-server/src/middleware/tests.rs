@@ -823,6 +823,48 @@ mod oidc_auth_tests {
         let token = extract_access_token_cookie(&headers);
         assert_eq!(token.as_deref(), Some("correct.token"));
     }
+
+    /// Each form the `Cookie` headers take, as the access-cookie reader reads them: the
+    /// first `Cookie` header only, the first `__Host-access_token` in it, its quotes
+    /// stripped, an empty value read as an empty token.
+    #[test]
+    fn each_form_of_the_cookie_headers_is_read_as_sent() {
+        let cases: [(&str, Vec<&[u8]>, Option<&str>); 10] = [
+            ("no cookie header", vec![], None),
+            ("the access cookie", vec![b"__Host-access_token=t0k"], Some("t0k")),
+            ("an empty value", vec![b"__Host-access_token="], Some("")),
+            ("a quoted value", vec![b"__Host-access_token=\"t0k\""], Some("t0k")),
+            (
+                "spaces around the pair",
+                vec![b"a=1;   __Host-access_token=t0k  ; b=2"],
+                Some("t0k"),
+            ),
+            (
+                "two access cookies",
+                vec![b"__Host-access_token=one; __Host-access_token=two"],
+                Some("one"),
+            ),
+            ("another name's prefix", vec![b"x__Host-access_token=t0k"], None),
+            ("in a second cookie header", vec![b"a=1", b"__Host-access_token=t0k"], None),
+            (
+                "in a first and a second header",
+                vec![b"__Host-access_token=one", b"__Host-access_token=two"],
+                Some("one"),
+            ),
+            (
+                "a first header that is not visible ASCII",
+                vec![b"a=\xf6; __Host-access_token=t0k"],
+                None,
+            ),
+        ];
+        for (form, values, expected) in cases {
+            let mut headers = axum::http::HeaderMap::new();
+            for value in values {
+                headers.append(header::COOKIE, axum::http::HeaderValue::from_bytes(value).unwrap());
+            }
+            assert_eq!(extract_access_token_cookie(&headers).as_deref(), expected, "{form}");
+        }
+    }
 }
 
 mod trace_tests {

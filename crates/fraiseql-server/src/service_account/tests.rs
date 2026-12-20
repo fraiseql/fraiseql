@@ -138,3 +138,33 @@ fn a_ceilingless_account_authenticates_with_no_authority() {
     assert!(ctx.scopes.is_empty(), "{:?}", ctx.scopes);
     assert!(ctx.tenant_id.is_none());
 }
+
+/// Each form the secret header's value takes, as the service-account reader reads it: the
+/// first value only, as sent but for an `ApiKey ` or `Bearer ` prefix in any case, a value
+/// that is not visible ASCII or is empty is no secret.
+#[test]
+fn each_form_of_the_secret_header_is_read_as_sent() {
+    let cases: [(&str, Vec<&[u8]>, bool, bool); 12] = [
+        ("absent", vec![], false, false),
+        ("empty", vec![b""], false, false),
+        ("the secret", vec![b"s3cret"], true, true),
+        ("a trailing space", vec![b"s3cret "], true, false),
+        ("a leading space", vec![b" s3cret"], true, false),
+        ("an ApiKey prefix", vec![b"ApiKey s3cret"], true, true),
+        ("a Bearer prefix in lower case", vec![b"bearer s3cret"], true, true),
+        ("a prefix and nothing after it", vec![b"Bearer "], true, false),
+        ("not visible ASCII", vec![b"s3cret\xf6"], false, false),
+        ("a tab inside", vec![b"s3\tcret"], true, false),
+        ("the secret, then another value", vec![b"s3cret", b"wrong"], true, true),
+        ("another value, then the secret", vec![b"wrong", b"s3cret"], true, false),
+    ];
+    let accounts = authenticator();
+    for (form, values, present, matches) in cases {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append("x-api-key", HeaderValue::from_bytes(value).unwrap());
+        }
+        assert_eq!(accounts.header_present(&headers), present, "{form}: present");
+        assert_eq!(accounts.authenticate(&headers).is_some(), matches, "{form}: matches");
+    }
+}

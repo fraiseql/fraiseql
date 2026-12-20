@@ -300,3 +300,6 @@ pub fn api_key_config_from_schema(
 }
 
 // ───────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod reader_tests;

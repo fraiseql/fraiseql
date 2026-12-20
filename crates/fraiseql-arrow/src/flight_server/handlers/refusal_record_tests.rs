@@ -226,6 +226,84 @@ async fn a_call_the_server_named_no_address_for_is_from_unknown() {
     );
 }
 
+/// Each form a call's `authorization` metadata takes: the token read, or the words the call
+/// is refused with and the refusal recorded. Of two values, the first is read.
+#[test]
+fn each_form_of_a_calls_authorization_is_read_answered_and_recorded() {
+    const FORMAT: &str = "Invalid authorization format, expected 'Bearer <token>'";
+    let malformed = CallRefusal::Malformed(Credential::Session);
+    let session = session_token();
+    let bearer = format!("Bearer {session}").into_bytes();
+    let cases: [(&str, Vec<Vec<u8>>, Result<&str, (&str, CallRefusal)>); 10] = [
+        (
+            "absent",
+            vec![],
+            Err((
+                "Missing authorization header - perform handshake first",
+                CallRefusal::Absent(Credential::Session),
+            )),
+        ),
+        ("another scheme", vec![b"Basic p3d".to_vec()], Err((FORMAT, malformed))),
+        (
+            "the scheme in lower case",
+            vec![b"bearer p3d".to_vec()],
+            Err((FORMAT, malformed)),
+        ),
+        ("an empty credential", vec![b"Bearer ".to_vec()], Err((FORMAT, malformed))),
+        (
+            "a tab after the scheme",
+            vec![b"Bearer\tp3d".to_vec()],
+            Err((FORMAT, malformed)),
+        ),
+        (
+            "a value that is not visible ASCII",
+            vec![b"Bearer t\xf6ken".to_vec()],
+            Err(("Invalid authorization header encoding", malformed)),
+        ),
+        ("a bearer credential", vec![bearer.clone()], Ok(&session)),
+        (
+            "a bearer credential in surrounding whitespace",
+            vec![format!("Bearer \t {session} ").into_bytes()],
+            Ok(&session),
+        ),
+        (
+            "a bearer credential, then another",
+            vec![bearer.clone(), b"Basic p3d".to_vec()],
+            Ok(&session),
+        ),
+        (
+            "another scheme, then a bearer credential",
+            vec![b"Basic p3d".to_vec(), bearer],
+            Err((FORMAT, malformed)),
+        ),
+    ];
+    for (form, values, expected) in cases {
+        let (svc, recorded) = recording(service());
+        let mut request = Request::new(());
+        for value in values {
+            let value = tonic::metadata::AsciiMetadataValue::try_from(value.as_slice()).unwrap();
+            request.metadata_mut().append("authorization", value);
+        }
+        let request = from(request, "192.0.2.69");
+        let read = SessionGate::for_call(&svc, &request).call_token(&request);
+        match expected {
+            Ok(token) => {
+                assert_eq!(read.unwrap(), token, "{form}");
+                assert_eq!(taken(&recorded), [], "{form}");
+            },
+            Err((words, refusal)) => {
+                let status = read.expect_err(form);
+                assert_eq!(
+                    (status.code(), status.message()),
+                    (tonic::Code::Unauthenticated, words),
+                    "{form}"
+                );
+                assert_eq!(taken(&recorded), [(refusal, "192.0.2.69".to_string(), None)], "{form}");
+            },
+        }
+    }
+}
+
 /// Every handler reads a call's session token through the gate, so no refusal of a token
 /// can go unrecorded: the token reader is called once in the handlers, by
 /// `SessionGate::call_token`.
