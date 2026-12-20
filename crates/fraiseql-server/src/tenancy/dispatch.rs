@@ -211,26 +211,12 @@ fn charge_registry(
 }
 
 /// The meter a request whose cost the engine scores read by read lends with its request
-/// budget, charging the tenant's budgets as [`charge_cost_budget`] does: the per-request
-/// budget bounds the request's running total, and the per-minute window takes each charge
-/// as the read it scores resolves. A request refused partway keeps what its earlier reads
-/// were charged.
+/// budget, for `key` and `actor`, charging the tenant's budgets as [`charge_cost_budget`]
+/// does: the per-request budget bounds the request's running total, and the per-minute
+/// window takes each charge as the read it scores resolves. A request refused partway
+/// keeps what its earlier reads were charged.
 ///
-/// `None` when the request names no registered tenant with a cost budget.
-#[must_use]
-pub fn cost_meter(
-    state: &AppState,
-    tenant_key: Option<&str>,
-    security_context: Option<&fraiseql_core::security::SecurityContext>,
-) -> Option<Arc<dyn fraiseql_core::security::CostMeter>> {
-    registry_cost_meter(
-        state.tenant_registry()?,
-        tenant_key?,
-        security_context.map(fraiseql_core::security::SecurityContext::actor_type),
-    )
-}
-
-/// [`cost_meter`] over `registry`, for `key` and `actor`.
+/// `None` when `key` has no cost budget.
 #[must_use]
 pub fn registry_cost_meter(
     registry: &Arc<TenantExecutorRegistry>,
@@ -240,7 +226,7 @@ pub fn registry_cost_meter(
     tenant_cost_meter(registry, key, actor).map(|meter| meter as _)
 }
 
-/// The meter a request's `before:mutation` hooks' reads are charged to: [`cost_meter`]'s,
+/// The meter a request's `before:mutation` hooks' reads are charged to: [`registry_cost_meter`]'s,
 /// with `admitted`, what the request's admission charged its document, already counted
 /// toward its per-request budget, so that budget bounds the document and its hooks' reads
 /// together. `Unmetered` when the request names no registered tenant with a cost budget.
@@ -283,7 +269,7 @@ fn admitted_meter(
     fraiseql_core::security::RequestReadMeter::from_meter(meter.map(|meter| meter as _))
 }
 
-/// The meter [`cost_meter`] lends, as itself, for a transport that records what its
+/// The meter [`registry_cost_meter`] lends, as itself, for a transport that records what its
 /// admission charged after building it ([`TenantCostMeter::admitted`]).
 #[must_use]
 pub fn tenant_cost_meter(
@@ -302,7 +288,7 @@ pub fn tenant_cost_meter(
     }))
 }
 
-/// See [`cost_meter`].
+/// See [`registry_cost_meter`].
 pub struct TenantCostMeter {
     registry: Arc<TenantExecutorRegistry>,
     key:      String,

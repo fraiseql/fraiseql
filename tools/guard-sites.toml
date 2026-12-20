@@ -680,11 +680,11 @@ killers = ["a_spent_window_refuses_its_own_tenant_alone"]
 shard = "grpc-cost-budgets"
 
 [[site]]
-id = "cost-meter.dispatch"
-file = "crates/fraiseql-server/src/tenancy/dispatch.rs"
+id = "cost-meter.tenant"
+file = "crates/fraiseql-server/src/admission/mod.rs"
 function = "cost_meter"
-anchor = "registry_cost_meter(\n        state.tenant_registry()?,"
-mutant = "registry_cost_meter(\n        state.tenant_registry().filter(|_| false)?,"
+anchor = "dispatch::registry_cost_meter(\n            state.tenant_registry()?,"
+mutant = "dispatch::registry_cost_meter(\n            state.tenant_registry().filter(|_| false)?,"
 killers = ["a_tenants_rest_reads_are_charged_to_its_cost_window"]
 shard = "tenant-rest"
 

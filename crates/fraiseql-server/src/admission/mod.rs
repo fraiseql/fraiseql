@@ -517,15 +517,20 @@ impl Tenant {
     }
 
     /// The meter a request whose cost the engine scores read by read lends with its request
-    /// budget: `dispatch::cost_meter`, keyed on the principal's actor class. `None`
-    /// when the tenant has no cost budget.
+    /// budget: `dispatch::registry_cost_meter` over the state's registry, keyed on the
+    /// principal's actor class. `None` when the request names no registered tenant with a
+    /// cost budget.
     #[must_use]
     pub fn cost_meter(
         &self,
         state: &AppState,
         security_context: Option<&SecurityContext>,
     ) -> Option<std::sync::Arc<dyn fraiseql_core::security::CostMeter>> {
-        dispatch::cost_meter(state, self.key(), security_context)
+        dispatch::registry_cost_meter(
+            state.tenant_registry()?,
+            self.key()?,
+            security_context.map(SecurityContext::actor_type),
+        )
     }
 
     /// Charge the tenant's cost budget with the operation's estimated `cost`, keyed on the
