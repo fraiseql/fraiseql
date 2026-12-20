@@ -31,6 +31,8 @@ mod admitted;
 #[cfg(feature = "grpc")]
 mod admitter;
 pub mod audit;
+#[cfg(feature = "arrow")]
+pub(crate) mod flight;
 pub(crate) mod revocation;
 
 use axum::http::HeaderMap;
@@ -745,6 +747,10 @@ pub(crate) async fn identify_stored(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "arrow"))]
+#[path = "flight_tests.rs"]
+mod flight_tests;
 
 #[cfg(test)]
 #[path = "audit_guard_tests.rs"]

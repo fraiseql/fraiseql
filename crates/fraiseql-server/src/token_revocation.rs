@@ -694,19 +694,6 @@ impl TokenRejection {
     }
 }
 
-/// The revocation check of a transport outside this crate (Arrow Flight): the store's
-/// verdict, worded as the HTTP transports word it.
-impl fraiseql_core::security::TokenRevocationCheck for TokenRevocationManager {
-    fn check<'a>(
-        &'a self,
-        jti: Option<&'a str>,
-        sub: &'a str,
-        iat: Option<i64>,
-    ) -> fraiseql_core::security::BoxFuture<'a, Result<(), &'static str>> {
-        Box::pin(async move { self.check_token(jti, sub, iat).await.map_err(|r| r.reason()) })
-    }
-}
-
 // ───────────────────────────────────────────────────────────────
 // Builder from compiled schema
 // ───────────────────────────────────────────────────────────────

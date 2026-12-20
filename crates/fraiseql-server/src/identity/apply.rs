@@ -19,8 +19,7 @@ use std::{
 // type, so "generic body, no actor-table oracle" stays a single decision.
 pub use fraiseql_core::security::EnrichmentOutcome;
 use fraiseql_core::security::{
-    ActorType, BoxFuture, ENRICHED_NAMESPACE_PREFIX, EnrichmentMark, IdentityEnricher,
-    SecurityContext,
+    ActorType, ENRICHED_NAMESPACE_PREFIX, EnrichmentMark, SecurityContext,
 };
 
 use super::{failure::IdentityResolution, resolver::IdentityResolver};
@@ -265,17 +264,4 @@ fn claims_for_binding(
         claims.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     claims.entry("claims".to_owned()).or_insert(serde_json::Value::Object(snapshot));
     claims
-}
-
-/// The Flight transport's route to the same resolution every other transport uses
-/// (#1349).
-///
-/// `fraiseql-arrow` cannot depend on this crate, so it holds an
-/// [`IdentityEnricher`] and the server hands it this. The body is
-/// `resolve_request_identity` verbatim — not a second implementation, which is the
-/// shape #1336 was.
-impl IdentityEnricher for RequestIdentity {
-    fn enrich<'a>(&'a self, ctx: &'a mut SecurityContext) -> BoxFuture<'a, EnrichmentOutcome> {
-        Box::pin(resolve_request_identity(self, Some(ctx)))
-    }
 }

@@ -492,13 +492,19 @@ async fn a_refused_exchange_request_is_recorded_as_from_the_client_that_opened_i
     })
     .await
     .unwrap();
-    let ended = loop {
-        match answers.next().await {
-            Some(Ok(_)) => {},
-            Some(Err(status)) => break status,
-            None => panic!("the exchange ended without refusing the carried request"),
+    // Bounded: an exchange that keeps serving the carried request never ends on its own,
+    // since this test holds the sender open.
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            match answers.next().await {
+                Some(Ok(_)) => {},
+                Some(Err(status)) => break status,
+                None => panic!("the exchange ended without refusing the carried request"),
+            }
         }
-    };
+    })
+    .await
+    .expect("the exchange kept serving the carried request after its bearer was revoked");
     assert_eq!(ended.code(), Code::Unauthenticated, "{ended}");
     assert_eq!(
         the_record_from(client, &[&session]),

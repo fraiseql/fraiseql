@@ -468,6 +468,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- stored_caller:: --test-threads=1"
 
 [[shard]]
+name = "server-lib-flight-admission"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features arrow,auth --lib -- admission::flight_tests"
+
+[[shard]]
 name = "server-lib-admission"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- admission:: --test-threads=1"
@@ -2692,6 +2697,51 @@ killers = [
   "stored_caller::tests::each_refusal_of_a_stored_caller_writes_its_one_record",
 ]
 shard = "server-lib-stored-caller"
+
+[[site]]
+id = "revocation.flight.adapter"
+file = "crates/fraiseql-server/src/admission/flight.rs"
+function = "check"
+anchor = ".map_err(|rejection| rejection.reason())"
+mutant = ".map_or(Ok(()), |()| Ok(()))"
+killers = [
+  "admission::flight_tests::the_revocation_check_answers_as_the_store_words_it",
+]
+shard = "server-lib-flight-admission"
+
+[[site]]
+id = "revocation.flight.wired"
+file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
+function = "wire_policy"
+anchor = "flight_service.set_revocation_check(crate::admission::flight::revocation_check(manager));"
+mutant = "let _ = crate::admission::flight::revocation_check(manager);"
+killers = [
+  "each_handshake_refusal_is_recorded_once_naming_its_client",
+  "each_session_refusal_is_recorded_once_naming_its_client",
+]
+shard = "flight-audit"
+
+[[site]]
+id = "identity.flight.adapter"
+file = "crates/fraiseql-server/src/admission/flight.rs"
+function = "enrich"
+anchor = "Box::pin(crate::identity::resolve_request_identity(&self.0, Some(ctx)))"
+mutant = "Box::pin(crate::identity::resolve_request_identity(&self.0, None))"
+killers = [
+  "admission::flight_tests::the_identity_enricher_answers_as_the_resolver_does",
+]
+shard = "server-lib-flight-admission"
+
+[[site]]
+id = "identity.flight.wired"
+file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
+function = "wire_policy"
+anchor = "flight_service.set_identity_enricher(crate::admission::flight::identity_enricher(\n            app_state.identity.clone(),\n        ));"
+mutant = "let _ = &app_state.identity;"
+killers = [
+  "case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transport",
+]
+shard = "matrix"
 
 [[site]]
 id = "audit.function.replay"

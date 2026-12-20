@@ -123,7 +123,9 @@ fn wire_policy(
 
     #[cfg(feature = "auth")]
     if !app_state.identity.is_empty() {
-        flight_service.set_identity_enricher(std::sync::Arc::new(app_state.identity.clone()));
+        flight_service.set_identity_enricher(crate::admission::flight::identity_enricher(
+            app_state.identity.clone(),
+        ));
         info!("Arrow Flight resolves identity before dispatch (#1349)");
     }
 
@@ -131,7 +133,7 @@ fn wire_policy(
     // `/graphql` does: a revoked token opens no session, and a session ends at its next
     // call once the token it was opened with is revoked.
     if let Some(manager) = app_state.revocation_manager.clone() {
-        flight_service.set_revocation_check(manager);
+        flight_service.set_revocation_check(crate::admission::flight::revocation_check(manager));
         info!("Arrow Flight consults the token revocation store");
     }
 
