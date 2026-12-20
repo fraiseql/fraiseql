@@ -759,5 +759,9 @@ mod tests;
 mod flight_tests;
 
 #[cfg(test)]
+#[path = "admission_calls_guard_tests.rs"]
+mod admission_calls_guard_tests;
+
+#[cfg(test)]
 #[path = "audit_guard_tests.rs"]
 mod audit_guard_tests;

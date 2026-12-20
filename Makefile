@@ -1404,6 +1404,20 @@ lint-principal-producers:
 test-principal-producers-gate:
 	@bash tools/tests/principal_producers_test.sh
 
+# Gate: a request's credential, identity, client address and cost meter are read in
+# admission (and core's classifier), or at a site tools/admission-calls.allow lists with
+# why. Positional: a reference in code, never a comment or a string. The server's
+# `admission_calls_guard_tests` applies the same rules with `syn` in the Test leg.
+.PHONY: lint-admission-calls
+lint-admission-calls:
+	@python3 tools/check-admission-calls.py
+
+# The red capability of the gate above, on the fixture both checkers share: each site in
+# its expected.txt, and none of the twins beside them.
+.PHONY: test-admission-calls-gate
+test-admission-calls-gate:
+	@bash tools/tests/admission_calls_test.sh
+
 # Gate: a validator built without a schema scores a list written without a page as one row,
 # so the schema-less constructors (`without_schema`) are held to tests and the tools that
 # read no schema. A server or executor that built one would admit what its limit refuses.
@@ -2285,6 +2299,10 @@ shell-gates: test-ddl-lock-gate
 # every request reading no enriched field exactly as one that runs it does.
 shell-gates: lint-principal-producers
 shell-gates: test-principal-producers-gate
+
+# A request's credential and identity are read in admission, or at a listed site.
+shell-gates: lint-admission-calls
+shell-gates: test-admission-calls-gate
 shell-gates: lint-schema-less-scoring
 shell-gates: test-schema-less-scoring-gate
 

@@ -1,0 +1,11 @@
+crates/fraiseql-core/src/security/sibling.rs | read | bearer_credential
+crates/fraiseql-server/src/admission/credential.rs | cookie | get:cookie
+crates/fraiseql-server/src/routes/injected.rs | cookie | get:cookie
+crates/fraiseql-server/src/routes/injected.rs | enrich_all | resolve_request_identity
+crates/fraiseql-server/src/routes/injected.rs | held | name:authorization
+crates/fraiseql-server/src/routes/injected.rs | logged | bearer_credential
+crates/fraiseql-server/src/routes/injected.rs | logged_field | bearer_credential
+crates/fraiseql-server/src/routes/injected.rs | secret | get:header_name
+crates/fraiseql-server/src/routes/injected.rs | token | get:authorization
+crates/fraiseql-server/src/routes/injected.rs | withdraw | check_token
+stale | crates/fraiseql-server/src/routes/listed.rs | gone | get:cookie

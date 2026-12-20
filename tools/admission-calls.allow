@@ -1,0 +1,26 @@
+# Where a request's credential, identity, client address and cost meter may be read.
+#
+# Read by tools/check-admission-calls.py (ShellGates) and by the server's
+# `admission::admission_calls_guard_tests` (`syn`); both apply the rules in the gate's
+# docstring. A site is a reference to `check_token`, `resolve_request_identity`,
+# `bearer_credential`, `extract_real_ip` or `registry_cost_meter`; a `get`, `get_all` or
+# `contains_key` of the `Authorization` or `Cookie` header or of a `header_name` field; or
+# any other reference to the `AUTHORIZATION` or `COOKIE` header name that is not a write.
+#
+#   owner | <directory>/ or <file> | <site>,<site> | why every function there may
+#   site  | <file> | <function> | <site> | why this one may
+#
+# A listed site that no longer exists fails, as does a site that is not listed.
+
+owner | crates/fraiseql-server/src/admission/ | check_token,resolve_request_identity,registry_cost_meter,get:authorization,get:cookie,get_all:cookie,contains_key:authorization,contains_key:cookie,get:header_name,name:authorization,name:cookie | admission is where a request's credential and identity are read
+owner | crates/fraiseql-core/src/security/authorization.rs | bearer_credential | core's classifier of an `Authorization` value, shared by the server and Flight
+
+site | crates/fraiseql-arrow/src/flight_server/auth.rs | extract_session_token | get:authorization | Flight's call metadata, handed whole to core's classifier; the arrow crate cannot call the server's admission
+site | crates/fraiseql-auth/src/login_binding.rs | matches | get_all:cookie | the login-binding cookie of the auth crate's own PKCE flow, which the server's admission does not read
+site | crates/fraiseql-auth/src/session_cookies.rs | refresh_token_cookie | get_all:cookie | the refresh cookie of the auth crate's own session flow, scoped to its refresh path; not a credential admission reads
+site | crates/fraiseql-server/src/middleware/cors.rs | cors_layer_restricted_with | name:authorization | the request headers a CORS preflight may name; nothing is read
+site | crates/fraiseql-server/src/middleware/rate_limit/middleware_fn.rs | of | extract_real_ip | the client-address rule itself, `ClientAddress::of`, which admission calls
+site | crates/fraiseql-server/src/middleware/rate_limit/middleware_fn.rs | rate_limit_middleware | extract_real_ip | the HTTP rate limiter keys its buckets by the same rule, before any door admits
+site | crates/fraiseql-server/src/routes/http_cache.rs | decide | name:authorization | presence only: a response to a request that sent a credential is not stored in a shared cache
+site | crates/fraiseql-server/src/routes/http_cache.rs | decide | name:cookie | presence only: a response to a request that sent a cookie is not stored in a shared cache
+site | crates/fraiseql-server/src/server/capabilities/arrow_flight/limits.rs | call | contains_key:authorization | presence only: a call that sent no credential is limited by its address, before the session gate reads it

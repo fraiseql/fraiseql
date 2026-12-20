@@ -1,0 +1,74 @@
+//! A transport that reads its own credential. `check_token` in a doc comment is not a
+//! site, nor is `headers.get(header::COOKIE)`.
+
+use axum::http::header::{self, AUTHORIZATION};
+
+use crate::token_revocation::check_token;
+
+/// The revocation store, called directly.
+async fn withdraw(store: &Store, jti: &str) -> bool {
+    store.check_token(Some(jti), "sub", None).await.is_ok()
+}
+
+/// The identity resolver, passed as a value.
+fn enrich_all(items: Vec<Item>) {
+    items.iter().for_each(crate::identity::resolve_request_identity);
+}
+
+/// The access cookie, read by hand.
+fn cookie(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::COOKIE)?.to_str().ok()
+}
+
+/// A call's `authorization` metadata, by literal, in another case.
+fn token(request: &Request) -> Option<&MetadataValue> {
+    request.metadata().get("Authorization")
+}
+
+impl Reader {
+    /// A service account's secret header, read by hand.
+    fn secret<'h>(&self, headers: &'h HeaderMap) -> Option<&'h HeaderValue> {
+        headers.get(&self.header_name)
+    }
+}
+
+/// The header name held in a value, then read under another name.
+fn held(headers: &HeaderMap) -> bool {
+    let name = AUTHORIZATION;
+    headers.contains_key(name)
+}
+
+/// Inside a macro whose arguments are expressions.
+fn logged(value: &str) {
+    tracing::debug!("{:?}", bearer_credential(value));
+}
+
+/// Inside a macro whose arguments are not all expressions.
+fn logged_field(value: &str) {
+    tracing::debug!(token = ?bearer_credential(value), "read");
+}
+
+/// Twins: each is accepted.
+fn twins(headers: &mut HeaderMap, client: &Client, url: &str, token: &str) {
+    // check_token(..) and headers.get(header::COOKIE) in a comment are not sites;
+    let _ = "nor is store.check_token( or headers.get(header::AUTHORIZATION) in a string";
+    headers.insert(header::AUTHORIZATION, value());
+    headers.append(header::SET_COOKIE, value());
+    let _ = client.get(url).header("Authorization", format!("Bearer {token}"));
+    let _ = headers.get(header::CONTENT_TYPE);
+    let _ = headers.get("x-request-id");
+    let _ = headers.get(&self.tenant_header);
+}
+
+#[cfg(test)]
+mod tests {
+    fn reads(headers: &HeaderMap, store: &Store) {
+        let _ = headers.get(header::COOKIE);
+        let _ = store.check_token(None, "sub", None);
+    }
+}
+
+#[cfg(test)]
+fn helper(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+}

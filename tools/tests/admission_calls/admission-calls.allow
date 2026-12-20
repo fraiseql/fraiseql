@@ -1,0 +1,8 @@
+# The fixture's allowlist: tools/tests/admission_calls_test.sh and the server's
+# `admission_calls_guard_tests` both read it.
+
+owner | crates/fraiseql-server/src/admission/ | get:authorization,check_token | the fixture's admission reads its header
+owner | crates/fraiseql-core/src/security/bearer.rs | bearer_credential | the fixture's classifier of an `Authorization` value, one file
+
+site | crates/fraiseql-server/src/routes/listed.rs | presence | contains_key:cookie | presence only, listed with why it may
+site | crates/fraiseql-server/src/routes/listed.rs | gone | get:cookie | listed, and no longer reading: stale
