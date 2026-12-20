@@ -129,6 +129,12 @@ impl ApiKeyAuthenticator {
         })
     }
 
+    /// The header an API key is read from: `[security.api_keys] header`.
+    #[must_use]
+    pub const fn header_name(&self) -> &HeaderName {
+        &self.header_name
+    }
+
     /// Attach the Postgres-backed store (`storage = "postgres"`, #627).
     #[must_use]
     pub fn with_postgres(mut self, store: PgApiKeyStore) -> Self {
@@ -241,9 +247,15 @@ impl std::fmt::Debug for ApiKeyAuthenticator {
 /// `read:*`, for another module's tests.
 #[cfg(test)]
 pub(crate) fn static_key_authenticator(key: &str) -> ApiKeyAuthenticator {
+    static_key_authenticator_on("x-api-key", key)
+}
+
+/// [`static_key_authenticator`], reading the key from the header `header`.
+#[cfg(test)]
+pub(crate) fn static_key_authenticator_on(header: &str, key: &str) -> ApiKeyAuthenticator {
     ApiKeyAuthenticator::from_config(&ApiKeyConfig {
         enabled:        true,
-        header:         "x-api-key".into(),
+        header:         header.into(),
         hash_algorithm: "sha256".into(),
         storage:        "env".into(),
         static_keys:    vec![StaticApiKeyConfig {

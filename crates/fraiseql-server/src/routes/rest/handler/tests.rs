@@ -1583,7 +1583,7 @@ mod unapplicable_filter {
     ///
     /// That is the whole fixture design: any assertion below can be attributed to the
     /// flag, because there is nothing else for it to be attributed to.
-    fn two_routes() -> CompiledSchema {
+    pub(super) fn two_routes() -> CompiledSchema {
         let mut filterable = TestQueryBuilder::new("rows", "Row")
             .returns_list(true)
             .with_sql_source("v_row")
@@ -1870,5 +1870,43 @@ mod unapplied_embedding_pages {
     #[test]
     fn lenient_handling_ignores_it() {
         assert!(refuse_unapplied_embedding_pages(&[], &pages(&["posts"]), true).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod secret_headers {
+    use std::sync::Arc;
+
+    use axum::http::HeaderMap;
+    use fraiseql_core::runtime::Executor;
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    use super::unapplicable_filter::two_routes;
+    use crate::routes::rest::{
+        handler::{RestHandler, RestResponse},
+        resource::RestRouteTable,
+    };
+
+    /// A handler built with [`RestHandler::new`] alone, told no secret headers, still reads
+    /// `x-api-key` as a credential: a cacheable read carrying it is answered `private`,
+    /// and the same read without it `public`.
+    #[tokio::test]
+    async fn a_handler_told_no_secret_headers_still_reads_the_api_key_header() {
+        let mut schema = two_routes();
+        let mut rest_config = schema.rest_config.clone().unwrap();
+        rest_config.default_cache_ttl = 60;
+        schema.rest_config = Some(rest_config.clone());
+        let executor = Arc::new(Executor::new(schema.clone(), Arc::new(FailingAdapter::new())));
+        let route_table = RestRouteTable::from_compiled_schema(&schema).unwrap();
+        let handler = RestHandler::new(&executor, &schema, &rest_config, &route_table);
+        let cache_control = |response: &RestResponse| {
+            response.headers.get("cache-control").unwrap().to_str().unwrap().to_owned()
+        };
+        let anonymous = handler.handle_get("/fixed", &[], &HeaderMap::new(), None).await.unwrap();
+        assert!(cache_control(&anonymous).starts_with("public"), "{}", cache_control(&anonymous));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", "k".parse().unwrap());
+        let keyed = handler.handle_get("/fixed", &[], &headers, None).await.unwrap();
+        assert!(cache_control(&keyed).starts_with("private"), "{}", cache_control(&keyed));
     }
 }

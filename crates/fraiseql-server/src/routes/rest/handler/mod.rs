@@ -54,12 +54,17 @@ pub struct RestHandler<'a> {
     pub(super) tenant:            Option<&'a str>,
     /// Charged with the cost the engine scores for each read, beside `per_request_max`.
     pub(super) cost_meter:        Option<Arc<dyn fraiseql_core::security::CostMeter>>,
+    /// The headers the deployment reads an API key or a service-account secret from, which
+    /// make a read's response private and are named in its `Vary`. The service-account
+    /// header from [`Self::new`] on, so a handler that is never told the deployment's
+    /// headers still reads `x-api-key` as a credential.
+    pub(super) secret_headers:    Vec<axum::http::HeaderName>,
 }
 
 impl<'a> RestHandler<'a> {
     /// Create a new REST handler.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         executor: &'a Arc<Executor>,
         schema: &'a CompiledSchema,
         config: &'a RestConfig,
@@ -73,7 +78,18 @@ impl<'a> RestHandler<'a> {
             idempotency_store: None,
             tenant: None,
             cost_meter: None,
+            secret_headers: vec![crate::service_account::SERVICE_ACCOUNT_HEADER],
         }
+    }
+
+    /// Read a credential from `secret_headers` as well as `Authorization` and `Cookie` when
+    /// deciding whether a read's response may be stored in a shared cache: the deployment's
+    /// [`secret_headers`](crate::admission::credential::secret_headers), which hold the
+    /// service-account header.
+    #[must_use]
+    pub fn with_secret_headers(mut self, secret_headers: Vec<axum::http::HeaderName>) -> Self {
+        self.secret_headers = secret_headers;
+        self
     }
 
     /// Lend `meter` with the request budget, so the tenant's cost budgets are charged what

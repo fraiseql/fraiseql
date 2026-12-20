@@ -3112,6 +3112,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **A cacheable read treats the configured API-key header as a credential.** On
+  `/graphql` and REST, a `GET` response is `private` when the request carries a
+  credential, and a reusable one names the credential headers in `Vary`: `Authorization`,
+  `Cookie`, `x-api-key`, which service accounts present their secret on, and the header
+  `[security.api_keys] header` names.
+  **Migration:** none. A deployment that reads API keys from another header finds it in
+  `Vary`, and a request carrying it is answered `private`.
+
 - **A bearer token beside a service-account secret is recorded at `authenticate` on every
   transport.** MCP and storage recorded this refusal's `auth_failure` at the step
   `service_account`; they now record it at `authenticate`, as `/graphql`, REST and the other

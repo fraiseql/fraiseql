@@ -138,12 +138,12 @@ document.
 | to a `POST` or `QUERY`, or an SSE stream | `no-store` |
 | carrying `errors`, even with `data` | `no-store` |
 | to an operation one of whose root fields has no `cache_ttl_seconds`, or `0` | `no-store` |
-| to a caller with a principal, an `Authorization` header, a cookie or an `X-API-Key`; to a tenant (by `X-Tenant-ID` or `Host`); under a schema reading a session variable from a header | `private, max-age=<ttl>` |
+| to a caller with a principal, an `Authorization` header, a cookie, an `X-API-Key` or the `[security.api_keys] header`; to a tenant (by `X-Tenant-ID` or `Host`); under a schema reading a session variable from a header | `private, max-age=<ttl>` |
 | otherwise | `public, max-age=<ttl>` |
 
 `<ttl>` is the smallest TTL among the operation's root fields. `Vary` lists `Authorization`,
-`Cookie`, `X-API-Key`, `X-Tenant-ID`, and every header the schema reads a locale or a
-session variable from.
+`Cookie`, `X-API-Key`, the `[security.api_keys] header` when it is another, `X-Tenant-ID`,
+and every header the schema reads a locale or a session variable from.
 
 A REST `GET` is decided by the same table, with three differences:
 

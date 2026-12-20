@@ -404,7 +404,7 @@ fn with_caching(
         Ok(http) => http,
         Err(error) => axum::response::IntoResponse::into_response(error),
     };
-    http_cache::apply(http.headers_mut(), http_cache::Caching::NoStore, None, &[]);
+    http_cache::apply(http.headers_mut(), http_cache::Caching::NoStore, None, &[], &[]);
     http
 }
 
@@ -654,7 +654,7 @@ async fn execute_admitted(
             crate::routes::idempotency::IdempotencyCheck::Replay(stored) => {
                 debug!("Replaying stored response for repeated Idempotency-Key mutation");
                 let mut headers = HeaderMap::new();
-                http_cache::apply(&mut headers, http_cache::Caching::NoStore, None, &[]);
+                http_cache::apply(&mut headers, http_cache::Caching::NoStore, None, &[], &[]);
                 return Ok(Answer {
                     response: ResponseBody::Value(stored.body.unwrap_or(serde_json::Value::Null)),
                     headers,
@@ -874,6 +874,7 @@ async fn execute_admitted(
     }
 
     // #1564: only a GET response may be stored, and only as `http_cache` decides.
+    let secret_headers = crate::admission::credential::secret_headers(&state);
     let caching = if method == Method::Get {
         let response_json = tree(response, &state)?;
         let caching = http_cache::decide(
@@ -883,6 +884,7 @@ async fn execute_admitted(
                 principal,
                 tenant: tenant.key().is_some(),
                 s_maxage: None,
+                secret_headers: &secret_headers,
             },
             headers,
             executor.public_schema(),
@@ -893,7 +895,13 @@ async fn execute_admitted(
         http_cache::Caching::NoStore
     };
     let mut cache_headers = HeaderMap::new();
-    http_cache::apply(&mut cache_headers, caching, Some(executor.public_schema()), &[]);
+    http_cache::apply(
+        &mut cache_headers,
+        caching,
+        Some(executor.public_schema()),
+        &secret_headers,
+        &[],
+    );
 
     Ok(Answer {
         response,

@@ -1,7 +1,7 @@
 //! [`authorization`] against each form an `Authorization` header takes.
 #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 
 use super::{Authorization, Malformed, authorization};
 
@@ -129,4 +129,39 @@ async fn a_header_read_off_the_wire_classifies_as_its_text() {
     // the tab as a bearer credential, the 128 above ASCII as not visible ASCII.
     assert_eq!(read("same Bearer"), 96, "{answers:?}");
     assert_eq!(read("same Malformed(NotVisibleAscii)"), 128, "{answers:?}");
+}
+
+/// The secret headers are the service-account header, always, and the API-key header the
+/// deployment configures, once.
+#[test]
+fn the_secret_headers_are_the_service_account_and_the_configured_api_key_header() {
+    use std::sync::Arc;
+
+    use fraiseql_core::{runtime::Executor, schema::CompiledSchema};
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+
+    use crate::{
+        api_key::static_key_authenticator_on, routes::graphql::AppState,
+        service_account::SERVICE_ACCOUNT_HEADER,
+    };
+
+    let state = || {
+        AppState::new(Arc::new(Executor::read_only(
+            CompiledSchema::default(),
+            Arc::new(FailingAdapter::new()),
+        )))
+    };
+    assert_eq!(super::secret_headers(&state()), [SERVICE_ACCOUNT_HEADER]);
+    let custom = state()
+        .with_api_key_authenticator(Arc::new(static_key_authenticator_on("x-client-key", "k")));
+    assert_eq!(
+        super::secret_headers(&custom),
+        [
+            SERVICE_ACCOUNT_HEADER,
+            HeaderName::from_static("x-client-key")
+        ]
+    );
+    let shared =
+        state().with_api_key_authenticator(Arc::new(static_key_authenticator_on("x-api-key", "k")));
+    assert_eq!(super::secret_headers(&shared), [SERVICE_ACCOUNT_HEADER]);
 }

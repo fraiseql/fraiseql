@@ -22,6 +22,19 @@ pub fn authorization(headers: &HeaderMap) -> Authorization<'_> {
     )
 }
 
+/// The headers other than `Authorization` and `Cookie` that a credential is read from: the
+/// service-account header, always, and the API-key header `state` is configured with.
+#[must_use]
+pub fn secret_headers(state: &crate::routes::graphql::AppState) -> Vec<HeaderName> {
+    let mut names = vec![crate::service_account::SERVICE_ACCOUNT_HEADER];
+    if let Some(keys) = &state.api_key_authenticator {
+        if !names.contains(keys.header_name()) {
+            names.push(keys.header_name().clone());
+        }
+    }
+    names
+}
+
 /// The secret a request carries on the header `name`: a service-account secret, an API key.
 ///
 /// The first value, as sent. `None` when the header is absent, not visible ASCII, or empty.

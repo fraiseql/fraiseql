@@ -462,8 +462,32 @@ mod http_cache {
         assert_eq!(sent.cache_control(), "public, max-age=60");
         let vary = sent.headers.get("vary").unwrap().to_str().unwrap();
         for name in ["Authorization", "Cookie", "X-API-Key", "X-Tenant-ID"] {
-            assert!(vary.contains(name), "Vary names {name}: {vary}");
+            assert!(
+                vary.split(',').any(|named| named.trim().eq_ignore_ascii_case(name)),
+                "Vary names {name}: {vary}"
+            );
         }
+    }
+
+    /// Where API keys are read from a header of the deployment's choosing, a reusable
+    /// answer varies on that header too.
+    #[tokio::test]
+    async fn an_anonymous_get_varies_on_the_configured_api_key_header() {
+        let (router, _) = router_with(
+            |_| {},
+            |state| {
+                state.with_api_key_authenticator(Arc::new(
+                    crate::api_key::static_key_authenticator_on("x-client-key", "k"),
+                ))
+            },
+        );
+        let sent = send(&router, "GET", &get_uri("{ users { id } }"), None, &[], None).await;
+        assert_eq!(sent.cache_control(), "public, max-age=60", "{}", sent.body);
+        let vary = sent.headers.get("vary").unwrap().to_str().unwrap();
+        assert!(
+            vary.split(',').any(|named| named.trim() == "x-client-key"),
+            "Vary names the configured header: {vary}"
+        );
     }
 
     #[tokio::test]

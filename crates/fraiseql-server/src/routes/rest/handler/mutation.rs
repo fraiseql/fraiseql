@@ -184,6 +184,7 @@ impl RestHandler<'_> {
             crate::routes::http_cache::Caching::NoStore,
             None,
             &[],
+            &[],
         );
 
         let status =
@@ -301,6 +302,7 @@ impl RestHandler<'_> {
             crate::routes::http_cache::Caching::NoStore,
             None,
             &[],
+            &[],
         );
 
         Ok(RestResponse {
@@ -376,6 +378,7 @@ impl RestHandler<'_> {
                     &mut response_headers,
                     crate::routes::http_cache::Caching::NoStore,
                     None,
+                    &[],
                     &[],
                 );
 
@@ -456,6 +459,7 @@ impl RestHandler<'_> {
                     &mut response_headers,
                     crate::routes::http_cache::Caching::NoStore,
                     None,
+                    &[],
                     &[],
                 );
 

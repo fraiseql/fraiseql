@@ -14,14 +14,15 @@
 //!
 //! "An identity" is any credential the server reads, whether or not it authenticated:
 //! a security context, an `Authorization` header, a cookie (the OIDC middleware reads
-//! `__Host-access_token`), or an `X-API-Key`. Marking such a response `public` would let a
-//! shared cache store it under its URL and hand it to the next caller.
+//! `__Host-access_token`), or the header the deployment reads an API key or a
+//! service-account secret from. Marking such a response `public` would let a shared cache
+//! store it under its URL and hand it to the next caller.
 //!
 //! `Vary` names every request header that can change the answer: the credentials, the
 //! tenant header, the headers the schema reads a locale or a session variable from, and
 //! the transport's own negotiation headers.
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 use fraiseql_core::schema::{CompiledSchema, LocaleSource, SessionVariableSource};
 
 /// Whether, and by whom, a response may be stored.
@@ -46,16 +47,19 @@ pub enum Caching {
 /// What a `GET` response's caching is decided from.
 pub struct Answered<'a> {
     /// The response body.
-    pub body:      &'a serde_json::Value,
+    pub body:           &'a serde_json::Value,
     /// [`Executor::response_cache_ttl`](fraiseql_core::runtime::Executor::response_cache_ttl)
     /// for the executed operation.
-    pub ttl:       Option<u64>,
+    pub ttl:            Option<u64>,
     /// Whether the request carried a resolved principal.
-    pub principal: bool,
+    pub principal:      bool,
     /// Whether the request was dispatched to a tenant.
-    pub tenant:    bool,
+    pub tenant:         bool,
     /// `s-maxage` for a `public` answer (REST's `cdn_max_age`).
-    pub s_maxage:  Option<u64>,
+    pub s_maxage:       Option<u64>,
+    /// The headers the deployment reads an API key or a service-account secret from
+    /// ([`secret_headers`](crate::admission::credential::secret_headers)).
+    pub secret_headers: &'a [HeaderName],
 }
 
 /// The caching a `GET` response may carry; see the module documentation.
@@ -68,8 +72,8 @@ pub fn decide(answered: &Answered<'_>, headers: &HeaderMap, schema: &CompiledSch
     };
     let credential = [header::AUTHORIZATION, header::COOKIE]
         .iter()
-        .any(|name| headers.contains_key(name))
-        || headers.contains_key("x-api-key");
+        .chain(answered.secret_headers)
+        .any(|name| headers.contains_key(name));
     let session_header = schema
         .session_variables
         .variables
@@ -92,12 +96,14 @@ pub fn decide(answered: &Answered<'_>, headers: &HeaderMap, schema: &CompiledSch
 
 /// Set `Cache-Control` (and, on a reusable response, `Vary`) on `headers`.
 ///
-/// `negotiated` names the transport's own request headers that select a representation
-/// (REST's `Accept` and `Prefer`).
+/// `secret_headers` are the headers the deployment reads an API key or a service-account
+/// secret from, and `negotiated` names the transport's own request headers that select a
+/// representation (REST's `Accept` and `Prefer`).
 pub fn apply(
     headers: &mut HeaderMap,
     caching: Caching,
     schema: Option<&CompiledSchema>,
+    secret_headers: &[HeaderName],
     negotiated: &[&str],
 ) {
     let value = match caching {
@@ -121,7 +127,7 @@ pub fn apply(
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return;
     }
-    if let Ok(vary) = HeaderValue::from_str(&vary(schema, negotiated)) {
+    if let Ok(vary) = HeaderValue::from_str(&vary(schema, secret_headers, negotiated)) {
         headers.insert(header::VARY, vary);
     } else {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -129,13 +135,14 @@ pub fn apply(
 }
 
 /// The request headers that can change a response under `schema`.
-fn vary(schema: Option<&CompiledSchema>, negotiated: &[&str]) -> String {
-    let mut names = vec![
-        "Authorization".to_string(),
-        "Cookie".to_string(),
-        "X-API-Key".to_string(),
-        "X-Tenant-ID".to_string(),
-    ];
+fn vary(
+    schema: Option<&CompiledSchema>,
+    secret_headers: &[HeaderName],
+    negotiated: &[&str],
+) -> String {
+    let mut names = vec!["Authorization".to_string(), "Cookie".to_string()];
+    names.extend(secret_headers.iter().map(ToString::to_string));
+    names.push("X-Tenant-ID".to_string());
     names.extend(negotiated.iter().map(ToString::to_string));
     if let Some(schema) = schema {
         if let Some(locale) = schema.locale.as_ref() {

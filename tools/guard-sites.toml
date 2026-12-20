@@ -473,6 +473,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- stored_caller:: --test-threads=1"
 
 [[shard]]
+name = "server-lib-http-cache-secrets"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- routes::http_cache routes::graphql::handler::tests::http_cache admission::credential::tests::the_secret_headers routes::rest::handler::tests::secret_headers"
+
+[[shard]]
 name = "server-lib-ambiguous-step"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- a_bearer_beside_a_service_account_secret_is_refused_as_ambiguous"
@@ -5738,6 +5743,59 @@ anchor = "\"Invalid authorization format, expected 'Bearer <token>'\","
 mutant = "\"Invalid authorization header encoding\","
 killers = ["each_form_of_a_calls_authorization_is_read_answered_and_recorded"]
 shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "http-cache.secret-headers-private"
+file = "crates/fraiseql-server/src/routes/http_cache.rs"
+function = "decide"
+anchor = ".chain(answered.secret_headers)"
+mutant = ".chain(std::iter::once(&crate::service_account::SERVICE_ACCOUNT_HEADER))"
+killers = ["the_configured_api_key_header_is_a_credential"]
+shard = "server-lib-http-cache-secrets"
+
+[[site]]
+id = "http-cache.secret-headers-vary"
+file = "crates/fraiseql-server/src/routes/http_cache.rs"
+function = "vary"
+anchor = "names.extend(secret_headers.iter()"
+mutant = "names.extend(std::iter::once(&crate::service_account::SERVICE_ACCOUNT_HEADER)"
+killers = [
+  "the_configured_api_key_header_is_a_credential",
+  "an_anonymous_get_varies_on_the_configured_api_key_header",
+]
+shard = "server-lib-http-cache-secrets"
+
+[[site]]
+id = "http-cache.secret-headers-api-key"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "secret_headers"
+anchor = "names.push(keys.header_name().clone());"
+mutant = "let _ = keys;"
+killers = [
+  "the_secret_headers_are_the_service_account_and_the_configured_api_key_header",
+  "an_anonymous_get_varies_on_the_configured_api_key_header",
+]
+shard = "server-lib-http-cache-secrets"
+
+[[site]]
+id = "http-cache.rest-handler-default"
+file = "crates/fraiseql-server/src/routes/rest/handler/mod.rs"
+function = "new"
+anchor = "secret_headers: vec![crate::service_account::SERVICE_ACCOUNT_HEADER],"
+mutant = "secret_headers: Vec::new(),"
+killers = ["a_handler_told_no_secret_headers_still_reads_the_api_key_header"]
+shard = "server-lib-http-cache-secrets"
+
+[[site]]
+id = "http-cache.secret-headers-service-account"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "secret_headers"
+anchor = "let mut names = vec![crate::service_account::SERVICE_ACCOUNT_HEADER];"
+mutant = "let mut names: Vec<HeaderName> = Vec::new();"
+killers = [
+  "the_secret_headers_are_the_service_account_and_the_configured_api_key_header",
+]
+shard = "server-lib-http-cache-secrets"
 
 [[site]]
 id = "credential.ambiguous.step"

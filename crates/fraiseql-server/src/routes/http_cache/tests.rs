@@ -1,10 +1,17 @@
 //! Tests for the HTTP cache decision.
 
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use fraiseql_core::schema::{CompiledSchema, SessionVariableMapping, SessionVariableSource};
 use serde_json::json;
 
 use super::{Answered, Caching, apply, decide};
+use crate::service_account::SERVICE_ACCOUNT_HEADER;
+
+/// The headers a deployment with no API-key header configured reads a secret from.
+static SECRET_HEADERS: [HeaderName; 1] = [SERVICE_ACCOUNT_HEADER];
+
+/// A deployment whose API keys are read from `x-client-key`.
+const CLIENT_KEY: HeaderName = HeaderName::from_static("x-client-key");
 
 fn answered(body: &serde_json::Value) -> Answered<'_> {
     Answered {
@@ -13,12 +20,27 @@ fn answered(body: &serde_json::Value) -> Answered<'_> {
         principal: false,
         tenant: false,
         s_maxage: Some(600),
+        secret_headers: &SECRET_HEADERS,
     }
 }
 
 fn cache_control(caching: Caching, negotiated: &[&str]) -> (String, String) {
+    cache_control_reading(caching, &SECRET_HEADERS, negotiated)
+}
+
+fn cache_control_reading(
+    caching: Caching,
+    secret_headers: &[HeaderName],
+    negotiated: &[&str],
+) -> (String, String) {
     let mut headers = HeaderMap::new();
-    apply(&mut headers, caching, Some(&CompiledSchema::default()), negotiated);
+    apply(
+        &mut headers,
+        caching,
+        Some(&CompiledSchema::default()),
+        secret_headers,
+        negotiated,
+    );
     let header = |name| {
         headers
             .get(name)
@@ -102,7 +124,42 @@ fn an_answer_with_errors_stores_nothing() {
 #[test]
 fn vary_names_the_transports_negotiation_headers_once() {
     let (_, vary) = cache_control(Caching::Private { max_age: 1 }, &["Accept", "accept"]);
-    assert_eq!(vary, "Authorization, Cookie, X-API-Key, X-Tenant-ID, Accept");
+    assert_eq!(vary, "Authorization, Cookie, x-api-key, X-Tenant-ID, Accept");
+}
+
+/// The header a deployment reads its API keys from is a credential: a request carrying it
+/// is answered privately, and a reusable answer varies on it.
+#[test]
+fn the_configured_api_key_header_is_a_credential() {
+    let body = json!({ "data": {} });
+    let secret_headers = [SERVICE_ACCOUNT_HEADER, CLIENT_KEY];
+    let mut facts = answered(&body);
+    facts.secret_headers = &secret_headers;
+    let mut headers = HeaderMap::new();
+    headers.insert(CLIENT_KEY, HeaderValue::from_static("k"));
+    let caching = decide(&facts, &headers, &CompiledSchema::default());
+    assert_eq!(caching, Caching::Private { max_age: 60 });
+    let (_, vary) = cache_control_reading(caching, &secret_headers, &[]);
+    assert_eq!(vary, "Authorization, Cookie, x-api-key, x-client-key, X-Tenant-ID");
+    let (_, vary) = cache_control_reading(
+        Caching::Public {
+            max_age:  1,
+            s_maxage: None,
+        },
+        &secret_headers,
+        &[],
+    );
+    assert!(vary.contains("x-client-key"), "{vary}");
+}
+
+/// The service-account header is a credential whatever API-key header is configured.
+#[test]
+fn the_service_account_header_is_a_credential() {
+    let body = json!({ "data": {} });
+    let mut headers = HeaderMap::new();
+    headers.insert(SERVICE_ACCOUNT_HEADER, HeaderValue::from_static("k"));
+    let caching = decide(&answered(&body), &headers, &CompiledSchema::default());
+    assert_eq!(caching, Caching::Private { max_age: 60 });
 }
 
 #[test]

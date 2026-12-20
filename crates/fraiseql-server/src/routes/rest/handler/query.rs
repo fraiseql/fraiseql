@@ -856,15 +856,16 @@ impl RestHandler<'_> {
         );
         let caching = crate::routes::http_cache::decide(
             &crate::routes::http_cache::Answered {
-                body:      &body,
-                ttl:       if period_flags {
+                body:           &body,
+                ttl:            if period_flags {
                     None
                 } else {
                     query_match.query_def.cache_ttl_seconds.or(Some(self.config.default_cache_ttl))
                 },
-                principal: security_context.is_some(),
-                tenant:    self.tenant.is_some(),
-                s_maxage:  self.config.cdn_max_age,
+                principal:      security_context.is_some(),
+                tenant:         self.tenant.is_some(),
+                s_maxage:       self.config.cdn_max_age,
+                secret_headers: &self.secret_headers,
             },
             headers,
             self.schema,
@@ -873,6 +874,7 @@ impl RestHandler<'_> {
             &mut response_headers,
             caching,
             Some(self.schema),
+            &self.secret_headers,
             &["Accept", "Prefer"],
         );
 

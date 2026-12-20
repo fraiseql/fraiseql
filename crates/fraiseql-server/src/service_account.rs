@@ -51,7 +51,7 @@ use tracing::{debug, warn};
 use crate::api_key::sha256_hash;
 
 /// The header a service account presents its secret on (shared with static API keys).
-const SA_HEADER: &str = "x-api-key";
+pub const SERVICE_ACCOUNT_HEADER: HeaderName = HeaderName::from_static("x-api-key");
 
 /// A `[service_accounts.<name>]` config block. Holds only **non-secret** material — the
 /// secret plaintext lives in the environment variable named by `secret_env`.
@@ -139,7 +139,7 @@ impl ServiceAccountAuthenticator {
         if resolved.is_empty() {
             return None;
         }
-        let header_name = HeaderName::from_static(SA_HEADER);
+        let header_name = SERVICE_ACCOUNT_HEADER;
         Some(Arc::new(Self {
             header_name,
             accounts: resolved,

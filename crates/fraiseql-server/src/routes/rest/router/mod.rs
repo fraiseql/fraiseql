@@ -428,14 +428,16 @@ type TenantRouteCache =
 /// Holds the tenant dispatch, and with it the tenant's concurrency permit, for the whole
 /// request, exactly as `/graphql` does.
 struct RestScope {
-    executor:    Arc<Executor>,
-    route_table: Arc<RestRouteTable>,
+    executor:       Arc<Executor>,
+    route_table:    Arc<RestRouteTable>,
     /// The tenant key the request resolved to, which scopes its idempotency keys: two
     /// callers addressed to different tenants never replay each other's responses.
-    tenant:      Option<String>,
+    tenant:         Option<String>,
     /// Charged with the cost of the request's reads, when its tenant has a cost budget.
-    cost_meter:  Option<Arc<dyn fraiseql_core::security::CostMeter>>,
-    _dispatch:   Option<crate::tenancy::dispatch::TenantDispatch>,
+    cost_meter:     Option<Arc<dyn fraiseql_core::security::CostMeter>>,
+    /// The headers the deployment reads an API key or a service-account secret from.
+    secret_headers: Vec<axum::http::HeaderName>,
+    _dispatch:      Option<crate::tenancy::dispatch::TenantDispatch>,
 }
 
 impl RestScope {
@@ -456,6 +458,7 @@ impl RestScope {
     ) -> RestHandler<'a> {
         RestHandler::new(&self.executor, schema, config, &self.route_table)
             .with_cost_meter(self.cost_meter.clone())
+            .with_secret_headers(self.secret_headers.clone())
     }
 }
 
@@ -507,11 +510,12 @@ impl RestState {
         // anonymous callers choosing `X-Tenant-ID` values.
         let (Some(key), Some(_)) = (tenant.key(), self.app.tenant_registry()) else {
             return Ok(RestScope {
-                executor:    Arc::clone(&self.executor),
-                route_table: Arc::clone(&self.route_table),
-                tenant:      tenant.key().map(str::to_owned),
-                cost_meter:  None,
-                _dispatch:   None,
+                executor:       Arc::clone(&self.executor),
+                route_table:    Arc::clone(&self.route_table),
+                tenant:         tenant.key().map(str::to_owned),
+                cost_meter:     None,
+                secret_headers: crate::admission::credential::secret_headers(&self.app),
+                _dispatch:      None,
             });
         };
         let dispatch = tenant
@@ -524,6 +528,7 @@ impl RestState {
             route_table,
             tenant: Some(key.to_string()),
             cost_meter: tenant.cost_meter(&self.app, security_context),
+            secret_headers: crate::admission::credential::secret_headers(&self.app),
             _dispatch: Some(dispatch),
         })
     }
@@ -723,6 +728,7 @@ fn export_response(mut headers: axum::http::HeaderMap, body: Body) -> Response {
         &mut headers,
         crate::routes::http_cache::Caching::NoStore,
         None,
+        &[],
         &[],
     );
     let mut response = Response::new(body);
