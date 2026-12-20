@@ -473,6 +473,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- stored_caller:: --test-threads=1"
 
 [[shard]]
+name = "server-lib-ambiguous-step"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- a_bearer_beside_a_service_account_secret_is_refused_as_ambiguous"
+
+[[shard]]
 name = "server-lib-malformed-doors"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- api::scim::tests::credential mcp::tests::http_transport_tests::"
@@ -5733,6 +5738,15 @@ anchor = "\"Invalid authorization format, expected 'Bearer <token>'\","
 mutant = "\"Invalid authorization header encoding\","
 killers = ["each_form_of_a_calls_authorization_is_read_answered_and_recorded"]
 shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "credential.ambiguous.step"
+file = "crates/fraiseql-server/src/admission/mod.rs"
+function = "service_account"
+anchor = "audit::refused(&refusal, origin, audit::AUTHENTICATE, None);"
+mutant = "audit::refused(&refusal, origin, audit::IDENTIFY, None);"
+killers = ["a_bearer_beside_a_service_account_secret_is_refused_as_ambiguous"]
+shard = "server-lib-ambiguous-step"
 
 [[site]]
 id = "credential.mcp.malformed-refused"

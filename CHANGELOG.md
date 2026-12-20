@@ -3112,6 +3112,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **A bearer token beside a service-account secret is recorded at `authenticate` on every
+  transport.** MCP and storage recorded this refusal's `auth_failure` at the step
+  `service_account`; they now record it at `authenticate`, as `/graphql`, REST and the other
+  routes behind the OIDC layer do. The record's secret type stays `service_account`, and
+  the answer is unchanged.
+  **Migration:** an audit query that selected this refusal by the step `service_account`
+  selects it by `authenticate` and the secret type `service_account`.
+
 - **The access cookie is read from every `Cookie` header, and an empty one is no
   credential.** Where a mount reads the `__Host-access_token` cookie, and where the rate
   limiter keys a request on its subject, the cookie is found in any `Cookie` header the

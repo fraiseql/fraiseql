@@ -287,7 +287,7 @@ pub fn service_account(
         SaAuth::Authenticated(ctx) => Ok(Some(*ctx)),
         SaAuth::Ambiguous => {
             let refusal = Refusal::AmbiguousCredentials;
-            audit::refused(&refusal, origin, "service_account", None);
+            audit::refused(&refusal, origin, audit::AUTHENTICATE, None);
             Err(refusal)
         },
         SaAuth::NoSecret | SaAuth::Unmatched => Ok(None),

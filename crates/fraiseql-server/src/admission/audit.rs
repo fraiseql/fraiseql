@@ -111,6 +111,10 @@ pub fn requested_tenant(headers: &HeaderMap) -> Option<String> {
     })
 }
 
+/// The step a credential refusal is recorded at, on every transport: a credential that is
+/// absent, malformed, ambiguous or does not validate.
+pub const AUTHENTICATE: &str = "authenticate";
+
 /// The step an identity refusal is recorded at, on every transport.
 pub const IDENTIFY: &str = "identify";
 

@@ -1387,10 +1387,19 @@ mod credential_tests {
     async fn a_bearer_beside_a_service_account_secret_is_refused_as_ambiguous() {
         let idp = TestIdp::start().await;
         let bearer = idp.token("alice", "jti-ambiguous");
+        crate::admission::audit::captured::take_entries();
         assert_eq!(
             text(&call_as(&idp, Some(bearer), Some(ACCOUNT_SECRET)).await),
             AMBIGUOUS_CREDENTIALS
         );
+        // Recorded at the step every transport records a credential refusal at.
+        let records: Vec<_> = crate::admission::audit::captured::take_entries()
+            .iter()
+            .map(|e| {
+                format!("{}@{}/{}", e.event_type.as_str(), e.operation, e.secret_type.as_str())
+            })
+            .collect();
+        assert_eq!(records, ["auth_failure@authenticate/service_account"]);
     }
 
     #[tokio::test]

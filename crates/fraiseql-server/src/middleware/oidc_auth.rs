@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The step a refusal made here is recorded at.
-pub(crate) const STEP: &str = "authenticate";
+pub(crate) const STEP: &str = audit::AUTHENTICATE;
 
 /// Who sent a request no principal authenticated, as the record of its refusal names
 /// them: the client address `client_address` reads from `headers` and `peer`.

@@ -134,7 +134,7 @@ mod storage_admission {
             )
         );
         #[cfg(feature = "auth")]
-        assert_eq!(recorded(), ["auth_failure@service_account/service_account"]);
+        assert_eq!(recorded(), ["auth_failure@authenticate/service_account"]);
     }
 
     /// The refusal records this test's thread wrote, as `event@step/secret`.
