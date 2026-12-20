@@ -32,6 +32,21 @@ impl Reader {
     }
 }
 
+/// The service-account header, by its constant.
+fn account(headers: &HeaderMap) -> Option<&HeaderValue> {
+    headers.get(&crate::service_account::SERVICE_ACCOUNT_HEADER)
+}
+
+/// The service-account header, by literal, in another case.
+fn account_literal(headers: &HeaderMap) -> bool {
+    headers.contains_key("X-Api-Key")
+}
+
+/// A configured secret header, by the authenticator's accessor.
+fn configured<'h>(keys: &Keys, headers: &'h HeaderMap) -> Option<&'h HeaderValue> {
+    headers.get(keys.header_name())
+}
+
 /// The header name held in a value, then read under another name.
 fn held(headers: &HeaderMap) -> bool {
     let name = AUTHORIZATION;
@@ -58,6 +73,9 @@ fn twins(headers: &mut HeaderMap, client: &Client, url: &str, token: &str) {
     let _ = headers.get(header::CONTENT_TYPE);
     let _ = headers.get("x-request-id");
     let _ = headers.get(&self.tenant_header);
+    headers.insert(SERVICE_ACCOUNT_HEADER, value());
+    let _ = headers.get("x-api-key-id");
+    let _ = headers.get(keys.header_name_of(tenant));
 }
 
 #[cfg(test)]

@@ -19,8 +19,10 @@ A *site* is one of these, in code position (never a comment, a string's text or 
    the name.
 2. A `.get(..)`, `.get_all(..)` or `.contains_key(..)` whose first argument names the
    `Authorization` or `Cookie` header (a path ending in `AUTHORIZATION` or `COOKIE`, or
-   the string literal `"authorization"` or `"cookie"` in any case), or a header-name field
-   (`header_name`). The site is `method:authorization`, `method:cookie` or
+   the string literal `"authorization"` or `"cookie"` in any case), the service-account
+   header (a path ending in `SERVICE_ACCOUNT_HEADER`, or the literal `"x-api-key"` in any
+   case), or a configured secret header (a `header_name` field or a `.header_name()`
+   call). The site is `method:authorization`, `method:cookie`, `method:x-api-key` or
    `method:header_name`.
 3. Any other reference to a path ending in `AUTHORIZATION` or `COOKIE`, unless it is the
    whole first argument of a write (`.insert(..)`, `.append(..)`, `.header(..)`): a header
@@ -44,7 +46,7 @@ and a review reads it instead:
 - a header taken out by a literal name, `.remove("authorization")`, and read from there;
 - a `HeaderName::from_static(..)` held in a value and read later through the value;
 - `headers.iter()` filtered by name;
-- a read keyed by a name from configuration, other than a `header_name` field.
+- a read keyed by a name from configuration, other than a `header_name` field or call.
 
 `ADMISSION_CALLS_ROOT` points the gate at another directory, which holds its own
 `admission-calls.allow` and its sources under `crates/`, for its tests.
@@ -77,8 +79,9 @@ READ = re.compile(r"\.\s*(get|get_all|contains_key)\s*(?:::\s*<[^>]*>\s*)?\(")
 WRITE = re.compile(r"\.\s*(insert|append|header)\s*\(")
 MENTION = re.compile(r"(?<![\w:])(?:\w+\s*::\s*)*(AUTHORIZATION|COOKIE)(?!\w)")
 HEADER_PATH = re.compile(r"^&?\s*(?:\w+\s*::\s*)*(AUTHORIZATION|COOKIE)$")
-FIELD = re.compile(r"^&?\s*(?:\w+\s*\.\s*)*(header_name)$")
-HEADERS = {"authorization", "cookie"}
+SECRET_PATH = re.compile(r"^&?\s*(?:\w+\s*::\s*)*SERVICE_ACCOUNT_HEADER$")
+FIELD = re.compile(r"^&?\s*(?:\w+\s*(?:\(\s*\))?\s*\.\s*)*header_name(?:\s*\(\s*\))?$")
+HEADERS = {"authorization", "cookie", "x-api-key"}
 SKIPPED_CRATES = ("fraiseql-test-support", "fraiseql-test-utils")
 
 
@@ -107,8 +110,9 @@ def read_site(src, method: str, start: int, end: int) -> str | None:
     m = HEADER_PATH.match(argument)
     if m:
         return f"{method}:{m.group(1).lower()}"
-    m = FIELD.match(argument)
-    if m:
+    if SECRET_PATH.match(argument):
+        return f"{method}:x-api-key"
+    if FIELD.match(argument):
         return f"{method}:header_name"
     if argument.lstrip("&").strip() == "":
         for at, stop, body in src.literals:

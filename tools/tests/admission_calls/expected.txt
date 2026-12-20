@@ -1,5 +1,8 @@
 crates/fraiseql-core/src/security/sibling.rs | read | bearer_credential
 crates/fraiseql-server/src/admission/credential.rs | cookie | get:cookie
+crates/fraiseql-server/src/routes/injected.rs | account | get:x-api-key
+crates/fraiseql-server/src/routes/injected.rs | account_literal | contains_key:x-api-key
+crates/fraiseql-server/src/routes/injected.rs | configured | get:header_name
 crates/fraiseql-server/src/routes/injected.rs | cookie | get:cookie
 crates/fraiseql-server/src/routes/injected.rs | enrich_all | resolve_request_identity
 crates/fraiseql-server/src/routes/injected.rs | held | name:authorization

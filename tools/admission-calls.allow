@@ -4,7 +4,8 @@
 # `admission::admission_calls_guard_tests` (`syn`); both apply the rules in the gate's
 # docstring. A site is a reference to `check_token`, `resolve_request_identity`,
 # `bearer_credential`, `extract_real_ip` or `registry_cost_meter`; a `get`, `get_all` or
-# `contains_key` of the `Authorization` or `Cookie` header or of a `header_name` field; or
+# `contains_key` of the `Authorization`, `Cookie` or service-account header or of a
+# `header_name` field or call; or
 # any other reference to the `AUTHORIZATION` or `COOKIE` header name that is not a write.
 #
 #   owner | <directory>/ or <file> | <site>,<site> | why every function there may

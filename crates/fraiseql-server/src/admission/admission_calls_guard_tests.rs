@@ -40,8 +40,9 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
 }
 
 /// The header an expression names: `authorization` or `cookie` for a path ending in
-/// `AUTHORIZATION` or `COOKIE` or for a literal naming either, `header_name` for a
-/// header-name field.
+/// `AUTHORIZATION` or `COOKIE` or for a literal naming either, `x-api-key` for a path ending
+/// in `SERVICE_ACCOUNT_HEADER` or for that literal, `header_name` for a header-name field or
+/// a `.header_name()` call.
 fn header_named(expr: &syn::Expr) -> Option<String> {
     match expr {
         syn::Expr::Reference(r) => header_named(&r.expr),
@@ -50,6 +51,7 @@ fn header_named(expr: &syn::Expr) -> Option<String> {
             let last = p.path.segments.last()?.ident.to_string();
             match last.as_str() {
                 "AUTHORIZATION" | "COOKIE" => Some(last.to_lowercase()),
+                "SERVICE_ACCOUNT_HEADER" => Some("x-api-key".to_string()),
                 "header_name" if p.path.segments.len() == 1 => Some(last),
                 _ => None,
             }
@@ -58,12 +60,17 @@ fn header_named(expr: &syn::Expr) -> Option<String> {
             syn::Member::Named(name) if name == "header_name" => Some(name.to_string()),
             _ => None,
         },
+        syn::Expr::MethodCall(call) if call.method == "header_name" && call.args.is_empty() => {
+            Some("header_name".to_string())
+        },
         syn::Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(s),
             ..
         }) => {
             let value = s.value().to_lowercase();
-            ["authorization", "cookie"].contains(&value.as_str()).then_some(value)
+            ["authorization", "cookie", "x-api-key"]
+                .contains(&value.as_str())
+                .then_some(value)
         },
         _ => None,
     }
