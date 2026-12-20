@@ -99,7 +99,10 @@ where
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let before = req.uri().path() == HANDSHAKE
-            || !req.headers().contains_key(http::header::AUTHORIZATION);
+            || matches!(
+                crate::admission::credential::authorization(req.headers()),
+                crate::admission::credential::Authorization::Absent
+            );
         // The client address by the HTTP and gRPC rule: proxy headers count only from a
         // trusted proxy, and the peer otherwise. Read once: the limit below charges it, and
         // the call's refusals are recorded as from it.
