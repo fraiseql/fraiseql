@@ -5,35 +5,20 @@
 //! as its own wire words it.
 
 use axum::http::{HeaderMap, header};
+pub use fraiseql_core::security::{Authorization, Malformed};
 
-/// What a request's `Authorization` header holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Authorization<'a> {
-    /// No `Authorization` header.
-    Absent,
-    /// An `Authorization` header that is not a bearer credential: another scheme, an empty
-    /// credential, or a value that is not visible ASCII.
-    Malformed,
-    /// A bearer credential: the token, its surrounding whitespace not part of it.
-    Bearer(&'a str),
-}
-
-/// Classify the `Authorization` header of `headers`.
+/// Classify the `Authorization` header of `headers`
+/// ([`fraiseql_core::security::authorization_bytes`], over its bytes).
 ///
 /// A header is a bearer credential only when its whole value is visible ASCII and of the
-/// form `Bearer <token>` ([`bearer_credential`](fraiseql_core::security::bearer_credential)).
-/// Any other header sent is [`Authorization::Malformed`], so a door refuses it rather than
-/// reading the request as one with no credential.
+/// form `Bearer <token>`. Any other header sent is [`Authorization::Malformed`], so a door
+/// refuses it rather than reading the request as one with no credential. Of two headers,
+/// the first is read.
 #[must_use]
 pub fn authorization(headers: &HeaderMap) -> Authorization<'_> {
-    let Some(value) = headers.get(header::AUTHORIZATION) else {
-        return Authorization::Absent;
-    };
-    value
-        .to_str()
-        .ok()
-        .and_then(fraiseql_core::security::bearer_credential)
-        .map_or(Authorization::Malformed, Authorization::Bearer)
+    fraiseql_core::security::authorization_bytes(
+        headers.get(header::AUTHORIZATION).map(axum::http::HeaderValue::as_bytes),
+    )
 }
 
 #[cfg(test)]

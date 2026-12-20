@@ -546,7 +546,7 @@ async fn identify_storage_caller(
     let token = match admission::credential::authorization(headers) {
         admission::credential::Authorization::Bearer(token) => Some(token.to_owned()),
         admission::credential::Authorization::Absent => None,
-        admission::credential::Authorization::Malformed => {
+        admission::credential::Authorization::Malformed(_) => {
             use crate::middleware::oidc_auth::{MALFORMED, STEP};
             admission::audit::record(
                 admission::audit::Kind::AuthFailure,

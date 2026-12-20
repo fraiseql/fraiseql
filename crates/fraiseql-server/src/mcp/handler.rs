@@ -137,7 +137,7 @@ pub(crate) fn extract_bearer(headers: &http::HeaderMap) -> Option<String> {
     match crate::admission::credential::authorization(headers) {
         crate::admission::credential::Authorization::Bearer(token) => Some(token.to_owned()),
         crate::admission::credential::Authorization::Absent
-        | crate::admission::credential::Authorization::Malformed => None,
+        | crate::admission::credential::Authorization::Malformed(_) => None,
     }
 }
 

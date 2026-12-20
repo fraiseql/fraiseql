@@ -499,7 +499,7 @@ impl DynamicGrpcService {
 
         let token = match crate::admission::credential::authorization(headers) {
             Authorization::Bearer(token) => token,
-            Authorization::Malformed => {
+            Authorization::Malformed(_) => {
                 debug!("gRPC request has invalid Authorization header format");
                 audit::record(audit::Kind::AuthFailure, MALFORMED, &origin, AUTHENTICATE, None);
                 return Err(grpc_error_response(

@@ -260,7 +260,7 @@ pub async fn bearer_auth_middleware(
             )
                 .into_response();
         },
-        Authorization::Malformed => {
+        Authorization::Malformed(_) => {
             record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
             return (
                 StatusCode::UNAUTHORIZED,
@@ -365,7 +365,7 @@ pub async fn admin_principal_middleware(
             )
                 .into_response();
         },
-        Authorization::Malformed => {
+        Authorization::Malformed(_) => {
             record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
             return (
                 StatusCode::UNAUTHORIZED,
@@ -591,7 +591,7 @@ pub async fn admin_dual_auth_middleware(
             )
                 .into_response();
         },
-        Authorization::Malformed => {
+        Authorization::Malformed(_) => {
             record_admin(audit::Kind::AuthFailure, MALFORMED, &peer_key);
             return (
                 StatusCode::UNAUTHORIZED,

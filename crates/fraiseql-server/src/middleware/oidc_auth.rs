@@ -479,7 +479,7 @@ fn extract_bearer_or_cookie(
 ) -> TokenExtraction {
     match crate::admission::credential::authorization(headers) {
         Authorization::Bearer(token) => TokenExtraction::Found(token.to_owned()),
-        Authorization::Malformed => TokenExtraction::Malformed,
+        Authorization::Malformed(_) => TokenExtraction::Malformed,
         Authorization::Absent if access_cookie => match extract_access_token_cookie(headers) {
             Some(token) => TokenExtraction::Found(token),
             None => TokenExtraction::Absent,

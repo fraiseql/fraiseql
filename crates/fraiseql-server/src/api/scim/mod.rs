@@ -167,7 +167,7 @@ async fn scim_auth_middleware(
     let token = match crate::admission::credential::authorization(request.headers()) {
         crate::admission::credential::Authorization::Bearer(token) => Some(token.to_string()),
         crate::admission::credential::Authorization::Absent
-        | crate::admission::credential::Authorization::Malformed => None,
+        | crate::admission::credential::Authorization::Malformed(_) => None,
     };
 
     let Some(token) = token else {

@@ -473,6 +473,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- stored_caller:: --test-threads=1"
 
 [[shard]]
+name = "server-lib-credential"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- admission::credential::"
+
+[[shard]]
 name = "server-lib-flight-admission"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features arrow,auth --lib -- admission::flight_tests"
@@ -5723,6 +5728,15 @@ anchor = "\"Invalid authorization format, expected 'Bearer <token>'\","
 mutant = "\"Invalid authorization header encoding\","
 killers = ["each_form_of_a_calls_authorization_is_read_answered_and_recorded"]
 shard = "arrow-lib-refusal-records"
+
+[[site]]
+id = "credential.server.authorization-header"
+file = "crates/fraiseql-server/src/admission/credential.rs"
+function = "authorization"
+anchor = "headers.get(header::AUTHORIZATION).map(axum::http::HeaderValue::as_bytes),"
+mutant = "headers.get_all(header::AUTHORIZATION).iter().last().map(axum::http::HeaderValue::as_bytes),"
+killers = ["of_two_headers_the_first_is_read"]
+shard = "server-lib-credential"
 
 [[site]]
 id = "credential.authorization-bytes.absent"
