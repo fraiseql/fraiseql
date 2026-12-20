@@ -20,4 +20,3 @@ site | crates/fraiseql-auth/src/login_binding.rs | matches | get_all:cookie | th
 site | crates/fraiseql-auth/src/session_cookies.rs | refresh_token_cookie | get_all:cookie | the refresh cookie of the auth crate's own session flow, scoped to its refresh path; not a credential admission reads
 site | crates/fraiseql-server/src/middleware/cors.rs | cors_layer_restricted_with | name:authorization | the request headers a CORS preflight may name; nothing is read
 site | crates/fraiseql-server/src/middleware/rate_limit/middleware_fn.rs | of | extract_real_ip | the client-address rule itself, `ClientAddress::of`, which admission calls
-site | crates/fraiseql-server/src/middleware/rate_limit/middleware_fn.rs | rate_limit_middleware | extract_real_ip | the HTTP rate limiter keys its buckets by the same rule, before any door admits

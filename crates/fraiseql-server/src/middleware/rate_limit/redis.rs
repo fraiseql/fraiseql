@@ -95,12 +95,14 @@ end
 /// and exposed in the `/metrics` endpoint.
 #[cfg(feature = "redis-rate-limiting")]
 pub struct RedisRateLimiter {
-    pool:       redis::aio::ConnectionManager,
-    config:     RateLimitConfig,
-    path_rules: Vec<PathRateLimit>,
+    pool:           redis::aio::ConnectionManager,
+    config:         RateLimitConfig,
+    /// The client-address rule of `config`'s proxy trust, built once.
+    client_address: super::ClientAddress,
+    path_rules:     Vec<PathRateLimit>,
     /// Cached SHA of the loaded Lua script.  Cleared on `NOSCRIPT` errors so
     /// the script is transparently reloaded (e.g. after a Redis restart).
-    script_sha: tokio::sync::RwLock<Option<String>>,
+    script_sha:     tokio::sync::RwLock<Option<String>>,
 }
 
 #[cfg(feature = "redis-rate-limiting")]
@@ -115,6 +117,10 @@ impl RedisRateLimiter {
         let pool = redis::aio::ConnectionManager::new(client).await?;
         Ok(Self {
             pool,
+            client_address: super::ClientAddress::new(
+                config.trust_proxy_headers,
+                &config.trusted_proxy_cidrs,
+            ),
             config,
             path_rules: Vec::new(),
             script_sha: tokio::sync::RwLock::new(None),
@@ -136,6 +142,11 @@ impl RedisRateLimiter {
     /// Return the active rate limit configuration.
     pub(super) const fn config(&self) -> &RateLimitConfig {
         &self.config
+    }
+
+    /// The client-address rule of this limiter's proxy trust.
+    pub(super) const fn client_address(&self) -> &super::ClientAddress {
+        &self.client_address
     }
 
     /// Number of per-path rate limit rules registered.

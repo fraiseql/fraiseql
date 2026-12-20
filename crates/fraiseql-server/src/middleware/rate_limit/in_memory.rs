@@ -6,6 +6,7 @@ use dashmap::DashMap;
 use tracing::debug;
 
 use super::{
+    ClientAddress,
     config::{CheckResult, RateLimitConfig, RateLimitingSecurityConfig},
     key::{PathRateLimit, rule_for_path},
     token_bucket::TokenBucket,
@@ -76,6 +77,8 @@ where
 /// insertion — total entries may oscillate around the cap by a small amount.
 pub struct InMemoryRateLimiter {
     pub(super) config:          RateLimitConfig,
+    // The client-address rule of `config`'s proxy trust, built once.
+    pub(super) client_address:  ClientAddress,
     // IP -> TokenBucket (global limit)
     pub(super) ip_buckets:      Arc<DashMap<String, TokenBucket>>,
     // User ID -> TokenBucket
@@ -94,6 +97,10 @@ impl InMemoryRateLimiter {
     /// Create new in-memory rate limiter.
     pub(super) fn new(config: RateLimitConfig) -> Self {
         Self {
+            client_address: ClientAddress::new(
+                config.trust_proxy_headers,
+                &config.trusted_proxy_cidrs,
+            ),
             config,
             ip_buckets: Arc::new(DashMap::new()),
             user_buckets: Arc::new(DashMap::new()),
@@ -171,6 +178,11 @@ impl InMemoryRateLimiter {
     /// Get rate limiter configuration.
     pub(super) const fn config(&self) -> &RateLimitConfig {
         &self.config
+    }
+
+    /// The client-address rule of this limiter's proxy trust.
+    pub(super) const fn client_address(&self) -> &ClientAddress {
+        &self.client_address
     }
 
     /// Check if request is allowed for given IP.

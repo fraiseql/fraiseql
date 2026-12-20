@@ -78,6 +78,17 @@ impl RateLimiter {
         }
     }
 
+    /// The client-address rule of this limiter's proxy trust: the address its buckets are
+    /// keyed by.
+    #[must_use]
+    pub const fn client_address(&self) -> &super::ClientAddress {
+        match self {
+            Self::InMemory(rl) => rl.client_address(),
+            #[cfg(feature = "redis-rate-limiting")]
+            Self::Redis(rl) => rl.client_address(),
+        }
+    }
+
     /// Number of per-path rate limit rules registered.
     #[must_use]
     pub const fn path_rule_count(&self) -> usize {

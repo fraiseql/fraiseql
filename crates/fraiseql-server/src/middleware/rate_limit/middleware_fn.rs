@@ -234,12 +234,7 @@ pub async fn rate_limit_middleware(
     // client, limited together, rather than refused with a 500 the auth rules never
     // reach.
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0.ip());
-    let ip = extract_real_ip(
-        req.headers(),
-        limiter.config().trust_proxy_headers,
-        &limiter.config().trusted_proxy_cidrs,
-        peer,
-    );
+    let ip = limiter.client_address().of(req.headers(), peer);
     let path = req.uri().path().to_string();
 
     // ── Per-path limit (strictest, always enforced) ───────────────────────
