@@ -61,6 +61,8 @@ ahash = { workspace = true }
 base64 = { workspace = true }
 # Utilities
 dashmap = { workspace = true }
+# `HeaderValue`: the rule an `Authorization` value is read by (`security::authorization`).
+http = "1"
 dhat = { version = "0.3", optional = true }
 # Database abstraction layer (adapters, collation, introspector, filters)
 fraiseql-db = { workspace = true, default-features = false }

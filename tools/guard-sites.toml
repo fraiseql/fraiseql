@@ -415,6 +415,11 @@ crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- enrichment_entry_point_tests"
 
 [[shard]]
+name = "core-lib-authorization"
+crate = "crates/fraiseql-core"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- security::authorization::"
+
+[[shard]]
 name = "core-lib-gates"
 crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --features federation --lib"
@@ -5685,6 +5690,45 @@ anchor = ".and_then(|value| value.to_str().ok())"
 mutant = ".and_then(|value| std::str::from_utf8(value.as_bytes()).ok())"
 killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
 shard = "flight-audit"
+
+[[site]]
+id = "credential.authorization-bytes.absent"
+file = "crates/fraiseql-core/src/security/authorization.rs"
+function = "authorization_bytes"
+anchor = 'return Authorization::Absent;'
+mutant = 'return Authorization::Malformed(Malformed::NotBearer);'
+killers = ["no_value_is_absent"]
+shard = "core-lib-authorization"
+
+[[site]]
+id = "credential.authorization-bytes.header-value"
+file = "crates/fraiseql-core/src/security/authorization.rs"
+function = "authorization_bytes"
+anchor = 'let readable = HeaderValue::from_bytes(bytes)'
+mutant = 'let readable = HeaderValue::from_bytes(bytes.escape_ascii().to_string().as_bytes())'
+killers = [
+  "bytes_no_header_can_hold_are_not_visible_ascii",
+  "a_byte_is_read_when_and_only_when_it_is_visible_ascii_or_a_tab",
+]
+shard = "core-lib-authorization"
+
+[[site]]
+id = "credential.authorization-bytes.to-str"
+file = "crates/fraiseql-core/src/security/authorization.rs"
+function = "authorization_bytes"
+anchor = '.is_ok_and(|value| value.to_str().is_ok());'
+mutant = '.is_ok_and(|_| true);'
+killers = ["each_form_a_header_can_hold"]
+shard = "core-lib-authorization"
+
+[[site]]
+id = "credential.authorization.bearer"
+file = "crates/fraiseql-core/src/security/authorization.rs"
+function = "bearer"
+anchor = '.map_or(Authorization::Malformed(Malformed::NotBearer), Authorization::Bearer)'
+mutant = '.map_or(Authorization::Malformed(Malformed::NotVisibleAscii), Authorization::Bearer)'
+killers = ["each_form_a_header_can_hold"]
+shard = "core-lib-authorization"
 
 [[site]]
 id = "audit.flight.installed"

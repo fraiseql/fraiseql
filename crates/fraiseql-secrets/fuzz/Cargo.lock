@@ -662,6 +662,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac",
+ "http",
  "indexmap",
  "jsonwebtoken",
  "metrics",

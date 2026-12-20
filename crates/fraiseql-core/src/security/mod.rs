@@ -19,6 +19,7 @@ pub mod audit_export_syslog;
 #[cfg(feature = "audit-webhook")]
 pub mod audit_export_webhook;
 pub mod auth_middleware;
+pub mod authorization;
 pub mod authorizer;
 pub mod bearer;
 pub mod claim_time;
@@ -61,6 +62,7 @@ pub use audit_export_syslog::SyslogAuditExporter;
 #[cfg(feature = "audit-webhook")]
 pub use audit_export_webhook::WebhookAuditExporter;
 pub use auth_middleware::AuthenticatedUser;
+pub use authorization::{Authorization, Malformed, authorization_bytes};
 pub use authorizer::{
     Authorizer, AuthzDecision, AuthzNesting, AuthzOperation, AuthzRequest, OperationKind,
 };
