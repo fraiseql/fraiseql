@@ -3151,7 +3151,10 @@ disagreed, and the promise was the part that was wrong.
   answered by each door's rule for a missing credential.
   **Migration:** a client that sends `Authorization: Bearer <token>`, or no `Authorization`
   header, changes nothing. An MCP client that authenticates with an API key sends no
-  `Authorization` header beside it.
+  `Authorization` header beside it. A SCIM client or monitor that matched the error
+  `detail` of such a refusal reads `Invalid Authorization header format` instead of
+  ``Provisioning bearer token required: send `Authorization: Bearer <token>` ``, which
+  SCIM still answers to a request with no `Authorization` header.
 
 - **The Arrow Flight handshake refuses a payload with a byte outside visible ASCII as malformed.**
   The handshake payload is now read by the rule an `authorization` value is read by on

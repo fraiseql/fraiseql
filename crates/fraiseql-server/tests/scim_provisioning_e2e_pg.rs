@@ -16,9 +16,10 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use common::first_party::FirstPartyAuth;
+use fraiseql_auth::audit::logger::{AuditEntry, AuditLogger, init_audit_logger};
 use fraiseql_core::schema::CompiledSchema;
 use fraiseql_server::{
     server_config::{ServerConfig, scim::ScimServerConfig},
@@ -36,8 +37,35 @@ const AUTH_URL_ENV: &str = "FRAISEQL_TEST_SCIM_PROVISIONING_AUTH_URL";
 
 const ADMIN_TOKEN: &str = "p16-scim-admin-token-at-least-32-chars";
 const PATCH_OP: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+/// What SCIM answers, and records, for an `Authorization` header that is not a bearer
+/// credential: the words every door uses.
+const MALFORMED: &str = "Invalid Authorization header format";
 /// How this server signs the sessions it mints.
 const FIRST_PARTY: FirstPartyAuth = FirstPartyAuth::new("https://api.example.com", "fraiseql");
+
+/// The process's audit trail: every record the servers of this suite write.
+struct Ledger(Mutex<Vec<AuditEntry>>);
+
+impl AuditLogger for Ledger {
+    fn log_entry(&self, entry: AuditEntry) {
+        self.0.lock().unwrap().push(entry);
+    }
+}
+
+static LEDGER: LazyLock<Arc<Ledger>> = LazyLock::new(|| {
+    let ledger = Arc::new(Ledger(Mutex::new(Vec::new())));
+    init_audit_logger(ledger.clone());
+    ledger
+});
+
+/// The failure records written since the ledger held `since` entries.
+fn failures_since(since: usize) -> Vec<AuditEntry> {
+    LEDGER.0.lock().unwrap()[since..]
+        .iter()
+        .filter(|entry| !entry.success)
+        .cloned()
+        .collect()
+}
 
 fn database_url_or_skip(test: &str) -> Option<String> {
     let url = try_database_url();
@@ -111,6 +139,8 @@ async fn boot(tag: &str) -> Rig {
 /// [`boot`], with a token revocation installed on the built server, the way the binary
 /// installs its `postgres` backend.
 async fn boot_with(tag: &str, revocation: Option<Arc<TokenRevocationManager>>) -> Rig {
+    // The audit logger is set once per process: installed before any server here writes.
+    LazyLock::force(&LEDGER);
     FIRST_PARTY.set_env();
     // The admin token keeps its state through a control role, so the engine runs as a role
     // of its own; first-party auth runs as the harness's own role here.
@@ -215,8 +245,9 @@ async fn provisioning_and_admin_credentials_are_not_interchangeable() {
 
 /// SCIM reads its credential as every transport does: `Bearer <token>`, the scheme exact.
 /// Any other scheme, no scheme, an empty credential, and a value that is not visible ASCII
-/// get one refusal, a 401 naming the
-/// form it expects, rather than reaching the token store.
+/// get the refusal every door gives a header that is not a bearer credential: a 401 with
+/// `Invalid Authorization header format`, and one `auth_failure` record at `authenticate`
+/// that carries no byte of the credential. None reaches the token store.
 #[tokio::test]
 async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
     if database_url_or_skip("provisioning_credential_scheme").is_none() {
@@ -226,6 +257,7 @@ async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
     let rig = boot(db).await;
 
     let mut accepted = Vec::new();
+    let mut recorded = Vec::new();
     for (form, value) in [
         ("a lower-case scheme", format!("bearer {}", rig.token)),
         ("an upper-case scheme", format!("BEARER {}", rig.token)),
@@ -233,6 +265,7 @@ async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
         ("an empty credential", "Bearer ".to_string()),
         ("a value that is not visible ASCII", format!("Bearer {}\u{f6}", rig.token)),
     ] {
+        let since = LEDGER.0.lock().unwrap().len();
         let resp = rig
             .client
             .get(format!("{}/scim/v2/Users", rig.base))
@@ -242,12 +275,25 @@ async fn the_provisioning_credential_is_read_after_the_exact_bearer_scheme() {
             .unwrap();
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
-        let named = body["detail"].as_str().is_some_and(|d| d.contains("Bearer <token>"));
-        if status != 401 || !named {
+        if status != 401 || body["detail"] != MALFORMED {
             accepted.push(format!("{form}: {status} {body}"));
         }
+        let records = failures_since(since);
+        let one = match records.as_slice() {
+            [record] => {
+                record.event_type.as_str() == "auth_failure"
+                    && record.operation == "authenticate"
+                    && record.error_message.as_deref() == Some(MALFORMED)
+                    && !serde_json::to_string(record).unwrap().contains(&rig.token)
+            },
+            _ => false,
+        };
+        if !one {
+            recorded.push(format!("{form}: {records:?}"));
+        }
     }
-    assert!(accepted.is_empty(), "not refused with the expected form: {accepted:#?}");
+    assert!(accepted.is_empty(), "not refused as malformed: {accepted:#?}");
+    assert!(recorded.is_empty(), "not recorded once, as malformed: {recorded:#?}");
 
     // The control: the exact scheme is the one form accepted.
     let resp = rig.scim(reqwest::Method::GET, "/scim/v2/Users").await.send().await.unwrap();
