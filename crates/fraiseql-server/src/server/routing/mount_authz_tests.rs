@@ -141,6 +141,13 @@ mod mcp_host_check {
     const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
 
     async fn mounted_mcp(idp: &TestIdp, require_auth: bool) -> Router {
+        mounted_mcp_with(Some(idp.oidc_config(true)), require_auth).await
+    }
+
+    async fn mounted_mcp_with(
+        auth: Option<fraiseql_core::security::OidcConfig>,
+        require_auth: bool,
+    ) -> Router {
         let mut schema = CompiledSchema::new();
         schema.mcp_config = Some(fraiseql_core::schema::McpConfig {
             enabled: true,
@@ -151,12 +158,12 @@ mod mcp_host_check {
         });
         let config = ServerConfig {
             cors_enabled: false,
-            auth: Some(idp.oidc_config(true)),
+            auth,
             ..ServerConfig::default()
         };
         let server = Box::pin(Server::new(config, schema, Arc::new(FailingAdapter::new()), None))
             .await
-            .expect("Server::new with [mcp] and [auth]");
+            .expect("Server::new with [mcp]");
         let state = server.build_app_state();
         server.mount_extensions(Router::new(), &state)
     }
@@ -200,6 +207,33 @@ mod mcp_host_check {
         let app = mounted_mcp(&idp, false).await;
         assert_eq!(initialize_status(app.clone(), "localhost", None).await, StatusCode::OK);
         assert_eq!(initialize_status(app, "attacker.example", None).await, StatusCode::FORBIDDEN);
+    }
+
+    async fn initialize_with_authorization(app: Router, value: &str) -> StatusCode {
+        let request = Request::post("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("authorization", value)
+            .body(Body::from(INITIALIZE))
+            .unwrap();
+        app.oneshot(request).await.unwrap().status()
+    }
+
+    /// Without `require_auth` a deployment with `[auth]` still validates a bearer token
+    /// sent, so the mount refuses an `Authorization` header that is not one; with no
+    /// validator it reads none, as `/graphql` without `[auth]` does.
+    #[tokio::test]
+    async fn without_require_auth_a_header_that_is_not_a_bearer_is_refused_where_bearers_are_read()
+    {
+        let idp = TestIdp::start().await;
+        let validating = mounted_mcp(&idp, false).await;
+        assert_eq!(
+            initialize_with_authorization(validating, "Basic x").await,
+            StatusCode::UNAUTHORIZED
+        );
+        let reading_none = mounted_mcp_with(None, false).await;
+        assert_eq!(initialize_with_authorization(reading_none, "Basic x").await, StatusCode::OK);
     }
 }
 

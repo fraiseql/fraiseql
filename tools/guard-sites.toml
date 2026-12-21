@@ -485,7 +485,7 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --feat
 [[shard]]
 name = "server-lib-malformed-doors"
 crate = "crates/fraiseql-server"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- api::scim::tests::credential mcp::tests::http_transport_tests::"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- api::scim::tests::credential mcp::tests::http_transport_tests:: server::routing::mount_authz_tests::mcp_host_check::"
 
 [[shard]]
 name = "server-lib-credential"
@@ -5809,19 +5809,67 @@ shard = "server-lib-ambiguous-step"
 [[site]]
 id = "credential.mcp.malformed-refused"
 file = "crates/fraiseql-server/src/mcp/http.rs"
-function = "require_credential"
+function = "malformed_authorization"
 anchor = "admission::credential::authorization(request.headers())"
 mutant = "admission::credential::authorization(&axum::http::HeaderMap::new())"
-killers = ["a_header_that_is_not_a_bearer_credential_is_refused_as_malformed"]
+killers = [
+  "a_header_that_is_not_a_bearer_credential_is_refused_as_malformed",
+  "a_validating_plane_without_require_auth_refuses_a_header_that_is_not_a_bearer",
+]
 shard = "server-lib-malformed-doors"
 
 [[site]]
 id = "credential.mcp.malformed-recorded"
 file = "crates/fraiseql-server/src/mcp/http.rs"
-function = "require_credential"
+function = "malformed_authorization"
 anchor = "crate::middleware::oidc_auth::record_unauthenticated(&origin, MALFORMED);"
 mutant = "let _ = &origin;"
+killers = [
+  "a_header_that_is_not_a_bearer_credential_is_refused_as_malformed",
+  "a_validating_plane_without_require_auth_refuses_a_header_that_is_not_a_bearer",
+]
+shard = "server-lib-malformed-doors"
+
+[[site]]
+id = "credential.mcp.required-refuses-malformed"
+file = "crates/fraiseql-server/src/mcp/http.rs"
+function = "require_credential"
+anchor = "if let Some(refused) = malformed_authorization(state, &request) {"
+mutant = "if let Some(refused) = malformed_authorization(state, &request).filter(|_| false) {"
 killers = ["a_header_that_is_not_a_bearer_credential_is_refused_as_malformed"]
+shard = "server-lib-malformed-doors"
+
+[[site]]
+id = "credential.mcp.optional-layered"
+file = "crates/fraiseql-server/src/mcp/http.rs"
+function = "mcp_router"
+anchor = "router.layer(axum::middleware::from_fn_with_state(state, refuse_malformed))"
+mutant = "{ let _ = (state, refuse_malformed); router }"
+killers = [
+  "a_validating_plane_without_require_auth_refuses_a_header_that_is_not_a_bearer",
+]
+shard = "server-lib-malformed-doors"
+
+[[site]]
+id = "credential.mcp.optional-mounted"
+file = "crates/fraiseql-server/src/server/routing/extensions.rs"
+function = "mount_mcp"
+anchor = "crate::mcp::http::McpAuth::Optional(std::sync::Arc::new(state.clone()))"
+mutant = "crate::mcp::http::McpAuth::Open"
+killers = [
+  "without_require_auth_a_header_that_is_not_a_bearer_is_refused_where_bearers_are_read",
+]
+shard = "server-lib-malformed-doors"
+
+[[site]]
+id = "credential.mcp.optional-refuses-malformed"
+file = "crates/fraiseql-server/src/mcp/http.rs"
+function = "refuse_malformed"
+anchor = "Some(refused) => refused,"
+mutant = "Some(_) => next.run(request).await,"
+killers = [
+  "a_validating_plane_without_require_auth_refuses_a_header_that_is_not_a_bearer",
+]
 shard = "server-lib-malformed-doors"
 
 [[site]]

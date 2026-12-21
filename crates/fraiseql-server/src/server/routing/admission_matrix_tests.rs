@@ -474,9 +474,13 @@ enum Check {
     /// `Tenant::of`), the one place the tenancy runtime answers an anonymous request on a
     /// host no tenant is served on.
     HostRouting,
+    /// Where the surface validates bearer tokens, an `Authorization` header that is sent but
+    /// is not a bearer credential is refused, never read as no credential: the value is
+    /// classified by `credential::authorization` or core's `authorization_bytes`.
+    MalformedAuthorization,
 }
 
-const CHECKS: [Check; 10] = [
+const CHECKS: [Check; 11] = [
     Check::TrustedDocuments,
     Check::StructuralLimits,
     Check::SingleRootField,
@@ -487,6 +491,7 @@ const CHECKS: [Check; 10] = [
     Check::FunctionQueryReadCost,
     Check::StreamDeliveryCost,
     Check::HostRouting,
+    Check::MalformedAuthorization,
 ];
 
 /// Where a call is made: `function` in `file` (under `crates/`), calling `callee`. A callee
@@ -527,9 +532,13 @@ const ANSWERED_WHOLE: &str = "the result is answered whole, never delivered in b
 fn cell(surface: Surface, check: Check) -> Cell {
     use Cell::{Applied, Different, NotApplicable};
     use Check::{
-        ExecutionRecheck, FunctionQueryReadCost, HookReadCost, HostRouting, ResultRead,
-        SingleRootField, StreamDeliveryCost, StructuralLimits, TenantCostBudget, TrustedDocuments,
+        ExecutionRecheck, FunctionQueryReadCost, HookReadCost, HostRouting, MalformedAuthorization,
+        ResultRead, SingleRootField, StreamDeliveryCost, StructuralLimits, TenantCostBudget,
+        TrustedDocuments,
     };
+
+    // The auth layer every data transport is mounted behind (`Server::attach_auth`).
+    const OIDC_LAYER: &str = "fraiseql-server/src/middleware/oidc_auth.rs";
 
     const STAGES: &str = "fraiseql-server/src/routes/graphql/handler/stages.rs";
     const WS: &str = "fraiseql-server/src/routes/subscriptions.rs";
@@ -540,6 +549,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
 
     match surface {
         Surface::GraphQl => match check {
+            // A deployment without [auth] reads no Authorization.
+            MalformedAuthorization => {
+                Applied(at(OIDC_LAYER, "extract_bearer_or_cookie", "credential::authorization"))
+            },
             // An `@stream` response resolves its own, in `handle_sse`: pinned by
             // `an_sse_response_resolves_its_tenant_through_admission`.
             HostRouting => Applied(at(
@@ -580,6 +593,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             )),
         },
         Surface::Subscriptions => match check {
+            // A deployment without [auth] reads no Authorization.
+            MalformedAuthorization => {
+                Applied(at(OIDC_LAYER, "extract_bearer_or_cookie", "credential::authorization"))
+            },
             HostRouting => Applied(at(WS, "admit_upgrade", "Tenant::of")),
             TrustedDocuments => {
                 Applied(at(WS, "handle_client_message", "trusted_documents::admit"))
@@ -602,6 +619,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::AsyncOperations => match check {
+            // A deployment without [auth] reads no Authorization.
+            MalformedAuthorization => {
+                Applied(at(OIDC_LAYER, "extract_bearer_or_cookie", "credential::authorization"))
+            },
             // A result is read through the same resolution (`lookup_tenant`).
             HostRouting => Applied(at(ASYNC, "submit", ".tenant")),
             TrustedDocuments => Applied(at(ASYNC, "submit", "trusted_documents::admit")),
@@ -624,6 +645,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::Rest => match check {
+            // A deployment without [auth] reads no Authorization.
+            MalformedAuthorization => {
+                Applied(at(OIDC_LAYER, "extract_bearer_or_cookie", "credential::authorization"))
+            },
             HostRouting => Applied(at(
                 "fraiseql-server/src/routes/rest/router/mod.rs",
                 "from_request_parts",
@@ -670,6 +695,13 @@ fn cell(surface: Surface, check: Check) -> Cell {
             )),
         },
         Surface::Mcp => match check {
+            // Under `require_auth`, and without it wherever a validator is configured. A
+            // deployment without [auth] reads no Authorization.
+            MalformedAuthorization => Applied(at(
+                "fraiseql-server/src/mcp/http.rs",
+                "malformed_authorization",
+                "credential::authorization",
+            )),
             HostRouting => {
                 Applied(at("fraiseql-server/src/mcp/handler.rs", "call_tool_from", ".tenant"))
             },
@@ -695,6 +727,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
         Surface::Storage => match check {
+            MalformedAuthorization => Applied(at(
+                "fraiseql-server/src/server/routing/extensions.rs",
+                "identify_storage_caller",
+                "credential::authorization",
+            )),
             HostRouting => Applied(at(
                 "fraiseql-server/src/server/routing/extensions.rs",
                 "admit_storage_request",
@@ -710,6 +747,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             HookReadCost | FunctionQueryReadCost | StreamDeliveryCost => NotApplicable(NO_DOCUMENT),
         },
         Surface::Flight => match check {
+            MalformedAuthorization => Applied(at(
+                "fraiseql-arrow/src/flight_server/auth.rs",
+                "extract_session_token",
+                "authorization_bytes",
+            )),
             // Pinned by `flights_tenant_is_resolved_from_its_session_alone`.
             HostRouting => Different(
                 Some(at(FLIGHT, "execute_with_security", ".tenant")),
@@ -744,6 +786,12 @@ fn cell(surface: Surface, check: Check) -> Cell {
             ),
         },
         Surface::Grpc => match check {
+            // A deployment without [auth] reads no Authorization.
+            MalformedAuthorization => Applied(at(
+                "fraiseql-server/src/routes/grpc/mod.rs",
+                "authenticate",
+                "credential::authorization",
+            )),
             // The refusal, in `GrpcServiceBuilder::build` and `handle_request`, is pinned by
             // `tenancy_runtime::*` in `tests/grpc_transport_e2e_test.rs`.
             HostRouting => Different(
@@ -790,6 +838,10 @@ fn cell(surface: Surface, check: Check) -> Cell {
             )),
         },
         Surface::FunctionsBridge => match check {
+            MalformedAuthorization => NotApplicable(
+                "a function's GraphQL runs in process under its stored identity; no \
+                 Authorization header is sent",
+            ),
             HostRouting => NotApplicable(
                 "a function's queries run in the tenant its stored identity or triggering \
                  write names; no client host is read",
@@ -825,6 +877,11 @@ fn cell(surface: Surface, check: Check) -> Cell {
             StreamDeliveryCost => NotApplicable(ANSWERED_WHOLE),
         },
         Surface::Explain => match check {
+            MalformedAuthorization => Applied(at(
+                "fraiseql-server/src/middleware/auth.rs",
+                "bearer_auth_middleware",
+                "credential::authorization",
+            )),
             HostRouting => NotApplicable(
                 "an operator surface behind the admin read token: it plans against the \
                  default schema and runs nothing for a tenant",

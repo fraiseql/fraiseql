@@ -3157,17 +3157,24 @@ disagreed, and the promise was the part that was wrong.
   under "Authentication required".
 
 - **MCP and SCIM refuse an `Authorization` header that is not a bearer credential as
-  malformed, and record it.** Under `[mcp] require_auth`, and on the SCIM provisioning
-  routes, an `Authorization` header of another scheme, with an empty credential, or with a
-  byte outside visible ASCII is answered `401` with `Invalid Authorization header format`
-  and the challenge `Bearer error="invalid_request"`, and records one `auth_failure` at
-  `authenticate` naming the client, as on every other door, whatever API key or
-  service-account secret is sent beside it. A request with no `Authorization` header is
-  answered by each door's rule for a missing credential.
+  malformed, and record it.** On the MCP endpoint wherever it validates bearer tokens
+  (under `[mcp] require_auth`, and without it on a deployment with `[auth]` or
+  `[auth_issuer]`), and on the SCIM provisioning routes, an `Authorization` header of
+  another scheme, with an empty credential, or with a byte outside visible ASCII is
+  answered `401` with `Invalid Authorization header format` and the challenge
+  `Bearer error="invalid_request"`, whatever the MCP method, and records one
+  `auth_failure` at `authenticate` naming the client, as on every other door that
+  validates bearer tokens, whatever API key or service-account secret is sent beside it.
+  A request with no `Authorization` header is answered by each door's rule for a missing
+  credential. A deployment with neither `[auth]` nor `[auth_issuer]` reads no
+  `Authorization` header on MCP, as on `/graphql`.
   **Migration:** a client that sends `Authorization: Bearer <token>`, or no `Authorization`
   header, changes nothing. An MCP client that authenticates with an API key sends no
-  `Authorization` header beside it. A SCIM client or monitor that matched the error
-  `detail` of such a refusal reads `Invalid Authorization header format` instead of
+  `Authorization` header beside it, and so does a client of a server with
+  `require_auth = false` and `[auth]` or `[auth_issuer]` configured, when it sends
+  an `Authorization` header that is not a bearer token. A SCIM client or monitor
+  that matched the error `detail` of such a refusal reads
+  `Invalid Authorization header format` instead of
   ``Provisioning bearer token required: send `Authorization: Bearer <token>` ``, which
   SCIM still answers to a request with no `Authorization` header.
 

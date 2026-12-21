@@ -1191,6 +1191,107 @@ mod http_transport_tests {
         assert_eq!(session_count(&sessions).await, 1);
     }
 
+    /// Without `require_auth` but with a token validator, a bearer token sent is validated:
+    /// an absent header is served, but an `Authorization` header that is not a bearer
+    /// credential is refused as malformed, as on every door that validates one, and recorded
+    /// once, naming no principal. The caller is never served as anonymous. The refusal is at
+    /// the mount, so it holds whatever the method, and for the transport's event stream and
+    /// end of a session too.
+    #[tokio::test]
+    async fn a_validating_plane_without_require_auth_refuses_a_header_that_is_not_a_bearer() {
+        use crate::admission::audit::captured;
+
+        let endpoint = endpoint();
+        let sessions = Arc::new(LocalSessionManager::default());
+        let values: [&[u8]; 3] = [b"Basic x", b"Bearer", b"Bearer t\x80ken"];
+        let tools_list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+        let mut requests: Vec<(&[u8], String, Request<Body>)> = values
+            .into_iter()
+            .flat_map(|value| [INITIALIZE, tools_list].map(|body| (value, body)))
+            .map(|(value, body)| (value, body.to_owned(), post("localhost", body, None)))
+            .collect();
+        requests.push((
+            b"Basic x",
+            "GET".to_owned(),
+            Request::get(PATH)
+                .header("host", "localhost")
+                .header("accept", "text/event-stream")
+                .body(Body::empty())
+                .unwrap(),
+        ));
+        requests.push((
+            b"Basic x",
+            "DELETE".to_owned(),
+            Request::delete(PATH)
+                .header("host", "localhost")
+                .header("mcp-session-id", "any")
+                .body(Body::empty())
+                .unwrap(),
+        ));
+        for (value, what, mut request) in requests {
+            let shown = format!("{} {what}", String::from_utf8_lossy(value));
+            request
+                .headers_mut()
+                .insert(http::header::AUTHORIZATION, http::HeaderValue::from_bytes(value).unwrap());
+            captured::take_entries();
+            let (status, challenge, text) = send(
+                router(&endpoint, &sessions, McpAuth::Optional(Arc::new(endpoint.state.clone()))),
+                request,
+            )
+            .await;
+            let records: Vec<_> = captured::take_entries()
+                .iter()
+                .map(|e| {
+                    (
+                        format!("{}@{}", e.event_type.as_str(), e.operation),
+                        e.error_message.clone(),
+                        e.subject.clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{shown}: {text}");
+            assert_eq!(challenge.as_deref(), Some("Bearer error=\"invalid_request\""), "{shown}");
+            assert_eq!(text, super::super::http::MALFORMED, "{shown}");
+            assert_eq!(
+                records,
+                [(
+                    "auth_failure@authenticate".to_owned(),
+                    Some(super::super::http::MALFORMED.to_owned()),
+                    None
+                )],
+                "{shown}"
+            );
+        }
+        assert_eq!(session_count(&sessions).await, 0, "a refused request opened a session");
+        let (status, _, text) = send(
+            router(&endpoint, &sessions, McpAuth::Optional(Arc::new(endpoint.state.clone()))),
+            post("localhost", INITIALIZE, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "no header: {text}");
+        assert_eq!(session_count(&sessions).await, 1);
+    }
+
+    /// With no token validator the plane reads no credential, as `/graphql` without `[auth]`
+    /// does: whatever `Authorization` header is sent, the request is served, and nothing is
+    /// recorded.
+    #[tokio::test]
+    async fn a_plane_without_a_validator_reads_no_authorization_header() {
+        use crate::admission::audit::captured;
+
+        let endpoint = endpoint();
+        let sessions = Arc::new(LocalSessionManager::default());
+        captured::take_entries();
+        let (status, _, text) = send(
+            router(&endpoint, &sessions, McpAuth::Open),
+            post("localhost", INITIALIZE, Some(("authorization", "Basic x".to_owned()))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(session_count(&sessions).await, 1);
+        assert!(captured::take_entries().is_empty());
+    }
+
     /// A deployment is reached by its own hostname, and a tenant by its domain (the `Host`
     /// tenant resolution in docs/mcp.md). rmcp's default `allowed_hosts` is loopback only,
     /// so every such request was refused with 403 before reaching FraiseQL.

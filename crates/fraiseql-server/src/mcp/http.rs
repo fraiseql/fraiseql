@@ -54,8 +54,13 @@ pub enum McpAuth {
     /// `require_auth = true`: every request carries a credential that resolves to a
     /// principal, checked by the gate before the transport reads it.
     Required(Arc<McpCredentialGate>),
-    /// `require_auth = false` (development only): no credential is asked for, and only a
-    /// loopback `Host` is served.
+    /// `require_auth = false` (development only) with a token validator: no credential is
+    /// asked for, and only a loopback `Host` is served. A bearer token sent is validated, so
+    /// an `Authorization` header that is not a bearer credential is refused, its record
+    /// naming the client address `state` reads.
+    Optional(Arc<AppState>),
+    /// `require_auth = false` (development only) and no token validator: no credential is
+    /// asked for or read, and only a loopback `Host` is served.
     Open,
 }
 
@@ -63,6 +68,7 @@ impl std::fmt::Debug for McpAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Required(_) => f.write_str("McpAuth::Required"),
+            Self::Optional(_) => f.write_str("McpAuth::Optional"),
             Self::Open => f.write_str("McpAuth::Open"),
         }
     }
@@ -88,7 +94,9 @@ pub fn streamable_http_service(
 /// naming every tool, and authenticates nothing itself before a tool call. So under
 /// `require_auth` the gate refuses every request whose credential does not resolve to a
 /// principal, whatever its method, before the transport reads its body or allocates
-/// anything for it.
+/// anything for it. Without it, where bearer tokens are still validated, a layer refuses an
+/// `Authorization` header that is not a bearer credential, as every other door that
+/// validates them does, so such a caller is never served as one with no credential.
 pub fn mcp_router(
     path: &str,
     factory: impl Fn() -> FraiseQLMcpService + Send + Sync + 'static,
@@ -102,8 +110,53 @@ pub fn mcp_router(
         McpAuth::Required(gate) => {
             router.layer(axum::middleware::from_fn_with_state(gate, require_credential))
         },
+        McpAuth::Optional(state) => {
+            router.layer(axum::middleware::from_fn_with_state(state, refuse_malformed))
+        },
         McpAuth::Open => router,
     }
+}
+
+/// Refuse a request whose `Authorization` header is not a bearer credential, and serve
+/// any other.
+async fn refuse_malformed(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match malformed_authorization(&state, &request) {
+        Some(refused) => refused,
+        None => next.run(request).await,
+    }
+}
+
+/// The answer to a request whose `Authorization` header is sent but is not a bearer
+/// credential, recorded once as from the client address `state` reads. `None` when the
+/// header is absent or a bearer credential.
+fn malformed_authorization(state: &AppState, request: &Request) -> Option<Response> {
+    let admission::credential::Authorization::Malformed(_) =
+        admission::credential::authorization(request.headers())
+    else {
+        return None;
+    };
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+    let origin = crate::middleware::oidc_auth::unauthenticated_origin(
+        &state.client_address,
+        request.headers(),
+        peer,
+    );
+    crate::middleware::oidc_auth::record_unauthenticated(&origin, MALFORMED);
+    Some(
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"")],
+            MALFORMED,
+        )
+            .into_response(),
+    )
 }
 
 /// Refuse a request whose credential does not resolve to a principal.
@@ -117,21 +170,8 @@ async fn require_credential(
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip());
-    if let admission::credential::Authorization::Malformed(_) =
-        admission::credential::authorization(request.headers())
-    {
-        let origin = crate::middleware::oidc_auth::unauthenticated_origin(
-            &state.client_address,
-            request.headers(),
-            peer,
-        );
-        crate::middleware::oidc_auth::record_unauthenticated(&origin, MALFORMED);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_request\"")],
-            MALFORMED,
-        )
-            .into_response();
+    if let Some(refused) = malformed_authorization(state, &request) {
+        return refused;
     }
     let token = extract_bearer(request.headers());
     let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();

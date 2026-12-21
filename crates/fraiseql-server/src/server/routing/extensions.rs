@@ -311,6 +311,11 @@ impl Server {
                         crate::mcp::http::McpCredentialGate::new(state.clone(), validator),
                     ))
                 },
+                // Without `require_auth` a bearer token sent is still validated, so one that
+                // is not a bearer credential is refused rather than read as none.
+                (false, Some(_)) => {
+                    crate::mcp::http::McpAuth::Optional(std::sync::Arc::new(state.clone()))
+                },
                 _ => crate::mcp::http::McpAuth::Open,
             };
             if mount_mcp {

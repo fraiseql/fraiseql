@@ -88,7 +88,7 @@ async fn caller_principal(
                 admission::audit::refused(&refusal, &origin, "validate", None);
                 refusal
             })?;
-            // GHSA-7482-9g53-rj7f: a valid signature is not a live session.
+            // A valid signature is not a live session.
             let session = admission::Origin::new(
                 origin.address().to_string(),
                 Some(&fraiseql_core::security::SecurityContext::from_token_claims(

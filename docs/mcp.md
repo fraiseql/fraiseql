@@ -338,6 +338,15 @@ opened. An expired, invalid or ended token, or an unknown API key, is refused wi
 same words `/graphql` uses. The tool call itself still resolves the caller in full,
 subject enrichment included.
 
+With `require_auth = false` (development only) no credential is asked for, but on a
+deployment with `[auth]` or `[auth_issuer]` a bearer token sent is still validated. There,
+as on every door that validates bearer tokens, an `Authorization` header that is not a
+bearer credential (another scheme, an empty credential, a byte outside visible ASCII) is
+answered `401` with `Invalid Authorization header format` and the challenge
+`Bearer error="invalid_request"`, whatever the method, and recorded once as an
+`auth_failure`: it is never read as no credential. A deployment with neither reads no
+`Authorization` header, as `/graphql` without `[auth]` does.
+
 The `Host` header follows the same switch. With `require_auth = true` the endpoint
 answers any `Host`, so it works behind the deployment's own hostname and a tenant's
 domain. With `require_auth = false` (development only) it answers only `localhost`,
