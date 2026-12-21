@@ -575,7 +575,20 @@ mod boot {
             config: ServerConfig,
             secrets: Option<Arc<SecretsManager>>,
         ) -> Result<Self, String> {
-            let schema = fraiseql_core::schema::CompiledSchema::new();
+            Box::pin(Self::boot_serving(
+                config,
+                secrets,
+                fraiseql_core::schema::CompiledSchema::new(),
+            ))
+            .await
+        }
+
+        /// [`Self::boot`], serving `schema`.
+        async fn boot_serving(
+            config: ServerConfig,
+            secrets: Option<Arc<SecretsManager>>,
+            schema: fraiseql_core::schema::CompiledSchema,
+        ) -> Result<Self, String> {
             let mut server = Box::pin(fraiseql_server::build_server(config, schema.into()))
                 .await
                 .map_err(|e| format!("{e:#}"))?;
@@ -734,12 +747,17 @@ mod boot {
 
     /// Register `key` on `server`, its connection named by reference.
     async fn put(server: &Server, key: &str) {
+        put_schema(server, key, tenant_schema()).await;
+    }
+
+    /// Register `key` with `schema`.
+    async fn put_schema(server: &Server, key: &str, schema: Value) {
         let (status, body) = server
             .call(
                 Method::PUT,
                 &format!("/api/v1/admin/tenants/{key}"),
                 Some(json!({
-                    "schema": tenant_schema(),
+                    "schema": schema,
                     "connection_ref": { "secret_ref": format!("fraiseql/tenants/{key}/primary") },
                 })),
             )
@@ -833,6 +851,46 @@ mod boot {
         tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
         let (_, later) = tenant(&second, "acme").await;
         assert_eq!(later["held"], acme["held"], "not tried again: {later}");
+        second.shutdown().await;
+    }
+
+    /// A stored tenant is checked against the server that boots it: a session variable on
+    /// the header that server reads an API key from holds the tenant, naming the variable
+    /// and the header, though the server it was registered on read no API key.
+    #[tokio::test]
+    async fn a_stored_tenant_on_the_servers_api_key_header_is_held() {
+        let Some(db) = separated_database("treg_keyheader").await else {
+            eprintln!("skipping treg_keyheader: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        let mut schema = tenant_schema();
+        schema["session_variables"] = json!({"variables": [
+            {"name": "app.value", "source": "header", "header": "x-SERVICE-key"}]});
+        put_schema(&first, "acme", schema).await;
+        first.shutdown().await;
+
+        let mut keyed = tenant_schema();
+        keyed["security"] = json!({"api_keys": {
+            "enabled": true,
+            "header": "X-Service-Key",
+            "static": [{
+                "key_hash": format!("sha256:{}", "ab".repeat(32)),
+                "scopes": ["read:*"],
+                "name": "svc",
+            }],
+        }});
+        let keyed =
+            fraiseql_core::schema::CompiledSchema::from_json(&keyed.to_string(), false).unwrap();
+        let second = Server::boot_serving(config(&db), Some(secrets), keyed).await.unwrap();
+        let (status, acme) = tenant(&second, "acme").await;
+        assert_eq!(status, StatusCode::OK, "{acme}");
+        assert_eq!(acme["held"]["retried"], json!(false), "{acme}");
+        let reason = acme["held"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("`app.value`"), "the variable is named: {acme}");
+        assert!(reason.contains("`x-SERVICE-key`"), "the header is named: {acme}");
         second.shutdown().await;
     }
 

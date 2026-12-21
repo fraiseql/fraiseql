@@ -4,11 +4,24 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 use super::schema::CompiledSchema;
-use crate::error::FraiseQLError;
+use crate::{
+    error::FraiseQLError,
+    schema::{SessionVariableMapping, SessionVariableSource},
+};
 
 /// The setting namespace the server sets its own session settings in (`fraiseql.locale`,
 /// `fraiseql.started_at`), closed to `[[session_variables.variables]]`.
 const RESERVED_SETTING_PREFIX: &str = "fraiseql.";
+
+/// Where the header a session variable would read a credential from comes from.
+enum CredentialHeader {
+    /// A header every deployment reads one from.
+    Fixed,
+    /// The schema's own `[security.api_keys] header`.
+    ApiKeys,
+    /// A header the server serving the schema reads one from.
+    Server,
+}
 
 /// Whether `name` is a custom setting name: two or more `.`-separated parts, each starting
 /// with an ASCII letter or `_` and continuing with ASCII letters, digits, `_` or `$`.
@@ -579,6 +592,88 @@ impl CompiledSchema {
         Ok(())
     }
 
+    /// Refuse a `source = "header"` session variable whose header a credential is read
+    /// from: a header every deployment reads one from, the header this schema's
+    /// `[security.api_keys] header` names (whether or not API keys are enabled), and each of
+    /// `served_with`, the headers the server that serves this schema reads one from. The
+    /// names are compared case-insensitively.
+    ///
+    /// A load runs it with no `served_with`: the server a schema boots is configured from
+    /// that schema. A tenant's schema is served by a server configured from another, so
+    /// registering one runs it again with that server's headers.
+    ///
+    /// A `header` session variable copies the header's value, as sent, into a setting the
+    /// request's SQL can read, and into the record of an async operation. A header a
+    /// credential is read from is never such a source.
+    ///
+    /// # Errors
+    ///
+    /// [`FraiseQLError::Validation`] naming the variable and the header.
+    pub fn validate_session_variables(
+        &self,
+        served_with: &[&str],
+    ) -> std::result::Result<(), FraiseQLError> {
+        let Some((mapping, header, origin)) = self.credential_header_variable(served_with) else {
+            return Ok(());
+        };
+        let origin = match origin {
+            CredentialHeader::Fixed => "",
+            CredentialHeader::ApiKeys => {
+                ", which `[security.api_keys] header` names (whether or not API keys are \
+                 enabled)"
+            },
+            CredentialHeader::Server => {
+                ", which the server serving this schema reads an API key from (its own \
+                 `[security.api_keys] header`)"
+            },
+        };
+        Err(FraiseQLError::Validation {
+            message: format!(
+                "[[session_variables.variables]] declares `{}` from the header \
+                 `{header}`{origin}, a header a credential is read from: a session variable \
+                 never takes a credential; read the value through the principal or a claim \
+                 (`source = \"jwt\"`) instead",
+                mapping.name
+            ),
+            path:    Some("session_variables".to_string()),
+        })
+    }
+
+    /// The first `source = "header"` session variable whose header a credential is read
+    /// from, compared case-insensitively, and where that header comes from.
+    fn credential_header_variable(
+        &self,
+        served_with: &[&str],
+    ) -> Option<(&SessionVariableMapping, &str, CredentialHeader)> {
+        // A bearer token, a proxy's credential, the access cookie, the service-account
+        // secret.
+        const CREDENTIAL_HEADERS: [&str; 4] = [
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "x-api-key",
+        ];
+        let api_key_header = self
+            .security
+            .as_ref()
+            .and_then(|security| security.api_keys.as_ref())
+            .map(|api_keys| api_keys.header.as_str());
+        self.session_variables.variables.iter().find_map(|mapping| {
+            let SessionVariableSource::Header { header } = &mapping.source else {
+                return None;
+            };
+            if CREDENTIAL_HEADERS.iter().any(|name| header.eq_ignore_ascii_case(name)) {
+                Some((mapping, header.as_str(), CredentialHeader::Fixed))
+            } else if api_key_header.is_some_and(|name| header.eq_ignore_ascii_case(name)) {
+                Some((mapping, header.as_str(), CredentialHeader::ApiKeys))
+            } else if served_with.iter().any(|name| header.eq_ignore_ascii_case(name)) {
+                Some((mapping, header.as_str(), CredentialHeader::Server))
+            } else {
+                None
+            }
+        })
+    }
+
     fn finish_load(&mut self) -> std::result::Result<(), FraiseQLError> {
         // First: a name declared twice makes every later check ambiguous. `build_indexes`
         // keys by name, so the second definition silently shadows the first and the
@@ -656,6 +751,7 @@ impl CompiledSchema {
         // #1512: a tag reaches SQL text, so the compiled `[locale]` is checked again here,
         // where a hand-written artifact passes too, and its chains are derived (never read).
         self.validate_locale()?;
+        self.validate_session_variables(&[])?;
         self.propagate_type_roles();
         let violations = self.type_role_violations();
         if !violations.is_empty() {

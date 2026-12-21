@@ -3112,6 +3112,21 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **A session variable never takes its value from a header a credential is read from.** A
+  `[[session_variables.variables]]` entry with `source = "header"` whose header is
+  `Authorization`, `Proxy-Authorization`, `Cookie`, `X-API-Key`, or the header
+  `[security.api_keys] header` names, in any case spelling, is refused when the schema
+  loads: at `fraiseql compile`, at server boot and reload, and at tenant registration. The
+  error names the variable and the header. The configured API-key header is refused whether
+  or not `[security.api_keys] enabled` is set. A tenant's schema is also checked against the
+  server that serves it: a variable on the header that server reads an API key from is
+  refused at registration, and a stored tenant with one is held when the server boots.
+  **Migration:** a schema that declares a session variable from one of these headers no
+  longer loads; read the value through the principal or a claim instead
+  (`source = "jwt"`). This includes the header `[security.api_keys] header` names when API
+  keys are disabled, and, for a tenant, the header the server serving it reads an API key
+  from.
+
 - **A cacheable read treats the configured API-key header as a credential.** On
   `/graphql` and REST, a `GET` response is `private` when the request carries a
   credential, and a reusable one names the credential headers in `Vary`: `Authorization`,

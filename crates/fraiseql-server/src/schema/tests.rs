@@ -49,6 +49,51 @@ async fn test_loader_invalid_json() {
     assert!(matches!(result, Err(SchemaLoadError::ParseError(_))));
 }
 
+// ── Session variables ─────────────────────────────────────────────────────────
+
+/// The schema file a server boots from is refused when a session variable reads a header a
+/// credential is read from: the fixed names in any case, and the header
+/// `[security.api_keys] header` names whether or not API keys are enabled. Another header
+/// boots.
+#[tokio::test]
+async fn a_session_variable_from_a_credential_header_refuses_to_boot() {
+    let boot = |header: &str, security: &str| {
+        let file = write_schema(&format!(
+            r#"{{"types":[],{security}"session_variables":{{"variables":[
+                {{"name":"app.value","source":"header","header":"{header}"}}]}}}}"#
+        ));
+        async move { CompiledSchemaLoader::new(file.path()).load().await.map(|_| ()) }
+    };
+    for header in [
+        "authorization",
+        "Proxy-Authorization",
+        "Cookie",
+        "X-API-KEY",
+    ] {
+        match boot(header, "").await {
+            Err(SchemaLoadError::ValidationError(message)) => {
+                assert!(message.contains(&format!("`{header}`")), "{message}");
+            },
+            other => panic!("{header}: expected a validation error, got {other:?}"),
+        }
+    }
+    for enabled in [true, false] {
+        let security = format!(
+            r#""security":{{"api_keys":{{"enabled":{enabled},"header":"X-Tenant-Key"}}}},"#
+        );
+        match boot("X-Tenant-Key", &security).await {
+            Err(SchemaLoadError::ValidationError(message)) => {
+                assert!(message.contains("[security.api_keys]"), "{message}");
+            },
+            other => panic!("{enabled}: expected a validation error, got {other:?}"),
+        }
+        boot("x-tenant-id", &security)
+            .await
+            .expect("another header boots beside API keys");
+    }
+    boot("x-tenant-id", "").await.expect("another header boots");
+}
+
 // ── Storage config ────────────────────────────────────────────────────────────
 
 /// #1008: a `storage` section in the compiled schema is refused, not silently

@@ -1,6 +1,8 @@
 //! Tests for the reload gate: what a reload reapplies and what it refuses.
 
-use fraiseql_core::schema::{CompiledSchema, ObserverDefinition, ObserversConfig};
+use fraiseql_core::schema::{
+    ApiKeySecurityConfig, CompiledSchema, ObserverDefinition, ObserversConfig, SecurityConfig,
+};
 
 use super::{RELOAD_REAPPLIED, boot_frozen_drift};
 
@@ -37,4 +39,44 @@ fn a_changed_accent_insensitive_section_needs_a_restart() {
     };
 
     assert_eq!(boot_frozen_drift(&CompiledSchema::default(), &next), ["accent_insensitive"]);
+}
+
+fn with_api_keys(api_keys: ApiKeySecurityConfig) -> CompiledSchema {
+    CompiledSchema {
+        security: Some(SecurityConfig {
+            api_keys: Some(api_keys),
+            ..SecurityConfig::default()
+        }),
+        ..CompiledSchema::default()
+    }
+}
+
+/// The header the server reads an API key from is set at boot, and a tenant's session
+/// variables are checked against it: a reload may not move it.
+#[test]
+fn a_changed_api_key_header_needs_a_restart() {
+    let current = with_api_keys(ApiKeySecurityConfig {
+        enabled: true,
+        ..ApiKeySecurityConfig::default()
+    });
+    let next = with_api_keys(ApiKeySecurityConfig {
+        enabled: true,
+        header: "X-Service-Key".to_string(),
+        ..ApiKeySecurityConfig::default()
+    });
+
+    assert_eq!(boot_frozen_drift(&current, &next), ["security"]);
+}
+
+/// Turning API keys on adds a header the server reads a credential from: a restart, not a
+/// reload.
+#[test]
+fn enabling_api_keys_needs_a_restart() {
+    let current = with_api_keys(ApiKeySecurityConfig::default());
+    let next = with_api_keys(ApiKeySecurityConfig {
+        enabled: true,
+        ..ApiKeySecurityConfig::default()
+    });
+
+    assert_eq!(boot_frozen_drift(&current, &next), ["security"]);
 }

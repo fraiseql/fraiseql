@@ -6235,3 +6235,127 @@ killers = [
   "a_json_value_reads_back_as_sent_whatever_the_settings",
 ]
 shard = "db-text-literal"
+
+[[shard]]
+name = "server-lib-session-header-names"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- tenant_admin_tests::a_tenant_session_variable_from"
+
+[[shard]]
+name = "core-lib-session-header-names"
+crate = "crates/fraiseql-core"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- schema::compiled::tests::a_session_variable_from_a_credential_header"
+
+[[site]]
+id = "session-header.refused"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "validate_session_variables"
+anchor = "let Some((mapping, header, origin)) = self.credential_header_variable(served_with) else {"
+mutant = "let Some((mapping, header, origin)) = self.credential_header_variable(served_with).filter(|_| false) else {"
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.fixed"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "if CREDENTIAL_HEADERS.iter().any(|name| header.eq_ignore_ascii_case(name)) {"
+mutant = "if CREDENTIAL_HEADERS.iter().all(|name| header.eq_ignore_ascii_case(name)) {"
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.fixed-any-case"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "if CREDENTIAL_HEADERS.iter().any(|name| header.eq_ignore_ascii_case(name)) {"
+mutant = "if CREDENTIAL_HEADERS.iter().any(|name| header == name) {"
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.authorization"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "\"authorization\","
+mutant = "\"\","
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.proxy-authorization"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "\"proxy-authorization\","
+mutant = "\"\","
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.cookie"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "\"cookie\","
+mutant = "\"\","
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.x-api-key"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "\"x-api-key\","
+mutant = "\"\","
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.api-keys-configured"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "} else if api_key_header.is_some_and(|name| header.eq_ignore_ascii_case(name)) {"
+mutant = "} else if api_key_header.is_some_and(|_| false) {"
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.api-keys-any-case"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "} else if api_key_header.is_some_and(|name| header.eq_ignore_ascii_case(name)) {"
+mutant = "} else if api_key_header.is_some_and(|name| header == name) {"
+killers = ["a_session_variable_from_a_credential_header_is_refused_at_load"]
+shard = "core-lib-session-header-names"
+
+[[site]]
+id = "session-header.served-with"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "} else if served_with.iter().any(|name| header.eq_ignore_ascii_case(name)) {"
+mutant = "} else if served_with.iter().any(|_| false) {"
+killers = [
+  "a_tenant_session_variable_from_the_servers_api_key_header_is_refused_at_registration",
+]
+shard = "server-lib-session-header-names"
+
+[[site]]
+id = "session-header.served-with-any-case"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "credential_header_variable"
+anchor = "} else if served_with.iter().any(|name| header.eq_ignore_ascii_case(name)) {"
+mutant = "} else if served_with.iter().any(|name| header == name) {"
+killers = [
+  "a_tenant_session_variable_from_the_servers_api_key_header_is_refused_at_registration",
+]
+shard = "server-lib-session-header-names"
+
+[[site]]
+id = "session-header.registration-serves-with"
+file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
+function = "check_registration"
+anchor = ".validate_session_variables(&served_with)"
+mutant = ".validate_session_variables(&[])"
+killers = [
+  "a_tenant_session_variable_from_the_servers_api_key_header_is_refused_at_registration",
+]
+shard = "server-lib-session-header-names"

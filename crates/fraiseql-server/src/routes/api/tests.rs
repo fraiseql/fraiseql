@@ -2820,6 +2820,68 @@ mod tenant_admin_tests {
         );
     }
 
+    /// A tenant's schema whose session variable reads a header a credential is read from is
+    /// refused at registration, as at boot: the fixed names, and the header the tenant's
+    /// `[security.api_keys] header` names whether or not API keys are enabled.
+    #[test]
+    fn a_tenant_session_variable_from_a_credential_header_is_refused_at_registration() {
+        use crate::tenancy::registry::TenantQuota;
+
+        let state = make_multitenant_state();
+        let register = |header: &str, api_keys: Option<serde_json::Value>| {
+            let mut schema = serde_json::to_value(CompiledSchema::default()).unwrap();
+            schema["session_variables"] = serde_json::json!({"variables": [
+                {"name": "app.value", "source": "header", "header": header}]});
+            if let Some(api_keys) = api_keys {
+                schema["security"] = serde_json::json!({ "api_keys": api_keys });
+            }
+            super::super::tenant_admin::check_registration(&state, &schema, &TenantQuota::default())
+        };
+        for header in [
+            "Authorization",
+            "proxy-authorization",
+            "COOKIE",
+            "X-Api-Key",
+        ] {
+            let refused = register(header, None).expect_err(header);
+            assert_eq!(refused.code, "VALIDATION_ERROR", "{refused}");
+            assert!(refused.error.contains(&format!("`{header}`")), "{refused}");
+        }
+        for enabled in [true, false] {
+            let api_keys = serde_json::json!({"enabled": enabled, "header": "X-Tenant-Key"});
+            let refused = register("x-tenant-key", Some(api_keys.clone())).expect_err("configured");
+            assert!(refused.error.contains("[security.api_keys]"), "{refused}");
+            register("x-tenant-id", Some(api_keys)).expect("another header registers");
+        }
+        register("x-tenant-id", None).expect("another header registers");
+    }
+
+    /// A tenant's requests are admitted by the server that serves it: a session variable on
+    /// the header that server reads an API key from is refused at registration, in any case,
+    /// though the tenant's own schema configures no API keys.
+    #[test]
+    fn a_tenant_session_variable_from_the_servers_api_key_header_is_refused_at_registration() {
+        use crate::tenancy::registry::TenantQuota;
+
+        let register = |state: &AppState, header: &str| {
+            let mut schema = serde_json::to_value(CompiledSchema::default()).unwrap();
+            schema["session_variables"] = serde_json::json!({"variables": [
+                {"name": "app.value", "source": "header", "header": header}]});
+            super::super::tenant_admin::check_registration(state, &schema, &TenantQuota::default())
+        };
+        let served = make_multitenant_state().with_api_key_authenticator(Arc::new(
+            crate::api_key::static_key_authenticator_on("X-Service-Key", "k"),
+        ));
+        let refused = register(&served, "x-SERVICE-key").expect_err("the server's header");
+        assert_eq!(refused.code, "VALIDATION_ERROR", "{refused}");
+        assert!(refused.error.contains("`app.value`"), "{refused}");
+        assert!(refused.error.contains("`x-SERVICE-key`"), "{refused}");
+        assert!(refused.error.contains("the server serving this schema"), "{refused}");
+        register(&served, "x-tenant-id").expect("another header registers");
+        // The refusal is the serving server's header: without it, the schema registers.
+        register(&make_multitenant_state(), "x-service-key").expect("no server reads it");
+    }
+
     /// Tenant registration through the real factory, against PostgreSQL.
     mod registration_gates {
         use std::{sync::Arc, time::Duration};

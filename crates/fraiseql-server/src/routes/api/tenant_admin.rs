@@ -535,6 +535,14 @@ pub(crate) fn check_registration(
         false,
     )
     .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
+    // The load checked the schema's session variables against the headers the schema
+    // itself names. A tenant's requests are admitted by this server, which reads a
+    // credential from the headers it is configured with, so those are refused too.
+    let served_with = crate::admission::credential::secret_headers(state);
+    let served_with: Vec<&str> = served_with.iter().map(axum::http::HeaderName::as_str).collect();
+    compiled
+        .validate_session_variables(&served_with)
+        .map_err(|e| ApiError::validation_error(format!("invalid schema: {e}")))?;
     crate::server::schema_gates::check_static(&compiled, &registration_gates(state))
         .map_err(ApiError::validation_error)?;
 

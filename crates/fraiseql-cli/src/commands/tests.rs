@@ -5104,6 +5104,61 @@ mod session_variable_name_tests {
         assert!(err.contains("`role`, which is not a custom setting name"), "{err}");
         compile_with_variable("app.role").await.expect("a custom setting compiles");
     }
+
+    async fn compile_from_header(header: &str, security: &str) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("schema.toml");
+        std::fs::write(
+            &input,
+            format!(
+                "[project]\nname = \"a\"\nversion = \"1\"\n\n{security}\n\
+                 [types.User]\nsql_source = \"v_user\"\n\
+                 [types.User.fields.id]\ntype = \"ID\"\nnullable = false\n\n\
+                 [[session_variables.variables]]\nname = \"app.value\"\nsource = \"header\"\n\
+                 header = \"{header}\"\n"
+            ),
+        )
+        .unwrap();
+        compile_to_schema(CompileOptions::new(input.to_str().unwrap()))
+            .await
+            .map(|_| ())
+    }
+
+    /// A header a credential is read from is refused as a session variable's source at
+    /// compile, as the server refuses it at load: the fixed names in any case, and the
+    /// header `[security.api_keys] header` names whether or not API keys are enabled.
+    #[tokio::test]
+    async fn a_session_variable_from_a_credential_header_is_refused_at_compile() {
+        for header in [
+            "authorization",
+            "Authorization",
+            "proxy-authorization",
+            "Proxy-Authorization",
+            "cookie",
+            "Cookie",
+            "x-api-key",
+            "X-API-Key",
+        ] {
+            let err = format!("{:#}", compile_from_header(header, "").await.expect_err(header));
+            assert!(err.contains("`app.value`"), "{header}: {err}");
+            assert!(err.contains(&format!("`{header}`")), "{header}: {err}");
+        }
+        for enabled in [true, false] {
+            let security =
+                format!("[security.api_keys]\nenabled = {enabled}\nheader = \"X-Tenant-Key\"\n");
+            for header in ["x-tenant-key", "X-TENANT-KEY"] {
+                let err = format!(
+                    "{:#}",
+                    compile_from_header(header, &security).await.expect_err(header)
+                );
+                assert!(err.contains("[security.api_keys]"), "{enabled} {header}: {err}");
+            }
+            compile_from_header("x-tenant-id", &security)
+                .await
+                .expect("another header compiles beside API keys");
+        }
+        compile_from_header("x-tenant-id", "").await.expect("another header compiles");
+    }
 }
 
 /// #1385: a contract error a project default caused names the default, once.

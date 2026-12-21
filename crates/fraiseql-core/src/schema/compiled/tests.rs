@@ -2848,6 +2848,72 @@ fn a_session_variable_in_the_servers_namespace_is_refused_at_load() {
     load("app.region").expect("another namespace loads");
 }
 
+/// A `source = "header"` session variable copies its header's value, as sent, into a
+/// setting the request's SQL can read. A header a credential is read from
+/// (`Authorization`, `Proxy-Authorization`, `Cookie`, the service-account header
+/// `x-api-key`, and the header `[security.api_keys] header` names) is refused as its
+/// source at load, in any case spelling, naming the variable and the header. The
+/// configured header is refused whether or not API keys are enabled. Another header loads,
+/// and so does a `jwt` variable whatever its claim is called.
+#[test]
+fn a_session_variable_from_a_credential_header_is_refused_at_load() {
+    let load = |header: &str, security: &str| {
+        CompiledSchema::from_json(
+            &format!(
+                r#"{{"types":[],"queries":[],"mutations":[],"subscriptions":[],{security}
+                "session_variables":{{"variables":[
+                    {{"name":"app.value","source":"header","header":{}}}]}}}}"#,
+                serde_json::Value::String(header.to_string())
+            ),
+            false,
+        )
+    };
+    let refused = |header: &str, security: &str| {
+        let refusal = load(header, security).expect_err(header).to_string();
+        assert!(refusal.contains("`app.value`"), "names the variable: {refusal}");
+        assert!(refusal.contains(&format!("`{header}`")), "names the header: {refusal}");
+        assert!(refusal.contains("credential"), "says why: {refusal}");
+        refusal
+    };
+    for header in [
+        "authorization",
+        "Authorization",
+        "proxy-authorization",
+        "Proxy-Authorization",
+        "cookie",
+        "COOKIE",
+        "x-api-key",
+        "X-API-Key",
+    ] {
+        refused(header, "");
+    }
+    for enabled in [true, false] {
+        let security = format!(
+            r#""security":{{"api_keys":{{"enabled":{enabled},"header":"X-Tenant-Key"}}}},"#
+        );
+        for header in ["x-tenant-key", "X-Tenant-Key", "X-TENANT-KEY"] {
+            let refusal = refused(header, &security);
+            assert!(refusal.contains("[security.api_keys]"), "names the setting: {refusal}");
+        }
+        load("x-tenant-id", &security).expect("another header loads beside API keys");
+    }
+    for header in [
+        "x-tenant-id",
+        "x-authorization-hint",
+        "cookies",
+        "x-api-key-id",
+    ] {
+        load(header, "").expect(header);
+    }
+    CompiledSchema::from_json(
+        r#"{"types":[],"queries":[],"mutations":[],"subscriptions":[],
+        "session_variables":{"variables":[
+            {"name":"app.value","source":"jwt","claim":"authorization"}]}}"#,
+        false,
+    )
+    .expect("a claim is not a header");
+}
+
 /// A session variable is set with `set_config(name, value, true)`, so its name must be a
 /// custom setting (`prefix.name`, PostgreSQL's form for one): a built-in setting such as
 /// `role` or `search_path` would take a value from the request, whatever the source.

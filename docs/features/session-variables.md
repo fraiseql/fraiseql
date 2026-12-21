@@ -40,6 +40,19 @@ Any client can send any header with any value. **Never use a `header` variable f
 row-level security or tenant scoping.** Scope rows with a `jwt` or `enrichment` variable,
 whose value comes from a verified token or from your database.
 
+A `header` variable never names a header a credential is read from: `Authorization`,
+`Proxy-Authorization`, `Cookie`, `X-API-Key`, or the header `[security.api_keys] header`
+names, whether or not API keys are enabled. The names are compared case-insensitively, and
+a schema that declares one does not load: `fraiseql compile`, server boot and reload, and
+tenant registration refuse it, naming the variable and the header. Read such a value
+through the principal or a claim (`source = "jwt"`) instead.
+
+A tenant's requests are admitted by the server that serves it, so a tenant's schema is also
+checked against that server: a `header` variable on the header that server reads an API key
+from (its own `[security.api_keys] header`, when its API keys are enabled) is refused at
+registration, and a stored tenant with one is held when the server boots, with the same
+error.
+
 The server refuses to boot when an RLS policy's `USING` or `WITH CHECK` expression calls
 `current_setting` on a header-sourced variable, and names each such policy;
 `fraiseql doctor --against-db` reports the same policies as failures. Both read the
