@@ -14,7 +14,10 @@ use syn::visit::Visit;
 /// The functions whose every reference is a site.
 const NAMES: &[&str] = &[
     "check_token",
+    "check_revocation",
     "resolve_request_identity",
+    "resolve_tenant_key",
+    "dispatch_to_tenant",
     "bearer_credential",
     "extract_real_ip",
     "registry_cost_meter",

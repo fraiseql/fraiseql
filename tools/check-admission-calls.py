@@ -4,19 +4,20 @@
 WHY THIS GATE EXISTS
 --------------------
 A request's credential has one reader per kind: the `Authorization` header and the access
-cookie, the revocation and identity checks, the client address and the cost meter. They
-live in the server's `admission/` and in `fraiseql_core::security::authorization`, so
-every door reads a credential by one rule. This gate keeps a second reader from being
-written elsewhere.
+cookie, the revocation and identity checks, the client address and the cost meter. The
+tenant a request runs as is resolved, and dispatched to, in one place too. They live in
+the server's `admission/` and in `fraiseql_core::security::authorization`, so every door
+reads a credential, and reaches a tenant, by one rule. This gate keeps a second reader
+from being written elsewhere.
 
 RULES
 -----
 A *site* is one of these, in code position (never a comment, a string's text or a
 `use` line):
 
-1. A reference to `check_token`, `resolve_request_identity`, `bearer_credential`,
-   `extract_real_ip` or `registry_cost_meter`, called or passed as a value. The site is
-   the name.
+1. A reference to `check_token`, `check_revocation`, `resolve_request_identity`,
+   `resolve_tenant_key`, `dispatch_to_tenant`, `bearer_credential`, `extract_real_ip` or
+   `registry_cost_meter`, called or passed as a value. The site is the name.
 2. A `.get(..)`, `.get_all(..)` or `.contains_key(..)` whose first argument names the
    `Authorization` or `Cookie` header (a path ending in `AUTHORIZATION` or `COOKIE`, or
    the string literal `"authorization"` or `"cookie"` in any case), the service-account
@@ -72,7 +73,10 @@ closing = _ddl.closing
 
 NAMES = (
     "check_token",
+    "check_revocation",
     "resolve_request_identity",
+    "resolve_tenant_key",
+    "dispatch_to_tenant",
     "bearer_credential",
     "extract_real_ip",
     "registry_cost_meter",

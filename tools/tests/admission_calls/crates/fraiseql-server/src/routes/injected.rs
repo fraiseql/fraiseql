@@ -10,6 +10,23 @@ async fn withdraw(store: &Store, jti: &str) -> bool {
     store.check_token(Some(jti), "sub", None).await.is_ok()
 }
 
+/// A validated token's revocation, asked by hand.
+async fn ended(state: &AppState, user: &User, token: &str, origin: &Origin) -> bool {
+    revocation::check_revocation(state.revocation(), user, token, || origin.clone(), "ended")
+        .await
+        .is_err()
+}
+
+/// The request's tenant, resolved by hand.
+fn tenant_of(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    crate::tenancy::dispatch::resolve_tenant_key(state, None, headers).ok().flatten()
+}
+
+/// A tenant's executor, dispatched to by hand: the function passed as a value.
+fn serve_all(state: &AppState, keys: &[Option<&str>]) {
+    keys.iter().for_each(|key| drop(dispatch::dispatch_to_tenant(state, *key)));
+}
+
 /// The identity resolver, passed as a value.
 fn enrich_all(items: Vec<Item>) {
     items.iter().for_each(crate::identity::resolve_request_identity);

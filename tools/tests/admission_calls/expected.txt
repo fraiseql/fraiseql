@@ -5,6 +5,7 @@ crates/fraiseql-server/src/routes/injected.rs | account_literal | contains_key:x
 crates/fraiseql-server/src/routes/injected.rs | chained | contains_key:header_name
 crates/fraiseql-server/src/routes/injected.rs | configured | get:header_name
 crates/fraiseql-server/src/routes/injected.rs | cookie | get:cookie
+crates/fraiseql-server/src/routes/injected.rs | ended | check_revocation
 crates/fraiseql-server/src/routes/injected.rs | enrich_all | resolve_request_identity
 crates/fraiseql-server/src/routes/injected.rs | held | name:authorization
 crates/fraiseql-server/src/routes/injected.rs | indexed | get:header_name
@@ -12,6 +13,8 @@ crates/fraiseql-server/src/routes/injected.rs | indexed_field | get:header_name
 crates/fraiseql-server/src/routes/injected.rs | logged | bearer_credential
 crates/fraiseql-server/src/routes/injected.rs | logged_field | bearer_credential
 crates/fraiseql-server/src/routes/injected.rs | secret | get:header_name
+crates/fraiseql-server/src/routes/injected.rs | serve_all | dispatch_to_tenant
+crates/fraiseql-server/src/routes/injected.rs | tenant_of | resolve_tenant_key
 crates/fraiseql-server/src/routes/injected.rs | token | get:authorization
 crates/fraiseql-server/src/routes/injected.rs | withdraw | check_token
 stale | crates/fraiseql-server/src/routes/listed.rs | gone | get:cookie
