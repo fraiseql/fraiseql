@@ -3327,10 +3327,13 @@ func (m *FraiseqlCi) integrationTLSContainer(source *dagger.Directory, lane int,
 		WithEnvVariable(requireTLSPostgresEnv, "1")
 }
 
-// tlsCerts pre-generates a CA + server cert chain whose SAN covers the bind alias
-// (postgres-tls), localhost, and 127.0.0.1. Returns a directory with ca.crt,
-// server.crt, server.key (key world-readable so the pg init can copy it; the init
+// tlsCerts generates a CA + server cert chain whose SAN covers the bind alias
+// (postgres-tls), localhost, and 127.0.0.1, on every call. Returns a directory with
+// ca.crt, server.crt, server.key (key world-readable so the pg init can copy it; the init
 // re-chmods to 600 under the postgres user).
+//
+// The exec's inputs are otherwise constant, so without FRAISEQL_LEG_NONCE Dagger answers
+// it from the cache with the chain of an earlier run, however old, and it expires there.
 func (m *FraiseqlCi) tlsCerts() *dagger.Directory {
 	gen := strings.Join([]string{
 		"set -e",
@@ -3346,13 +3349,17 @@ func (m *FraiseqlCi) tlsCerts() *dagger.Directory {
 
 	return dag.Container().
 		From(pgImage). // the postgres image ships openssl
+		WithEnvVariable("FRAISEQL_LEG_NONCE", strconv.FormatInt(time.Now().UnixNano(), 10)).
 		WithExec([]string{"bash", "-c", gen}).
 		Directory("/out")
 }
 
-// greenmailCerts generates the test mail server's PKI per run: a CA, and a server
+// greenmailCerts generates the test mail server's PKI on every call: a CA, and a server
 // certificate it signs for greenmailBindHost, as a PKCS12 keystore GreenMail loads. The
 // fixture trusts the CA through `[mailbox.<name>.imap] ca_file`; nothing is committed.
+// The certificates are valid for two days from the call, longer than any run. The exec's
+// inputs are otherwise constant, so without FRAISEQL_LEG_NONCE Dagger answers it from
+// the cache with an earlier run's keystore, expired once that run is two days old.
 // The keystore is world-readable: GreenMail does not run as root, and a keystore it
 // cannot read leaves IMAPS unstarted and every handshake reset.
 func (m *FraiseqlCi) greenmailCerts() *dagger.Directory {
@@ -3371,6 +3378,7 @@ func (m *FraiseqlCi) greenmailCerts() *dagger.Directory {
 
 	return dag.Container().
 		From(pgImage). // the postgres image ships openssl
+		WithEnvVariable("FRAISEQL_LEG_NONCE", strconv.FormatInt(time.Now().UnixNano(), 10)).
 		WithExec([]string{"bash", "-c", gen}).
 		Directory("/out")
 }
