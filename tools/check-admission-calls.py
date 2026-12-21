@@ -31,9 +31,10 @@ A *site* is one of these, in code position (never a comment, a string's text or 
 
 An owner is a directory (a row ending in `/`) or one file, and the sites every function in
 it may hold. Every site outside its owner is listed in `tools/admission-calls.allow`,
-keyed by file, enclosing function and site, with why it may read there. A site not listed fails, and so
-does a listed site that no longer exists. `admission_calls_guard_tests` in the server's
-`admission/` reads the same file and applies the same rules with `syn`.
+keyed by file, enclosing function and site, with why it may read there. A site not
+listed fails, and so does a listed site that no longer exists.
+`admission_calls_guard_tests` in the server's `admission/` reads the same file and
+applies the same rules with `syn`.
 
 Only non-test code is scanned: `crates/*/src/**.rs`, skipping `tests.rs`, `*_tests.rs`,
 `tests/` and items under `#[cfg(test)]`, and the two test-support crates.
@@ -45,6 +46,8 @@ and a review reads it instead:
 
 - a header taken out by a literal name, `.remove("authorization")`, and read from there;
 - a `HeaderName::from_static(..)` held in a value and read later through the value;
+- `SERVICE_ACCOUNT_HEADER` held in a value (`let name = SERVICE_ACCOUNT_HEADER;`) and read
+  later through the value;
 - `headers.iter()` filtered by name;
 - a read keyed by a name from configuration, other than a `header_name` field or call.
 
@@ -80,7 +83,8 @@ WRITE = re.compile(r"\.\s*(insert|append|header)\s*\(")
 MENTION = re.compile(r"(?<![\w:])(?:\w+\s*::\s*)*(AUTHORIZATION|COOKIE)(?!\w)")
 HEADER_PATH = re.compile(r"^&?\s*(?:\w+\s*::\s*)*(AUTHORIZATION|COOKIE)$")
 SECRET_PATH = re.compile(r"^&?\s*(?:\w+\s*::\s*)*SERVICE_ACCOUNT_HEADER$")
-FIELD = re.compile(r"^&?\s*(?:\w+\s*(?:\(\s*\))?\s*\.\s*)*header_name(?:\s*\(\s*\))?$")
+# `header_name`, a `header_name` field or a `.header_name()` call, on any receiver.
+FIELD = re.compile(r"^&?\s*(?:.+\.\s*)?header_name(?:\s*\(\s*\))?$", re.DOTALL)
 HEADERS = {"authorization", "cookie", "x-api-key"}
 SKIPPED_CRATES = ("fraiseql-test-support", "fraiseql-test-utils")
 

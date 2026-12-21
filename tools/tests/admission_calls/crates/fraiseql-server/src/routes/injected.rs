@@ -47,6 +47,21 @@ fn configured<'h>(keys: &Keys, headers: &'h HeaderMap) -> Option<&'h HeaderValue
     headers.get(keys.header_name())
 }
 
+/// A configured secret header, by the accessor of an indexed receiver.
+fn indexed<'h>(s: &State, headers: &'h HeaderMap) -> Option<&'h HeaderValue> {
+    headers.get(s.list[0].header_name())
+}
+
+/// A configured secret header, by the accessor of a called receiver.
+fn chained(s: &State, t: &str, headers: &HeaderMap) -> bool {
+    headers.contains_key(s.keys_for(t).header_name())
+}
+
+/// A configured secret header, by the field of an indexed receiver.
+fn indexed_field<'h>(s: &State, headers: &'h HeaderMap) -> Option<&'h HeaderValue> {
+    headers.get(&s.list[0].header_name)
+}
+
 /// The header name held in a value, then read under another name.
 fn held(headers: &HeaderMap) -> bool {
     let name = AUTHORIZATION;
