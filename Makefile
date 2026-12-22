@@ -822,6 +822,13 @@ test-env-flip:
 test-env-flip-gate:
 	@bash tools/tests/env_flip_test.sh
 
+# Gate: the sweep's selection, read from the source with no build. A swept binary with
+# no row in tools/env-flip-budgets.txt, or a row for a binary it does not sweep, is FATAL
+# here before merge, not in the weekly sweep.
+.PHONY: lint-env-flip-budgets
+lint-env-flip-budgets:
+	@python3 tools/run-env-flip.py --list-legs
+
 # Gate: every test suite (tests/*.rs binary and feature-gated lib test module)
 # maps to a CI leg that actually executes it — execution coverage is a checked
 # artifact, not an inference. Exemptions: tools/suite-coverage-exemptions.toml.
@@ -2107,6 +2114,7 @@ shell-gates: test-guard-mutants-gate
 
 # The environment-flip sweep's verdicts (#2923); the sweep itself is `dagger call env-flip`.
 shell-gates: test-env-flip-gate
+shell-gates: lint-env-flip-budgets
 shell-gates: lint-deploy-security
 
 # Deploy artifacts must name the version being released, and the chart's
