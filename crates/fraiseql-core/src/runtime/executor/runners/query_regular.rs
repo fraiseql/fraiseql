@@ -31,26 +31,72 @@ use crate::{
 /// field is harder to pass in the wrong position than the fourth element of a tuple.
 struct RowReadPlan {
     /// Everything resolved before the database — gates, RLS, limit, field access.
-    resolved:  super::root_read::RootRead,
+    resolved:     super::root_read::RootRead,
     /// The row-shaped view this read targets.
-    view:      String,
+    view:         String,
     /// The projection, after field-level RBAC narrowed it.
-    columns:   Vec<fraiseql_db::types::ColumnSpec>,
-    /// The composed predicate, lowered to SQL.
-    where_sql: Option<String>,
+    columns:      Vec<fraiseql_db::types::ColumnSpec>,
+    /// The composed predicate, under the row view's column map (see [`row_view_predicate`]).
+    where_clause: Option<WhereClause>,
     /// The resolved ordering, lowered to SQL.
-    order_sql: Option<String>,
+    order_sql:    Option<String>,
     /// Per-row #423 adjudication, or `None` when this read is not gated (#1351).
     ///
     /// Carried on the plan rather than recomputed by each row entry, so the buffered
     /// and streamed arms cannot disagree about whether a read is gated — the drift
     /// #1348 found between exactly these two arms, and the reason
     /// `resolve_root_read` is a function.
-    gate:      Option<crate::security::field_authorizer::RowFieldGate>,
+    gate:         Option<crate::security::field_authorizer::RowFieldGate>,
     /// The localized columns and the request locale's chain (#1513), or `None` when the
     /// read has none. Carried on the plan for the reason `gate` is: one decision for
     /// both arms.
-    localizer: Option<RowLocalizer>,
+    localizer:    Option<RowLocalizer>,
+}
+
+/// `clause` as a row-shaped view reads it: under a root map that names, for each scalar
+/// field of `type_def`, the column holding it.
+///
+/// A row view has one column per scalar field, named as the field, and no `data` document.
+/// The map is what lets the adapter's generator read a leaf from its column
+/// ([`reading_columns_only`](fraiseql_db::where_generator::GenericWhereGenerator::reading_columns_only)),
+/// for the client's filter and the row policy's predicate alike; a leaf it names no column
+/// for is refused there, never rendered against a document. A nested object, a list and a
+/// period flag have no column. An `ID` is compared as its text, which is how the row read
+/// serves it, since its column may be a `uuid`, an integer or a text.
+fn row_view_predicate(
+    type_def: &crate::schema::TypeDefinition,
+    clause: &WhereClause,
+) -> WhereClause {
+    use fraiseql_db::{types::sql_hints::ScalarFieldType, where_clause::FieldTypeMap};
+
+    let columns: Vec<&crate::schema::FieldDefinition> = type_def
+        .fields
+        .iter()
+        .filter(|f| {
+            f.period.is_none()
+                && !f.field_type.is_list()
+                && !matches!(
+                    f.field_type,
+                    FieldType::Object(_) | FieldType::Interface(_) | FieldType::Union(_)
+                )
+        })
+        .collect();
+    let types = FieldTypeMap::from_pairs(columns.iter().map(|f| {
+        let ty = match f.field_type {
+            FieldType::Id => ScalarFieldType::Text,
+            ref other => super::query_projection::field_type_to_where_type(other),
+        };
+        (crate::utils::to_snake_case(f.name.as_str()), ty)
+    }))
+    .with_columns(
+        columns
+            .iter()
+            .map(|f| (crate::utils::to_snake_case(f.name.as_str()), f.name.to_string())),
+    );
+    WhereClause::Typed {
+        types: Arc::new(types),
+        inner: Box::new(clause.clone()),
+    }
 }
 
 /// Reads the localized columns of a row through the request locale's chain (#1513).
@@ -963,12 +1009,10 @@ impl QueryRunner {
             .cloned()
             .collect();
 
-        let where_sql = match resolved.composed_where {
-            Some(ref clause) => {
-                Some(fraiseql_db::where_sql_generator::WhereSqlGenerator::to_sql(clause)?)
-            },
-            None => None,
-        };
+        let where_clause = resolved
+            .composed_where
+            .as_ref()
+            .map(|clause| row_view_predicate(type_def, clause));
 
         let order_sql = match fraiseql_db::order_by::render_order_by_columns(
             resolved.order_by.as_deref(),
@@ -996,7 +1040,7 @@ impl QueryRunner {
             resolved,
             view,
             columns: narrowed,
-            where_sql,
+            where_clause,
             order_sql,
             gate,
             localizer,
@@ -1115,7 +1159,7 @@ impl QueryRunner {
             .execute_row_query_with_session(
                 &plan.view,
                 &plan.columns,
-                plan.where_sql.as_deref(),
+                plan.where_clause.as_ref(),
                 plan.order_sql.as_deref(),
                 plan.resolved.limit,
                 plan.resolved.offset,
@@ -1182,7 +1226,7 @@ impl QueryRunner {
             .stream_row_query_with_session(
                 &plan.view,
                 &plan.columns,
-                plan.where_sql.as_deref(),
+                plan.where_clause.as_ref(),
                 plan.order_sql.as_deref(),
                 plan.resolved.limit,
                 plan.resolved.offset,

@@ -336,6 +336,12 @@ disagreed, and the promise was the part that was wrong.
   tenant meter passes `&executor.request_budget()`, which charges `per_request_max` as
   before.
 
+- **`DatabaseAdapter::execute_row_query`, `stream_row_query` and their `_with_session`
+  twins take the filter as `Option<&WhereClause>`, not SQL text (#1642); embedders
+  only.** The adapter binds its values. `fraiseql_db::traits::build_row_query_sql` is
+  removed. An adapter that does not override `execute_row_query` refuses a filtered read,
+  having no way to bind it. A deployment that runs the server binary changes nothing.
+
 - **`Executor::stream_query_direct` does not score its read.** Its caller charges the read
   before asking for it, as a REST export does over the export's total; the engine scored
   the same read a second time, at a page of one row. A caller that relied on that check
@@ -3744,6 +3750,16 @@ disagreed, and the promise was the part that was wrong.
   did.
 
 ### Fixed
+
+- **A filtered gRPC read, and one under a row policy, reads the `vr_*` view (#1642).** Its
+  predicate compared each field as a key of a `data` document, which a row view does not
+  have, so PostgreSQL refused every such read. It now compares each field on its column, as
+  a parameter of a statement prepared once per connection, the value never written into the
+  SQL. An `ID` is compared as its text, whatever its column's type. A row read filters a
+  scalar field with `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `nin` or a null test; any
+  other filter, and a row policy comparing a field the type does not declare, is refused
+  before any SQL runs with `UNIMPLEMENTED`, naming the field. No read that worked before is
+  refused: each of them failed in the database.
 
 - **An embedded server runs the functions its artifact declares (#2706).** A program that
   built its server the way the `fraiseql` crate's README showed passed the compiled schema

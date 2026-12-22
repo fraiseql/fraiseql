@@ -1076,13 +1076,13 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         &self,
         view_name: &str,
         columns: &[fraiseql_db::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Vec<fraiseql_db::types::ColumnValue>>> {
         self.adapter
-            .execute_row_query(view_name, columns, where_sql, order_by, limit, offset)
+            .execute_row_query(view_name, columns, where_clause, order_by, limit, offset)
             .await
     }
 
@@ -1093,13 +1093,13 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         &self,
         view_name: &str,
         columns: &[fraiseql_db::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<fraiseql_db::ColumnRowStream> {
         self.adapter
-            .stream_row_query(view_name, columns, where_sql, order_by, limit, offset)
+            .stream_row_query(view_name, columns, where_clause, order_by, limit, offset)
             .await
     }
 
@@ -1115,7 +1115,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         &self,
         view_name: &str,
         columns: &[fraiseql_db::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
@@ -1125,7 +1125,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
             .execute_row_query_with_session(
                 view_name,
                 columns,
-                where_sql,
+                where_clause,
                 order_by,
                 limit,
                 offset,
@@ -1141,7 +1141,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         &self,
         view_name: &str,
         columns: &[fraiseql_db::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
@@ -1151,7 +1151,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
             .stream_row_query_with_session(
                 view_name,
                 columns,
-                where_sql,
+                where_clause,
                 order_by,
                 limit,
                 offset,

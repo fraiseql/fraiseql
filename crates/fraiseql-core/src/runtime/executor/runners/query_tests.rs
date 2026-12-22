@@ -2394,8 +2394,8 @@ mod row_read {
         let seen = adapter.captured_row_read().expect("the read must reach the adapter");
         assert_eq!(seen.offset, Some(5), "the offset travels");
         assert_eq!(seen.limit, Some(10), "the limit travels");
-        let where_sql = seen.where_sql.expect("the client predicate must reach the read");
-        assert!(where_sql.contains("Alice"), "predicate was: {where_sql}");
+        let predicate = seen.where_clause.expect("the client predicate must reach the read");
+        assert!(format!("{predicate:?}").contains("Alice"), "predicate was: {predicate:?}");
         assert!(
             seen.order_by.is_some(),
             "a paginated read carries the declared ordering (#1303)"

@@ -65,6 +65,16 @@ a `timestamptz` is written with its offset (`2024-01-15T10:00:00+00:00`), a `tim
 without one (`2024-01-15T10:00:00`), a `date` as `2024-01-15`, and a `text` column as it
 is stored.
 
+The view has no `data` document, so a read's filter (the request's fields) and the row
+policy's predicate compare each field on its column, every value bound as a parameter of a
+statement prepared once per connection. An `ID` is compared as its text, so its column may
+be a `uuid`, an integer or a text. A row read filters a scalar field of its type with a
+comparison (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`), `in`, `nin` or a null test. Any other
+filter (another operator, a nested field, a period flag, a localized or accent-insensitive
+field, a field the type does not declare) is refused with `UNIMPLEMENTED` before any SQL
+runs, naming the field. A row policy reads the same columns, so each field it compares must
+be a scalar field of the type.
+
 A `DateTime`, `LocalDateTime`, `Date` or `Time` field is a proto `string` carrying its
 scalar's format, as GraphQL and REST serve it (see
 [temporal values](../features/temporal-values.md)). A value outside that format refuses the

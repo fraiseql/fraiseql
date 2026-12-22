@@ -193,6 +193,31 @@ mod trait_defaults {
         assert_eq!(ids, vec![1, 2]);
     }
 
+    /// The default row read has only `execute_raw_query`, which takes no parameters, so a
+    /// filter's values could only travel inside the text: it refuses the filtered read.
+    #[tokio::test]
+    async fn the_default_row_query_refuses_a_filter_it_cannot_bind() {
+        let adapter = CollectOnlyAdapter::new(Vec::new());
+        let columns = [ColumnSpec {
+            name:        "id".to_string(),
+            column_type: RowViewColumnType::Int64,
+        }];
+        let filter = WhereClause::Field {
+            path:     vec!["id".to_string()],
+            operator: crate::where_clause::WhereOperator::Eq,
+            value:    json!(1),
+        };
+
+        let result = adapter
+            .execute_row_query("v_user", &columns, Some(&filter), None, None, None)
+            .await;
+
+        assert!(
+            matches!(result, Err(fraiseql_error::FraiseQLError::Unsupported { .. })),
+            "a filter the default cannot bind must be refused, got {result:?}"
+        );
+    }
+
     // Reason: the trait's required method returns a future; a double with no database
     // answers it immediately.
     #[allow(unknown_lints, clippy::unused_async_trait_impl)]
@@ -253,29 +278,23 @@ mod trait_defaults {
     }
 }
 
-/// The SQL both row-query paths share (#958).
+/// The SQL of the default, unfiltered row read (#958).
 #[cfg(test)]
 mod row_query_sql {
-    use crate::traits::build_row_query_sql;
+    use crate::traits::unfiltered_row_query_sql;
 
     #[test]
     fn renders_every_clause_in_sql_order() {
         assert_eq!(
-            build_row_query_sql(
-                "v_user",
-                Some("data->>'x' = '1'"),
-                Some("id ASC"),
-                Some(10),
-                Some(5)
-            ),
-            "SELECT * FROM \"v_user\" WHERE data->>'x' = '1' ORDER BY id ASC LIMIT 10 OFFSET 5"
+            unfiltered_row_query_sql("v_user", Some("id ASC"), Some(10), Some(5)),
+            "SELECT * FROM \"v_user\" ORDER BY id ASC LIMIT 10 OFFSET 5"
         );
     }
 
     #[test]
     fn omits_absent_clauses() {
         assert_eq!(
-            build_row_query_sql("v_user", None, None, None, None),
+            unfiltered_row_query_sql("v_user", None, None, None),
             "SELECT * FROM \"v_user\""
         );
     }

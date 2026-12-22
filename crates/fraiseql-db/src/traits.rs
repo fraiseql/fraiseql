@@ -793,23 +793,37 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
 
     /// Execute a row-shaped query against a view, returning typed column values.
     ///
-    /// Used by the gRPC transport for protobuf encoding of query results.
-    /// The default implementation delegates to `execute_raw_query` and converts
-    /// JSON results to `ColumnValue` vectors.
+    /// Used by the gRPC transport for protobuf encoding of query results. The view has one
+    /// column per scalar field and no `data` document, so `where_clause` is read from those
+    /// columns: its root [`Typed`](WhereClause::Typed) map names the column of each field,
+    /// and a leaf the column form cannot carry is refused (see
+    /// [`reading_columns_only`](crate::where_generator::GenericWhereGenerator::reading_columns_only)).
+    /// `order_by` is a compiler-generated list of columns, with no values in it.
+    ///
+    /// The default implementation reads an unfiltered view through `execute_raw_query`
+    /// and converts its JSON rows to `ColumnValue` vectors. It has no way to bind a
+    /// filter's values, so it refuses a filtered read rather than write them into the text.
     ///
     /// # Errors
     ///
-    /// Returns `FraiseQLError::Database` if the adapter returns an error.
+    /// Returns `FraiseQLError::Database` if the adapter returns an error, and
+    /// `FraiseQLError::Unsupported` for a filtered read on the default implementation.
     async fn execute_row_query(
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Vec<crate::types::ColumnValue>>> {
-        let sql = build_row_query_sql(view_name, where_sql, order_by, limit, offset);
+        if where_clause.is_some() {
+            return Err(FraiseQLError::Unsupported {
+                message: "This database adapter cannot bind a row-shaped read's filter."
+                    .to_string(),
+            });
+        }
+        let sql = unfiltered_row_query_sql(view_name, order_by, limit, offset);
         let results = self.execute_raw_query(&sql).await?;
 
         results.iter().map(|row| row_to_column_values(row, columns)).collect()
@@ -840,14 +854,14 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
         session_vars: &[(&str, &str)],
     ) -> Result<Vec<Vec<crate::types::ColumnValue>>> {
         refuse_session_variables(self, session_vars)?;
-        self.execute_row_query(view_name, columns, where_sql, order_by, limit, offset)
+        self.execute_row_query(view_name, columns, where_clause, order_by, limit, offset)
             .await
     }
 
@@ -1414,13 +1428,13 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<ColumnRowStream> {
         let rows = self
-            .execute_row_query(view_name, columns, where_sql, order_by, limit, offset)
+            .execute_row_query(view_name, columns, where_clause, order_by, limit, offset)
             .await?;
         Ok(Box::pin(futures::stream::iter(rows.into_iter().map(Ok))))
     }
@@ -1441,14 +1455,14 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
         session_vars: &[(&str, &str)],
     ) -> Result<ColumnRowStream> {
         refuse_session_variables(self, session_vars)?;
-        self.stream_row_query(view_name, columns, where_sql, order_by, limit, offset)
+        self.stream_row_query(view_name, columns, where_clause, order_by, limit, offset)
             .await
     }
 
@@ -1547,17 +1561,14 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
     }
 }
 
-/// The `SELECT` behind [`DatabaseAdapter::execute_row_query`] and its streaming
-/// sibling.
+/// The unfiltered `SELECT` behind the default [`DatabaseAdapter::execute_row_query`].
 ///
-/// Shared rather than written twice: the two methods answer the same question and
-/// a transport that got a different row set depending on whether it streamed would
-/// be the hardest kind of bug to see. `where_sql` and `order_by` are compiler-
-/// generated SQL fragments, as the method contract requires.
+/// `order_by` is a compiler-generated list of columns, as the method contract requires.
+/// A filtered read never reaches this text: its values are bound by the adapter that
+/// overrides the method.
 #[must_use]
-pub fn build_row_query_sql(
+pub(crate) fn unfiltered_row_query_sql(
     view_name: &str,
-    where_sql: Option<&str>,
     order_by: Option<&str>,
     limit: Option<u32>,
     offset: Option<u32>,
@@ -1565,10 +1576,6 @@ pub fn build_row_query_sql(
     use std::fmt::Write as _;
 
     let mut sql = format!("SELECT * FROM \"{view_name}\"");
-    if let Some(w) = where_sql {
-        sql.push_str(" WHERE ");
-        sql.push_str(w);
-    }
     if let Some(ob) = order_by {
         sql.push_str(" ORDER BY ");
         sql.push_str(ob);

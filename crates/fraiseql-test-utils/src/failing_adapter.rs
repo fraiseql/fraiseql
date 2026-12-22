@@ -292,7 +292,9 @@ impl FailingAdapter {
         self.query_log.lock().unwrap().clone()
     }
 
-    /// Get all recorded WHERE clauses from row queries.
+    /// Get all recorded WHERE clauses from row queries, each as its `Debug` text: the
+    /// fields and the values a predicate compares, which a row read binds rather than
+    /// writes into its SQL.
     ///
     /// # Panics
     ///
@@ -567,13 +569,16 @@ impl DatabaseAdapter for FailingAdapter {
         &self,
         view_name: &str,
         _columns: &[ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         _order_by: Option<&str>,
         _limit: Option<u32>,
         _offset: Option<u32>,
     ) -> Result<Vec<Vec<ColumnValue>>> {
         self.check_failure(view_name)?;
-        self.where_clause_log.lock().unwrap().push(where_sql.map(String::from));
+        self.where_clause_log
+            .lock()
+            .unwrap()
+            .push(where_clause.map(|c| format!("{c:?}")));
         let responses = self.row_responses.lock().unwrap();
         if let Some(data) = responses.get(view_name) {
             return Ok(data.clone());
@@ -585,13 +590,13 @@ impl DatabaseAdapter for FailingAdapter {
         &self,
         view_name: &str,
         columns: &[ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<fraiseql_core::db::traits::ColumnRowStream> {
         let rows = self
-            .execute_row_query(view_name, columns, where_sql, order_by, limit, offset)
+            .execute_row_query(view_name, columns, where_clause, order_by, limit, offset)
             .await?;
         let failure = self.stream_failure.lock().unwrap().clone();
         let items: Vec<Result<Vec<ColumnValue>>> = match failure {

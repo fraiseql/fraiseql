@@ -2012,6 +2012,56 @@ pub(super) fn build_count_sql(
     Ok((sql, typed_params))
 }
 
+/// The `SELECT` behind the row-shaped reads (`execute_row_query`, `stream_row_query` and
+/// their session twins) and its parameters.
+///
+/// One builder for the four, so a transport cannot get a different row set depending on
+/// whether it streams. The view has one column per scalar field and no `data` document, so
+/// the filter is rendered by the generator
+/// [reading columns only](PostgresWhereGenerator::reading_columns_only): every value is a
+/// bound parameter, and a leaf the column form cannot carry is refused. `order_by` is a
+/// compiler-generated list of columns, which carries no value. `LIMIT` and `OFFSET` are
+/// bound too, so reads that differ only in their page share one statement.
+///
+/// # Errors
+///
+/// Returns `FraiseQLError::Unsupported` for a filter leaf the row view cannot carry, and
+/// what the generator returns for an invalid filter.
+pub(super) fn build_row_select_sql(
+    view: &str,
+    where_clause: Option<&WhereClause>,
+    order_by: Option<&str>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<(String, Vec<QueryParam>)> {
+    let mut sql = format!("SELECT * FROM \"{view}\"");
+    let mut params: Vec<QueryParam> = match where_clause {
+        Some(clause) => {
+            let (where_sql, where_params) = PostgresWhereGenerator::new(PostgresDialect)
+                .reading_columns_only()
+                .generate(clause)?;
+            sql.push_str(" WHERE ");
+            sql.push_str(&where_sql);
+            where_params.into_iter().map(QueryParam::from).collect()
+        },
+        None => Vec::new(),
+    };
+    if let Some(order_by) = order_by {
+        sql.push_str(" ORDER BY ");
+        sql.push_str(order_by);
+    }
+    // Reason (expect below): fmt::Write for String is infallible.
+    if let Some(limit) = limit {
+        params.push(QueryParam::BigInt(i64::from(limit)));
+        write!(sql, " LIMIT ${}", params.len()).expect("write to String");
+    }
+    if let Some(offset) = offset {
+        params.push(QueryParam::BigInt(i64::from(offset)));
+        write!(sql, " OFFSET ${}", params.len()).expect("write to String");
+    }
+    Ok((sql, params))
+}
+
 /// What a read selects `FROM`: a relation, or a set-returning function whose
 /// `arity` parameters are bound first, as `$1 … $arity`, every later placeholder of the
 /// statement numbered after them.

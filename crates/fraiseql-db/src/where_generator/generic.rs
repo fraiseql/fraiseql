@@ -104,6 +104,23 @@ fn native_comparison_column<'t>(
     (comparable && operands_fit).then_some(column)
 }
 
+/// The dotted path of the field a document-reading clause filters on, for a refusal that
+/// names it.
+fn document_leaf_field(clause: &WhereClause) -> String {
+    match clause {
+        WhereClause::Field { path, .. } | WhereClause::KeyIn { path, .. } => path.join("."),
+        WhereClause::InHierarchy { inner, .. }
+        | WhereClause::Guarded { inner, .. }
+        | WhereClause::Localized { inner, .. }
+        | WhereClause::Unaccented { inner, .. } => document_leaf_field(inner),
+        WhereClause::NativeField { column, .. } => column.clone(),
+        WhereClause::And(_)
+        | WhereClause::Or(_)
+        | WhereClause::Not(_)
+        | WhereClause::Typed { .. } => String::new(),
+    }
+}
+
 /// The left-hand side of a pgvector distance predicate, and whether it already
 /// carries a pgvector type (#1117).
 ///
@@ -254,8 +271,9 @@ fn validate_regex_pattern(pattern: &str) -> Result<()> {
 /// assert_eq!(sql, "data->>'email' = $1");
 /// ```
 pub struct GenericWhereGenerator<D: SqlDialect> {
-    dialect: D,
-    counter: ParamCounter,
+    dialect:      D,
+    counter:      ParamCounter,
+    columns_only: bool,
 }
 
 impl<D: SqlDialect> GenericWhereGenerator<D> {
@@ -264,6 +282,66 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
         Self {
             dialect,
             counter: ParamCounter::new(),
+            columns_only: false,
+        }
+    }
+
+    /// This generator, for a relation whose fields are columns and which has no `data`
+    /// document: a row-shaped view.
+    ///
+    /// The clause's root [`Typed`](WhereClause::Typed) map names the column each field is
+    /// read from, and every leaf compares on its column. A leaf the column form cannot
+    /// carry (an operator other than a comparison, a membership or a null test, a nested
+    /// path, a field with no column, or any clause that reads a document) is refused,
+    /// naming the field, rather than rendered against a `data` column the relation does not
+    /// have. A nested [`Typed`](WhereClause::Typed) map does not replace the root's: the
+    /// root map is the one that knows the relation's columns.
+    #[must_use]
+    pub const fn reading_columns_only(mut self) -> Self {
+        self.columns_only = true;
+        self
+    }
+
+    /// Refuse `clause` under [`reading_columns_only`](Self::reading_columns_only) when it
+    /// reads anything but a column: every variant that is not a connective or a field leaf,
+    /// and a field leaf with no column for its operator and operand.
+    fn refuse_off_column(&self, clause: &WhereClause, types: Option<&FieldTypeMap>) -> Result<()> {
+        if !self.columns_only {
+            return Ok(());
+        }
+        match clause {
+            // A connective holds no read of its own, and a native-field leaf already names
+            // its column.
+            WhereClause::And(_)
+            | WhereClause::Or(_)
+            | WhereClause::Not(_)
+            | WhereClause::Typed { .. }
+            | WhereClause::NativeField { .. } => Ok(()),
+            WhereClause::Field {
+                path,
+                operator,
+                value,
+            } => {
+                if native_comparison_column(types, path, operator, value).is_some() {
+                    return Ok(());
+                }
+                Err(FraiseQLError::Unsupported {
+                    message: format!(
+                        "The filter `{operator:?}` on field '{}' cannot be read from a column of \
+                         the row-shaped view; it is not available on this transport. A row read \
+                         filters a scalar field of its type with a comparison, `in`, `nin` or a \
+                         null test",
+                        path.join(".")
+                    ),
+                })
+            },
+            other => Err(FraiseQLError::Unsupported {
+                message: format!(
+                    "The filter on field '{}' reads a document, which the row-shaped view does \
+                     not have; it is not available on this transport",
+                    document_leaf_field(other)
+                ),
+            }),
         }
     }
 
@@ -311,6 +389,7 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
         types: Option<&FieldTypeMap>,
         guards: &[(&[String], &WhereClause)],
     ) -> Result<String> {
+        self.refuse_off_column(clause, types)?;
         match clause {
             WhereClause::And(clauses) => {
                 if clauses.is_empty() {
@@ -339,7 +418,13 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
             WhereClause::Typed {
                 types: subtree_types,
                 inner,
-            } => self.visit_impl(inner, params, hierarchy_ctx, Some(subtree_types), guards),
+            } => {
+                let types = match types {
+                    Some(root) if self.columns_only => root,
+                    _ => subtree_types,
+                };
+                self.visit_impl(inner, params, hierarchy_ctx, Some(types), guards)
+            },
             // #1396: the field's hierarchy, attached by the parser, scopes its leaf.
             WhereClause::InHierarchy { context, inner } => {
                 self.visit_impl(inner, params, Some(context), types, guards)
@@ -593,10 +678,15 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
         let ty = operand_type(types, path, value);
         check_temporal_operand(ty, path, operator, value)?;
         let column = self.dialect.quote_identifier(column);
-        let lhs = if matches!(ty, ScalarFieldType::Text) {
-            format!("{column} COLLATE \"default\"")
-        } else {
-            column
+        let lhs = match ty {
+            // A row-shaped view's column holds what its field's type reads, which for an `ID`
+            // may be a `uuid`, an integer or a text: the comparison reads its text, as the row
+            // read serves an `ID`, whatever the column's type.
+            ScalarFieldType::Text if self.columns_only => {
+                format!("{column}::text COLLATE \"default\"")
+            },
+            ScalarFieldType::Text => format!("{column} COLLATE \"default\""),
+            _ => column,
         };
         let mut operand = |v: &serde_json::Value| {
             let p = self.push_param(params, v.clone());

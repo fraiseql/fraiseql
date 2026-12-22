@@ -1126,3 +1126,110 @@ fn a_path_without_a_period_reads_its_stored_key() {
     let (sql, _) = gen.generate(&clause).unwrap();
     assert_eq!(sql, "(data->>'is_open')::boolean = $1");
 }
+
+// ── Reading columns only (a row-shaped view, #1642) ──────────────
+
+/// The row view's map: `name` and `tenant_id` are text columns, `score` an integer one.
+fn row_view_types() -> std::sync::Arc<crate::where_clause::FieldTypeMap> {
+    use crate::{types::sql_hints::ScalarFieldType, where_clause::FieldTypeMap};
+    std::sync::Arc::new(
+        FieldTypeMap::from_pairs([
+            ("name", ScalarFieldType::Text),
+            ("tenant_id", ScalarFieldType::Text),
+            ("score", ScalarFieldType::Integer),
+        ])
+        .with_columns(["name", "tenant_id", "score"].map(|c| (c.to_string(), c.to_string()))),
+    )
+}
+
+/// A comparison, a membership and a null test each read their column, every value bound.
+#[test]
+fn reading_columns_only_compares_each_field_on_its_column() {
+    let gen = GenericWhereGenerator::new(PostgresDialect).reading_columns_only();
+    let clause = WhereClause::And(vec![
+        field("name", WhereOperator::Eq, json!("o'brien")),
+        field("score", WhereOperator::In, json!([1, 2])),
+        field("tenant_id", WhereOperator::IsNull, json!(false)),
+    ])
+    .typed(row_view_types());
+    let (sql, params) = gen.generate(&clause).unwrap();
+    assert!(!sql.contains("data"), "no document is read: {sql}");
+    assert!(sql.contains("\"name\"::text COLLATE \"default\" = $1"), "{sql}");
+    assert!(sql.contains("\"score\" IN ("), "{sql}");
+    assert!(sql.contains("\"tenant_id\"::text COLLATE \"default\" IS NOT NULL"), "{sql}");
+    assert!(!sql.contains("brien"), "the value is bound, not written: {sql}");
+    assert_eq!(params[0], json!("o'brien"));
+}
+
+/// A leaf the column form cannot carry is refused naming the field, where the document
+/// generator would have read `data`.
+#[test]
+fn reading_columns_only_refuses_a_leaf_off_its_column() {
+    let gen = GenericWhereGenerator::new(PostgresDialect).reading_columns_only();
+    for leaf in [
+        field("name", WhereOperator::Contains, json!("li")),
+        field("undeclared", WhereOperator::Eq, json!(1)),
+        WhereClause::Field {
+            path:     vec!["address".to_string(), "city".to_string()],
+            operator: WhereOperator::Eq,
+            value:    json!("Paris"),
+        },
+    ] {
+        let err = gen.generate(&leaf.clone().typed(row_view_types())).expect_err("refused");
+        assert!(
+            matches!(err, fraiseql_error::FraiseQLError::Unsupported { .. }),
+            "{leaf:?}: {err:?}"
+        );
+        assert!(err.to_string().contains("not available on this transport"), "{err}");
+    }
+    let named = gen
+        .generate(&field("name", WhereOperator::Contains, json!("li")).typed(row_view_types()))
+        .expect_err("refused");
+    assert!(named.to_string().contains("'name'"), "{named}");
+}
+
+/// With no root map there is no column at all: every leaf is refused.
+#[test]
+fn reading_columns_only_without_a_map_refuses_every_leaf() {
+    let gen = GenericWhereGenerator::new(PostgresDialect).reading_columns_only();
+    assert!(gen.generate(&field("name", WhereOperator::Eq, json!("a"))).is_err());
+}
+
+/// A nested map, as the parser attaches to a client's filter, does not replace the root
+/// one: the root map is the one that knows the view's columns.
+#[test]
+fn reading_columns_only_keeps_the_root_map_under_a_nested_one() {
+    use crate::{types::sql_hints::ScalarFieldType, where_clause::FieldTypeMap};
+    let gen = GenericWhereGenerator::new(PostgresDialect).reading_columns_only();
+    let no_columns =
+        std::sync::Arc::new(FieldTypeMap::from_pairs([("name", ScalarFieldType::Text)]));
+    let clause = field("name", WhereOperator::Eq, json!("a"))
+        .typed(no_columns)
+        .typed(row_view_types());
+    let (sql, _) = gen.generate(&clause).unwrap();
+    assert!(sql.starts_with("\"name\""), "{sql}");
+}
+
+/// A clause that reads a document is refused, naming the field it filters.
+#[test]
+fn reading_columns_only_refuses_a_document_read() {
+    let gen = GenericWhereGenerator::new(PostgresDialect).reading_columns_only();
+    let localized = WhereClause::Localized {
+        chain:     vec!["en".to_string()],
+        collation: None,
+        inner:     Box::new(field("name", WhereOperator::Eq, json!("a"))),
+    };
+    let err = gen.generate(&localized.typed(row_view_types())).expect_err("refused");
+    assert!(
+        err.to_string().contains("'name'") && err.to_string().contains("document"),
+        "{err}"
+    );
+}
+
+/// The document generator is unchanged: the same leaf reads `data` there.
+#[test]
+fn the_document_generator_still_reads_data() {
+    let gen = GenericWhereGenerator::new(PostgresDialect);
+    let (sql, _) = gen.generate(&field("name", WhereOperator::Contains, json!("li"))).unwrap();
+    assert!(sql.contains("data->>'name'"), "{sql}");
+}

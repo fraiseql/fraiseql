@@ -2763,125 +2763,97 @@ impl DatabaseAdapter for PostgresAdapter {
     }
 
     /// The column-shaped collecting read behind gRPC: the trait default would decode each
-    /// row through `row_to_map`, which rounds a `NUMERIC` through an `f64`. On the primary,
-    /// as `execute_raw_query`, which it replaces here, reads.
+    /// row through `row_to_map`, which rounds a `NUMERIC` through an `f64`, and could not
+    /// bind a filter. On the primary, as before.
     async fn execute_row_query(
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Vec<crate::types::ColumnValue>>> {
-        let sql = crate::traits::build_row_query_sql(view_name, where_sql, order_by, limit, offset);
-        let client = self.acquire_connection_with_retry().await?;
-        let rows: Vec<Row> = client.query(sql.as_str(), &[]).await.map_err(|e| {
-            crate::postgres::database_error(
-                format!("Row query execution failed: {}", pg_detail(&e)),
-                &e,
-            )
-        })?;
-        rows.iter().map(|row| row_to_columns(row, columns)).collect()
+        self.execute_row_query_with_session(
+            view_name,
+            columns,
+            where_clause,
+            order_by,
+            limit,
+            offset,
+            &[],
+        )
+        .await
     }
 
-    /// The column-shaped streaming read behind gRPC server-streaming (#958).
-    ///
-    /// Routed to the primary like its collecting sibling: `execute_row_query`
-    /// reaches `execute_raw_query`, and a surface that executes composed SQL is
-    /// never sent to a replica.
+    /// The column-shaped streaming read behind gRPC server-streaming (#958), on the primary
+    /// like its collecting sibling.
     async fn stream_row_query(
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<ColumnRowStream> {
-        let sql = crate::traits::build_row_query_sql(view_name, where_sql, order_by, limit, offset);
-        let columns = columns.to_vec();
-
-        super::streaming::stream_rows(
-            self,
-            sql,
-            Vec::new(),
+        self.stream_row_query_with_session(
+            view_name,
+            columns,
+            where_clause,
+            order_by,
+            limit,
+            offset,
             &[],
-            ReadRouting::Primary,
-            move |row, _sql| row_to_columns(row, &columns),
         )
         .await
     }
 
     /// The session-pinned collecting row read (#1351).
     ///
-    /// Same shape as [`count_where_query`](Self::count_where_query): with no session
-    /// variables it is a plain read; with them it is one transaction, so `set_config`
-    /// and the SELECT land on the same connection and an RLS policy backed by
+    /// The statement is prepared once per connection and reused, its values bound
+    /// (`build_row_select_sql`). With session variables it runs in one transaction, so
+    /// `set_config` and the `SELECT` land on the same connection and an RLS policy backed by
     /// `current_setting()` sees them (#329).
     async fn execute_row_query_with_session(
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
         session_vars: &[(&str, &str)],
     ) -> Result<Vec<Vec<crate::types::ColumnValue>>> {
-        if session_vars.is_empty() {
-            return self
-                .execute_row_query(view_name, columns, where_sql, order_by, limit, offset)
-                .await;
-        }
-
-        let sql = crate::traits::build_row_query_sql(view_name, where_sql, order_by, limit, offset);
-
-        let mut client = self.acquire_connection_with_retry().await?;
-        let txn = client.build_transaction().start().await.map_err(|e| {
-            crate::postgres::database_error(
-                format!("Failed to start row-read session-var transaction: {}", pg_detail(&e)),
-                &e,
-            )
-        })?;
-        apply_session_vars(&txn, session_vars).await?;
-        let rows: Vec<Row> = txn.query(sql.as_str(), &[]).await.map_err(|e| {
-            crate::postgres::database_error(
-                format!("Row query execution failed: {}", pg_detail(&e)),
-                &e,
-            )
-        })?;
-        txn.commit().await.map_err(|e| {
-            crate::postgres::database_error(
-                format!("Failed to commit row-read session-var transaction: {}", pg_detail(&e)),
-                &e,
-            )
-        })?;
-
+        let (sql, params) =
+            super::build_row_select_sql(view_name, where_clause, order_by, limit, offset)?;
+        let param_refs = crate::types::as_sql_param_refs(&params);
+        let rows = self.read_rows(&sql, &param_refs, session_vars, ReadRouting::Primary).await?;
         rows.iter().map(|row| row_to_columns(row, columns)).collect()
     }
 
     /// The session-pinned streaming row read (#1351).
     ///
-    /// `stream_rows` already pins session variables for the life of the portal —
-    /// the non-session arm above passes `&[]` to the very same call.
+    /// `stream_rows` pins session variables for the life of the portal; with none it is a
+    /// plain read.
     async fn stream_row_query_with_session(
         &self,
         view_name: &str,
         columns: &[crate::types::ColumnSpec],
-        where_sql: Option<&str>,
+        where_clause: Option<&WhereClause>,
         order_by: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
         session_vars: &[(&str, &str)],
     ) -> Result<ColumnRowStream> {
-        let sql = crate::traits::build_row_query_sql(view_name, where_sql, order_by, limit, offset);
+        let (sql, params) =
+            super::build_row_select_sql(view_name, where_clause, order_by, limit, offset)?;
         let columns = columns.to_vec();
 
         super::streaming::stream_rows(
             self,
             sql,
-            Vec::new(),
+            params,
             session_vars,
             ReadRouting::Primary,
             move |row, _sql| row_to_columns(row, &columns),

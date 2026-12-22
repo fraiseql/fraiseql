@@ -7,8 +7,8 @@ use fraiseql_error::FraiseQLError;
 use super::{
     HnswIterativeScan, IvfflatIterativeScan, PoolPrewarmConfig, PostgresAdapter, PostgresTlsConfig,
     ReadFrom, SearchPath, VectorScanConfig, build_count_sql, build_projection_select_sql,
-    build_where_select_sql, build_where_select_sql_ordered, compose_startup_options,
-    with_matched_count,
+    build_row_select_sql, build_where_select_sql, build_where_select_sql_ordered,
+    compose_startup_options, with_matched_count,
 };
 
 // ── build_where_select_sql ─────────────────────────────────────────────────
@@ -1000,4 +1000,65 @@ fn a_type_outside_pg_catalog_is_not_refused_for_a_built_in_s_reason() {
     ] {
         assert!(refusal(&ty).reason.starts_with(reason), "{ty}: {}", refusal(&ty).reason);
     }
+}
+
+// ── build_row_select_sql (#1642) ───────────────────────────────────────────
+
+/// A row read's filter compares on the view's columns and binds its value; the page is
+/// bound too, so reads that differ only in value or page share one statement.
+#[test]
+fn build_row_select_sql_binds_the_filter_and_the_page() {
+    use std::sync::Arc;
+
+    use crate::{
+        types::{QueryParam, sql_hints::ScalarFieldType},
+        where_clause::{FieldTypeMap, WhereClause, WhereOperator},
+    };
+    let types = FieldTypeMap::from_pairs([("name", ScalarFieldType::Text)])
+        .with_columns([("name".to_string(), "name".to_string())]);
+    let clause = WhereClause::Field {
+        path:     vec!["name".to_string()],
+        operator: WhereOperator::Eq,
+        value:    serde_json::json!("o'brien"),
+    }
+    .typed(Arc::new(types));
+    let (sql, params) =
+        build_row_select_sql("vr_user", Some(&clause), Some("id ASC"), Some(10), Some(5)).unwrap();
+    assert_eq!(
+        sql,
+        "SELECT * FROM \"vr_user\" WHERE \"name\"::text COLLATE \"default\" = $1 \
+         ORDER BY id ASC LIMIT $2 OFFSET $3"
+    );
+    assert_eq!(
+        format!("{params:?}"),
+        format!(
+            "{:?}",
+            [
+                QueryParam::Text("o'brien".to_string()),
+                QueryParam::BigInt(10),
+                QueryParam::BigInt(5),
+            ]
+        )
+    );
+}
+
+/// A filter the view's columns cannot carry is refused before any SQL.
+#[test]
+fn build_row_select_sql_refuses_a_document_filter() {
+    use crate::where_clause::{WhereClause, WhereOperator};
+    let clause = WhereClause::Field {
+        path:     vec!["name".to_string()],
+        operator: WhereOperator::Eq,
+        value:    serde_json::json!("a"),
+    };
+    let err = build_row_select_sql("vr_user", Some(&clause), None, None, None).unwrap_err();
+    assert!(matches!(err, FraiseQLError::Unsupported { .. }), "{err:?}");
+}
+
+/// Unfiltered and unpaged, the read is the bare select.
+#[test]
+fn build_row_select_sql_without_clauses() {
+    let (sql, params) = build_row_select_sql("vr_user", None, None, None, None).unwrap();
+    assert_eq!(sql, "SELECT * FROM \"vr_user\"");
+    assert!(params.is_empty());
 }
