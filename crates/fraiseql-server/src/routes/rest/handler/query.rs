@@ -844,7 +844,7 @@ impl RestHandler<'_> {
             build_query_response(&result, total, &params.pagination)?
         };
 
-        // GHSA-8x5r-mxp4-3xfh: the same decision `/graphql` makes. A read produced for a
+        // The same decision `/graphql` makes. A read produced for a
         // principal, addressed to a tenant, or selected by a header the schema reads a
         // session variable from is never offered to a shared cache, and `Vary` names every
         // header that can change the answer. An undeclared TTL falls back to the REST

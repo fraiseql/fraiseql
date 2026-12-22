@@ -721,8 +721,7 @@ impl FromRequestParts<RestState> for RestSecurityContext {
 // ---------------------------------------------------------------------------
 
 /// A streamed export's `200`: its own headers, then `no-store`. An export is a bulk read
-/// for one caller, never a representation a cache may offer to the next one
-/// (GHSA-8x5r-mxp4-3xfh).
+/// for one caller, never a representation a cache may offer to the next one.
 fn export_response(mut headers: axum::http::HeaderMap, body: Body) -> Response {
     crate::routes::http_cache::apply(
         &mut headers,

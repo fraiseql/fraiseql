@@ -51,7 +51,7 @@ pub(super) struct Admitted {
 /// The buffered handler and the SSE handler both start here, so a stage added to one
 /// reaches the other. They used not to: the SSE handler ran its own copy of the prefix,
 /// which lacked enrichment, so a root `@stream` executed for a subject the enrichment
-/// gate denies (GHSA-h22c-5xf9-g5vw).
+/// gate denies.
 ///
 /// # Errors
 ///

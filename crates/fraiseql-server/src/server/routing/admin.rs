@@ -553,9 +553,9 @@ impl Server {
                     "/api/v1/admin/query-stats/{queryid}",
                     get(api::query_stats::query_stats_detail_handler),
                 )
-                // GHSA-4p85-qj4v-qhp5: the query-intelligence and federation reads
-                // describe the schema, its plans and its traffic, as `query/explain`
-                // does; they were mounted with no authentication.
+                // The query-intelligence and federation reads describe the schema, its
+                // plans and its traffic, as `query/explain` does, so they sit behind the
+                // same authentication.
                 .route("/api/v1/query/stats", get(api::query::stats_handler));
             #[cfg(feature = "federation")]
             let admin_read_router = admin_read_router

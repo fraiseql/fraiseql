@@ -1418,6 +1418,19 @@ lint-admission-calls:
 test-admission-calls-gate:
 	@bash tools/tests/admission_calls_test.sh
 
+# Gate: source and docs carry no security-tracker identifiers. A comment, a doc page or a
+# tool says what the code does and why; test code may name the report a test pins.
+# Positional in Rust: items under `#[cfg(test)]` are test code.
+.PHONY: lint-tracker-ids
+lint-tracker-ids:
+	@python3 tools/check-tracker-ids.py
+
+# The red capability of the gate above: each line in its fixture's expected.txt, none of
+# the test-code twins beside them, and a pass once the lines are rewritten.
+.PHONY: test-tracker-ids-gate
+test-tracker-ids-gate:
+	@bash tools/tests/tracker_ids_test.sh
+
 # Gate: a validator built without a schema scores a list written without a page as one row,
 # so the schema-less constructors (`without_schema`) are held to tests and the tools that
 # read no schema. A server or executor that built one would admit what its limit refuses.
@@ -2305,6 +2318,10 @@ shell-gates: lint-admission-calls
 shell-gates: test-admission-calls-gate
 shell-gates: lint-schema-less-scoring
 shell-gates: test-schema-less-scoring-gate
+
+# Source and docs carry no security-tracker identifiers.
+shell-gates: lint-tracker-ids
+shell-gates: test-tracker-ids-gate
 
 # #1337: `deny_unknown_fields` stops at the top level. Every section struct needs
 # its own, or a mistyped key is discarded and the setting stays at its default

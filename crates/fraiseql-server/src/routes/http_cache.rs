@@ -1,5 +1,5 @@
 //! `Cache-Control` and `Vary` on read responses, for every transport that serves a
-//! cacheable `GET` (`/graphql` since #1564, REST since GHSA-8x5r-mxp4-3xfh).
+//! cacheable `GET` (`/graphql` and REST).
 //!
 //! A response is reusable only when nothing about it can belong to someone else. The
 //! decision fails closed: anything not shown to be safe to store is `no-store`.

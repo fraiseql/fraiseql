@@ -48,7 +48,7 @@ fi
 # Every entry needs a comment naming WHY the floor exists, so a future reader can tell a
 # live constraint from a stale one and knows what to re-check before removing it.
 DEFAULT_MINIMUMS=(
-  # RUSTSEC-2026-0258 (unbounded empty DATA frames, GHSA-q83h-524g-xf6h) on the GraphQL
+  # RUSTSEC-2026-0258 (unbounded empty DATA frames) on the GraphQL
   # listener. The deny.toml acceptance this once compensated for is gone (#1111); the floor
   # stands on its own — `axum::serve` speaks HTTP/2 by prior knowledge, so an h2 below
   # 0.4.16 in the default build is remotely triggerable.

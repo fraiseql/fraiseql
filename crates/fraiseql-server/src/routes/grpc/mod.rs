@@ -536,8 +536,8 @@ impl DynamicGrpcService {
     }
 
     /// Validate a bearer token, then ask the revocation store about it, as both HTTP
-    /// auth middlewares do (GHSA-7482-9g53-rj7f). Both refusals answer the same
-    /// `UNAUTHENTICATED`, so the response does not say which one fired.
+    /// auth middlewares do. Both refusals answer the same `UNAUTHENTICATED`, so the
+    /// response does not say which one fired.
     ///
     /// An associated function for the reason [`principal_from_user`](Self::principal_from_user)
     /// is one: tests drive it with a local JWKS endpoint and no descriptor pool.
