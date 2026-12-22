@@ -581,7 +581,7 @@ pub async fn identify(
             identity: &state.identity,
             api_keys: state.api_key_authenticator.as_ref(),
         },
-        state.client_address.of(headers, peer),
+        Origin::deferred(state.client_address.deferred(headers, peer)),
         headers,
         security_context,
         policy,
@@ -599,36 +599,42 @@ struct Sources<'a> {
     api_keys: Option<&'a std::sync::Arc<crate::api_key::ApiKeyAuthenticator>>,
 }
 
-/// [`identify`]'s body, for a request from the client at `address` that named `requested`
-/// as its tenant, when that is known before identification.
+/// [`identify`]'s body, for a request from `client` (its address, no principal yet) that
+/// named `requested` as its tenant, when that is known before identification.
+///
+/// A refusal names the principal known when it was refused; an admitted request has the
+/// principal's names copied once, into the [`Identified`] it returns.
 async fn identify_from(
     sources: Sources<'_>,
-    address: String,
+    client: Origin,
     headers: &HeaderMap,
     security_context: Option<SecurityContext>,
     policy: &AdmissionPolicy,
     requested: Option<&str>,
 ) -> Result<Identified, Refusal> {
-    let mut origin = Origin::new(address, security_context.as_ref());
     let mut security_context = security_context;
     if policy.api_key && security_context.is_none() {
+        // Only a request with no principal is tried, so its refusal names none.
         security_context = authenticate_api_key(sources.api_keys, headers)
             .await
-            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, requested))?;
-        // A key that authenticated is the principal a later refusal names.
-        origin = origin.as_principal(security_context.as_ref());
+            .inspect_err(|refusal| audit::refused(refusal, &client, audit::IDENTIFY, requested))?;
     }
     if policy.stamp_trace {
         security_context = stamp_trace_context(headers, security_context);
     }
     #[cfg(feature = "auth")]
     if policy.enrich {
-        enrich_identity(sources.identity, security_context.as_mut())
-            .await
-            .inspect_err(|refusal| audit::refused(refusal, &origin, audit::IDENTIFY, requested))?;
+        // Enrichment changes the principal's roles and attributes, never the subject,
+        // tenant or credential a record names.
+        enrich_identity(sources.identity, security_context.as_mut()).await.inspect_err(
+            |refusal| {
+                let origin = client.as_principal(security_context.as_ref());
+                audit::refused(refusal, &origin, audit::IDENTIFY, requested);
+            },
+        )?;
     }
     Ok(Identified {
-        origin: origin.as_principal(security_context.as_ref()),
+        origin: client.as_principal(security_context.as_ref()),
         security_context,
     })
 }
@@ -712,7 +718,7 @@ pub(crate) async fn enrich_for_policy(
             identity,
             api_keys: None,
         },
-        String::new(),
+        Origin::new(String::new(), None),
         &HeaderMap::new(),
         principal.cloned(),
         &AdmissionPolicy::SUBSCRIPTION,
@@ -742,7 +748,7 @@ pub(crate) async fn identify_stored(
             identity,
             api_keys: None,
         },
-        address.to_owned(),
+        Origin::new(address.to_owned(), None),
         &HeaderMap::new(),
         Some(principal),
         &AdmissionPolicy::STORED_CALLER,

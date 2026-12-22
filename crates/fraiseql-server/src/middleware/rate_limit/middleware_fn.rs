@@ -89,7 +89,51 @@ impl ClientAddress {
     pub fn of(&self, headers: &axum::http::HeaderMap, peer: Option<IpAddr>) -> String {
         extract_real_ip(headers, self.trust_proxy_headers, &self.trusted_proxy_cidrs, peer)
     }
+
+    /// The address [`Self::of`] would read, kept unresolved: what it is read from, so a
+    /// request that is never refused never pays for reading it. Resolved by
+    /// [`DeferredAddress::resolve`], by the same rule.
+    pub(crate) fn deferred(
+        &self,
+        headers: &axum::http::HeaderMap,
+        peer: Option<IpAddr>,
+    ) -> DeferredAddress {
+        DeferredAddress {
+            rule: self.clone(),
+            peer,
+            // Only a rule that trusts a proxy ever reads the header.
+            forwarded: if self.trust_proxy_headers {
+                headers.get_all(X_FORWARDED_FOR).iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
 }
+
+/// A client address not read yet: the peer, the `X-Forwarded-For` lines a proxy-trusting
+/// rule reads, and the rule ([`ClientAddress::deferred`]).
+#[derive(Debug, Clone)]
+pub struct DeferredAddress {
+    rule:      ClientAddress,
+    peer:      Option<IpAddr>,
+    forwarded: Vec<axum::http::HeaderValue>,
+}
+
+impl DeferredAddress {
+    /// The address, as [`ClientAddress::of`] reads it from the same request.
+    pub fn resolve(&self) -> String {
+        real_ip(
+            self.forwarded.iter(),
+            self.rule.trust_proxy_headers,
+            &self.rule.trusted_proxy_cidrs,
+            self.peer,
+        )
+    }
+}
+
+/// The header a trusted proxy names the client in.
+const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
 /// The client IP a request is rate-limited as: the forwarded client when the peer is a
 /// trusted proxy, the peer otherwise.
@@ -109,6 +153,17 @@ impl ClientAddress {
 /// behind a proxy that sets these headers; otherwise clients can spoof the IP.
 pub fn extract_real_ip(
     headers: &axum::http::HeaderMap,
+    trust_proxy: bool,
+    trusted_cidrs: &[ipnet::IpNet],
+    peer: Option<IpAddr>,
+) -> String {
+    real_ip(headers.get_all(X_FORWARDED_FOR).iter(), trust_proxy, trusted_cidrs, peer)
+}
+
+/// [`extract_real_ip`]'s rule, over the request's `X-Forwarded-For` lines rather than its
+/// headers: the one body both [`extract_real_ip`] and [`DeferredAddress::resolve`] run.
+fn real_ip<'h>(
+    forwarded: impl IntoIterator<Item = &'h axum::http::HeaderValue>,
     trust_proxy: bool,
     trusted_cidrs: &[ipnet::IpNet],
     peer: Option<IpAddr>,
@@ -138,7 +193,7 @@ pub fn extract_real_ip(
             }
         }
 
-        if let Some(key) = forwarded_client(headers, trusted_cidrs) {
+        if let Some(key) = forwarded_client(forwarded, trusted_cidrs) {
             return key;
         }
     } else if peer.is_some_and(is_private_or_loopback)
@@ -172,13 +227,12 @@ pub fn extract_real_ip(
 /// read, in order, as one list. When every entry is a trusted proxy the leftmost is the
 /// client; an entry that is not an address ends the walk, with the leftmost trusted
 /// entry before it, if any, as the client. `None` when the header names no client.
-fn forwarded_client(
-    headers: &axum::http::HeaderMap,
+fn forwarded_client<'h>(
+    forwarded: impl IntoIterator<Item = &'h axum::http::HeaderValue>,
     trusted_cidrs: &[ipnet::IpNet],
 ) -> Option<String> {
-    let hops: Vec<Option<&str>> = headers
-        .get_all("x-forwarded-for")
-        .iter()
+    let hops: Vec<Option<&str>> = forwarded
+        .into_iter()
         .flat_map(|line| match line.to_str() {
             Ok(line) => line.split(',').map(Some).collect::<Vec<_>>(),
             Err(_) => vec![None],

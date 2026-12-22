@@ -1734,3 +1734,117 @@ mod forwarded_client_bucket_tests {
         );
     }
 }
+
+/// The address a refusal's record names is read only when the record is written
+/// ([`ClientAddress::deferred`]), and it is the address [`extract_real_ip`] reads from the
+/// same request, in every proxy-trust shape.
+mod deferred_address_tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::{ClientAddress, extract_real_ip};
+
+    const PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    const DIRECT: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 50));
+
+    struct Shape {
+        name:    &'static str,
+        trust:   bool,
+        cidrs:   &'static [&'static str],
+        peer:    Option<IpAddr>,
+        lines:   Vec<HeaderValue>,
+        address: &'static str,
+    }
+
+    fn lines(values: &[&str]) -> Vec<HeaderValue> {
+        values.iter().map(|value| HeaderValue::from_str(value).unwrap()).collect()
+    }
+
+    fn shapes() -> Vec<Shape> {
+        vec![
+            Shape {
+                name:    "no proxy trust: the peer, whatever the header names",
+                trust:   false,
+                cidrs:   &[],
+                peer:    Some(DIRECT),
+                lines:   lines(&["203.0.113.7"]),
+                address: "198.51.100.50",
+            },
+            Shape {
+                name:    "a trusted proxy naming one client",
+                trust:   true,
+                cidrs:   &["10.0.0.0/8"],
+                peer:    Some(PROXY),
+                lines:   lines(&["203.0.113.7"]),
+                address: "203.0.113.7",
+            },
+            Shape {
+                name:    "a trusted proxy behind more trusted hops, over two lines",
+                trust:   true,
+                cidrs:   &["10.0.0.0/8"],
+                peer:    Some(PROXY),
+                lines:   lines(&["198.51.100.1, 203.0.113.7", "10.0.0.9, 10.0.0.8"]),
+                address: "203.0.113.7",
+            },
+            Shape {
+                name:    "an untrusted peer sending its own header",
+                trust:   true,
+                cidrs:   &["10.0.0.0/8"],
+                peer:    Some(DIRECT),
+                lines:   lines(&["203.0.113.7"]),
+                address: "198.51.100.50",
+            },
+            Shape {
+                name:    "a trusted proxy with a malformed entry",
+                trust:   true,
+                cidrs:   &["10.0.0.0/8"],
+                peer:    Some(PROXY),
+                lines:   lines(&["not-an-address"]),
+                address: "10.0.0.1",
+            },
+            Shape {
+                name:    "a trusted proxy with a line that is not ASCII",
+                trust:   true,
+                cidrs:   &["10.0.0.0/8"],
+                peer:    Some(PROXY),
+                lines:   vec![HeaderValue::from_bytes(b"203.0.113.7\xff").unwrap()],
+                address: "10.0.0.1",
+            },
+            Shape {
+                name:    "no peer and no trust",
+                trust:   false,
+                cidrs:   &[],
+                peer:    None,
+                lines:   lines(&["203.0.113.7"]),
+                address: "unknown",
+            },
+            Shape {
+                name:    "a direct IPv6 client, keyed by its /64",
+                trust:   false,
+                cidrs:   &[],
+                peer:    Some(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 3, 4, 5, 6))),
+                lines:   vec![],
+                address: "2001:db8:1:2::/64",
+            },
+        ]
+    }
+
+    #[test]
+    fn a_deferred_address_is_the_address_extract_real_ip_reads() {
+        for shape in shapes() {
+            let mut headers = HeaderMap::new();
+            for line in &shape.lines {
+                headers.append("x-forwarded-for", line.clone());
+            }
+            let cidrs: Vec<ipnet::IpNet> =
+                shape.cidrs.iter().map(|cidr| cidr.parse().unwrap()).collect();
+            let eager = extract_real_ip(&headers, shape.trust, &cidrs, shape.peer);
+            let deferred = ClientAddress::new(shape.trust, &cidrs).deferred(&headers, shape.peer);
+            // Read after the request's headers are gone: it keeps what it reads from.
+            drop(headers);
+            assert_eq!(eager, shape.address, "{}: the eager read", shape.name);
+            assert_eq!(deferred.resolve(), eager, "{}: the deferred read", shape.name);
+        }
+    }
+}

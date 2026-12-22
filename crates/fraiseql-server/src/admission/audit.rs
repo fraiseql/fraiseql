@@ -10,6 +10,8 @@
 //! only the client address and the tenants: `peer_ip="…"; tenant="…";
 //! requested_tenant="…"`, each value quoted and escaped, so a value cannot add a field.
 
+use std::sync::{Arc, OnceLock};
+
 use axum::http::HeaderMap;
 use fraiseql_core::{
     security::{Provenance, SecurityContext},
@@ -17,36 +19,107 @@ use fraiseql_core::{
 };
 
 use super::Refusal;
+use crate::middleware::rate_limit::DeferredAddress;
 
 /// The longest a context value is kept, in bytes: a client-named tenant is cut here, so a
 /// record stays within the logger's bounds whatever the header held.
 const MAX_VALUE_LEN: usize = 256;
 
 /// Who sent a request, as its refusal's record names them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A request that is admitted is never recorded, so it reads none of this: the address is
+/// kept unresolved until a record or [`Origin::address`] reads it, and the principal's
+/// names are copied once and shared by every clone.
+#[derive(Debug, Clone)]
 #[cfg_attr(test, derive(Default))]
 pub struct Origin {
     /// The client address, as the rate limiter resolves it.
-    address:    String,
-    /// The principal's subject, `None` before authentication.
-    subject:    Option<String>,
-    /// The tenant the principal is bound to, [`DEFAULT_TENANT_NAME`] for a principal
-    /// bound to none, `None` before authentication.
-    tenant:     Option<String>,
+    address:    Address,
+    /// The principal's names, `None` before authentication.
+    names:      Option<Arc<Names>>,
     /// How the principal authenticated, `None` before authentication.
     provenance: Option<Provenance>,
 }
+
+/// A client address: given, or read when first asked for.
+#[derive(Debug, Clone, Default)]
+struct Address {
+    /// The address, once given or read.
+    read:     OnceLock<String>,
+    /// What it is read from, when it was not given.
+    deferred: Option<DeferredAddress>,
+}
+
+impl Address {
+    fn given(address: String) -> Self {
+        Self {
+            read:     OnceLock::from(address),
+            deferred: None,
+        }
+    }
+
+    fn get(&self) -> &str {
+        self.read.get_or_init(|| {
+            self.deferred.as_ref().map_or_else(String::new, DeferredAddress::resolve)
+        })
+    }
+}
+
+/// The names a record gives the principal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Names {
+    /// The principal's subject, `None` for a principal that carries no
+    /// [`SecurityContext`].
+    subject: Option<String>,
+    /// The tenant the principal is bound to, [`DEFAULT_TENANT_NAME`] for a principal
+    /// bound to none.
+    tenant:  Option<String>,
+}
+
+/// Two origins are equal when a record would name them alike: the same address, principal
+/// and credential, however the address was given.
+impl PartialEq for Origin {
+    fn eq(&self, other: &Self) -> bool {
+        self.names == other.names
+            && self.provenance == other.provenance
+            && self.address() == other.address()
+    }
+}
+
+impl Eq for Origin {}
 
 impl Origin {
     /// A request from `address`, by `principal`.
     #[must_use]
     pub fn new(address: String, principal: Option<&SecurityContext>) -> Self {
+        Self::from_address(Address::given(address), principal)
+    }
+
+    /// A request whose address is read from `address` only when a record needs it.
+    pub(crate) fn deferred(address: DeferredAddress) -> Self {
+        Self::from_address(
+            Address {
+                read:     OnceLock::new(),
+                deferred: Some(address),
+            },
+            None,
+        )
+    }
+
+    fn from_address(address: Address, principal: Option<&SecurityContext>) -> Self {
         Self {
             address,
-            subject: principal.map(|ctx| ctx.user_id.0.clone()),
-            // A principal bound to no tenant runs as the default tenant.
-            tenant: principal.map(|ctx| {
-                ctx.tenant_id.as_ref().map_or(DEFAULT_TENANT_NAME, |t| t.0.as_str()).to_string()
+            names: principal.map(|ctx| {
+                Arc::new(Names {
+                    subject: Some(ctx.user_id.0.clone()),
+                    // A principal bound to no tenant runs as the default tenant.
+                    tenant:  Some(
+                        ctx.tenant_id
+                            .as_ref()
+                            .map_or(DEFAULT_TENANT_NAME, |t| t.0.as_str())
+                            .to_string(),
+                    ),
+                })
             }),
             provenance: principal.and_then(SecurityContext::provenance),
         }
@@ -55,14 +128,14 @@ impl Origin {
     /// The same client, now known as `principal`.
     #[must_use]
     pub fn as_principal(&self, principal: Option<&SecurityContext>) -> Self {
-        Self::new(self.address.clone(), principal)
+        Self::from_address(self.address.clone(), principal)
     }
 
     /// The same client, its principal bound to `tenant`: a principal that carries no
     /// [`SecurityContext`], such as a tenant administrator.
     #[must_use]
     pub fn bound_to(mut self, tenant: String) -> Self {
-        self.tenant = Some(tenant);
+        Arc::make_mut(self.names.get_or_insert_with(Arc::default)).tenant = Some(tenant);
         self
     }
 
@@ -77,7 +150,17 @@ impl Origin {
     /// The client address.
     #[must_use]
     pub fn address(&self) -> &str {
-        &self.address
+        self.address.get()
+    }
+
+    #[cfg(feature = "auth")]
+    fn subject(&self) -> Option<&str> {
+        self.names.as_ref()?.subject.as_deref()
+    }
+
+    #[cfg(feature = "auth")]
+    fn tenant(&self) -> Option<&str> {
+        self.names.as_ref()?.tenant.as_deref()
     }
 }
 
@@ -203,13 +286,13 @@ fn write(
                 Kind::AuthorizationDenied => AuditEventType::AuthorizationDenied,
             },
             secret_type:   secret_type(presented),
-            subject:       origin.subject.clone(),
+            subject:       origin.subject().map(str::to_owned),
             operation:     step.to_string(),
             success:       false,
             error_message: Some(reason.to_string()),
             context:       Some(context(&[
-                ("peer_ip", Some(origin.address.as_str())),
-                ("tenant", origin.tenant.as_deref()),
+                ("peer_ip", Some(origin.address())),
+                ("tenant", origin.tenant()),
                 ("requested_tenant", requested),
             ])),
             chain_hash:    None,
