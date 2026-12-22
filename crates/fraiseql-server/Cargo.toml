@@ -242,10 +242,6 @@ fraiseql-test-support = { path = "../fraiseql-test-support", features = [
   "held-replies",
   "test-issuer",
 ] }
-# Test-only: the boot refusal for an adapter that cannot apply session variables (#1115) is
-# pinned against the one that cannot, `FraiseWireAdapter`, a library the server binary no
-# longer boots on (#1566).
-fraiseql-core = { workspace = true, features = ["wire-backend"] }
 futures = "0.3"
 # Raw Redis client for the #985 cache-mount e2e: seed a key, then assert the
 # server-booted observer actually removed it. Dev-only; the production Redis
@@ -444,9 +440,6 @@ tracing-opentelemetry = [
   "dep:tracing-opentelemetry",
 ]
 webhooks = ["dep:fraiseql-webhooks"]
-# `wire-backend` was removed (#1566). It booted the server on `FraiseWireAdapter`, which pages
-# in memory, counts by fetching every row, has no pool, TLS or cancellation, and measured no
-# faster than `PostgresAdapter`. The adapter stays a library (`fraiseql-core`'s `wire-backend`).
 
 [lints]
 workspace = true

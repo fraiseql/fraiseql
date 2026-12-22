@@ -342,6 +342,17 @@ disagreed, and the promise was the part that was wrong.
   removed. An adapter that does not override `execute_row_query` refuses a filtered read,
   having no way to bind it. A deployment that runs the server binary changes nothing.
 
+- **`fraiseql-wire` is removed, with the `wire` feature of `fraiseql`, the `wire-backend`
+  features of `fraiseql-core` and `fraiseql-db`, and the literal WHERE generator (#1642).**
+  The server stopped booting on the wire adapter in #1566, and nothing read the crate since.
+  Gone with it: `FraiseWireAdapter`, its pool, `fraiseql_db::where_sql_generator` with
+  `WhereSqlGenerator` (re-exported from `fraiseql_core::db`), and `fraiseql::wire`. Every
+  `WHERE` clause is now rendered by the parameterised generator, which binds its values.
+  **Migration:** a deployment that runs the server binary changes nothing: it never booted
+  on these. A Rust embedder that named `fraiseql_core::db::WhereSqlGenerator` uses the
+  parameterised generator (`fraiseql_core::db::postgres::PostgresWhereGenerator`), and one
+  that enabled `wire` or `wire-backend` drops the feature.
+
 - **`Executor::stream_query_direct` does not score its read.** Its caller charges the read
   before asking for it, as a REST export does over the export's total; the engine scored
   the same read a second time, at a page of one row. A caller that relied on that check

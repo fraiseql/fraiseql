@@ -6,8 +6,8 @@
 # feature compiles there and fails for anyone who builds the crate with its defaults.
 # `cargo test --workspace --doc` with the defaults does not catch it either: cargo
 # unifies features across the members it builds, so a feature one member turns on
-# reaches every other. fraiseql-core's `Executor` examples named an adapter behind
-# `wire-backend`, and passed that run because another member enables it. Hence one
+# reaches every other. fraiseql-core's `Executor` examples once named an adapter behind
+# a feature only another member enabled, and passed that run. Hence one
 # `cargo test -p <crate> --doc` per library.
 #
 # The umbrella's documentation includes docs/*.md files under `cfg_attr(feature = …)`.

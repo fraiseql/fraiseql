@@ -38,13 +38,12 @@ GUARD_CRATE='crates/fraiseql-guard/'
 #
 #   rate_limit/key.rs   — buckets client IPs for rate-limit keying. Inbound, not outbound.
 #   dialect/postgres.rs — emits SQL for the GraphQL network-address filter operators
-#   sql_gen/mod.rs        (`isCarrierGrade`, `isPrivate`, …). These are user-facing query
+#                         (`isCarrierGrade`, `isPrivate`, …). These are user-facing query
 #                         predicates over stored `inet` columns; the CIDR literals are the
 #                         feature, not a guard.
 EXEMPT_PATHS=(
   'crates/fraiseql-server/src/middleware/rate_limit/key.rs'
   'crates/fraiseql-db/src/dialect/postgres.rs'
-  'crates/fraiseql-wire/src/operators/sql_gen/mod.rs'
 )
 
 # Emits `path:line:content` for every non-test line of every crate source file.

@@ -126,11 +126,8 @@ critcmp before after
 
 | Crate | File | What It Measures |
 |-------|------|------------------|
-| `fraiseql-core` | `adapter_comparison.rs` | DB adapter overhead per database type |
 | `fraiseql-core` | `design_analysis.rs` | Schema compilation and analysis |
-| `fraiseql-core` | `full_pipeline_comparison.rs` | End-to-end query pipeline |
 | `fraiseql-server` | `performance_benchmarks.rs` | HTTP layer and GraphQL handling |
-| `fraiseql-wire` | `micro_benchmarks.rs` | Wire protocol encoding/decoding |
 | `fraiseql-arrow` | `arrow_vs_json_serialization.rs` | Arrow vs JSON serialization |
 
 ## Load Tests (k6)

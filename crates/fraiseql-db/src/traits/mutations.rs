@@ -335,7 +335,6 @@ impl<'a> WriteRequest<'a> {
 /// | Adapter | Implements |
 /// |---------|-----------|
 /// | `PostgresAdapter` | ✅ Yes |
-/// | `FraiseWireAdapter` | ❌ No — read-only wire protocol |
 /// | `CachedDatabaseAdapter<A>` | ✅ When `A: Writer` |
 ///
 /// # Contract

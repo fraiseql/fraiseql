@@ -786,10 +786,10 @@ def nested_workflow_dirs(root: Path) -> list[Path]:
     #1206/#1207 class — an artifact that reads as CI coverage and provides none
     — and the two found when this check was added had never run once.
 
-    Both were the furniture of a repository that had been merged in:
-    `crates/fraiseql-wire` (four workflows, triggers naming `main`/`develop`
-    when this trunk is `dev`) and `sdks/official/fraiseql-php` (one, a weaker
-    unpinned copy of the root's own `php-sdk.yml`) — #1233.
+    Both were the furniture of repositories that had been merged in: a crate
+    directory (four workflows, triggers naming `main`/`develop` when this trunk
+    is `dev`) and `sdks/official/fraiseql-php` (one, a weaker unpinned copy of
+    the root's own `php-sdk.yml`) — #1233.
     """
     root_workflows = (root / ".github" / "workflows").resolve()
     found: list[Path] = []

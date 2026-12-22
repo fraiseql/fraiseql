@@ -5,8 +5,7 @@
 //! Performance benchmarks for fraiseql-db SQL generation
 //!
 //! Measures latency for:
-//! - WHERE clause SQL generation (WhereSqlGenerator — raw string path)
-//! - GenericWhereGenerator parameterized SQL across all four dialects
+//! - GenericWhereGenerator parameterized SQL (PostgreSQL)
 //! - Projection/SELECT generation (PostgreSQL)
 //! - `WhereClause::from_graphql_json` parsing
 
@@ -15,7 +14,7 @@ use std::sync::Arc;
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use fraiseql_db::{
     GenericWhereGenerator, PostgresProjectionGenerator, WhereClause, WhereOperator,
-    WhereSqlGenerator, dialect::PostgresDialect,
+    dialect::PostgresDialect,
 };
 use serde_json::json;
 
@@ -85,45 +84,12 @@ fn in_clause(count: usize) -> WhereClause {
 }
 
 // ---------------------------------------------------------------------------
-// WhereSqlGenerator benchmarks (raw string SQL path)
-// ---------------------------------------------------------------------------
-
-fn where_sql_generator_benchmarks(c: &mut Criterion) {
-    let mut group = c.benchmark_group("where_sql_generator");
-
-    group.bench_function("simple_eq", |b| {
-        let clause = simple_eq_clause();
-        b.iter(|| WhereSqlGenerator::to_sql(black_box(&clause)).unwrap());
-    });
-
-    group.bench_function("and_two_conditions", |b| {
-        let clause = and_clause();
-        b.iter(|| WhereSqlGenerator::to_sql(black_box(&clause)).unwrap());
-    });
-
-    group.bench_function("complex_and_or_nested", |b| {
-        let clause = complex_and_or_clause();
-        b.iter(|| WhereSqlGenerator::to_sql(black_box(&clause)).unwrap());
-    });
-
-    for count in [3, 10, 50, 100] {
-        group.bench_with_input(BenchmarkId::new("in_clause", count), &count, |b, &n| {
-            let clause = in_clause(n);
-            b.iter(|| WhereSqlGenerator::to_sql(black_box(&clause)).unwrap());
-        });
-    }
-
-    group.finish();
-}
-
-// ---------------------------------------------------------------------------
 // GenericWhereGenerator benchmarks (parameterized SQL, all dialects)
 // ---------------------------------------------------------------------------
 
 fn generic_where_generator_benchmarks(c: &mut Criterion) {
     let mut group = c.benchmark_group("generic_where_generator");
 
-    // Simple equality across all four dialects
     let clause = simple_eq_clause();
 
     group.bench_function("postgres_simple_eq", |b| {
@@ -131,7 +97,14 @@ fn generic_where_generator_benchmarks(c: &mut Criterion) {
         b.iter(|| gen.generate(black_box(&clause)).unwrap());
     });
 
-    // Complex nested AND/OR across dialects
+    let two = and_clause();
+
+    group.bench_function("postgres_and_two_conditions", |b| {
+        let gen = GenericWhereGenerator::new(PostgresDialect);
+        b.iter(|| gen.generate(black_box(&two)).unwrap());
+    });
+
+    // Complex nested AND/OR
     let complex = complex_and_or_clause();
 
     group.bench_function("postgres_complex_and_or", |b| {
@@ -232,7 +205,6 @@ fn projection_benchmarks(c: &mut Criterion) {
 
 criterion_group!(
     benches,
-    where_sql_generator_benchmarks,
     generic_where_generator_benchmarks,
     where_clause_parsing_benchmarks,
     projection_benchmarks

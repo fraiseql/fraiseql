@@ -177,8 +177,6 @@ func (m *FraiseqlCi) envFlipContainer(
 		return m.integrationSamlContainer(source, lane, vol), nil
 	case "integrationServer":
 		return m.integrationServerContainer(source, lane, vol), nil
-	case "integrationWire":
-		return m.integrationWireContainer(source, lane, vol), nil
 	case "integrationStorage":
 		return m.integrationStorageContainer(source, lane, vol), nil
 	case "integrationServerStorage":

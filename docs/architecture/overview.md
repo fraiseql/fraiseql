@@ -76,11 +76,6 @@ FraiseQL v2 achieves four goals simultaneously:
 │  metrics, webhooks, secrets, functions-runtime, sources,    │
 │  inbound, cdc-outbound, … (see features-compatibility-      │
 │  matrix.md)                                                 │
-│                                                              │
-│  fraiseql-wire is a library, not a server feature: a        │
-│  streaming PostgreSQL client wrapped by fraiseql-db's       │
-│  read-only FraiseWireAdapter [feature = "wire-backend"].   │
-│  The server binary does not use it (#1566).                 │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐

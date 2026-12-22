@@ -2085,8 +2085,8 @@ pub fn field_encryption_unsupported_check(schema: &CompiledSchema) -> crate::Res
 ///
 /// `[locale]` puts `fraiseql.locale` on every read, and declared session variables put
 /// theirs; the adapter would refuse each such read (its session defaults do), so the server
-/// would answer nothing. Refused here instead, naming both. Today that is the
-/// `fraiseql-wire` backend.
+/// would answer nothing. Refused here instead, naming both. No adapter this crate ships
+/// is one; an embedder's may be.
 ///
 /// # Errors
 ///

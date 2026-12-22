@@ -1,12 +1,12 @@
 //! Process-global `metrics`-facade recorder (Prometheus).
 //!
 //! The server exposes its own metrics through the hand-rolled [`MetricsCollector`]
-//! (see [`crate::metrics_server`]), but several dependencies — most notably
-//! `fraiseql-wire` — report observability through the `metrics` *facade* crate
+//! (see [`crate::metrics_server`]), but some subsystems (`sources`, function dispatch)
+//! report observability through the `metrics` *facade* crate
 //! (`counter!`/`gauge!`/`histogram!`). Those emissions go to whatever global
 //! recorder the process installed; if none is installed they are silently
 //! dropped. Historically no recorder was installed *and* the facade versions did
-//! not match the exporter's, so ~40 wire metrics never surfaced (audit H45).
+//! not match the exporter's, so facade metrics never surfaced (audit H45).
 //!
 //! This module installs a single Prometheus recorder at startup and exposes its
 //! text rendering so the `/metrics` endpoint can append the facade metrics to its
@@ -39,7 +39,7 @@ pub fn install() {
             tracing::warn!(
                 error = %e,
                 "metrics: failed to install Prometheus facade recorder; \
-                 facade metrics (e.g. fraiseql-wire) will not be exported"
+                 facade metrics will not be exported"
             );
         },
     }

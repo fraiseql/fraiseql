@@ -14,7 +14,7 @@ request time, without an ORM layer. PostgreSQL is the only backend.
 
 ## Cargo Features
 
-`postgres` (default), `wire-backend`, `test-postgres`
+`postgres` (default), `test-postgres`
 
 ## Usage
 

@@ -102,9 +102,8 @@ async fn duplicate_primary_key_returns_sql_state_23505() {
 
     // Own the relation (#996): this test needs *a* unique violation, not a shared
     // one. It used to leave a permanent `dup test` row in the shared sample table
-    // `test.tb_project`, which fraiseql-wire's suites read — and because Postgres
-    // orders by collation while their assertions compare Rust byte order, that one
-    // lowercase name reddened every ordering test on any database both suites touch.
+    // `test.tb_project`, which other suites read, and one stray row there reddens every
+    // ordering test on any database the suites share.
     let table = "test.tb_duplicate_pk_probe";
     adapter
         .execute_raw_query(&format!(

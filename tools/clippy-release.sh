@@ -7,8 +7,7 @@
 #
 #   1. every crate's libraries and binaries, the code a release build ships;
 #   2. every target, tests included, of each crate whose sources hold
-#      `not(debug_assertions)`: its release-only code may be a test, as fraiseql-wire's
-#      refusal of `danger_accept_invalid_certs` is.
+#      `not(debug_assertions)`: its release-only code may be a test.
 #
 # The crate list is read from the sources each run, so a crate that adds release-only
 # code is covered without editing this file.

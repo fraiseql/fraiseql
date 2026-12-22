@@ -1,4 +1,4 @@
--- fraiseql-wire Test Database Schema
+-- FraiseQL sample test database schema
 --
 -- This schema provides realistic test data for integration testing.
 -- Follows fraiseql naming conventions:

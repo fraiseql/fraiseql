@@ -81,10 +81,6 @@ refused at startup with an explanatory error.
 See [docs/database-compatibility.md](docs/database-compatibility.md) for what was
 removed and why.
 
-## Wire Protocol
-
-`fraiseql-wire` is a separate read-only Rust crate for streaming bulk reads directly from PostgreSQL views. It is not part of the FraiseQL server. Mutations go through the GraphQL HTTP endpoint.
-
 ## Schema Authoring SDKs
 
 Eleven SDKs live in `sdks/official/`. Three are published to a package registry and
@@ -169,8 +165,7 @@ The full list is in [docs/features-compatibility-matrix.md](docs/features-compat
 | `cli` | The `fraiseql` command-line binary |
 | `observers` | Post-mutation event hooks |
 | `arrow` | Apache Arrow Flight for analytics |
-| `wire` | The `fraiseql-wire` streaming client and its read-only adapter |
-| `full` | `server`, `cli`, `observers`, `observers-cache`, `arrow`, `wire`, `federation` |
+| `full` | `server`, `cli`, `observers`, `observers-cache`, `arrow`, `federation` |
 | `release-full` | The feature set of the published `-full` release binary |
 
 ## Security

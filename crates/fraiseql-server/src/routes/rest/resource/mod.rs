@@ -48,8 +48,7 @@ impl MountedRoutes {
     /// The operations a **read-only** router serves: every derived `GET`, plus one SSE
     /// stream endpoint per resource.
     ///
-    /// This is the posture of an adapter that cannot execute mutations at all
-    /// (`FraiseWireAdapter`).
+    /// This is the posture of an adapter that cannot execute mutations at all.
     #[must_use]
     pub fn read_surface(route_table: &RestRouteTable) -> Self {
         let mut mounted = Self::default();

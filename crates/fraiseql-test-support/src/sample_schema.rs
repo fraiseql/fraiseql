@@ -2,16 +2,14 @@
 //!
 //! The sample entities (`test.tb_project`, `test.tb_user`, `test.tb_task`,
 //! `test.tb_document` and their `v_*` views) back the integration suites of
-//! both `fraiseql-core` and `fraiseql-wire`. They used to be provisioned from
-//! **byte-identical copies** of the same two files vendored into each crate's
-//! `tests/fixtures/`, with no single owner and two contradictory seeding
-//! strategies: the wire helper seeded only when the tables were empty, the core
-//! helper seeded unconditionally on every provisioning.
+//! `fraiseql-core`. They used to be provisioned from **byte-identical copies** of the
+//! same two files vendored into two crates' `tests/fixtures/`, with no single owner
+//! and two contradictory seeding strategies.
 //!
-//! On a database both suites touch — a full-workspace run, which is the run that
-//! makes a red mean a regression — the core helper appended a fresh copy of the
-//! seed for every test process, and the wire suite's count and ordering
-//! assertions failed against rows it never created.
+//! On a shared database (a full-workspace run, which is the run that makes a red
+//! mean a regression) a helper that seeds on every provisioning appends a fresh copy
+//! of the seed for every test process, and a suite's count and ordering assertions
+//! fail against rows it never created.
 //!
 //! One owner, one shape: [`SAMPLE_SCHEMA_SQL`] and [`SAMPLE_SEED_SQL`] are the
 //! only definitions, and both are safe to apply repeatedly, in any order, from

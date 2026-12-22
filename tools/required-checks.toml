@@ -100,7 +100,6 @@ required = [
   "integration (server)",
   "integration (redis)",
   "integration (vault)",
-  "integration (wire)",
   "integration (storage)",
   "integration (server-storage)",
   "integration (federation)",

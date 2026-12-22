@@ -49,10 +49,10 @@ expect "no release-only code: libraries and binaries only" "$r" 0 "$WS"
 
 r="$work/one"
 crate "$r" core fraiseql-core
-crate "$r" wire-dir fraiseql-wire "src/tls.rs=#[cfg(not(debug_assertions))]
+crate "$r" tls-dir fraiseql-tls "src/tls.rs=#[cfg(not(debug_assertions))]
 fn refuse() {}"
 expect "a crate with release-only code gets all its targets, by package name" "$r" 0 "$WS
-$(per fraiseql-wire)"
+$(per fraiseql-tls)"
 
 r="$work/test-only"
 crate "$r" net fraiseql-net "tests/release.rs=#[cfg(not(debug_assertions))]
@@ -62,19 +62,19 @@ expect "release-only code in a test file counts" "$r" 0 "$WS
 $(per fraiseql-net)"
 
 r="$work/two-files"
-crate "$r" wire fraiseql-wire "src/a.rs=#[cfg(not(debug_assertions))] fn a() {}" "src/b.rs=#[cfg(not(debug_assertions))] fn b() {}"
+crate "$r" tls fraiseql-tls "src/a.rs=#[cfg(not(debug_assertions))] fn a() {}" "src/b.rs=#[cfg(not(debug_assertions))] fn b() {}"
 expect "two files in one crate plan one run" "$r" 0 "$WS
-$(per fraiseql-wire)"
+$(per fraiseql-tls)"
 
 r="$work/debug-only"
 crate "$r" core fraiseql-core "src/d.rs=#[cfg(debug_assertions)] fn d() {}"
 expect "debug-only code is not release-only" "$r" 0 "$WS"
 
 r="$work/bench-first"
-crate "$r" wire fraiseql-wire "src/tls.rs=#[cfg(not(debug_assertions))] fn t() {}"
-printf '[[bench]]\nharness = false\nname = "micro_benchmarks"\n\n[package]\nname = "fraiseql-wire"\nversion = "0.1.0"\n' >"$r/crates/wire/Cargo.toml"
+crate "$r" tls fraiseql-tls "src/tls.rs=#[cfg(not(debug_assertions))] fn t() {}"
+printf '[[bench]]\nharness = false\nname = "micro_benchmarks"\n\n[package]\nname = "fraiseql-tls"\nversion = "0.1.0"\n' >"$r/crates/tls/Cargo.toml"
 expect "the package name comes from [package], not an earlier [[bench]]" "$r" 0 "$WS
-$(per fraiseql-wire)"
+$(per fraiseql-tls)"
 
 r="$work/nameless"
 crate "$r" odd fraiseql-odd "src/r.rs=#[cfg(not(debug_assertions))] fn r() {}"

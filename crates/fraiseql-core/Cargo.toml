@@ -12,16 +12,6 @@ name = "executor_instructions"
 
 [[bench]]
 harness = false
-name = "adapter_comparison"
-required-features = ["postgres"]
-
-[[bench]]
-harness = false
-name = "full_pipeline_comparison"
-required-features = ["postgres"]
-
-[[bench]]
-harness = false
 name = "design_analysis"
 required-features = ["schema-lint"]
 
@@ -117,7 +107,6 @@ fraiseql-test-utils = { path = "../fraiseql-test-utils" }
 fraiseql-test-support = { path = "../fraiseql-test-support", features = [
   "test-issuer",
 ] }
-fraiseql-wire = { workspace = true }
 insta = { workspace = true }
 tracing-subscriber = { workspace = true }
 mutants = "0.0.4"
@@ -153,7 +142,6 @@ schema-lint = []
 test-postgres = ["fraiseql-db/test-postgres"]
 # Expose ManualClock and other test helpers for dependent crates
 test-utils = []
-wire-backend = ["fraiseql-db/wire-backend"]
 
 [[test]]
 name = "federation"

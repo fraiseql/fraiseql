@@ -217,9 +217,7 @@ mod tests {
 
     /// Test adapter that wraps PostgresAdapter for Arrow Flight integration tests.
     ///
-    /// Arrow Flight operates on raw SQL (reads, inserts, exports), so it always
-    /// uses PostgreSQL directly regardless of the `wire-backend` feature flag.
-    /// FraiseWire is for the structured JSONB execution path, not bulk Arrow transfer.
+    /// Arrow Flight operates on raw SQL (reads, inserts, exports) through PostgreSQL.
     struct TestFlightAdapter {
         inner: fraiseql_core::db::postgres::PostgresAdapter,
     }

@@ -16,10 +16,10 @@ cargo install cargo-fuzz
 
 ## Fuzz Targets
 
-25 targets exist across 8 crates. Thirteen of them run in the scheduled campaign
-(marked **scheduled** below); the rest are runnable on demand. A target is only
-added to the schedule once it is build-verified against the current API — see
-"Adding a New Fuzz Target".
+31 targets exist across 10 crates, and the scheduled campaign
+(`.github/workflows/fuzz.yml`) runs every one. A target is only added to the
+schedule once it is build-verified against the current API — see "Adding a New
+Fuzz Target".
 
 **Compiling is a merge gate; finding a crash is not.** Each `fuzz/` directory is
 its own cargo workspace, so `cargo check --workspace`, `clippy` and every test leg
@@ -33,10 +33,8 @@ days and two red scheduled runs (#1254).
 manifest, and runs in `make preflight` and in the Dagger `preflight` leg beside
 clippy and check-default. It also asserts the other direction — every target file
 on disk is a `[[bin]]` — because `cargo check` only builds declared bins, so an
-undeclared target would be skipped in silence. `connection_string.rs` sat in
-exactly that state in `fraiseql-wire` from the day it was written until it was
-deleted; see "Properties that live as in-crate proptests" for why it was never a
-fuzz target.
+undeclared target would be skipped in silence. A `connection_string.rs` target
+sat in exactly that state from the day it was written until it was deleted.
 
 This does not make the *campaign* a merge gate — see "It is an assurance signal,
 not a merge gate". Whether a target compiles is deterministic; whether it finds a
@@ -46,59 +44,50 @@ crash is not, and only the first is gated.
 
 | Target | What It Fuzzes | Correctness Checks |
 |--------|---------------|-------------------|
-| `graphql_parser` **scheduled** | GraphQL query parsing | JSON roundtrip, error quality |
-| `complexity` **scheduled** | Depth/complexity/alias validation | Never panics; carries the #976 regression |
-| `value_json_seam` **scheduled** | Inline argument write→read round trip | #719 — an argument never silently vanishes |
-| `schema_deser` **scheduled** | Schema JSON deserialization | Roundtrip + structural equality |
+| `graphql_parser` | GraphQL query parsing | JSON roundtrip, error quality |
+| `complexity` | Depth/complexity/alias validation | Never panics; carries the #976 regression |
+| `value_json_seam` | Inline argument write→read round trip | #719 — an argument never silently vanishes |
+| `schema_deser` | Schema JSON deserialization | Roundtrip + structural equality |
 | `sql_codegen` | WHERE clause → SQL generation | Balanced parens/quotes |
 | `schema_compile` | Schema compilation pipeline | Roundtrip, name validation |
 | `query_variables` | Query variable definitions | Name/type invariants |
 | `rate_limiter` | Rate-limiter key handling | Never panics |
 | `oidc_token` | Bearer-token validation through `OidcValidator` | Never panics |
 
-### fraiseql-wire (3 targets)
-
-| Target | What It Fuzzes | Correctness Checks |
-|--------|---------------|-------------------|
-| `protocol_decode` **scheduled** | PostgreSQL wire protocol | Consumed bytes bounds |
-| `json_validate` **scheduled** | JSONB row parsing | No panic, no unbounded recursion |
-| `scram_parse` | SCRAM-SHA-256 messages | RFC 5802 format, error quality |
-
 ### fraiseql-db (4 targets)
 
 | Target | What It Fuzzes | Correctness Checks |
 |--------|---------------|-------------------|
-| `where_from_json` **scheduled** | JSON → WHERE clause | Never panics, typed and untyped |
-| `where_generator` **scheduled** | WHERE SQL generation | #833 — quotes and parens stay balanced |
-| `identifier_validation` **scheduled** | The `where`/`orderBy` name boundary | #794/#795/#833 — accepted names cannot alter SQL |
-| `projection_generator` **scheduled** | Projection SQL generation | Never panics |
+| `where_from_json` | JSON → WHERE clause | Never panics, typed and untyped |
+| `where_generator` | WHERE SQL generation | #833 — quotes and parens stay balanced |
+| `identifier_validation` | The `where`/`orderBy` name boundary | #794/#795/#833 — accepted names cannot alter SQL |
+| `projection_generator` | Projection SQL generation | Never panics |
 
 ### Other crates
 
 | Crate | Targets |
 |-------|---------|
-| `fraiseql-federation` | `subgraph_response` **scheduled** |
-| `fraiseql-server` | `graphql_request` **scheduled**, `toml_config` **scheduled** |
+| `fraiseql-federation` | `subgraph_response` |
+| `fraiseql-server` | `graphql_request`, `toml_config` |
 | `fraiseql-auth` | `pkce_token_parse`, `state_token_decrypt` |
 | `fraiseql-secrets` | `encrypted_field_decode`, `vault_secret_name` |
 | `fraiseql-arrow` | `db_convert`, `flight_ticket` |
 
 ### Properties that live as in-crate proptests
 
-Two of the properties derived from real defects are checked by `proptest` inside
-the crate rather than by a libFuzzer target, because the code they guard is behind
+One of the properties derived from real defects is checked by `proptest` inside
+the crate rather than by a libFuzzer target, because the code it guards is behind
 a private module:
 
 | Property | Where | Defect |
 |---|---|---|
-| A query parameter never bleeds into the host, user or database | `fraiseql-wire`, `client::connection_string::tests` | #817 |
 | No caller-supplied argument value can add a root field to a built MCP document | `fraiseql-server`, `mcp::tests::executor_tests` | #808 |
 
-Making `connection_string` or the MCP executor `pub` purely so a fuzz target could
-reach them would enlarge the crate's supported API surface to buy test reach. The
-proptests reach them already, and they run in **every** CI test leg rather than
-weekly — so for these two the in-crate form is the stronger check, not the
-weaker one. Both were verified against pre-fix code the same way a fuzz target is.
+Making the MCP executor `pub` purely so a fuzz target could reach it would enlarge
+the crate's supported API surface to buy test reach. The proptest reaches it already,
+and it runs in **every** CI test leg rather than weekly — so the in-crate form is the
+stronger check, not the weaker one. It was verified against pre-fix code the same way
+a fuzz target is.
 
 ## Running Fuzz Targets
 
@@ -109,12 +98,6 @@ weaker one. Both were verified against pre-fix code the same way a fuzz target i
 cd crates/fraiseql-core
 cargo +nightly fuzz run graphql_parser \
   fuzz/corpus/graphql_parser fuzz/seed_corpus/graphql_parser \
-  -- -max_total_time=30
-
-# fraiseql-wire targets
-cd crates/fraiseql-wire
-cargo +nightly fuzz run protocol_decode \
-  fuzz/corpus/protocol_decode fuzz/seed_corpus/protocol_decode \
   -- -max_total_time=30
 ```
 
@@ -149,8 +132,9 @@ build is silently absent from the campaign. To check all of them at once —
 `fuzz build` with no target name builds every target in the crate:
 
 ```bash
-for c in fraiseql-arrow fraiseql-auth fraiseql-core fraiseql-db \
-         fraiseql-federation fraiseql-secrets fraiseql-server fraiseql-wire; do
+for c in fraiseql-arrow fraiseql-auth fraiseql-cli fraiseql-core fraiseql-db \
+         fraiseql-federation fraiseql-functions fraiseql-jwks fraiseql-secrets \
+         fraiseql-server; do
   (cd "crates/$c" && cargo +nightly fuzz build) || echo "FAILED: $c"
 done
 ```

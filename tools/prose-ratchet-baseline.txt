@@ -7,7 +7,7 @@ fraiseql-cdc-sinks 1
 fraiseql-cli 209
 fraiseql-codegen 17
 fraiseql-core 398
-fraiseql-db 87
+fraiseql-db 83
 fraiseql-error 1
 fraiseql-federation 7
 fraiseql-functions 23
@@ -22,4 +22,3 @@ fraiseql-test-support 1
 fraiseql-test-utils 1
 fraiseql-time 0
 fraiseql-webhooks 20
-fraiseql-wire 14

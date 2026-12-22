@@ -59,8 +59,8 @@ const (
 
 	// SYNC:* feature sets — this file is the single authority since the legacy
 	// ci.yml was retired (#951); the SYNC tags mark every use site in this file.
-	coreTestFeatures = "audit-syslog,audit-webhook,federation,kafka,postgres,redis-apq,schema-lint,test-utils,wire-backend"
-	dbTestFeatures   = "postgres,wire-backend"
+	coreTestFeatures = "audit-syslog,audit-webhook,federation,kafka,postgres,redis-apq,schema-lint,test-utils"
+	dbTestFeatures   = "postgres"
 	// redis-pkce + redis-rate-limiting are compiled in so the #770/#777 boot-guard
 	// lib tests run here (they need no live Redis — closed ports and URL parsing);
 	// the Redis-requiring tests stay #[ignore]d and run in the redis integration leg.
@@ -100,8 +100,7 @@ const (
 	// cliPostgresFeatures: the one fraiseql-cli feature set of the postgres integration leg.
 	cliPostgresFeatures = "test-postgres,federation,run-server,fraiseql-server/observers"
 	// testWorkspaceSkip: the skip patterns the `Test` shard's workspace sweep
-	// carries — the testcontainers lib tests (storage + functions); wire's
-	// container tests live in tests/*, so only its lib unit tests run.
+	// carries — the testcontainers lib tests (storage + functions).
 	// `uploads::tests` (#369) joins the list for the same reason: it needs a real
 	// Postgres for the resumable-upload session table, and without DATABASE_URL
 	// the harness spawns a testcontainer, which this engine has no Docker for.
@@ -366,7 +365,7 @@ func (m *FraiseqlCi) Clippy(
 // can never compile a `cfg(not(feature = …))` arm. The default configuration is
 // not an edge case: it is what a plain `cargo build`, a `cargo install` and the
 // slim Docker image produce, and it is the only one in which the server's
-// non-wire dispatch arm and the `fraiseql` crate's feature-gated bin resolve the
+// dispatch arm and the `fraiseql` crate's feature-gated bin resolve the
 // way a default deployment resolves them.
 //
 // #1101 reported this as "--all-targets --all-features does not compile the
@@ -738,9 +737,9 @@ func (m *FraiseqlCi) shellBase() *dagger.Container {
 //
 // Testcontainers-backed tests are SKIPPED here: the Dagger engine has no Docker
 // socket, so tests that boot their own Postgres container (storage metadata/
-// migrations/routes, functions migrations, all of fraiseql-wire's tests/* binaries)
-// cannot run. They fail cleanly (no container leak), and are restored in Phase 04
-// via Dagger-native service bindings. The skip is logged explicitly. See
+// migrations/routes, functions migrations) cannot run. They fail cleanly (no
+// container is left behind), and are restored in Phase 04 via Dagger-native service
+// bindings. The skip is logged explicitly. See
 // docs/contributing/dagger-parity-notes.md Phase 03/04.
 func (m *FraiseqlCi) Test(
 	ctx context.Context,
@@ -767,13 +766,13 @@ func (m *FraiseqlCi) Test(
 		"echo '### skipped in-engine (env-incompatible; restored in a later phase):'",
 		// (runtime-deno was on this list until #971 — the SIGSEGV was #969's
 		// per-process second-isolate crash, not a sandbox limitation.)
-		"echo '###   testcontainers (need Docker): storage metadata/migrations/routes::tests, functions migrations::tests, fraiseql-wire tests/*'",
-		"echo '### cargo test --workspace (non-DB crates; wire+functions run separately below)'",
+		"echo '###   testcontainers (need Docker): storage metadata/migrations/routes::tests, functions migrations::tests'",
+		"echo '### cargo test --workspace (non-DB crates; functions run separately below)'",
 		"cargo test --workspace" +
 			// fraiseql-arrow is excluded here and run explicitly below, so its
 			// line is greppable in the log.
 			" --exclude fraiseql-core --exclude fraiseql-db --exclude fraiseql-arrow" +
-			" --exclude fraiseql-observers --exclude fraiseql-server --exclude fraiseql-wire" +
+			" --exclude fraiseql-observers --exclude fraiseql-server" +
 			// fraiseql-test-support is excluded so that `--all-features`, which applies to
 			// every selected package, does not turn on its `local-testcontainers`: with it
 			// on, a harness that finds no DATABASE_URL starts a container, and this leg has
@@ -781,14 +780,6 @@ func (m *FraiseqlCi) Test(
 			// the integration legs, which bind a database. Its own tests run below.
 			" --exclude fraiseql-functions --exclude fraiseql-test-support" +
 			" --all-features " + testWorkspaceSkip,
-		"echo '### cargo test -p fraiseql-wire --lib (tests/* skipped: testcontainers)'",
-		"cargo test -p fraiseql-wire --lib --all-features",
-		// The refusal of `danger_accept_invalid_certs` exists only in a release build
-		// (`#[cfg(not(debug_assertions))]`), and so does its test: the line above, a
-		// debug build, never compiles it. The whole lib runs again in release, with no
-		// name filter, so a renamed test cannot leave this line running nothing.
-		"echo '### cargo test --release -p fraiseql-wire --lib (the release-only TLS refusal)'",
-		"cargo test --release -p fraiseql-wire --lib --all-features",
 		// fraiseql-arrow was --exclude'd from the workspace run above and named by
 		// no other Dagger leg, so nothing in CI had run any of its ~380 tests since
 		// the Dagger migration. (The legacy hosted workflow named three of its binaries, but that
@@ -1169,13 +1160,8 @@ const (
 
 	// tlsBindHost — the TLS Postgres service. The cert's
 	// SAN includes this alias (CERT_HOSTNAME) so rustls servername verification
-	// passes when the wire client connects to it.
+	// passes when a client connects to it.
 	tlsBindHost = "postgres-tls"
-
-	// wireBindHost — the Postgres service for the fraiseql-wire integration tests.
-	// It enables SCRAM-SHA-256 explicitly so the wire client's auth path (and the
-	// auth/scram rejection tests) are exercised exactly as under the old testcontainer.
-	wireBindHost = "postgres-wire"
 
 	// azuriteImage / azuriteBindHost — the Azure Blob emulator for the fraiseql-storage
 	// azure_emulator test. The backend reaches it at
@@ -1290,8 +1276,6 @@ func (m *FraiseqlCi) TestIntegration(
 		return m.integrationRedis(ctx, source, lane)
 	case "vault":
 		return m.integrationVault(ctx, source, lane)
-	case "wire":
-		return m.integrationWire(ctx, source, lane)
 	case "storage":
 		return m.integrationStorage(ctx, source, lane)
 	case "server-storage":
@@ -1307,7 +1291,7 @@ func (m *FraiseqlCi) TestIntegration(
 	case "examples":
 		return m.integrationExamples(ctx, source, lane)
 	default:
-		return "", fmt.Errorf("unknown integration suite %q (known: postgres, nats, observers, http-e2e, tls, server, redis, vault, wire, storage, server-storage, federation, federation-compose, saml, quickstart, examples)", suite)
+		return "", fmt.Errorf("unknown integration suite %q (known: postgres, nats, observers, http-e2e, tls, server, redis, vault, storage, server-storage, federation, federation-compose, saml, quickstart, examples)", suite)
 	}
 }
 
@@ -1763,7 +1747,7 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// #936: the seed-fixture integrity gate runs LAST — any clobber a suite
 		// above introduced fails here, naming the fixture.
 		"echo '### cargo test -p fraiseql-db --test seed_fixture_integrity (#936 gate, runs last)'",
-		"cargo test -p fraiseql-db --features postgres,wire-backend,test-postgres --test seed_fixture_integrity -- --test-threads=1",
+		"cargo test -p fraiseql-db --features postgres,test-postgres --test seed_fixture_integrity -- --test-threads=1",
 		"echo 'test-integration OK: postgres suite passed'",
 	}, "\n")
 
@@ -2544,7 +2528,7 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test observer_test_helpers -- --test-threads=1",
 		// #936: the seed-fixture integrity gate runs LAST (pipeline_e2e ran above).
 		"echo '### cargo test -p fraiseql-db --test seed_fixture_integrity (#936 gate, runs last)'",
-		"cargo test -p fraiseql-db --features postgres,wire-backend,test-postgres --test seed_fixture_integrity -- --test-threads=1",
+		"cargo test -p fraiseql-db --features postgres,test-postgres --test seed_fixture_integrity -- --test-threads=1",
 		"echo 'test-integration OK: server suite passed'",
 	}, "\n")
 
@@ -2589,64 +2573,6 @@ func (m *FraiseqlCi) integrationServerContainer(source *dagger.Directory, lane i
 		WithEnvVariable("FRAISEQL_PIPELINE_E2E", "1")
 }
 
-// integrationWire binds a SCRAM-SHA-256 Postgres and runs the fraiseql-wire tests/*
-// integration binaries (Tier-C migrated off testcontainers). The shared test helper
-// (tests/common) reads DATABASE_URL via the harness, applies the wire test schema
-// idempotently, and seeds it only when empty so all binaries share one bound database.
-//
-// The binaries are run individually (not `--tests`) to exclude `tls_integration`: it
-// falls back from TLS_DATABASE_URL to DATABASE_URL, so it would try a TLS handshake
-// against this non-TLS service — it has its own `tls` suite. Each binary uses
-// --test-threads=1 (the bound database is shared across binaries).
-func (m *FraiseqlCi) integrationWire(ctx context.Context, source *dagger.Directory, lane int) (string, error) {
-	// Every tests/*.rs binary except tls_integration (own suite) and the common/
-	// helper. metrics_recorder_scrape + protocol_decode_robustness were missing
-	// from this list despite its claim (#992); the suite-coverage gate now fails
-	// when a new fraiseql-wire binary lands in no leg.
-	wireBins := []string{
-		"client_integration", "config_integration", "integration", "integration_full",
-		"integration_operators", "integration_pause_resume", "load_tests", "metrics_integration",
-		"metrics_recorder_scrape", "property_protocol", "property_protocol_extended",
-		"protocol_decode_robustness", "protocol_robustness_test",
-		"rust_predicate_integration", "scram_integration", "sdk_sql_compliance_test",
-		"streaming_integration", "stress_tests", "testcontainer_auth", "typed_streaming",
-	}
-
-	lines := []string{
-		"set -e",
-		"echo \"### toolchain: $(rustc --version)\"",
-		"echo '### integration: wire (Dagger-bound SCRAM postgres; tests read DATABASE_URL via harness)'",
-	}
-	lines = append(lines, "bash tools/ci-target-canary.sh -- build -p fraiseql-wire --tests") // #880 canary
-	for _, bin := range wireBins {
-		lines = append(lines, "cargo test -p fraiseql-wire --test "+bin+" -- --test-threads=1")
-	}
-	// #1115: the server's wire backend (`FraiseWireAdapter` in fraiseql-db) against the same
-	// SCRAM database: reads, the session-variable refusal, and its streaming read.
-	lines = append(lines, "cargo test -p fraiseql-db --features wire-backend,postgres --test wire_adapter_pg -- --test-threads=1")
-	lines = append(lines, "echo 'test-integration OK: wire suite passed'")
-	script := strings.Join(lines, "\n")
-
-	return m.integrationWireContainer(source, lane, "").
-		WithExec([]string{"bash", "-c", script}).
-		Stdout(ctx)
-}
-
-// integrationWireContainer is integrationWire's container: its base, its services and its environment, everything
-// the leg runs its script in. targetVol "" is the leg's own target volume.
-func (m *FraiseqlCi) integrationWireContainer(source *dagger.Directory, lane int, targetVol string) *dagger.Container {
-	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:5432/%s", pgUser, pgPassword, wireBindHost, pgDatabase)
-
-	return m.integrationBaseOn(source, rustMsrv, lane, targetVol).
-		WithServiceBinding(wireBindHost, m.wirePgService()).
-		WithEnvVariable("DATABASE_URL", dbURL).
-		WithEnvVariable(requirePostgresEnv, "1")
-}
-
-// wirePgService is a pgImage Postgres with SCRAM-SHA-256 forced on (matching the auth
-// config the old wire testcontainer used). It is otherwise blank: the wire test
-// helper creates the `test` schema and seeds it on first connect (idempotent +
-// seed-if-empty), so no initdb fixtures are mounted.
 // pgBelowFloorService is a bare PostgreSQL 17, which exists to be refused: the
 // #1452 floor suites connect to it and assert the version refusal.
 func (m *FraiseqlCi) pgBelowFloorService() *dagger.Service {
@@ -2655,18 +2581,6 @@ func (m *FraiseqlCi) pgBelowFloorService() *dagger.Service {
 		WithEnvVariable("POSTGRES_USER", pgUser).
 		WithEnvVariable("POSTGRES_PASSWORD", pgPassword).
 		WithEnvVariable("POSTGRES_DB", pgDatabase).
-		WithExposedPort(5432).
-		AsService()
-}
-
-func (m *FraiseqlCi) wirePgService() *dagger.Service {
-	return dag.Container().
-		From(pgImage).
-		WithEnvVariable("POSTGRES_USER", pgUser).
-		WithEnvVariable("POSTGRES_PASSWORD", pgPassword).
-		WithEnvVariable("POSTGRES_DB", pgDatabase).
-		WithEnvVariable("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256").
-		WithEnvVariable("POSTGRES_INITDB_ARGS", "--auth-host=scram-sha-256").
 		WithExposedPort(5432).
 		AsService()
 }
@@ -3281,8 +3195,8 @@ func (m *FraiseqlCi) integrationVaultContainer(source *dagger.Directory, lane in
 		WithEnvVariable("FRAISEQL_VAULT_ALLOW_INSECURE", "true")
 }
 
-// integrationTLS: a TLS-enabled Postgres and the
-// fraiseql-wire TLS integration tests. The CA + server cert are pre-generated once
+// integrationTLS: a TLS-enabled Postgres and the TLS integration tests of the
+// connection pool and the CLI. The CA + server cert are pre-generated once
 // (SAN includes the bind alias so rustls servername verification passes); the server
 // cert goes into the pg service and the CA cert is injected DIRECTLY into the test
 // container as a File (deterministic — Dagger cache volumes don't reliably share a
@@ -3293,13 +3207,11 @@ func (m *FraiseqlCi) integrationTLS(ctx context.Context, source *dagger.Director
 	script := strings.Join([]string{
 		"set -e",
 		"echo \"### toolchain: $(rustc --version)\"",
-		"echo '### integration: tls (fraiseql-wire over TLS to a Dagger-bound postgres-tls)'",
-		"bash tools/ci-target-canary.sh -- test -p fraiseql-wire --test tls_integration", // #880 canary
-		"cargo test -p fraiseql-wire --test tls_integration -- --test-threads=1",
 		// #801/#824: the connection pool's own TLS. Proves verify-full rejects an
 		// untrusted chain, accepts it once the CA is supplied, and that the session
 		// is encrypted according to pg_stat_ssl rather than according to the client.
 		"echo '### integration: tls (fraiseql-db connection pool)'",
+		"bash tools/ci-target-canary.sh -- test -p fraiseql-db --features postgres,test-postgres --test postgres_tls_verify_test", // #880 canary
 		"cargo test -p fraiseql-db --features postgres,test-postgres --test postgres_tls_verify_test -- --test-threads=1",
 		// #1429: the CLI's connections negotiate TLS through the same connector, honour the
 		// URL's sslmode and, where a command loaded fraiseql.toml, its [database] ssl_mode.
@@ -3403,8 +3315,7 @@ func (m *FraiseqlCi) greenmailService(certs *dagger.Directory) *dagger.Service {
 
 // tlsPgService is a pgImage Postgres that enables TLS using the pre-generated server cert.
 // A small initdb script copies the cert/key into $PGDATA (as the postgres user, then
-// chmod 600), turns on ssl, and seeds v_test_entity (the wire TLS tests query it and
-// expect >= 10 rows).
+// chmod 600), turns on ssl, and seeds v_test_entity (the CLI TLS tests query it).
 func (m *FraiseqlCi) tlsPgService(certs *dagger.Directory) *dagger.Service {
 	const initScript = `#!/bin/bash
 set -e

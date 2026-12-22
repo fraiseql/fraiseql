@@ -1,6 +1,6 @@
 //! Tests for the function-dispatch metrics facade.
 //!
-//! Following the `sources::metrics` precedent (and `fraiseql-wire` before it): the
+//! Following the `sources::metrics` precedent: the
 //! emitters are exercised for "does not panic" (the facade macro is a no-op without
 //! an installed recorder, so there is nothing to snapshot in a unit test) plus a
 //! guard on the metric *names* and label *values*, which are a stable wire contract

@@ -427,7 +427,7 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --featur
 [[shard]]
 name = "core-node-bare-id"
 crate = "crates/fraiseql-core"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --features 'audit-syslog,audit-webhook,federation,kafka,postgres,redis-apq,schema-lint,test-utils,wire-backend,test-postgres' --test query_node_bare_uuid -- --test-threads=1"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --features 'audit-syslog,audit-webhook,federation,kafka,postgres,redis-apq,schema-lint,test-utils,test-postgres' --test query_node_bare_uuid -- --test-threads=1"
 
 [[shard]]
 name = "actor-predicate"
@@ -520,7 +520,7 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --feat
 [[shard]]
 name = "db-text-literal"
 crate = "crates/fraiseql-db"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-db --features postgres --test where_sql_text_literals_pg"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-db --features postgres --test sql_text_literal_pg"
 
 # ── Held: not inventoried until their hold lifts ─────────────────────────────────────
 
@@ -6266,11 +6266,6 @@ file = "crates/fraiseql-server/src/sql_source_check.rs"
 function = "privilege_sql"
 reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
 
-[[exempt]]
-file = "crates/fraiseql-wire/src/operators/field/mod.rs"
-function = "Value::to_sql_literal"
-reason = "fraiseql-wire's own value type: the crate sits below fraiseql-db and cannot call the shared writer; nothing outside the crate calls it, and it goes with the crate"
-
 [[site]]
 id = "sql-text-literal.writer"
 file = "crates/fraiseql-db/src/sql_literal.rs"
@@ -6278,9 +6273,8 @@ function = "sql_text_literal"
 anchor = "if text.contains('\\\\') {\n        format!(\"E'{}'\", text.replace('\\\\', \"\\\\\\\\\").replace('\\'', \"''\"))\n    } else {\n        format!(\"'{}'\", text.replace('\\'', \"''\"))\n    }"
 mutant = "{\n        format!(\"'{}'\", text.replace('\\'', \"''\"))\n    }"
 killers = [
-  "a_text_value_matches_its_own_rows_whatever_the_settings",
-  "a_pattern_value_reads_the_same_whatever_the_settings",
-  "a_json_value_reads_back_as_sent_whatever_the_settings",
+  "a_text_literal_reads_back_as_its_text_whatever_the_settings",
+  "a_text_literal_compares_equal_to_its_bound_text_whatever_the_settings",
 ]
 shard = "db-text-literal"
 

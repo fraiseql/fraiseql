@@ -1,9 +1,8 @@
 //! Prometheus metrics for scheduled ingress sources (#573).
 //!
-//! Emitted through the lightweight [`metrics`] facade — the same mechanism
-//! `fraiseql-wire` uses for its per-entity counters and histograms, and the only
-//! idiom in the workspace that natively supports the per-source labels and the
-//! run-duration histogram a source needs. Emissions are captured by the global
+//! Emitted through the lightweight [`metrics`] facade, the only idiom in the workspace
+//! that natively supports the per-source labels and the run-duration histogram a
+//! source needs. Emissions are captured by the global
 //! Prometheus recorder installed at startup
 //! ([`crate::metrics_recorder`]) and appended to the `/metrics` endpoint, so
 //! **they surface only when the server is built with the `metrics` feature and

@@ -49,13 +49,6 @@ The central error crate. All runtime crates depend on it.
 | `PkceError` | `pkce.rs` | PKCE state management (expired, not found). |
 | `DecryptionError` | `state_encryption.rs` | AEAD decryption failures. |
 
-### `fraiseql-wire` (Wire Protocol Layer)
-
-| Type | File | Purpose |
-|------|------|---------|
-| `Error` | `error.rs` | PostgreSQL wire protocol errors. |
-| `AuthError` | `auth/mod.rs` | Wire-protocol SCRAM-SHA-256 errors. Orthogonal to `fraiseql_auth::AuthError`. |
-
 ### `fraiseql-observers` (Observer Runtime)
 
 | Type | File | Purpose |
@@ -100,7 +93,6 @@ These are NOT duplicates. They serve different layers:
 | Crate | Layer | When to Use |
 |-------|-------|-------------|
 | `fraiseql-auth` | Middleware | Internal JWT/OIDC processing with diagnostic detail (never exposed to clients). Composes into `FraiseQLError::Auth`. |
-| `fraiseql-wire` | Protocol | SCRAM-SHA-256 authentication in the PostgreSQL wire protocol. Orthogonal to the auth subsystem. |
 
 (The third `AuthError` — `fraiseql_error::AuthError` — was deleted in v2.3.0; its purpose was subsumed by `FraiseQLError::Auth(_)` carrying the `fraiseql_auth::AuthError` payload.)
 

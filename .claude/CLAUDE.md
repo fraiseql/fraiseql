@@ -301,8 +301,7 @@ fraiseql/
 ├── crates/
 │   ├── fraiseql-core/              # Core execution engine
 │   ├── fraiseql-server/            # HTTP server
-│   ├── fraiseql-cli/               # Compiler CLI
-│   └── fraiseql-wire/              # Wire protocol
+│   └── fraiseql-cli/               # Compiler CLI
 ├── docs/                            # Architecture docs
 ├── tools/                           # Dev tooling
 └── Cargo.toml                       # Workspace config

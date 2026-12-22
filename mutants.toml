@@ -8,7 +8,7 @@
 # fraiseql-core:       cache/key.rs, cache/adapter/query.rs, security/query_validator.rs,
 # runtime/executor/query.rs, compiler/aggregation.rs
 # fraiseql-auth:       pkce.rs (PKCE validation), jwks.rs (JWKS parsing)
-# fraiseql-db:         where_sql_generator.rs (SQL injection prevention)
+# fraiseql-db:         where_generator/generic.rs (SQL injection prevention)
 # fraiseql-federation: http_resolver.rs (SSRF protection)
 #
 # Run locally (requires cargo install cargo-mutants):

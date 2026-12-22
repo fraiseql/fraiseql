@@ -57,8 +57,9 @@ async fn seeded_views_still_read_their_seeded_tables() {
         ("v_order", "tb_order"),
     ] {
         // Qualified to `public`: a suite that owns its relations in its OWN schema
-        // (the wire suite's `test.v_user`, `p13_embed.v_post`) is the ownership rule
-        // working, not a clobber — and an unqualified lookup would match several rows.
+        // (the sample schema's `test.v_user`, a server suite's `p13_embed.v_post`) is the
+        // ownership rule working, not a clobber — and an unqualified lookup would match
+        // several rows.
         let row = client
             .query_opt(
                 "SELECT definition FROM pg_views WHERE schemaname = 'public' AND viewname = $1",

@@ -22,9 +22,9 @@
 # The disk → manifest direction is checked here and not in `check-fuzz-targets.sh`
 # because it is this gate's own blind spot: `cargo check` compiles the `[[bin]]`
 # entries, so a target file with no `[[bin]]` would be skipped silently and this gate
-# would report OK over it. That is not hypothetical — `fraiseql-wire`'s
-# `connection_string.rs` was written in `b5e6be373`, never given a `[[bin]]`, and had
-# therefore never been compiled or fuzzed once in its life.
+# would report OK over it. That is not hypothetical — a `connection_string.rs` target
+# was written in `b5e6be373`, never given a `[[bin]]`, and had therefore never been
+# compiled or fuzzed once in its life.
 #
 # ⚠ This runs `cargo`, so it belongs to the Rust tier (Makefile `check-fuzz`, Dagger
 # `CheckFuzz`) — NOT to ShellGates, which has no toolchain.

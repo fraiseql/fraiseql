@@ -33,16 +33,16 @@
                           ┌────────│ fraiseql    │ (umbrella re-export crate)
                           │        └──────┬──────┘
                           │               │ uses all
-                ┌──────────────────────────────────────────────┐
-                │                         │                    │
-                ▼                         ▼                    ▼
-        ┌───────────────┐       ┌──────────────────┐   ┌─────────────┐
-        │ fraiseql-cli  │       │ fraiseql-server  │   │fraiseql-wire│
-        └───────┬───────┘       └────────┬─────────┘   └───────┬─────┘
-                │                        │                     │
-                │          ┌─────────────┼───────────────┐     │
-                │          │             │               │     │
-                │    ┌─────▼──────┐  ┌───▼──────────┐  ┌─▼─────▼─────┐
+                ┌─────────────────────────┐
+                │                         │
+                ▼                         ▼
+        ┌───────────────┐       ┌──────────────────┐
+        │ fraiseql-cli  │       │ fraiseql-server  │
+        └───────┬───────┘       └────────┬─────────┘
+                │                        │
+                │          ┌─────────────┼───────────────┐
+                │          │             │               │
+                │    ┌─────▼──────┐  ┌───▼──────────┐  ┌─▼───────────┐
                 │    │fraiseql-   │  │fr aiseql-    │  │ fraiseql-   │
                 │    │ auth       │  │ s ecrets     │  │ observers   │
                 │    └─────┬──────┘  └──┬───────────┘  └─────┬───────┘
@@ -84,16 +84,14 @@
   traits.rs               DatabaseAdapter trait (core contract)
   introspector.rs         DatabaseIntrospector — schema discovery
   where_clause.rs         WHERE clause builder (SQL generation)
-  where_sql_generator.rs  SQL text renderer for WHERE trees
   projection_generator.rs SELECT projection SQL
   path_escape.rs          Identifier escaping (anti-injection) per dialect
   identifier.rs           SQL identifier types
-  wire_pool.rs            Wire streaming pool
 
   ┌─ postgres/   ─── Postgres adapter  (primary, most features)
   └─ types/      ─── OrderByClause, OrderDirection, SqlProjectionHint
 
-  Features: postgres(default) | wire-backend | test-postgres
+  Features: postgres(default) | test-postgres
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  LAYER 4 — fraiseql-core  (query engine)
@@ -325,29 +323,7 @@
     transport/            PostgreSQL, in-memory, NATS [feature:nats]
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- LAYER 9 — fraiseql-wire  (streaming JSON query engine)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  json/                   Streaming JSON encoder (zero-copy)
-    encode.rs             NDJSON / streaming encoder
-    decode.rs             Streaming decoder
-    validate.rs           Schema-driven validation
-    message.rs            Wire message framing
-
-  auth/                   Wire-level auth
-  client/                 Wire client
-  connection/             Connection pool + lifecycle
-  operators/              Wire operator set
-  protocol/               Wire protocol framing
-    constants.rs          Protocol constants
-  stream/                 Async stream adapters
-  util/                   Wire utilities
-  metrics/                Wire performance metrics
-  error.rs                Wire error types
-  lib.rs                  WireDatabaseAdapter + pool
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- LAYER 10 — fraiseql-arrow  (Arrow Flight high-throughput delivery)
+ LAYER 9 — fraiseql-arrow  (Arrow Flight high-throughput delivery)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   flight_server/          Arrow Flight gRPC server (tonic)
@@ -365,7 +341,7 @@
   error.rs                Arrow error types
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- LAYER 11 — fraiseql-cli  (compiler & dev tooling)
+ LAYER 10 — fraiseql-cli  (compiler & dev tooling)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   commands/
@@ -397,7 +373,7 @@
   MCP: enabled via FRAISEQL_MCP_STDIO=1 env var (stdio transport)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- LAYER 12 — CROSS-CUTTING CONCERNS  (scan domains)
+ LAYER 11 — CROSS-CUTTING CONCERNS  (scan domains)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   DOMAIN              PRIMARY LOCATIONS                         SCAN FOCUS
@@ -430,7 +406,7 @@
                       server/config/error_sanitization          no-leak policy
 
   TLS / Transport     server/tls.rs, config/ (tls paths),       cert reload, cipher
-                      fraiseql-wire/connection                  suites, mTLS paths
+                      fraiseql-db/postgres/tls.rs               suites, mTLS paths
 
   Observer Safety     observers/executor, observers/actions,    Send+Sync, panic→error,
                       observers/resilience                      at-least-once delivery
@@ -448,7 +424,7 @@
                       fraiseql-test-utils/                      ratio, testcontainers
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- LAYER 13 — FEATURE FLAGS  (Cargo features)
+ LAYER 12 — FEATURE FLAGS  (Cargo features)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   fraiseql-server:
@@ -470,13 +446,13 @@
     testing           Test helpers exposed publicly
 
   fraiseql-db:
-    postgres(default) | wire-backend | test-postgres
+    postgres(default) | test-postgres
 
   fraiseql-error:
     axum-compat       IntoResponse impl (avoids hard axum dep in non-server code)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- LAYER 14 — TESTING INFRASTRUCTURE
+ LAYER 13 — TESTING INFRASTRUCTURE
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   Unit tests          #[cfg(test)] mod tests in each src file
@@ -488,7 +464,6 @@
     redis | nats | observers | tls | vault | server | feature-flags
 
   testcontainers:     fraiseql-core (watchdog enabled)
-                      fraiseql-wire (watchdog enabled)
 
   fraiseql-test-utils:  Shared test helpers, mock adapters
   observers/testing.rs: MockActionDispatcher

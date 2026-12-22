@@ -118,9 +118,8 @@ with `jsonb_build_object(...)`: index the column the view reads instead.
   compares it.
 - **Relations.** A filter through a relation reads the related value through that
   relation's row guard first, as every other operator does.
-- **Not on fact tables, nor on the wire backend.** A fact-table aggregate filter and the
-  `fraiseql-wire` backend refuse the operators by name, rather than run them as plain
-  comparisons.
+- **Not on fact tables.** A fact-table aggregate filter refuses the operators by name,
+  rather than run them as plain comparisons.
 
 Changing `[accent_insensitive]` needs a restart: a hot reload that changes it is refused,
 because the REST surface reads it when it is mounted.

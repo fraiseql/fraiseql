@@ -73,8 +73,7 @@ fi
 # ── 3. A target file with no [[bin]] is a failure ─────────────────────────────────────
 # The gate's own blind spot: cargo only compiles declared bins, so an undeclared target
 # would be skipped silently and the gate would report OK over it. That is not
-# hypothetical — fraiseql-wire's connection_string.rs was in exactly this state for
-# 25 days.
+# hypothetical — a connection_string.rs target was in exactly this state for 25 days.
 root="${tmp}/undeclared"
 make_fixture "$root" "demo" "orphan" 'fn main() {}' no
 run_gate "$root" FUZZ_COMPILE_NO_CARGO=1

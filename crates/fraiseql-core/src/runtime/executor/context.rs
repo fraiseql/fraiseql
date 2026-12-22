@@ -152,8 +152,7 @@ impl ExecutorContext {
                  adapter is read-only, so this executor runs no mutations. A write-capable \
                  adapter implements `Writer` \
                  (`execute_write`), and the executor is built with `Executor::new` or \
-                 `Executor::with_config`. `PostgresAdapter` does; `FraiseWireAdapter` \
-                 deliberately does not."
+                 `Executor::with_config`. `PostgresAdapter` does."
             ),
             path:    None,
         })

@@ -38,11 +38,10 @@
 //!   and subsystems.
 //! - `observers`, `observers-cache`: post-mutation observers.
 //! - `arrow`: Apache Arrow Flight.
-//! - `wire`: the `fraiseql-wire` streaming client.
 //! - `federation`: Apollo Federation subgraph support.
 //! - `cli`: the compiler CLI.
-//! - `full`: `server`, `observers`, `observers-cache`, `arrow`, `wire`, `cli`, `federation`;
-//!   `release-full` is the feature set of the published `-full` binary.
+//! - `full`: `server`, `observers`, `observers-cache`, `arrow`, `cli`, `federation`; `release-full`
+//!   is the feature set of the published `-full` binary.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -70,8 +69,6 @@ pub use fraiseql_observers as observers;
 // Conditional re-exports (feature-gated)
 #[cfg(feature = "server")]
 pub use fraiseql_server as server;
-#[cfg(feature = "wire")]
-pub use fraiseql_wire as wire;
 
 // Prelude module for convenient imports
 pub mod prelude {
@@ -118,9 +115,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 // that only illustrates is fenced ```rust,ignore or ```text. `tools/check-docs-rust-
 // examples.py` fails when a file with a ```rust block is missing from this list.
 //
-// A doc whose examples use an optional part of the crate (`fraiseql::server`,
-// `fraiseql::wire`) is included only when that feature is on, so `cargo test --doc` with
-// the default features compiles only examples it can build.
+// A doc whose examples use an optional part of the crate (`fraiseql::server`) is included
+// only when that feature is on, so `cargo test --doc` with the default features compiles
+// only examples it can build.
 #[cfg(doctest)]
 mod docs_examples {
     #[doc = include_str!("../../../docs/architecture/functions.md")]
@@ -129,8 +126,6 @@ mod docs_examples {
     struct ArchitectureMutationResponse;
     #[cfg_attr(feature = "server", doc = include_str!("../../../docs/architecture/overview.md"))]
     struct ArchitectureOverview;
-    #[cfg_attr(feature = "wire", doc = include_str!("../../../docs/architecture/wire-protocol.md"))]
-    struct ArchitectureWireProtocol;
     #[cfg_attr(feature = "server", doc = include_str!("../../../docs/auth/identity-store.md"))]
     struct AuthIdentityStore;
     #[cfg_attr(feature = "server", doc = include_str!("../../../docs/auth/local-password.md"))]

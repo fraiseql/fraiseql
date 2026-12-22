@@ -55,7 +55,6 @@ pub mod sql_literal;
 pub mod traits;
 pub mod view_name;
 pub mod where_clause;
-pub mod where_sql_generator;
 
 #[cfg(fuzzing)]
 pub mod fuzzing;
@@ -64,20 +63,12 @@ mod write_pin_scope;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 
-#[cfg(feature = "wire-backend")]
-pub mod wire_pool;
-
-#[cfg(feature = "wire-backend")]
-pub mod fraiseql_wire_adapter;
-
 // Re-export commonly used types
 pub use changelog::{
     CDC_MEDIATED_ON, CDC_MEDIATED_VAR, CLOCK_TIMESTAMP_DIRECTIVE, DURATION_CALC_VERSION,
     STARTED_AT_VAR, duration_ms_sql,
 };
 pub use dialect::{PostgresDialect, SqlDialect, UnsupportedOperator};
-#[cfg(feature = "wire-backend")]
-pub use fraiseql_wire_adapter::FraiseWireAdapter;
 pub use identifier::{quote_postgres_identifier, usable_relation};
 pub use introspector::{DatabaseIntrospector, RelationInfo, RelationKind, TviewDeclaration};
 #[cfg(feature = "postgres")]
@@ -119,5 +110,4 @@ pub use uuid;
 pub use view_name::ViewName;
 pub use where_clause::{HavingClause, WhereClause, WhereOperator};
 pub use where_generator::GenericWhereGenerator;
-pub use where_sql_generator::WhereSqlGenerator;
 pub use write_pin_scope::{scoped_write_pin_principal, with_write_pin_principal};

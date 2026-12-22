@@ -6,8 +6,8 @@
 # (index.crates.io), which lags the crates.io API by tens of seconds. The original
 # tier-waits polled only the API (`/api/v1/crates/X/$VERSION` -> 200), so a tier
 # could proceed before the index had propagated — exactly the v2.5.0 partial
-# publish, where Tier-4 fraiseql-core failed with "failed to select a version for
-# fraiseql-wire ^2.5.0" although wire was already API-visible. Poll BOTH: the sparse
+# publish, where Tier-4 fraiseql-core failed with "failed to select a version" for a
+# dependency that was already API-visible. Poll BOTH: the sparse
 # index is the load-bearing check (it gates the break), the API is belt-and-
 # suspenders (reported, never gating).
 #

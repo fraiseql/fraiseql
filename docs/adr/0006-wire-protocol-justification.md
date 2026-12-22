@@ -1,6 +1,12 @@
 # ADR-0006: Custom Wire Protocol for Streaming JSON
 
-## Status: Accepted
+## Status: Superseded (2026-12-22)
+
+> **Superseded by the removal of `fraiseql-wire` (#1642).** The server stopped booting on
+> the wire adapter in #1566: it paged in memory, counted by fetching every row, had no
+> pool, TLS or cancellation, and measured no faster than `PostgresAdapter`. With no reader
+> left, the crate, its adapter and the `wire` / `wire-backend` features were removed. This
+> ADR is retained as the historical record of the design it documents.
 
 ## Context
 

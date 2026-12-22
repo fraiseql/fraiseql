@@ -527,9 +527,8 @@ pub async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse
         Err(e) => tracing::warn!(error = %e, "could not read tviews.stats for /metrics"),
     }
 
-    // Append `metrics`-facade emissions captured by the Prometheus recorder
-    // (e.g. fraiseql-wire's ~40 counters/histograms). Empty unless the recorder
-    // was installed at startup (audit H45).
+    // Append `metrics`-facade emissions captured by the Prometheus recorder. Empty
+    // unless the recorder was installed at startup (audit H45).
     #[cfg(feature = "metrics")]
     {
         let facade = crate::metrics_recorder::render();

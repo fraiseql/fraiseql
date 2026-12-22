@@ -194,8 +194,7 @@ pub fn warn_if_embeds_are_refused(executor: &fraiseql_core::runtime::Executor) {
 /// Returns `None` if `rest_config` is absent or `enabled` is `false`, or if
 /// route derivation fails.
 ///
-/// Does **not** require a `Writer` — suitable for read-only adapters such as
-/// `FraiseWireAdapter`.
+/// Does **not** require a `Writer` — suitable for a read-only adapter.
 ///
 /// The returned router is *not* nested — the caller must merge it into the
 /// application router. Rate limiting, CORS, tracing and the body-size limit are

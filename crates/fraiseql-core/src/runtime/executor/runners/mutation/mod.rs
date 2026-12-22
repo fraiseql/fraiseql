@@ -808,7 +808,7 @@ fn build_deleted_entities(
 /// Executes GraphQL mutations.
 ///
 /// Carries no capability bound. It used to require `A: SupportsMutations`, which was
-/// described as making a write through `FraiseWireAdapter` a compiler error — true, and
+/// described as making a write through a read-only adapter a compiler error — true, and
 /// the reason `execute_mutation` skipped the runtime check, which was the defect: the
 /// bound speaks for the marker and not for `supports_mutations()`. Capability now lives
 /// in the executor's write slot, resolved from both gates at construction and consulted

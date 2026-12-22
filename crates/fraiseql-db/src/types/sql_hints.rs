@@ -377,7 +377,7 @@ impl OrderByClause {
     /// True only for full-text relevance (#1284), whose operand is arbitrary
     /// client text and is therefore bound rather than interpolated. A SQL
     /// builder that assembles `ORDER BY` as a bare string — the relay keyset
-    /// query, the fraiseql-wire adapter — asks this before rendering, so that
+    /// query — asks this before rendering, so that
     /// "this ordering cannot be expressed here" is a named refusal instead of a
     /// dropped sort or an escaped literal.
     #[must_use]

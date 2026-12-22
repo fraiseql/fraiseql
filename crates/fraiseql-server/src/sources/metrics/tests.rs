@@ -1,6 +1,6 @@
 //! Tests for the source metrics facade emitters.
 //!
-//! Following the `fraiseql-wire` metrics precedent, the emitters are exercised for
+//! The emitters are exercised for
 //! "does not panic" (the facade macro is a no-op without an installed recorder, so
 //! there is nothing to snapshot in a unit test) plus a guard on the metric *names*,
 //! which are a stable wire contract dashboards depend on.

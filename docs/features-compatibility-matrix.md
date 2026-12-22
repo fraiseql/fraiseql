@@ -65,7 +65,7 @@ Workspace crates only. `?` marks an optional dependency, enabled by a feature.
 
 ```text
 fraiseql (umbrella)  -> fraiseql-core, fraiseql-error,
-                        fraiseql-server?, fraiseql-cli?, fraiseql-observers?, fraiseql-arrow?, fraiseql-wire?
+                        fraiseql-server?, fraiseql-cli?, fraiseql-observers?, fraiseql-arrow?
 fraiseql-server      -> fraiseql-core, fraiseql-error, fraiseql-functions, fraiseql-storage,
                         fraiseql-jwks, fraiseql-guard,
                         fraiseql-auth?, fraiseql-observers?, fraiseql-arrow?, fraiseql-secrets?,
@@ -74,7 +74,7 @@ fraiseql-cli         -> fraiseql-core, fraiseql-db, fraiseql-codegen, fraiseql-o
                         fraiseql-functions, fraiseql-error?, fraiseql-server?
 fraiseql-core        -> fraiseql-db, fraiseql-error, fraiseql-guard, fraiseql-jwks,
                         fraiseql-federation?, fraiseql-kafka?
-fraiseql-db          -> fraiseql-error, fraiseql-wire?
+fraiseql-db          -> fraiseql-error
 fraiseql-federation  -> fraiseql-db, fraiseql-error, fraiseql-guard
 fraiseql-functions   -> fraiseql-observers, fraiseql-error, fraiseql-guard, fraiseql-core?
 fraiseql-arrow       -> fraiseql-core, fraiseql-guard
@@ -87,7 +87,7 @@ fraiseql-cdc-sinks   -> fraiseql-guard, fraiseql-kafka?
 fraiseql-storage     -> fraiseql-error
 fraiseql-jwks        -> fraiseql-guard
 fraiseql-kafka       -> fraiseql-guard
-fraiseql-wire, fraiseql-error, fraiseql-guard   (no workspace dependencies)
+fraiseql-error, fraiseql-guard   (no workspace dependencies)
 fraiseql-test-utils  -> fraiseql-core            (publish = false)
 fraiseql-test-support                            (publish = false)
 ```
@@ -106,7 +106,6 @@ fraiseql-test-support                            (publish = false)
 | `observers` | no | Observer system | `dep:fraiseql-observers`, `fraiseql-server?/observers` |
 | `observers-cache` | no | Redis cache/invalidate observer action | `observers`, `fraiseql-server?/observers-cache` |
 | `arrow` | no | Arrow Flight | `dep:fraiseql-arrow`, `server`, `fraiseql-server?/arrow` |
-| `wire` | no | `fraiseql-wire` and the read-only wire adapter | `dep:fraiseql-wire`, `fraiseql-core/wire-backend` |
 | `federation` | no | Apollo Federation subgraph | `fraiseql-core/federation`, `fraiseql-server?/federation` |
 | `rest` | no | REST transport | `server`, `fraiseql-server?/rest` |
 | `mcp` | no | MCP server | `server`, `fraiseql-server?/mcp` |
@@ -118,7 +117,7 @@ fraiseql-test-support                            (publish = false)
 | `inbound` | no | Inbound ingestion | `server`, `fraiseql-server?/inbound` |
 | `inbound-email` | no | IMAP inbound source | `server`, `fraiseql-server?/inbound-email` |
 | `sources` | no | Scheduled ingress sources | `server`, `fraiseql-server?/sources` |
-| `full` | no | Bundle | `server`, `observers`, `observers-cache`, `arrow`, `wire`, `cli`, `federation` |
+| `full` | no | Bundle | `server`, `observers`, `observers-cache`, `arrow`, `cli`, `federation` |
 | `release-full` | no | The `-full` release binary's set | `cli`, `run-server`, `server`, `rest`, `arrow`, `cdc-outbound`, `observers`, `functions-runtime-deno`, `functions-invoke`, `sources`, `mcp`, `inbound`, `inbound-email`, `metrics`, `federation` |
 
 The umbrella depends on `fraiseql-core` with `default-features = false, features = ["postgres"]`.
@@ -170,8 +169,6 @@ Defaults: `auth`, `cli`. `fraiseql-core` is always built with `postgres` and `sc
 | `redis-usage` | no | Redis-persisted usage counters | `dep:redis` |
 | `testing` | no | Test helpers | (empty) |
 
-`wire-backend` was removed from this crate (#1566): the binary boots on `PostgresAdapter` only.
-
 ### fraiseql-core
 
 | Feature | Default | Description | Activates |
@@ -184,7 +181,6 @@ Defaults: `auth`, `cli`. `fraiseql-core` is always built with `postgres` and `sc
 | `audit-syslog` | no | RFC 5424 syslog audit sink | `dep:hostname` |
 | `audit-webhook` | no | HTTPS webhook audit sink | (empty) |
 | `schema-lint` | no | Schema linting, used by `fraiseql lint` | (empty) |
-| `wire-backend` | no | `FraiseWireAdapter` | `fraiseql-db/wire-backend` |
 | `dhat-heap` | no | Heap profiling | `dhat` |
 | `test-utils` | no | `ManualClock` and other test helpers | (empty) |
 | `test-postgres` | no | PostgreSQL integration tests | `fraiseql-db/test-postgres` |
@@ -194,7 +190,6 @@ Defaults: `auth`, `cli`. `fraiseql-core` is always built with `postgres` and `sc
 | Feature | Default | Description | Activates |
 |---------|---------|-------------|-----------|
 | `postgres` | yes | `PostgresAdapter` | `dep:tokio-postgres`, `dep:deadpool-postgres`, `dep:rustls`, `dep:rustls-native-certs`, `dep:tokio-postgres-rustls` |
-| `wire-backend` | no | `FraiseWireAdapter` (read-only) | `fraiseql-wire` |
 | `test-postgres` | no | PostgreSQL integration tests | (empty) |
 
 ### fraiseql-cli
@@ -273,13 +268,6 @@ Defaults: `auth`, `cli`. `fraiseql-core` is always built with `postgres` and `sc
 |---------|---------|-------------|-----------|
 | `axum-compat` | no | `IntoResponse` for `FraiseQLError` | `dep:axum` |
 
-### fraiseql-wire
-
-| Feature | Default | Description | Activates |
-|---------|---------|-------------|-----------|
-| `bench-with-postgres` | no | PostgreSQL benchmarks | (empty) |
-| `bench-with-tokio-postgres` | no | `tokio-postgres` comparison benchmarks | (empty) |
-
 ### fraiseql-webhooks
 
 | Feature | Default | Description | Activates |
@@ -319,7 +307,6 @@ The `-full` archive is not built for `x86_64-unknown-linux-musl` (`lean_only` in
 | fraiseql-core | via `fraiseql-db`; `postgres` feature (default) |
 | fraiseql (umbrella) | always, through `fraiseql-core/postgres` |
 | fraiseql-server | always, through `fraiseql-core/postgres`; also `sqlx` (postgres) and `tokio-postgres` directly |
-| fraiseql-wire | its own PostgreSQL protocol client; Unix-like systems only |
 | fraiseql-auth, fraiseql-webhooks, fraiseql-storage, fraiseql-functions, fraiseql-arrow | `sqlx` |
 | fraiseql-observers | always, through `sqlx` (postgres) |
 
@@ -328,7 +315,6 @@ The `-full` archive is not built for `x86_64-unknown-linux-musl` (`lean_only` in
 | When you enable... | You also get... |
 |---|---|
 | `fraiseql/arrow`, `rest`, `mcp`, `metrics`, … | `fraiseql/server` |
-| `fraiseql/wire` | `fraiseql-core/wire-backend` → `fraiseql-db/wire-backend` |
 | `fraiseql-server/functions-runtime` | `observers` |
 | `fraiseql-server/functions-runtime-deno` | `functions-runtime` |
 | `fraiseql-server/sources` | `functions-runtime-deno`, `observers` |
@@ -348,18 +334,15 @@ The `-full` archive is not built for `x86_64-unknown-linux-musl` (`lean_only` in
 2. **`fraiseql-server` always includes PostgreSQL.** It depends on `fraiseql-core` with
    `features = ["postgres", "schema-lint"]`.
 
-3. **`fraiseql-wire` is PostgreSQL-only and Unix-only.** It fails to compile on other
-   platforms (`compile_error!` in `src/lib.rs`).
-
-4. **Redis features are independent per subsystem.** `redis-apq`, `jwt-replay`,
+3. **Redis features are independent per subsystem.** `redis-apq`, `jwt-replay`,
    `redis-pkce`, `redis-rate-limiting`, `redis-idempotency`, `redis-usage`, and the observer
    `caching`/`redis-lease` features each enable Redis for their own subsystem only.
 
-5. **`arrow` in `fraiseql` (umbrella) implies `server`.** So does every other server
+4. **`arrow` in `fraiseql` (umbrella) implies `server`.** So does every other server
    pass-through feature.
 
-6. **`fraiseql-cli/run-server`** pulls in `fraiseql-server`. Without it, the CLI has no
+5. **`fraiseql-cli/run-server`** pulls in `fraiseql-server`. Without it, the CLI has no
    `run` command.
 
-7. **Kafka features pull librdkafka.** `cdc-kafka`, `subscription-kafka` and
+6. **Kafka features pull librdkafka.** `cdc-kafka`, `subscription-kafka` and
    `fraiseql-core/kafka` build it from source through `fraiseql-kafka`.

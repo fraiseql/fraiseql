@@ -143,9 +143,8 @@ pub fn append_order_by(
 
 /// Render the `ORDER BY` column expressions **without** a leading `ORDER BY` keyword.
 ///
-/// For backends whose query builder supplies the `ORDER BY` keyword itself (e.g. the
-/// fraiseql-wire [`QueryBuilder`](https://docs.rs/fraiseql-wire) which emits
-/// `… ORDER BY {expr}`). Returns `None` when `order_by` is `None` or empty — the caller
+/// For a caller that writes the `ORDER BY` keyword itself (the row read, a window's
+/// `OVER (ORDER BY …)`). Returns `None` when `order_by` is `None` or empty — the caller
 /// then emits no ordering. Each field name is validated via
 /// [`OrderByClause::validate_field_name`] (the SQL injection boundary) and converted to
 /// its snake_case storage key, identical to [`append_order_by`].

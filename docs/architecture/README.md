@@ -14,7 +14,6 @@ This directory contains the authoritative architecture documentation for FraiseQ
 | Understand cache sharding, TTL, and invalidation | [../modules/cache.md](../modules/cache.md) |
 | Understand window function compilation | [../modules/window-functions.md](../modules/window-functions.md) |
 | Understand analytics fact table design and caching | [../modules/fact-table.md](../modules/fact-table.md) |
-| Understand the streaming wire protocol engine | [wire-protocol.md](wire-protocol.md) |
 | Understand inbound webhooks vs. outbound observers | [webhooks.md](webhooks.md) |
 | Understand scheduled ingress sources (the dual of observers) | [sources.md](sources.md) |
 | Resolve identity from your own DB for RLS (not token claims) | [enriched-identity-rls.md](enriched-identity-rls.md) |
@@ -43,9 +42,6 @@ schema.json    +    fraiseql.toml      →    schema.compiled.json    →    Gra
 - **[intermediate-schema.md](intermediate-schema.md)** — The `schema.json` contract between
   SDK authoring tools (Python, TypeScript, C#, Go, Rust) and `fraiseql-cli compile`. Reference
   for SDK authors: all 32 structs, field semantics, versioning policy, and a minimal example.
-
-- **[wire-protocol.md](wire-protocol.md)** — The `fraiseql-wire` streaming engine: purpose,
-  how it differs from the database adapter, and when to use it.
 
 ## Module Orientation Guides
 

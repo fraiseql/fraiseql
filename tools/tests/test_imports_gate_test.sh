@@ -97,13 +97,13 @@ assert_gate "an inline #[cfg(test)] mod in a production file is in scope" \
 
 # `use std::env;` then `env::var(…)` is the same violation spelled differently, and is
 # what the fully-qualified-prefix pattern would still have missed after an escaping fix.
-d="$(fixture shortform crates/fraiseql-wire/tests/tls_integration.rs \
+d="$(fixture shortform crates/fraiseql-db/tests/postgres_tls_verify_test.rs \
 'use std::env;
 fn cfg() -> Option<String> {
     env::var("DATABASE_URL").ok()
 }')"
 assert_gate "the unqualified env::var spelling is rejected" \
-    1 "crates/fraiseql-wire/tests/tls_integration.rs" "$d"
+    1 "crates/fraiseql-db/tests/postgres_tls_verify_test.rs" "$d"
 
 # The sibling variables have their own resolution policy and end in the same token, so
 # a suffix-blind match would produce false positives on all three.

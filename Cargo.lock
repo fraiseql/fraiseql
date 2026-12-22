@@ -3716,7 +3716,6 @@ dependencies = [
  "fraiseql-error",
  "fraiseql-observers",
  "fraiseql-server",
- "fraiseql-wire",
  "tokio",
 ]
 
@@ -3909,7 +3908,6 @@ dependencies = [
  "fraiseql-test-support",
  "fraiseql-test-utils",
  "fraiseql-time",
- "fraiseql-wire",
  "futures",
  "hex",
  "hmac 0.13.0",
@@ -3964,7 +3962,6 @@ dependencies = [
  "fraiseql-guard",
  "fraiseql-test-support",
  "fraiseql-time",
- "fraiseql-wire",
  "futures",
  "insta",
  "memchr",
@@ -4433,41 +4430,6 @@ dependencies = [
  "tokio-test",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "fraiseql-wire"
-version = "2.19.1"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "criterion",
- "fraiseql-test-support",
- "futures",
- "hmac 0.13.0",
- "metrics",
- "metrics-exporter-prometheus",
- "pbkdf2",
- "proptest",
- "rand 0.9.4",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "socket2",
- "subtle",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tokio-postgres",
- "tokio-rustls",
- "tokio-test",
- "tracing",
- "tracing-subscriber",
- "whoami 1.6.1",
- "zeroize",
 ]
 
 [[package]]
@@ -6858,16 +6820,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 
 [[package]]
-name = "pbkdf2"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
-dependencies = [
- "digest 0.11.2",
- "hmac 0.13.0",
-]
-
-[[package]]
 name = "pem"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9221,7 +9173,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "uuid",
- "whoami 2.1.1",
+ "whoami",
 ]
 
 [[package]]
@@ -10130,7 +10082,7 @@ dependencies = [
  "socket2",
  "tokio",
  "tokio-util",
- "whoami 2.1.1",
+ "whoami",
 ]
 
 [[package]]
@@ -10852,12 +10804,6 @@ dependencies = [
 
 [[package]]
 name = "wasite"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8dad83b4f25e74f184f64c43b150b91efe7647395b42289f38e50566d82855b"
-
-[[package]]
-name = "wasite"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66fe902b4a6b8028a753d5424909b764ccf79b7a209eac9bf97e59cda9f71a42"
@@ -11356,17 +11302,6 @@ dependencies = [
 
 [[package]]
 name = "whoami"
-version = "1.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d4a4db5077702ca3015d3d02d74974948aba2ad9e12ab7df718ee64ccd7e97d"
-dependencies = [
- "libredox",
- "wasite 0.1.0",
- "web-sys",
-]
-
-[[package]]
-name = "whoami"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6a5b12f9df4f978d2cfdb1bd3bac52433f44393342d7ee9c25f5a1c14c0f45d"
@@ -11374,7 +11309,7 @@ dependencies = [
  "libc",
  "libredox",
  "objc2-system-configuration",
- "wasite 1.0.2",
+ "wasite",
  "web-sys",
 ]
 

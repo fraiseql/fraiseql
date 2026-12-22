@@ -887,9 +887,8 @@ pub trait DatabaseAdapter: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns `FraiseQLError::Database` on execution failure.
-    /// Returns `FraiseQLError::Database` on adapters that do not support raw SQL
-    /// (e.g., `FraiseWireAdapter`).
+    /// Returns `FraiseQLError::Database` on execution failure, and on an adapter that does
+    /// not support raw SQL.
     async fn execute_parameterized_aggregate(
         &self,
         sql: &str,

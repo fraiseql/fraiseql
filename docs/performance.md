@@ -16,12 +16,10 @@ cargo bench --workspace
 
 # Run benchmarks for a specific crate
 cargo bench -p fraiseql-core
-cargo bench -p fraiseql-wire
 
 # Run a specific benchmark group
 cargo bench -p fraiseql-core graphql_parse
 cargo bench -p fraiseql-core cache
-cargo bench -p fraiseql-wire micro_benchmarks
 
 # Save a baseline for later comparison
 cargo bench --workspace -- --save-baseline my-baseline
@@ -64,14 +62,6 @@ concurrency scaling of the moka store:
 | `cache_concurrent_reads` | Read throughput at 1, 4, 8, 16, 32 threads |
 | `cache_concurrent_writes` | Write throughput at 1, 4, 8, 16, 32 threads |
 | `cache_concurrent_mixed` | 90% reads / 10% writes at 1–32 threads |
-
-### Wire Protocol (`fraiseql-wire/benches/micro_benchmarks.rs`)
-
-Measures Postgres wire protocol encoding and decoding:
-
-| Benchmark | Description |
-|-----------|-------------|
-| `connection_protocol` | Startup, Query, DataRow encode/decode round-trip |
 
 ### SQL Projection (`fraiseql-core/benches/sql_projection_benchmark.rs`)
 

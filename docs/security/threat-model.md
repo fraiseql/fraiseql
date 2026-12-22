@@ -79,7 +79,6 @@ fraiseql-server (Axum 0.8)
 | Resource amplification | Alias + batch combo | Alias cap + federation batch limit 1000 | `validation.rs`, `federation/` | ✅ |
 | Credential exposure | Plaintext secrets | HashiCorp Vault integration | `fraiseql-secrets` | ✅ |
 | Webhook replay | Timestamp-missing webhooks | Timestamp replay protection + idempotency claim (library pipeline; HTTP route not yet mounted) | `webhooks/` | ⚠️ library only |
-| SASL/SCRAM attack | Protocol-level credential theft | SCRAM-SHA-256 only | `fraiseql-wire/auth/scram.rs` | ✅ |
 | Template injection | Dynamic SQL in compiler IR | SQL fixed at compile time in IR | `compiler/ir.rs` | ✅ |
 | RBAC resource enumeration | 403 reveals resource exists | 404 on denied access | `api/rbac_management/` | ✅ |
 | Circuit breaker poisoning | Cascading federation failures | `parking_lot::Mutex` (no poison) | `federation/circuit_breaker.rs` | ✅ |

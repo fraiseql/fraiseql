@@ -4,10 +4,10 @@
 //! (Dagger-bound in CI; a local spawn with the `local-testcontainers` feature).
 //!
 //! The sample `test` schema comes from its single owner,
-//! [`fraiseql_test_support::sample_schema`] — `fraiseql-wire`'s suites read the same
-//! relations, and this crate used to provision them from a byte-identical private
-//! copy of the fixtures (#996). Both scripts are idempotent, so applying them on
-//! every provisioning is safe and a shared database needs no per-test isolation.
+//! [`fraiseql_test_support::sample_schema`]; this crate used to provision the same
+//! relations from a byte-identical private copy of the fixtures (#996). Both scripts are
+//! idempotent, so applying them on every provisioning is safe and a shared database needs no
+//! per-test isolation.
 #![allow(dead_code)]
 #![allow(clippy::print_stdout, clippy::print_stderr)] // Reason: CLI / test / example / bench code prints to stdout/stderr by design
 use std::sync::Arc;

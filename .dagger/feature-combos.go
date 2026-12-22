@@ -157,16 +157,12 @@ var featureCombos = []featureCombo{
 	// arm, unseen, because no combo clippied it.
 	{name: "server-functions-runtime-no-default", crate: "fraiseql-server", clippy: true, noDefaultFeatures: true, features: []string{"functions-runtime"}},
 	{name: "server-kitchen-sink", crate: "fraiseql-server", features: []string{"auth", "observers", "secrets", "federation"}},
-	// server-default-nonwire is the default build (auth,cli). It was added because
-	// the runtime URL-scheme dispatch was gated `not(wire-backend)`, which the
-	// `--all-features` legs cfg'd out; since the `wire-backend` server build was
-	// removed (#1566) every leg compiles that dispatch, and this combo stays as the
-	// one build of the crate's defaults alone. check-only on purpose — clippy would
-	// drag in the pre-existing bare-`arrow` lint debt.
-	{name: "server-default-nonwire", crate: "fraiseql-server", features: []string{}},
+	// server-default is the default build (auth,cli): the one build of the crate's
+	// defaults alone. check-only on purpose — clippy would drag in the pre-existing
+	// bare-`arrow` lint debt.
+	{name: "server-default", crate: "fraiseql-server", features: []string{}},
 	// server-rest-arrow builds the binary with rest+arrow and nothing else. Until
-	// #1566 no other leg did (`--all-features` enabled `wire-backend`, which cfg'd
-	// out `run_postgres` and its arrow path); the fraiseql-server-full Docker image
+	// #1566 no other leg did; the fraiseql-server-full Docker image
 	// is the artifact that ships rest+arrow, and
 	// it broke on the #330 tenancy wiring (the arrow path keeps a raw PostgresAdapter
 	// while the tenant factory was typed for the cached adapter). check-only on purpose:

@@ -14,7 +14,6 @@ fraiseql-error = { workspace = true }
 fraiseql-observers = { workspace = true, optional = true }
 # Optional components
 fraiseql-server = { workspace = true, optional = true }
-fraiseql-wire = { workspace = true, optional = true }
 tokio = { workspace = true }
 
 [features]
@@ -24,15 +23,7 @@ cli = ["dep:fraiseql-cli"]
 cdc-outbound = ["server", "fraiseql-server?/cdc-outbound"]
 default = []
 # Feature bundles
-full = [
-  "server",
-  "observers",
-  "observers-cache",
-  "arrow",
-  "wire",
-  "cli",
-  "federation",
-]
+full = ["server", "observers", "observers-cache", "arrow", "cli", "federation"]
 federation = [
   "fraiseql-core/federation",
   "fraiseql-server?/federation",
@@ -63,7 +54,7 @@ observers-cache = ["observers", "fraiseql-server?/observers-cache"]
 # The published "-full" release variant: the lean default artifact
 # (cli,server) stays the default; this bundle adds every stable opt-in
 # transport and platform feature an adopter would otherwise be forced to rebuild
-# from source for. `wire` is left out: it is a library adapter, not a server surface.
+# from source for.
 #
 # docs/releases.md lists this surface, and tools/check-artifact-features.py holds
 # every platform recipe (this bundle, the release.yml and release-smoke.yml server
@@ -90,7 +81,6 @@ rest = ["server", "fraiseql-server?/rest"]
 # Optional components
 server = ["dep:fraiseql-server"]
 sources = ["server", "fraiseql-server?/sources"]
-wire = ["dep:fraiseql-wire", "fraiseql-core/wire-backend"]
 
 [lints]
 workspace = true

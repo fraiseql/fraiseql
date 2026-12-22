@@ -18,6 +18,8 @@ struct MockAdapter {
     call_count:     std::sync::atomic::AtomicU32,
     /// Number of times `execute_raw_query` was called.
     raw_call_count: std::sync::atomic::AtomicU32,
+    /// An adapter with no session to scope a read's variables to, which says so.
+    sessionless:    bool,
 }
 
 impl MockAdapter {
@@ -25,6 +27,15 @@ impl MockAdapter {
         Self {
             call_count:     std::sync::atomic::AtomicU32::new(0),
             raw_call_count: std::sync::atomic::AtomicU32::new(0),
+            sessionless:    false,
+        }
+    }
+
+    /// An adapter that does not apply session variables.
+    fn sessionless() -> Self {
+        Self {
+            sessionless: true,
+            ..Self::new()
         }
     }
 
@@ -40,9 +51,10 @@ impl MockAdapter {
 // async_trait: dyn-dispatch required; remove when RTN + Send is stable (RFC 3425)
 #[async_trait]
 impl DatabaseAdapter for MockAdapter {
-    // A test double: the session variables a read carries are accepted (#1115).
+    // A test double: the session variables a read carries are accepted (#1115), unless it
+    // was built `sessionless`.
     fn applies_session_variables(&self) -> bool {
-        true
+        !self.sessionless
     }
 
     // A test double that counts a call in the database, as `PostgresAdapter` does: a total
@@ -1641,15 +1653,12 @@ fn the_cache_answers_session_variable_support_for_its_adapter() {
     );
     assert!(applies.applies_session_variables());
 
-    #[cfg(feature = "wire-backend")]
-    {
-        let wire = CachedDatabaseAdapter::new(
-            fraiseql_db::FraiseWireAdapter::new("postgres://localhost/unused"),
-            QueryResultCache::new(CacheConfig::enabled()),
-            "1.0.0".to_string(),
-        );
-        assert!(!wire.applies_session_variables());
-    }
+    let sessionless = CachedDatabaseAdapter::new(
+        MockAdapter::sessionless(),
+        QueryResultCache::new(CacheConfig::enabled()),
+        "1.0.0".to_string(),
+    );
+    assert!(!sessionless.applies_session_variables());
 }
 
 // ── #1577: a write's evictions are announced to every other server, once ──

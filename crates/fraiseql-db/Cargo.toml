@@ -10,8 +10,6 @@ fraiseql-guard = { workspace = true, optional = true }
 # The calendar text of `timestamptz`, `timestamp` and `date` cells; dates and times of day
 # checked on jiff's calendar.
 fraiseql-time = { workspace = true }
-# Wire protocol (optional)
-fraiseql-wire = { workspace = true, optional = true }
 futures = { workspace = true }
 # Scanning a JSON string for its end without a byte-at-a-time loop.
 memchr = { workspace = true }
@@ -71,7 +69,6 @@ postgres = [
 ]
 # Integration test features
 test-postgres = []
-wire-backend = ["fraiseql-wire"]
 # The JSON Schema of the configuration types the CLI publishes for `fraiseql.toml`; only the
 # CLI enables it, so the server does not build the derives.
 json-schema = ["dep:schemars"]
@@ -110,6 +107,10 @@ all-features = true
 # `required-features` rather than a file-level `#![cfg]`: it is the form
 # tools/check-suite-coverage.py can see, and a `#![cfg]` placed before the crate's
 # `//!` doc left an empty crate that failed `missing_docs`.
+[[test]]
+name = "sql_text_literal_pg"
+required-features = ["postgres"]
+
 [[test]]
 name = "adapter_parity_test"
 required-features = ["postgres"]
@@ -172,8 +173,4 @@ required-features = ["postgres"]
 
 [[test]]
 name = "vector_scan_startup_options_pg"
-required-features = ["postgres"]
-
-[[test]]
-name = "where_sql_text_literals_pg"
 required-features = ["postgres"]

@@ -53,7 +53,6 @@ members = [
   "crates/fraiseql-functions",    # Serverless functions runtime
   "crates/fraiseql-storage",      # Object storage backends
   "crates/fraiseql-time",         # The shared instant type: chrono-compatible text, µs timestamptz
-  "crates/fraiseql-wire",         # Streaming JSON query engine for Postgres
   # Runnable examples. They are workspace members so `cargo check --workspace
   # --all-targets` and `cargo clippy --workspace` compile and lint them on every
   # push; nothing else in CI would. They set `publish = false` and deliberately do
@@ -112,7 +111,6 @@ fraiseql-secrets = { path = "crates/fraiseql-secrets", version = "2.19.1" }
 fraiseql-server = { path = "crates/fraiseql-server", version = "2.19.1" }
 fraiseql-webhooks = { path = "crates/fraiseql-webhooks", version = "2.19.1" }
 fraiseql-cdc-sinks = { path = "crates/fraiseql-cdc-sinks", version = "2.19.1" }
-fraiseql-wire = { path = "crates/fraiseql-wire", version = "2.19.1" }
 futures = "0.3"
 apollo-parser = "0.8"
 hex = "0.4"
@@ -441,7 +439,6 @@ fraiseql-test-support = 2_000
 fraiseql-test-utils = 2_000
 fraiseql-time = 2_000
 fraiseql-webhooks = 4_000
-fraiseql-wire = 8_000
 
 [workspace.package]
 authors = ["FraiseQL Team <team@fraiseql.dev>"]

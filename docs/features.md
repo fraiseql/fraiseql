@@ -82,7 +82,7 @@ To opt out of all defaults: `--no-default-features`.
 | `observers-nats` | `ci-observers` — observer runtime integration |
 | `observers/caching,redis-lease` | `ci-observers` — Redis-backed observer |
 | `redis-apq` | `ci-redis` — APQ cache integration |
-| TLS integration | `ci-tls` — `fraiseql-wire` TLS tests |
+| TLS integration | `ci-tls` — the connection pool and CLI TLS tests |
 | Secrets/Vault | `ci-vault` — `fraiseql-server` secrets integration |
 
 ## Invalid Combinations

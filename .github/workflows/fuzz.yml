@@ -72,7 +72,7 @@ jobs:
       # tools/fuzz-unscheduled-targets.txt saying why (#1847).
       #
       # A row may carry `budget: N`, a cap on its fuzz time: it runs for the smaller of N
-      # and FUZZ_MAX_TOTAL_TIME. With about 32 legs and 20 hosted jobs at a time, the
+      # and FUZZ_MAX_TOTAL_TIME. With about 31 legs and 20 hosted jobs at a time, the
       # campaign runs in two waves, and the loaders of operator-written files (the
       # authoring IR, fraiseql.toml and the compiled schema) take 600 s instead of 900 to
       # shorten the second.
@@ -96,9 +96,6 @@ jobs:
           - { crate: fraiseql-auth,       target: opaque_token }
           - { crate: fraiseql-secrets,    target: encrypted_field_decode }
           - { crate: fraiseql-secrets,    target: vault_secret_name }
-          - { crate: fraiseql-wire,       target: protocol_decode }
-          - { crate: fraiseql-wire,       target: json_validate }
-          - { crate: fraiseql-wire,       target: scram_parse }
           - { crate: fraiseql-db,         target: where_from_json }
           - { crate: fraiseql-db,         target: where_generator }
           - { crate: fraiseql-db,         target: identifier_validation }

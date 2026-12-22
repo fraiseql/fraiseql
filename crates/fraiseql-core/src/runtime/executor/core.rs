@@ -251,9 +251,6 @@ pub struct Executor {
 ///     let _ = Executor::new(schema, adapter);
 /// }
 /// ```
-///
-/// That a given adapter is not a `Writer` is pinned on the adapter: `FraiseWireAdapter`
-/// carries its own pair in `fraiseql-db`.
 impl Executor {
     /// Create a new write-capable executor.
     ///
@@ -309,10 +306,10 @@ impl Executor {
 
     /// Create a new executor that cannot write.
     ///
-    /// The entry for an adapter that is not a [`Writer`] — a read-replica handle,
-    /// `FraiseWireAdapter`, a read-only test double — and for a write-capable adapter you
-    /// want to expose read-only. Mutations are refused on every transport, because the
-    /// refusal is the absence of a handle rather than a check somebody has to remember.
+    /// The entry for an adapter that is not a [`Writer`] — a read-replica handle, a
+    /// read-only test double — and for a write-capable adapter you want to expose
+    /// read-only. Mutations are refused on every transport, because the refusal is the
+    /// absence of a handle rather than a check somebody has to remember.
     ///
     /// # Arguments
     ///

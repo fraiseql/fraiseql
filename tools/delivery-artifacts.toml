@@ -465,14 +465,6 @@ publishes = ["workflow:release.yml:publish-crates"]
 builds = ["workflow:release.yml:validate-release"]
 executes = []
 
-[[artifact]]
-id = "crate:fraiseql-wire"
-kind = "crate"
-consumed_as = "crates.io/crates/fraiseql-wire"
-publishes = ["workflow:release.yml:publish-crates"]
-builds = ["workflow:release.yml:validate-release"]
-executes = []
-
 # ── GitHub release binary assets ───────────────────────────────────────────
 #
 # Discovered from the EXPECTED array in release.yml's verify-release job, which is the
@@ -661,10 +653,5 @@ reason = "published and consumable, but no consumption tier pulls it: MEASURED a
 
 [[exempt]]
 applies_to = "crate:fraiseql-webhooks"
-issue = 1222
-reason = "published and consumable, but no consumption tier pulls it: MEASURED against 2.14.1, `cargo add fraiseql` (default and --features server) plus `cargo install fraiseql-cli fraiseql-server` compiled 11 of the 18 published crates from the registry, and this is one of the 7 left behind an optional feature"
-
-[[exempt]]
-applies_to = "crate:fraiseql-wire"
 issue = 1222
 reason = "published and consumable, but no consumption tier pulls it: MEASURED against 2.14.1, `cargo add fraiseql` (default and --features server) plus `cargo install fraiseql-cli fraiseql-server` compiled 11 of the 18 published crates from the registry, and this is one of the 7 left behind an optional feature"

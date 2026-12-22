@@ -103,7 +103,7 @@ check "bump: idempotent on a second run" "$after" "$before"
 
 # ── index_url_for ───────────────────────────────────────────────────────────────
 
-check "index_url: >=4 chars -> first2/next2"  "$(index_url_for fraiseql-wire)" "https://index.crates.io/fr/ai/fraiseql-wire"
+check "index_url: >=4 chars -> first2/next2"  "$(index_url_for fraiseql-core)" "https://index.crates.io/fr/ai/fraiseql-core"
 check "index_url: root crate fraiseql"        "$(index_url_for fraiseql)"      "https://index.crates.io/fr/ai/fraiseql"
 check "index_url: 1-char name"                "$(index_url_for a)"             "https://index.crates.io/1/a"
 check "index_url: 2-char name"                "$(index_url_for ab)"            "https://index.crates.io/2/ab"
@@ -112,8 +112,8 @@ check "index_url: lowercases the name"        "$(index_url_for Fraiseql-CLI)"  "
 
 # ── index_body_has_version ──────────────────────────────────────────────────────
 
-INDEX_BODY='{"name":"fraiseql-wire","vers":"2.4.0","yanked":false}
-{"name":"fraiseql-wire","vers":"2.5.0","yanked":false}'
+INDEX_BODY='{"name":"fraiseql-core","vers":"2.4.0","yanked":false}
+{"name":"fraiseql-core","vers":"2.5.0","yanked":false}'
 
 if index_body_has_version "$INDEX_BODY" "2.5.0"; then r=yes; else r=no; fi
 check "index_has_version: present version -> yes" "$r" "yes"

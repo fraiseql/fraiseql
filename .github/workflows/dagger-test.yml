@@ -14,7 +14,7 @@ name: Dagger — test
 # job on the busiest box. `dagger call test` (default `--rust=msrv`) still runs it
 # locally on demand.
 #
-# Testcontainers-backed tests (storage/functions lib + fraiseql-wire tests/*) are
+# Testcontainers-backed tests (storage/functions lib) are
 # skipped here — the engine has no Docker socket. Dagger-native service bindings
 # restore the database-backed suites; see dagger-integration.yml.
 #

@@ -165,11 +165,7 @@ pub mod db {
         // WHERE construction, which the server builds for REST and gRPC filters.
         where_clause::{self, WhereClause, WhereOperator},
         where_generator,
-        where_sql_generator::{self, WhereSqlGenerator},
     };
-    /// The wire backend, behind the same feature that gates it in `fraiseql-db`.
-    #[cfg(feature = "wire-backend")]
-    pub use fraiseql_db::{FraiseWireAdapter, wire_pool};
     /// The PostgreSQL backend, behind the same feature that gates it in `fraiseql-db`.
     ///
     /// `PostgresAdapter` belongs here, not in the unconditional list above. The

@@ -7,7 +7,7 @@
 
 **Status:** 3-crate pilot complete per `POLICY_DECISIONS.md` Q4 prerequisite.
 `#![deny(clippy::indexing_slicing)]` is now active at the crate root of
-`fraiseql-error`, `fraiseql-wire`, and `fraiseql-storage`. Workspace-wide
+`fraiseql-error` and `fraiseql-storage` (the third pilot crate has since been removed). Workspace-wide
 enable is the next step but is its own multi-wave effort — do NOT enable
 `clippy::indexing_slicing = "deny"` in `Cargo.toml` `[workspace.lints.clippy]`
 in a single PR.
@@ -19,7 +19,6 @@ in a single PR.
 | Crate | Hits (total) | Notes |
 |-------|--------------|-------|
 | fraiseql-error | 0 ✅ | Wave 9 pilot 1 — `levenshtein_distance` refactor to rolling buffer |
-| fraiseql-wire | 0 ✅ | Wave 9 pilot 2 — introduced private `Cursor<'a>` helper for the decoder |
 | fraiseql-storage | 0 ✅ | Wave 9 pilot 3 — `serde_json::Value::get()` + slice `.get()..unwrap_or(&[])` |
 | fraiseql-webhooks | 8 | Smallest remaining; do this next as a single-PR warmup |
 | fraiseql-storage (pre-pilot) | 54 | (closed by Wave 9) |

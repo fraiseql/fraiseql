@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check-feature-chains.sh — Detect ghost features in workspace Cargo.toml files, and
-# features removed on purpose that came back.
+# features and crates removed on purpose that came back.
 #
 # A "ghost feature" is declared as `name = []` (empty deps) in a crate's
 # [features] section but has zero `#[cfg(feature = "name")]` usage in any
@@ -8,7 +8,8 @@
 #
 # A removed feature is listed in REMOVED below with the reason it went. Declaring it
 # again in that crate fails the check: the build it selected was taken out of the
-# product, and bringing the flag back brings the build back.
+# product, and bringing the flag back brings the build back. A crate removed on purpose
+# is listed in REMOVED_CRATES: its directory, or any manifest naming it, fails the check.
 #
 # Some empty features are intentional markers (e.g. `postgres = []` gates code
 # in downstream crates). These are listed in the ALLOWLIST below.
@@ -16,7 +17,7 @@
 # Usage:
 #   tools/check-feature-chains.sh
 #
-# Exit code: 0 if clean, 1 if ghost features found.
+# Exit code: 0 if clean, 1 if a ghost feature, a revived feature or a revived crate is found.
 #
 # Requires: bash 4+, awk, grep
 
@@ -47,8 +48,6 @@ ALLOWLIST=(
     "schema-lint"
     # Observer subsystem markers
     "checkpoint"
-    # Wire backend marker in fraiseql-arrow
-    "wire-backend"
     # CORS — always-on middleware; feature is a downstream marker
     "cors"
     # Database — marker for DB dependency inclusion
@@ -61,8 +60,21 @@ ALLOWLIST=(
 REMOVED=(
     # #1566: booted the server on FraiseWireAdapter, which pages in memory, counts by
     # fetching every row, has no pool, TLS or cancellation, and measured no faster than
-    # PostgresAdapter. The adapter stays a library (fraiseql-core's `wire-backend`).
+    # PostgresAdapter.
     "fraiseql-server:wire-backend"
+    # #1642: the adapter itself, its pool, the literal WHERE generator and the facade's
+    # re-export, which had no reader once the server stopped booting on it.
+    "fraiseql-core:wire-backend"
+    "fraiseql-db:wire-backend"
+    "fraiseql:wire"
+)
+
+# ---------------------------------------------------------------------------
+# Crates removed on purpose.
+# ---------------------------------------------------------------------------
+REMOVED_CRATES=(
+    # #1642: the hand-written wire-protocol client behind the adapter above.
+    "fraiseql-wire"
 )
 
 is_allowlisted() {
@@ -148,9 +160,23 @@ for entry in "${REMOVED[@]}"; do
     fi
 done
 
+for crate in "${REMOVED_CRATES[@]}"; do
+    if [[ -e "$REPO_ROOT/crates/$crate" ]]; then
+        echo "REVIVED: crates/$crate exists, which was removed (see REMOVED_CRATES in this script)"
+        revived=$((revived + 1))
+    fi
+    for toml in "$REPO_ROOT"/Cargo.toml "$REPO_ROOT"/crates/*/Cargo.toml "$REPO_ROOT"/fuzz/Cargo.toml; do
+        [[ -f "$toml" ]] || continue
+        if grep -Eq "^[[:space:]]*\"?${crate}\"?[[:space:]]*=|\"crates/${crate}\"" "$toml"; then
+            echo "REVIVED: ${toml#"$REPO_ROOT"/} names $crate, which was removed (see REMOVED_CRATES in this script)"
+            revived=$((revived + 1))
+        fi
+    done
+done
+
 echo ""
 if [[ "$revived" -gt 0 ]]; then
-    echo "ERROR: $revived removed feature(s) declared again."
+    echo "ERROR: $revived removed feature(s) or crate(s) declared again."
     exit 1
 fi
 

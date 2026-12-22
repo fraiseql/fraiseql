@@ -87,7 +87,7 @@ jobs:
     # a runtime from the jobs API over 2026-10-24 → 11-02; PROJECTED is an
     # extrapolation, not a forge measurement.
     #   MEASURED, under the floor: examples 2.5 · federation-compose 3.8 · nats 9.9 ·
-    #     server-storage 6.2 · vault 6.3 · wire 7.5 → 20
+    #     server-storage 6.2 · vault 6.3 → 20
     #   MEASURED: quickstart 15.9 → 21 · http-e2e 20.6 → 28 · saml 22.4 → 30
     #     tls 17.9 → 24 (forge, the v2.19.0 tree on dev)
     #     federation 25.1 → 33 (forge, cold: 7.4 min compiling the binary, 17.4 the
@@ -114,7 +114,7 @@ jobs:
     #     ~77 cold; 77 ×1.3 = 100. Its serial feature-set builds are the cause,
     #     tracked in #1886; re-set this from measured runs when that lands.
     # A suite missing from the map gets 60.
-    timeout-minutes: ${{ fromJSON('{"examples":20,"federation":33,"federation-compose":20,"http-e2e":28,"nats":20,"observers":182,"postgres":100,"quickstart":21,"redis":62,"saml":30,"server":182,"server-storage":20,"storage":42,"tls":24,"vault":20,"wire":20}')[matrix.suite] || 60 }}
+    timeout-minutes: ${{ fromJSON('{"examples":20,"federation":33,"federation-compose":20,"http-e2e":28,"nats":20,"observers":182,"postgres":100,"quickstart":21,"redis":62,"saml":30,"server":182,"server-storage":20,"storage":42,"tls":24,"vault":20}')[matrix.suite] || 60 }}
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -126,7 +126,7 @@ jobs:
         # runtimes, 2026-12-16..18 (minutes): server 45, observers 37, postgres 34,
         # redis 16, saml 7.4, federation 5.6, storage 5.5, then each under 4; re-sort
         # when they move.
-        suite: [server, observers, postgres, redis, saml, federation, storage, server-storage, http-e2e, examples, tls, nats, vault, quickstart, wire, federation-compose]
+        suite: [server, observers, postgres, redis, saml, federation, storage, server-storage, http-e2e, examples, tls, nats, vault, quickstart, federation-compose]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
 

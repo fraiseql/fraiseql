@@ -31,17 +31,6 @@ model is gone. Integration coverage is the Dagger `integration*` legs.
 
 ## Categories that still carry `#[ignore]`
 
-### TLS integration (`crates/fraiseql-wire/tests/tls_integration.rs`)
-
-Needs a Postgres configured for TLS. CI runs it in the Dagger wire leg with a
-SCRAM/TLS-bound Postgres; the harness falls back from `TLS_DATABASE_URL` to
-`DATABASE_URL`.
-
-```bash
-TLS_DATABASE_URL="postgres://user:pass@localhost/db" \
-  cargo test -p fraiseql-wire --test tls_integration -- --ignored
-```
-
 ### Manual / on-demand DB suites
 
 Some `crates/*/src/**` unit modules and `crates/*/tests/*.rs` suites are
@@ -81,6 +70,6 @@ To include `#[ignore]`-marked tests, add `-- --include-ignored` (nextest) or
 | Variable | Used by | Example |
 |----------|---------|---------|
 | `DATABASE_URL` | the `fraiseql-test-support` harness (Postgres) | `postgresql://user:pass@host:5432/db` |
-| `TLS_DATABASE_URL` | wire TLS tests (falls back to `DATABASE_URL`) | `postgresql://user:pass@host:5432/db` |
+| `TLS_DATABASE_URL` | the TLS suites of the connection pool and the CLI | `postgresql://user:pass@host:5432/db` |
 | `REDIS_URL` | Redis-backed APQ / observer queue tests | `redis://host:6379` |
 | `RUST_LOG` | all tests (optional) | `debug`, `info` |

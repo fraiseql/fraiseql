@@ -29,9 +29,6 @@ fraiseql_functions::runtime::deno::tests pending a test module compiled into the
 
 # ── Promoted, rebuilt or deleted by a later milestone ────────────────────────────────
 fraiseql_server::routes::grpc pending not mounted in any binary; mounted through admit() by #1642
-fraiseql_wire pending removed with its db adapter by #1642
-fraiseql_db::fraiseql_wire_adapter pending removed with fraiseql-wire by #1642
-fraiseql_db::wire_pool pending removed with fraiseql-wire by #1642
 fraiseql_observers::resilience pending replaced by the breaker in fraiseql-guard by #1645
 fraiseql_federation::http_resolver pending its subgraph URL checks guarded remote saga steps, deleted with fraiseql-saga by #2708; settled by the cross-subgraph rebuild on #1645
 fraiseql_federation::tls pending the mTLS settings remote saga steps used, deleted with fraiseql-saga by #2708; settled by the cross-subgraph rebuild on #1645

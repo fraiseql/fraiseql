@@ -317,12 +317,12 @@ cov_plant "$d" '--all-features \' '--features "test-postgres,arrow,kafka" \'
 cov_expect "a literal --features in a run block" "$d" 'a literal `--features test-postgres,arrow,kafka`'
 
 d="$(cov_dir cov-continued)"
-cov_plant "$d" '--all-features \' '--features \\n  "postgres,wire-backend" \'
-cov_expect "a literal --features split over a continuation" "$d" 'a literal `--features postgres,wire-backend`'
+cov_plant "$d" '--all-features \' '--features \\n  "postgres,test-postgres" \'
+cov_expect "a literal --features split over a continuation" "$d" 'a literal `--features postgres,test-postgres`'
 
 d="$(cov_dir cov-equals)"
-cov_plant "$d" '--all-features \' '--features=postgres,wire-backend \'
-cov_expect "a literal --features=" "$d" 'a literal `--features postgres,wire-backend`'
+cov_plant "$d" '--all-features \' '--features=postgres,test-postgres \'
+cov_expect "a literal --features=" "$d" 'a literal `--features postgres,test-postgres`'
 
 d="$(cov_dir cov-yaml-comment)"
 cov_plant "$d" '# Collect profdata across multiple runs' '# Collect profdata across multiple runs\n# cargo llvm-cov --features "arrow,kafka" -p fraiseql-core'

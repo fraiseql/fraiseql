@@ -450,10 +450,9 @@ fn a_relevance_clause_with_no_fields_is_refused() {
 
 /// The predicate a builder without a parameter channel asks before rendering.
 ///
-/// Both such builders — the relay keyset query and the fraiseql-wire adapter —
-/// refuse a relevance clause in their own words. They ask this rather than
-/// inspecting `relevance` themselves, so "does this ordering bind a value" has
-/// one answer in one place.
+/// Such a builder (the relay keyset query) refuses a relevance clause in its own
+/// words. It asks this rather than inspecting `relevance` itself, so "does this
+/// ordering bind a value" has one answer in one place.
 #[test]
 fn only_a_relevance_clause_reports_that_it_binds_a_parameter() {
     assert!(relevance_order(&["label"], "q").binds_parameter());

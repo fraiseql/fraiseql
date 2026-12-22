@@ -23,17 +23,16 @@ fn with_locale() -> CompiledSchema {
     schema
 }
 
-/// #1115: the wire adapter cannot apply session variables, so a schema with `[locale]` is
-/// refused by the check every constructor runs; the same schema passes on an adapter that
-/// applies them, and a schema without them passes on the wire adapter.
+/// #1115: an adapter that cannot apply session variables (it answers `false` to
+/// `applies_session_variables`) is refused a schema with `[locale]` by the check every
+/// constructor runs; the same schema passes on an adapter that applies them, and a schema
+/// without them passes on either.
 #[test]
-fn a_schema_needing_session_variables_is_refused_on_the_wire_adapter() {
-    let wire = fraiseql_core::db::FraiseWireAdapter::new("postgres://localhost/unused");
-    let err = session_variables_applied_check(&with_locale(), wire.applies_session_variables())
-        .unwrap_err();
+fn a_schema_needing_session_variables_is_refused_on_an_adapter_that_cannot_apply_them() {
+    let err = session_variables_applied_check(&with_locale(), false).unwrap_err();
     assert!(err.to_string().contains("[locale]"), "{err}");
-    session_variables_applied_check(&CompiledSchema::new(), wire.applies_session_variables())
-        .expect("nothing to apply: the wire adapter boots");
+    session_variables_applied_check(&CompiledSchema::new(), false)
+        .expect("nothing to apply: an adapter without session variables boots");
 
     let double = fraiseql_test_utils::failing_adapter::FailingAdapter::new();
     session_variables_applied_check(&with_locale(), double.applies_session_variables())

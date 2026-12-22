@@ -441,7 +441,7 @@ jobs:
       - name: Verify all crates can be built
         run: |
           echo "Verifying Rust build compatibility..."
-          cargo check --features "arrow,kafka,postgres,redis-apq,schema-lint,test-utils,wire-backend"
+          cargo check --features "arrow,kafka,postgres,redis-apq,schema-lint,test-utils"
           echo "✅ All crates build successfully"
 
       # Every publishable workspace crate, each after every workspace crate it depends
