@@ -426,8 +426,6 @@
   "O3:rows_differ:leaf:untyped:6f9d75cb77baea9b": "{\"Field\":{\"path\":[\"name\"],\"operator\":\"Nin\",\"value\":[]}}",
   "O3:rows_differ:leaf:untyped:76ce6e897db7528a": "{\"Field\":{\"path\":[\"x\"],\"operator\":\"Nin\",\"value\":[]}}",
   "O3:rows_differ:leaf:untyped:bdd8a060023aae00": "{\"Field\":{\"path\":[\"b\"],\"operator\":\"Nin\",\"value\":[]}}",
-  "O3:rows_differ:tree:typed:3f7cf88b293e6fde": "{\"Or\":[{\"Field\":{\"path\":[\"x\"],\"operator\":\"Lt\",\"value\":9007199254740993}},{\"Field\":{\"path\":[\"name\"],\"operator\":\"Startswith\",\"value\":\"50%_off\"}},{\"Or\":[{\"Not\":{\"Field\":{\"path\":[\"tags\"],\"operator\":\"ArrayOverlaps\",\"value\":[\"python\",\"sql\"]}}}]}]}",
-  "O3:rows_differ:tree:typed:cf66e05b60a2afa1": "{\"Or\":[{\"Or\":[{\"And\":[{\"Field\":{\"path\":[\"name\"],\"operator\":\"Contains\",\"value\":\"ÉT\"}}]},{\"And\":[{\"Field\":{\"path\":[\"n\"],\"operator\":\"Gte\",\"value\":5}},{\"Field\":{\"path\":[\"name\"],\"operator\":\"Like\",\"value\":\"a\\\"b\"}},{\"Field\":{\"path\":[\"d\"],\"operator\":\"Nin\",\"value\":[\"2024-01-01\"]}}]},{\"Not\":{\"Field\":{\"path\":[\"tags\"],\"operator\":\"ArrayOverlaps\",\"value\":[\"python\",\"sql\"]}}}]}]}",
   "O3:rows_vs_refused:leaf:native:01aa830d0f0c2d56": "{\"Field\":{\"path\":[\"tags\"],\"operator\":\"ArrayContains\",\"value\":[[\"rust\"]]}}",
   "O3:rows_vs_refused:leaf:native:061eec5f677d8ad1": "{\"Field\":{\"path\":[\"x\"],\"operator\":\"Nin\",\"value\":[null]}}",
   "O3:rows_vs_refused:leaf:native:0a0db70c68d4bbb9": "{\"Field\":{\"path\":[\"n\"],\"operator\":\"In\",\"value\":[null,0]}}",

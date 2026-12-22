@@ -126,9 +126,14 @@ impl SqlDialect for PostgresDialect {
         // matches STRING elements (`'[1,2]'::jsonb ?| ARRAY['1']` is false),
         // which would silently under-match numeric arrays. Element-wise
         // intersection is the general form.
+        //
+        // `EXISTS` over no elements is false, never NULL, so a null or absent array
+        // would read as "no overlap" and its `NOT` would return the row. The `CASE`
+        // keeps such a row unknown, as `@>` and `<@` already leave it.
         Ok(format!(
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(({lhs})::jsonb) AS _l(v) \
-             JOIN jsonb_array_elements({rhs}::jsonb) AS _r(v) ON _l.v = _r.v)"
+            "CASE WHEN ({lhs}) IS NULL THEN NULL ELSE \
+             EXISTS (SELECT 1 FROM jsonb_array_elements(({lhs})::jsonb) AS _l(v) \
+             JOIN jsonb_array_elements({rhs}::jsonb) AS _r(v) ON _l.v = _r.v) END"
         ))
     }
 

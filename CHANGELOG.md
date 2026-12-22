@@ -3762,6 +3762,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **`not` over `array_overlaps` leaves out a row whose array is null or absent
+  (#3519).** `array_overlaps` read such an array as sharing no element, so its `not`
+  returned the row. Like `array_contains` and `array_contained_by`, it now reads it as
+  unknown, so neither the filter nor its `not` returns that row.
+
 - **A filtered gRPC read, and one under a row policy, reads the `vr_*` view (#1642).** Its
   predicate compared each field as a key of a `data` document, which a row view does not
   have, so PostgreSQL refused every such read. It now compares each field on its column, as

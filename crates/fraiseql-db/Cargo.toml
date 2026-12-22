@@ -112,6 +112,10 @@ name = "sql_text_literal_pg"
 required-features = ["postgres"]
 
 [[test]]
+name = "where_array_null_pg"
+required-features = ["postgres"]
+
+[[test]]
 name = "adapter_parity_test"
 required-features = ["postgres"]
 

@@ -35,10 +35,8 @@
 //! baseline. The trees are generated from a fixed seed, so the cases are the same on every
 //! run.
 //!
-//! The baseline holds no reason, and a bless rewrites it, so an open entry's issue is named
-//! here. `O3:rows_differ:tree:typed:3f7cf88b293e6fde` and `…:cf66e05b60a2afa1` are #3519:
-//! `NOT` over `overlaps` returns the rows whose array is null or absent. Its fix removes
-//! both.
+//! The baseline holds no reason, and a bless rewrites it, so an entry that stands for an
+//! open defect is named here, with its issue.
 //!
 //! # Running
 //!
