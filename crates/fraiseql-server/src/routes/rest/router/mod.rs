@@ -159,6 +159,7 @@ fn derive_rest_context(
         tenant_routes: Arc::default(),
         idempotency_store,
         error_sanitizer: Arc::clone(&state.error_sanitizer),
+        secret_headers: crate::admission::credential::SecretHeaders::of(state),
         #[cfg(feature = "observers")]
         event_fanout: state.entity_event_fanout.clone(),
         #[cfg(feature = "observers")]
@@ -435,7 +436,7 @@ struct RestScope {
     /// Charged with the cost of the request's reads, when its tenant has a cost budget.
     cost_meter:     Option<Arc<dyn fraiseql_core::security::CostMeter>>,
     /// The headers the deployment reads an API key or a service-account secret from.
-    secret_headers: Vec<axum::http::HeaderName>,
+    secret_headers: crate::admission::credential::SecretHeaders,
     _dispatch:      Option<crate::tenancy::dispatch::TenantDispatch>,
 }
 
@@ -457,7 +458,7 @@ impl RestScope {
     ) -> RestHandler<'a> {
         RestHandler::new(&self.executor, schema, config, &self.route_table)
             .with_cost_meter(self.cost_meter.clone())
-            .with_secret_headers(self.secret_headers.clone())
+            .with_secret_headers_of(self.secret_headers.as_slice())
     }
 }
 
@@ -513,7 +514,7 @@ impl RestState {
                 route_table:    Arc::clone(&self.route_table),
                 tenant:         tenant.key().map(str::to_owned),
                 cost_meter:     None,
-                secret_headers: crate::admission::credential::secret_headers(&self.app),
+                secret_headers: self.secret_headers.clone(),
                 _dispatch:      None,
             });
         };
@@ -527,7 +528,7 @@ impl RestState {
             route_table,
             tenant: Some(key.to_string()),
             cost_meter: tenant.cost_meter(&self.app, security_context),
-            secret_headers: crate::admission::credential::secret_headers(&self.app),
+            secret_headers: self.secret_headers.clone(),
             _dispatch: Some(dispatch),
         })
     }
@@ -577,6 +578,9 @@ struct RestState {
     /// Error sanitizer (from `compiled.security.error_sanitization`). Strips raw DB/SQL
     /// detail from 5xx response bodies before they reach the client (H7).
     error_sanitizer:   Arc<crate::config::error_sanitization::ErrorSanitizer>,
+    /// The deployment's secret headers, read once from `app`, which the router holds for
+    /// its life: a request's scope borrows them rather than reading them again.
+    secret_headers:    crate::admission::credential::SecretHeaders,
     /// Export-format configuration from `[export]` in `fraiseql.toml` (#917).
     ///
     /// Carried on the state rather than rebuilt per request: the CSV, XLSX and Parquet

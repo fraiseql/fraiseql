@@ -640,3 +640,62 @@ mod accent_insensitive {
         assert!(declared.contains("aicontains"), "{declared}");
     }
 }
+
+// -----------------------------------------------------------------------
+// secret headers
+// -----------------------------------------------------------------------
+
+/// A cacheable read through the router reads the deployment's secret headers as a
+/// credential: one that carries the service-account header is answered `private`, though
+/// the API-key header the deployment names is another one and admits nobody from it.
+mod secret_headers {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use fraiseql_core::{db::types::JsonbValue, runtime::Executor, schema::RestConfig};
+    use fraiseql_test_utils::failing_adapter::FailingAdapter;
+    use http::Request;
+    use tower::ServiceExt;
+
+    use super::{RestMountConfig, rest_router, schema_with_rest};
+    use crate::routes::graphql::AppState;
+
+    fn router() -> axum::Router {
+        let mut schema = schema_with_rest();
+        schema.rest_config = Some(RestConfig {
+            enabled: true,
+            require_auth: false,
+            default_cache_ttl: 60,
+            ..RestConfig::default()
+        });
+        let adapter = FailingAdapter::new().with_response(
+            "v_user",
+            vec![JsonbValue::new(
+                serde_json::json!({ "pk_user_id": 1, "name": "a" }),
+            )],
+        );
+        let executor = Arc::new(Executor::new(schema, Arc::new(adapter)));
+        let api_keys = crate::api_key::static_key_authenticator_on("x-client-key", "k");
+        let state = AppState::new(executor).with_api_key_authenticator(Arc::new(api_keys));
+        rest_router(&state, &RestMountConfig::default()).unwrap()
+    }
+
+    async fn cache_control(router: &axum::Router, headers: &[(&str, &str)]) -> String {
+        let mut request = Request::builder().uri("/rest/v1/users");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        response.headers().get("cache-control").unwrap().to_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_read_carrying_the_service_account_header_is_answered_private() {
+        let router = router();
+        let anonymous = cache_control(&router, &[]).await;
+        assert!(anonymous.starts_with("public"), "control: {anonymous}");
+        let carrying = cache_control(&router, &[("x-api-key", "anything")]).await;
+        assert!(carrying.starts_with("private"), "{carrying}");
+    }
+}

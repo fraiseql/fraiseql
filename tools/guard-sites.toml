@@ -475,7 +475,7 @@ command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --feat
 [[shard]]
 name = "server-lib-http-cache-secrets"
 crate = "crates/fraiseql-server"
-command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- routes::http_cache routes::graphql::handler::tests::http_cache admission::credential::tests::the_secret_headers routes::rest::handler::tests::secret_headers"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks' --lib -- routes::http_cache routes::graphql::handler::tests::http_cache admission::credential::tests::the_secret_headers routes::rest::handler::tests::secret_headers routes::rest::router::tests::secret_headers"
 
 [[shard]]
 name = "server-lib-ambiguous-step"
@@ -5768,9 +5768,9 @@ shard = "server-lib-http-cache-secrets"
 [[site]]
 id = "http-cache.secret-headers-api-key"
 file = "crates/fraiseql-server/src/admission/credential.rs"
-function = "secret_headers"
-anchor = "names.push(keys.header_name().clone());"
-mutant = "let _ = keys;"
+function = "SecretHeaders::of"
+anchor = "len:   2,"
+mutant = "len:   1,"
 killers = [
   "the_secret_headers_are_the_service_account_and_the_configured_api_key_header",
   "an_anonymous_get_varies_on_the_configured_api_key_header",
@@ -5781,22 +5781,31 @@ shard = "server-lib-http-cache-secrets"
 id = "http-cache.rest-handler-default"
 file = "crates/fraiseql-server/src/routes/rest/handler/mod.rs"
 function = "new"
-anchor = "secret_headers: vec![crate::service_account::SERVICE_ACCOUNT_HEADER],"
-mutant = "secret_headers: Vec::new(),"
+anchor = "secret_headers: std::borrow::Cow::Borrowed(&SERVICE_ACCOUNT_ONLY),"
+mutant = "secret_headers: std::borrow::Cow::Borrowed(&SERVICE_ACCOUNT_ONLY[..0]),"
 killers = ["a_handler_told_no_secret_headers_still_reads_the_api_key_header"]
 shard = "server-lib-http-cache-secrets"
 
 [[site]]
 id = "http-cache.secret-headers-service-account"
 file = "crates/fraiseql-server/src/admission/credential.rs"
-function = "secret_headers"
-anchor = "let mut names = vec![crate::service_account::SERVICE_ACCOUNT_HEADER];"
-mutant = "let mut names: Vec<HeaderName> = Vec::new();"
+function = "SecretHeaders::of"
+anchor = "len:   1,"
+mutant = "len:   0,"
 killers = [
   "the_secret_headers_are_the_service_account_and_the_configured_api_key_header",
 ]
 shard = "server-lib-http-cache-secrets"
 
+
+[[site]]
+id = "http-cache.rest-router-secret-headers"
+file = "crates/fraiseql-server/src/routes/rest/router/mod.rs"
+function = "RestScope::handler"
+anchor = ".with_secret_headers_of(self.secret_headers.as_slice())"
+mutant = ".with_secret_headers_of(&self.secret_headers.as_slice()[..0])"
+killers = ["a_read_carrying_the_service_account_header_is_answered_private"]
+shard = "server-lib-http-cache-secrets"
 [[site]]
 id = "credential.ambiguous.step"
 file = "crates/fraiseql-server/src/admission/mod.rs"

@@ -58,8 +58,12 @@ pub struct RestHandler<'a> {
     /// make a read's response private and are named in its `Vary`. The service-account
     /// header from [`Self::new`] on, so a handler that is never told the deployment's
     /// headers still reads `x-api-key` as a credential.
-    pub(super) secret_headers:    Vec<axum::http::HeaderName>,
+    pub(super) secret_headers:    std::borrow::Cow<'a, [axum::http::HeaderName]>,
 }
+
+/// The secret headers of a handler that is told none: the service-account header.
+static SERVICE_ACCOUNT_ONLY: [axum::http::HeaderName; 1] =
+    [crate::service_account::SERVICE_ACCOUNT_HEADER];
 
 impl<'a> RestHandler<'a> {
     /// Create a new REST handler.
@@ -78,7 +82,7 @@ impl<'a> RestHandler<'a> {
             idempotency_store: None,
             tenant: None,
             cost_meter: None,
-            secret_headers: vec![crate::service_account::SERVICE_ACCOUNT_HEADER],
+            secret_headers: std::borrow::Cow::Borrowed(&SERVICE_ACCOUNT_ONLY),
         }
     }
 
@@ -88,7 +92,18 @@ impl<'a> RestHandler<'a> {
     /// service-account header.
     #[must_use]
     pub fn with_secret_headers(mut self, secret_headers: Vec<axum::http::HeaderName>) -> Self {
-        self.secret_headers = secret_headers;
+        self.secret_headers = std::borrow::Cow::Owned(secret_headers);
+        self
+    }
+
+    /// [`Self::with_secret_headers`], borrowing the set the router holds rather than copying
+    /// it per request.
+    #[must_use]
+    pub(crate) fn with_secret_headers_of(
+        mut self,
+        secret_headers: &'a [axum::http::HeaderName],
+    ) -> Self {
+        self.secret_headers = std::borrow::Cow::Borrowed(secret_headers);
         self
     }
 

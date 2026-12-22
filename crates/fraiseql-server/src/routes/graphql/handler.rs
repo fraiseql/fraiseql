@@ -874,7 +874,7 @@ async fn execute_admitted(
     }
 
     // #1564: only a GET response may be stored, and only as `http_cache` decides.
-    let secret_headers = crate::admission::credential::secret_headers(&state);
+    let secret_headers = crate::admission::credential::SecretHeaders::of(&state);
     let caching = if method == Method::Get {
         let response_json = tree(response, &state)?;
         let caching = http_cache::decide(
@@ -884,7 +884,7 @@ async fn execute_admitted(
                 principal,
                 tenant: tenant.key().is_some(),
                 s_maxage: None,
-                secret_headers: &secret_headers,
+                secret_headers: secret_headers.as_slice(),
             },
             headers,
             executor.public_schema(),
@@ -899,7 +899,7 @@ async fn execute_admitted(
         &mut cache_headers,
         caching,
         Some(executor.public_schema()),
-        &secret_headers,
+        secret_headers.as_slice(),
         &[],
     );
 

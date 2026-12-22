@@ -26,13 +26,43 @@ pub fn authorization(headers: &HeaderMap) -> Authorization<'_> {
 /// service-account header, always, and the API-key header `state` is configured with.
 #[must_use]
 pub fn secret_headers(state: &crate::routes::graphql::AppState) -> Vec<HeaderName> {
-    let mut names = vec![crate::service_account::SERVICE_ACCOUNT_HEADER];
-    if let Some(keys) = &state.api_key_authenticator {
-        if !names.contains(keys.header_name()) {
-            names.push(keys.header_name().clone());
+    SecretHeaders::of(state).as_slice().to_vec()
+}
+
+/// [`secret_headers`], held without a heap allocation: a deployment names at most two, so
+/// a request that reads them per request pays no allocation for it. Kept only beside a
+/// state that no longer changes (the REST router's own copy of it), and otherwise read
+/// from the state each time: `api_key_authenticator` is a public field, and a set kept
+/// from an earlier value would answer a read carrying the new header `public`.
+#[derive(Debug, Clone)]
+pub(crate) struct SecretHeaders {
+    names: [HeaderName; 2],
+    len:   usize,
+}
+
+impl SecretHeaders {
+    /// The secret headers `state` is configured with.
+    pub(crate) fn of(state: &crate::routes::graphql::AppState) -> Self {
+        let service_account = crate::service_account::SERVICE_ACCOUNT_HEADER;
+        match &state.api_key_authenticator {
+            Some(keys) if *keys.header_name() != service_account => Self {
+                names: [service_account, keys.header_name().clone()],
+                len:   2,
+            },
+            _ => Self {
+                names: [
+                    service_account,
+                    crate::service_account::SERVICE_ACCOUNT_HEADER,
+                ],
+                len:   1,
+            },
         }
     }
-    names
+
+    /// The headers, the service-account header first.
+    pub(crate) fn as_slice(&self) -> &[HeaderName] {
+        &self.names[..self.len]
+    }
 }
 
 /// Whether `headers` present a credential, valid or not: an `Authorization` header, a
