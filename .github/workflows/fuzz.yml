@@ -45,8 +45,10 @@ env:
   # compiler error (rustc_codegen_ssa/src/mir/operand.rs:291) and two targets failed to
   # BUILD — which, in the job list, is indistinguishable from a crash find. Bump this
   # deliberately; a fuzz campaign that changes compiler underneath itself every week
-  # cannot tell "new bug" from "new toolchain".
-  FUZZ_NIGHTLY: nightly-2026-07-01
+  # cannot tell "new bug" from "new toolchain". Its rustc must be at least the
+  # workspace's rust-version, or cargo refuses every target: tools/check-fuzz-toolchain.py
+  # holds it there before merge.
+  FUZZ_NIGHTLY: nightly-2026-12-01
 
 jobs:
   fuzz:

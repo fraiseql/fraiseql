@@ -2072,6 +2072,10 @@ shell-gates: test-changelog-gate
 # The nightly rustfmt is pinned and pinned once: a bare `nightly` makes the
 # Fmt gate depend on the day it runs (2026-09-25 red dev this way).
 shell-gates: lint-fmt-toolchain
+
+# The fuzz nightly is at least the workspace's rust-version, read from its date.
+shell-gates: lint-fuzz-toolchain
+shell-gates: test-fuzz-toolchain-gate
 shell-gates: lint-test-imports
 shell-gates: lint-routes
 
@@ -2616,6 +2620,18 @@ fmt-check:
 .PHONY: lint-fmt-toolchain
 lint-fmt-toolchain:
 	bash tools/check-fmt-toolchain.sh
+
+# Gate: fuzz.yml's FUZZ_NIGHTLY is a dated nightly whose rustc is at least the workspace's
+# rust-version, read from the date with no download. Below it, cargo refuses every fuzz
+# target before it compiles.
+.PHONY: lint-fuzz-toolchain
+lint-fuzz-toolchain:
+	@python3 tools/check-fuzz-toolchain.py
+
+# Its red capability: an old, floating, doubled or missing pin, and the boundary day.
+.PHONY: test-fuzz-toolchain-gate
+test-fuzz-toolchain-gate:
+	@bash tools/tests/fuzz_toolchain_test.sh
 
 # Run all checks
 check: fmt-check clippy test
