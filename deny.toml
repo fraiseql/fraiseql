@@ -180,16 +180,6 @@ reason = "transitive via rustls 0.23 dependency chain"
 version = "^0.26"
 
 [[bans.skip]]
-name = "whoami"
-reason = "transitive via older sqlx version"
-version = "^1"
-
-[[bans.skip]]
-name = "wasite"
-reason = "transitive via whoami 1.x"
-version = "^0.1"
-
-[[bans.skip]]
 name = "base64"
 reason = "rmcp 3.5 (the `mcp` feature) → base64 0.23; the workspace is on 0.22. rmcp 1.x carried the GHSA-9pj6-vhgr-3mwh session leak, so the bump is not optional"
 version = "^0.23"
