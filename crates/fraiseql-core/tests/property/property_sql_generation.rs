@@ -6,7 +6,6 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 use fraiseql_core::db::{
     PostgresDialect, WhereClause, WhereOperator, postgres::PostgresWhereGenerator,
-    where_sql_generator::WhereSqlGenerator,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -327,45 +326,15 @@ proptest! {
 }
 
 // ============================================================================
-// WhereSqlGenerator (generic): Structural Properties
+// PostgreSQL generator: Structural Properties
 // ============================================================================
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
-    /// Property: Generic SQL generator never panics on valid clause trees.
+    /// Property: AND and OR render their keyword between their parts.
     #[test]
-    fn prop_generic_generator_no_panic(clause in arb_where_clause()) {
-        let _ = WhereSqlGenerator::to_sql(&clause);
-    }
-
-    /// Property: Generic generator escapes single quotes in string values.
-    #[test]
-    fn prop_generic_generator_escapes_quotes(
-        path in arb_path(),
-        value in ".*'.*",
-    ) {
-        let clause = WhereClause::Field {
-            path,
-            operator: WhereOperator::Eq,
-            value: Value::String(value.clone()),
-        };
-
-        let result = WhereSqlGenerator::to_sql(&clause);
-        if let Ok(sql) = result {
-            let quote_count = value.chars().filter(|c| *c == '\'').count();
-            let sql_quote_count = sql.chars().filter(|c| *c == '\'').count();
-            prop_assert!(
-                sql_quote_count >= quote_count * 2,
-                "Single quotes must be escaped. Value has {} quotes, SQL has {} quotes: {}",
-                quote_count, sql_quote_count, sql
-            );
-        }
-    }
-
-    /// Property: Generic generator AND/OR produce correct keyword.
-    #[test]
-    fn prop_generic_and_or_keywords(
+    fn prop_postgres_and_or_keywords(
         clauses in prop::collection::vec(arb_leaf_clause(), 2..=4),
         use_and in any::<bool>(),
     ) {
@@ -375,8 +344,8 @@ proptest! {
             WhereClause::Or(clauses)
         };
 
-        let result = WhereSqlGenerator::to_sql(&clause);
-        if let Ok(sql) = result {
+        let result = PostgresWhereGenerator::new(PostgresDialect).generate(&clause);
+        if let Ok((sql, _)) = result {
             if use_and {
                 prop_assert!(
                     sql.contains(" AND "),
@@ -391,41 +360,17 @@ proptest! {
         }
     }
 
-    /// Property: Generic generator balanced parentheses.
+    /// Property: the statement's parentheses balance. Operands are parameters, so no
+    /// parenthesis comes from a value.
     #[test]
-    fn prop_generic_balanced_parentheses(clause in arb_where_clause()) {
-        let result = WhereSqlGenerator::to_sql(&clause);
-        if let Ok(sql) = result {
+    fn prop_postgres_balanced_parentheses(clause in arb_where_clause()) {
+        let result = PostgresWhereGenerator::new(PostgresDialect).generate(&clause);
+        if let Ok((sql, _)) = result {
             let open = sql.chars().filter(|c| *c == '(').count();
             let close = sql.chars().filter(|c| *c == ')').count();
             prop_assert_eq!(
                 open, close,
                 "Unbalanced parentheses in SQL: {}", sql
-            );
-        }
-    }
-
-    /// Property: Generic generator escapes single quotes in field path segments.
-    /// A path containing a single quote must have it doubled in the output.
-    #[test]
-    fn prop_generic_path_escaping(
-        prefix in "[a-zA-Z]{1,10}",
-        suffix in "[a-zA-Z]{1,10}",
-    ) {
-        let injection = format!("{}'{}",  prefix, suffix);
-        let clause = WhereClause::Field {
-            path: vec![injection.clone()],
-            operator: WhereOperator::Eq,
-            value: json!("value"),
-        };
-
-        let result = WhereSqlGenerator::to_sql(&clause);
-        if let Ok(sql) = result {
-            // The single quote in the path should be escaped (doubled)
-            let escaped = injection.replace('\'', "''");
-            prop_assert!(
-                sql.contains(&escaped),
-                "Path should contain escaped version '{}', got: {}", escaped, sql
             );
         }
     }

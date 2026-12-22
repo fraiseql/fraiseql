@@ -4,12 +4,14 @@
 //!
 //! 1. **Serialization roundtrip** — `WhereClause` survives JSON serialize/deserialize.
 //! 2. **Balanced parentheses** — generated SQL always has matched parens.
-//! 3. **SQL injection safety** — single quotes in values are always escaped.
+//! 3. **Values are bound** — a value never appears in the statement; it is a parameter.
 //! 4. **Empty clause identity** — `And([])` → `"TRUE"`, `Or([])` → `"FALSE"`.
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
 
-use fraiseql_db::{WhereClause, WhereOperator, where_sql_generator::WhereSqlGenerator};
+use fraiseql_db::{
+    PostgresDialect, WhereClause, WhereOperator, where_generator::GenericWhereGenerator,
+};
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -17,7 +19,7 @@ use serde_json::json;
 // Strategies
 // ---------------------------------------------------------------------------
 
-/// Generate an arbitrary simple comparison operator (supported by `WhereSqlGenerator`).
+/// Generate an arbitrary simple comparison operator.
 fn arb_simple_operator() -> impl Strategy<Value = WhereOperator> {
     prop_oneof![
         Just(WhereOperator::Eq),
@@ -126,10 +128,15 @@ fn count_unquoted_parens(sql: &str) -> (usize, usize) {
     (opens, closes)
 }
 
+/// The statement and parameters the PostgreSQL generator writes for `clause`.
+fn generate(clause: &WhereClause) -> fraiseql_db::Result<(String, Vec<serde_json::Value>)> {
+    GenericWhereGenerator::new(PostgresDialect).generate(clause)
+}
+
 proptest! {
     #[test]
     fn sql_generation_balanced_parens(clause in arb_where_clause()) {
-        if let Ok(sql) = WhereSqlGenerator::to_sql(&clause) {
+        if let Ok((sql, _)) = generate(&clause) {
             let (opens, closes) = count_unquoted_parens(&sql);
             prop_assert_eq!(
                 opens, closes,
@@ -141,41 +148,28 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Property: SQL injection safety — single quotes in values are escaped
+// Property: a value is bound, never written into the statement
 // ---------------------------------------------------------------------------
-
-/// Count occurrences of a substring.
-fn count_substr(haystack: &str, needle: &str) -> usize {
-    haystack.matches(needle).count()
-}
 
 proptest! {
     #[test]
-    fn sql_generation_escapes_single_quotes(
+    fn a_value_is_bound_never_written(
         field in arb_field_name(),
-        // Generate values that contain single quotes
-        value in "[a-z]{0,20}'[a-z]{0,20}",
+        operator in arb_simple_operator(),
+        value in "[a-z]{0,8}'[a-z]{4,12}",
     ) {
-        let input_quotes = count_substr(&value, "'");
         let clause = WhereClause::Field {
             path: vec![field],
-            operator: WhereOperator::Eq,
+            operator,
             value: json!(value),
         };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-
-        // The escape function doubles every single quote in the value.
-        // So if the input had N quotes, the escaped output has 2N quotes
-        // from those positions. The total SQL will also have quotes for
-        // the string delimiters and the JSONB accessor, but the key
-        // invariant is: the escaped value portion has no lone quotes.
-        let escaped_quotes = count_substr(&sql, "''");
-        prop_assert!(
-            escaped_quotes >= input_quotes,
-            "Each input quote should be doubled. Input quotes: {}, doubled pairs: {}, SQL: {}",
-            input_quotes, escaped_quotes, sql
-        );
+        if let Ok((sql, params)) = generate(&clause) {
+            prop_assert!(!sql.contains(&value), "the value reached the statement: {sql}");
+            prop_assert!(
+                params.iter().any(|p| p.as_str().is_some_and(|p| p.contains(&value))),
+                "the value is not among the parameters {params:?} of {sql}"
+            );
+        }
     }
 }
 
@@ -185,13 +179,13 @@ proptest! {
 
 #[test]
 fn empty_and_produces_true() {
-    let sql = WhereSqlGenerator::to_sql(&WhereClause::And(vec![])).unwrap();
+    let (sql, _) = generate(&WhereClause::And(vec![])).unwrap();
     assert_eq!(sql, "TRUE");
 }
 
 #[test]
 fn empty_or_produces_false() {
-    let sql = WhereSqlGenerator::to_sql(&WhereClause::Or(vec![])).unwrap();
+    let (sql, _) = generate(&WhereClause::Or(vec![])).unwrap();
     assert_eq!(sql, "FALSE");
 }
 
@@ -211,37 +205,11 @@ proptest! {
             value: json!(is_null),
         };
 
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
+        let (sql, _) = generate(&clause).unwrap();
         if is_null {
             prop_assert!(sql.ends_with("IS NULL"), "Expected IS NULL, got: {sql}");
         } else {
             prop_assert!(sql.ends_with("IS NOT NULL"), "Expected IS NOT NULL, got: {sql}");
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Property: Numeric and boolean values are never quoted in SQL
-// ---------------------------------------------------------------------------
-
-proptest! {
-    #[test]
-    fn numeric_values_not_quoted(
-        field in arb_field_name(),
-        n in -1_000_000i64..1_000_000i64,
-    ) {
-        let clause = WhereClause::Field {
-            path: vec![field],
-            operator: WhereOperator::Eq,
-            value: json!(n),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        // The value portion should not be wrapped in quotes
-        let value_part = sql.split("= ").last().unwrap();
-        prop_assert!(
-            !value_part.starts_with('\''),
-            "Numeric value should not be quoted: {sql}"
-        );
     }
 }

@@ -602,7 +602,7 @@ fn test_no_module_paths_leaked() {
     let module_paths = vec![
         "fraiseql_core::db::query_executor",
         "fraiseql_auth::validation",
-        "fraiseql_wire::protocol",
+        "fraiseql_db::postgres::adapter",
     ];
 
     for module_path in module_paths {

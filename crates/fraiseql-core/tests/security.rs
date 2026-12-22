@@ -11,11 +11,12 @@ mod security {
     // deleted in #736 — no tenancy SQL-generation path exists to inject into.
     mod path_injection_tests;
     mod security_sql_identifier_test;
+    // It reads the parameterised generator, which lives behind `postgres`.
+    #[cfg(feature = "postgres")]
     mod where_sql_injection_prevention;
 
     // End-to-end injection and RBAC pipeline
     mod e2e_field_rbac_pipeline;
-    mod e2e_sql_injection_integration;
 
     // Row-Level Security and Field RBAC integration
     mod integration_executor_field_rbac;

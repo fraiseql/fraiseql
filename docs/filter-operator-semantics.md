@@ -6,8 +6,8 @@ This page is a contract: the SQL oracle's reference evaluator (O3 in
 a generator that answers differently is wrong, not the table. The table changes by review,
 as `graphql-conformance.md` does.
 
-It covers 23 operators. The rest are checked only for being accepted by PostgreSQL (O1) and
-for the two generators agreeing (O2) until a row is added here.
+It covers 23 operators. The rest are checked only for being accepted by PostgreSQL (O1)
+until a row is added here.
 
 ## Reading a field
 

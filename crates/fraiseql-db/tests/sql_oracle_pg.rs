@@ -6,9 +6,6 @@
 //! * **O1, PostgreSQL accepts it.** The parameterised generator's statement is executed through
 //!   `PostgresAdapter::execute_where_query`. A statement PostgreSQL refuses (syntax, an unknown
 //!   cast or operator, a type error) is recorded. PostgreSQL itself is the reference.
-//! * **O2, the two generators agree.** The same tree is rendered by the inlining
-//!   `WhereSqlGenerator` and executed over the same rows. The row sets, or the refusals, must match
-//!   the parameterised path's.
 //! * **O3, the rows are the table's.** A reference evaluator (`sql_oracle/reference.rs`), written
 //!   from `docs/filter-operator-semantics.md` alone, answers each case over the same documents. The
 //!   parameterised path must return its rows, or refuse before SQL where it refuses. Operators the
@@ -19,7 +16,7 @@
 //! * **O5, floats are exact** (`sql_oracle/floats.rs`). A `Float` operand read from request text
 //!   selects the rows exact comparison selects, and a stored double serves bit for bit.
 //!
-//! O1 to O3 run every tree four ways: under the declared types, as written, under the
+//! O1 and O3 run every tree four ways: under the declared types, as written, under the
 //! declared types with the relation's native columns (a top-level comparison then reads its
 //! column), and, for trees of `eq` / `neq` alone, as the `NativeField` nodes a direct query
 //! argument compiles to. The fixture relation holds both the documents and those columns.
@@ -32,11 +29,16 @@
 //!
 //! # Gate
 //!
-//! Every O1 refusal and O2 disagreement is keyed by its oracle, its kind and a fingerprint
+//! Every O1 refusal and O3 disagreement is keyed by its oracle, its kind and a fingerprint
 //! of the tree, and compared both ways with `tests/sql_oracle_baseline.json`: a new entry
 //! fails, and so does an entry that no longer occurs. `SQL_ORACLE_BLESS=1` rewrites the
 //! baseline. The trees are generated from a fixed seed, so the cases are the same on every
 //! run.
+//!
+//! The baseline holds no reason, and a bless rewrites it, so an open entry's issue is named
+//! here. `O3:rows_differ:tree:typed:3f7cf88b293e6fde` and `…:cf66e05b60a2afa1` are #3519:
+//! `NOT` over `overlaps` returns the rows whose array is null or absent. Its fix removes
+//! both.
 //!
 //! # Running
 //!
@@ -56,7 +58,7 @@ use std::{
 };
 
 use fraiseql_db::{
-    ScalarFieldType, WhereClause, WhereOperator, WhereSqlGenerator,
+    ScalarFieldType, WhereClause, WhereOperator,
     postgres::PostgresAdapter,
     traits::DatabaseAdapter,
     where_clause::{FieldTypeMap, SharedFieldTypes},
@@ -526,20 +528,6 @@ async fn parameterised(adapter: &PostgresAdapter, clause: &WhereClause) -> Answe
     }
 }
 
-async fn inlined(adapter: &PostgresAdapter, clause: &WhereClause) -> Answer {
-    let sql = match WhereSqlGenerator::to_sql(clause) {
-        Ok(sql) => sql,
-        Err(e) => return refusal(&e),
-    };
-    match adapter
-        .execute_raw_query(&format!("SELECT data FROM {TABLE} WHERE {sql}"))
-        .await
-    {
-        Ok(rows) => ids(rows.into_iter().map(|mut r| r.remove("data").unwrap_or_default())),
-        Err(_) => Answer::PostgresRefused,
-    }
-}
-
 /// FNV-1a over the tree's JSON form: stable across runs and platforms, for a tree that
 /// holds no hash map.
 fn fingerprint(clause: &WhereClause) -> String {
@@ -557,7 +545,6 @@ fn judge(
     variant: &str,
     clause: &WhereClause,
     param: &Answer,
-    inline: &Answer,
     reference: &Verdict,
 ) -> Vec<(String, String)> {
     // The declared types are the same for every typed case, and serialise in hash order:
@@ -571,13 +558,6 @@ fn judge(
     let mut out = Vec::new();
     if *param == Answer::PostgresRefused {
         out.push((format!("O1:postgres_refused:{variant}:{fp}"), tree.clone()));
-    }
-    if param != inline {
-        let kind = match (param, inline) {
-            (Answer::Rows(_), Answer::Rows(_)) => "rows_differ".to_string(),
-            _ => format!("{}_vs_{}", param.class(), inline.class()),
-        };
-        out.push((format!("O2:{kind}:{variant}:{fp}"), tree.clone()));
     }
     let o3 = match (reference, param) {
         (Verdict::Unjudged, _) | (Verdict::Refused, Answer::GeneratorRefused) => None,
@@ -655,13 +635,12 @@ impl Report {
         (clause, meaning): &(WhereClause, WhereClause),
     ) -> bool {
         let param = parameterised(adapter, clause).await;
-        let inline = inlined(adapter, clause).await;
         let reference = reference::evaluate(meaning, &self.rows, reference_types);
         self.count(format!("{scope}:{variant_name}:cases"));
         if reference == Verdict::Unjudged {
             self.count(format!("{scope}:{variant_name}:o3_unjudged"));
         }
-        let found = judge(&format!("{scope}:{variant_name}"), clause, &param, &inline, &reference);
+        let found = judge(&format!("{scope}:{variant_name}"), clause, &param, &reference);
         for (key, tree) in &found {
             self.count(key.rsplitn(4, ':').nth(3).unwrap().to_string());
             self.entries.insert(key.clone(), tree.clone());

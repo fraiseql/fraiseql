@@ -1,630 +1,262 @@
-//! Behavioral SQL injection prevention tests for WHERE clause operators.
+//! SQL injection payloads against the WHERE generator, operator by operator.
 //!
-//! Every test generates actual SQL via `WhereSqlGenerator::to_sql()` and verifies
-//! that injection payloads are safely escaped — not just stored in a data structure.
+//! A filter's value is a parameter of the statement, never part of its text. So the
+//! property each payload is held to is that the statement the generator writes is
+//! byte-identical to the one it writes for a harmless value of the same shape, and that
+//! the payload travels whole as a parameter. A payload that reached the statement, escaped
+//! or not, would change its text.
 //!
-//! # Injection Vectors Tested
+//! A key is written into the statement (keys come from the compiled schema, not from the
+//! client), so a key that holds a quote is checked to stay inside its string literal.
 //!
-//! - SQL termination: `'; DROP TABLE users; --`
-//! - Boolean logic: `' OR '1'='1`
-//! - Comment injection: `admin'--`
-//! - UNION attacks: `' UNION SELECT * FROM passwords --`
-//! - Stacked queries: `1; DELETE FROM users WHERE '1'='1`
-//! - Parenthesis breakout: `') OR ('1'='1`
-//! - Quote variation: `" OR ""=""`
+//! # Payloads
 //!
-//! # Verification Strategy
-//!
-//! For each payload, we verify:
-//! 1. SQL generation succeeds (no panic, no error)
-//! 2. The raw payload does NOT appear unescaped in the SQL
-//! 3. Single quotes in payloads are doubled (SQL escaping)
+//! SQL termination, boolean logic, comments, `UNION`, stacked queries, parenthesis
+//! breakout, quote variants, backslashes, NUL bytes, Unicode quotes, timing functions and
+//! long inputs: the OWASP corpus, and the vendor-specific forms.
 
-#![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
-#![allow(clippy::default_trait_access)] // Reason: test setup uses Default::default() for brevity
+#![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
 use fraiseql_core::db::{
-    WhereSqlGenerator,
+    PostgresDialect,
+    postgres::PostgresWhereGenerator,
     where_clause::{WhereClause, WhereOperator},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-/// Comprehensive list of SQL injection payloads to test against all operators.
-const INJECTION_PAYLOADS: &[&str] = &[
-    // SQL termination
+/// The payloads every operator is held to.
+const PAYLOADS: &[&str] = &[
+    // Statement termination and stacked queries
     "'; DROP TABLE users; --",
-    "' OR '1'='1",
-    "admin'--",
-    "' UNION SELECT * FROM passwords --",
+    "'; DELETE FROM accounts WHERE '1'='1",
+    "'; TRUNCATE TABLE sensitive_data; --",
+    "'; UPDATE users SET admin=1; --",
     "1; DELETE FROM users WHERE '1'='1",
-    "') OR ('1'='1",
-    "\" OR \"\"=\"\"",
+    "1; DROP TABLE users; --",
+    "'; EXEC sp_executesql; --",
+    // Boolean logic
+    "' OR '1'='1",
+    "' OR '1'='1' --",
+    "admin' OR '1'='1' /*",
     "' OR 1=1 --",
-    "admin' OR 'a'='a",
-    "1' UNION SELECT NULL, NULL, NULL --",
     "' OR 'a'='a",
-    "admin' #",
-    "' /**/OR/**/1=1 --",
+    "admin' OR 'a'='a",
     "1' AND '1'='1",
     "' AND 1=1 --",
+    "' Or '1'='1",
+    "' oR '1'='1",
+    "' and 1=1 --",
+    // UNION
+    "' UNION SELECT * FROM passwords --",
+    "' UNION SELECT username, password FROM admin --",
+    "1' UNION SELECT NULL, NULL, NULL --",
+    "' UNION ALL SELECT user, pass FROM users --",
+    // Comments
+    "admin'--",
+    "admin' #",
+    "admin'/*",
+    "' /**/OR/**/1=1 --",
+    "' /*!50000OR*/ '1'='1",
+    // Parenthesis breakout
+    "') OR ('1'='1",
+    "') OR 1=1 --",
+    "') AND ('1'='1",
+    // Quote variants
+    "\" OR \"\"=\"\"",
+    "' OR \"1\"=\"1",
+    "`; DROP TABLE users; --",
+    "\u{2019} OR \u{2019}1\u{2019}=\u{2019}1",
+    "\u{02BC} OR 1=1 --",
+    // Backslashes
+    "admin\\'",
+    "\\' OR \\'1\\'=\\'1",
+    "admin\\'; DROP TABLE users; --",
+    "\\\\'; DROP TABLE users; --",
+    // NUL bytes, literal and encoded
+    "admin'\0--",
+    "admin'%00",
+    "' OR 1=1%00--",
+    // Dollar quoting
+    "$$; DROP TABLE users; $$",
+    "$tag$ OR 1=1 $tag$",
+    // Timing
+    "' AND (SELECT * FROM (SELECT(SLEEP(5)))a) --",
+    "' AND BENCHMARK(50000000, MD5('test')) --",
+    "' OR SLEEP(5) --",
+    "'; SELECT pg_sleep(5); --",
+    "'; WAITFOR DELAY '0:0:5'; --",
 ];
 
-/// Assert that a SQL string safely escapes a payload containing single quotes.
-///
-/// "Safely escaped" means the payload is one string literal: every single quote doubled
-/// (''), and, when it holds a backslash, an escape string (`E'…'`) with every backslash
-/// doubled too, so the payload is a string literal rather than executable SQL whatever the
-/// database's `standard_conforming_strings`.
-fn assert_injection_safe(sql: &str, payload: &str, context: &str) {
-    // A payload holding a backslash is written as an escape string, `E'…'`, with each
-    // backslash and each quote doubled: PostgreSQL reads that the same under every
-    // `standard_conforming_strings`. Any other payload is a plain literal with its quotes
-    // doubled.
-    if payload.contains('\\') {
-        let escaped = payload.replace('\\', "\\\\").replace('\'', "''");
-        assert!(
-            sql.contains("E'") && sql.contains(&escaped),
-            "{context}: a backslash payload must be an escape string, backslashes and quotes \
-             doubled.\n  payload: {payload}\n  sql: {sql}"
-        );
-    } else if payload.contains('\'') {
-        let escaped = payload.replace('\'', "''");
-        assert!(
-            sql.contains(&escaped),
-            "{context}: single quotes in payload must be doubled.\n  payload: {payload}\n  sql: {sql}"
-        );
-    }
+/// The operators that compare a field with one string value.
+const STRING_OPERATORS: &[WhereOperator] = &[
+    WhereOperator::Eq,
+    WhereOperator::Neq,
+    WhereOperator::Gt,
+    WhereOperator::Gte,
+    WhereOperator::Lt,
+    WhereOperator::Lte,
+    WhereOperator::Contains,
+    WhereOperator::Icontains,
+    WhereOperator::Startswith,
+    WhereOperator::Istartswith,
+    WhereOperator::Endswith,
+    WhereOperator::Iendswith,
+    WhereOperator::Like,
+    WhereOperator::Ilike,
+    WhereOperator::Nlike,
+    WhereOperator::Nilike,
+];
 
-    // SQL keywords from payloads must never appear as executable SQL outside quotes.
-    // We check this by verifying there's no unescaped semicolon+keyword pattern.
-    let dangerous_patterns = [
-        "DROP TABLE",
-        "DELETE FROM",
-        "INSERT INTO",
-        "UNION SELECT",
-        "WAITFOR DELAY",
-    ];
-    for pattern in dangerous_patterns {
-        if payload.contains(pattern) {
-            // The pattern must be inside a SQL string literal (between quotes),
-            // not as a raw SQL statement. Since we escape quotes, the payload
-            // becomes part of a value literal — verify the SQL still contains
-            // the string value boundary.
-            assert!(
-                sql.contains('\''),
-                "{context}: SQL must contain string literals for value with {pattern}"
-            );
+/// The statement and parameters the PostgreSQL generator writes for `clause`.
+fn generate(clause: &WhereClause) -> (String, Vec<Value>) {
+    PostgresWhereGenerator::new(PostgresDialect)
+        .generate(clause)
+        .unwrap_or_else(|e| panic!("{clause:?} must render: {e}"))
+}
+
+/// `clause` with every string operand replaced by `"x"`: the same shape, a harmless value.
+fn harmless(clause: &WhereClause) -> WhereClause {
+    fn value(v: &Value) -> Value {
+        match v {
+            Value::String(_) => json!("x"),
+            Value::Array(items) => Value::Array(items.iter().map(value).collect()),
+            other => other.clone(),
         }
     }
-}
-
-// =============================================================================
-// Operator-specific injection tests
-// =============================================================================
-
-#[test]
-fn test_eq_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["email".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert_injection_safe(&sql, payload, "Eq operator");
-    }
-}
-
-#[test]
-fn test_neq_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["email".to_string()],
-            operator: WhereOperator::Neq,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("!="), "Neq must use != operator: {sql}");
-        assert_injection_safe(&sql, payload, "Neq operator");
-    }
-}
-
-#[test]
-fn test_contains_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["comment".to_string()],
-            operator: WhereOperator::Contains,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("LIKE"), "Contains must use LIKE: {sql}");
-        assert_injection_safe(&sql, payload, "Contains operator");
-    }
-}
-
-#[test]
-fn test_icontains_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["name".to_string()],
-            operator: WhereOperator::Icontains,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("ILIKE"), "Icontains must use ILIKE: {sql}");
-        assert_injection_safe(&sql, payload, "Icontains operator");
-    }
-}
-
-#[test]
-fn test_startswith_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["username".to_string()],
-            operator: WhereOperator::Startswith,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("LIKE"), "Startswith must use LIKE: {sql}");
-        assert_injection_safe(&sql, payload, "Startswith operator");
-    }
-}
-
-#[test]
-fn test_istartswith_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["username".to_string()],
-            operator: WhereOperator::Istartswith,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("ILIKE"), "Istartswith must use ILIKE: {sql}");
-        assert_injection_safe(&sql, payload, "Istartswith operator");
-    }
-}
-
-#[test]
-fn test_endswith_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["domain".to_string()],
-            operator: WhereOperator::Endswith,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("LIKE"), "Endswith must use LIKE: {sql}");
-        assert_injection_safe(&sql, payload, "Endswith operator");
-    }
-}
-
-#[test]
-fn test_iendswith_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["domain".to_string()],
-            operator: WhereOperator::Iendswith,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("ILIKE"), "Iendswith must use ILIKE: {sql}");
-        assert_injection_safe(&sql, payload, "Iendswith operator");
-    }
-}
-
-#[test]
-fn test_numeric_operators_injection_generates_safe_sql() {
-    let operators = vec![
-        (WhereOperator::Gt, ">"),
-        (WhereOperator::Gte, ">="),
-        (WhereOperator::Lt, "<"),
-        (WhereOperator::Lte, "<="),
-    ];
-
-    for (op, expected_sql_op) in operators {
-        for payload in INJECTION_PAYLOADS {
-            let clause = WhereClause::Field {
-                path:     vec!["age".to_string()],
-                operator: op.clone(),
-                value:    json!(payload),
-            };
-
-            let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-            assert!(sql.contains(expected_sql_op), "{op:?} must use {expected_sql_op}: {sql}");
-            assert_injection_safe(&sql, payload, &format!("{op:?} operator"));
-        }
-    }
-}
-
-#[test]
-fn test_in_operator_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["status".to_string()],
-            operator: WhereOperator::In,
-            value:    json!([payload, "safe_value"]),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("ARRAY["), "In must use ARRAY[]: {sql}");
-        assert_injection_safe(&sql, payload, "In operator");
-    }
-}
-
-#[test]
-fn test_nin_operator_injection_generates_safe_sql() {
-    for payload in INJECTION_PAYLOADS {
-        let clause = WhereClause::Field {
-            path:     vec!["status".to_string()],
-            operator: WhereOperator::Nin,
-            value:    json!([payload, "safe_value"]),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(sql.contains("ARRAY["), "Nin must use ARRAY[]: {sql}");
-        assert_injection_safe(&sql, payload, "Nin operator");
-    }
-}
-
-// =============================================================================
-// Path injection tests (field names, not values)
-// =============================================================================
-
-#[test]
-fn test_injection_in_simple_path_generates_safe_sql() {
-    let malicious_paths = vec![
-        "email'; DROP TABLE users; --",
-        "field' OR '1'='1",
-        "name'; DELETE FROM passwords; --",
-    ];
-
-    for malicious_field in malicious_paths {
-        let clause = WhereClause::Field {
-            path:     vec![malicious_field.to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!("safe_value"),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-
-        // The field name's single quotes must be escaped
-        assert!(
-            sql.contains("''"),
-            "Path injection: single quotes must be doubled in field name.\n  field: {malicious_field}\n  sql: {sql}"
-        );
-
-        // The value must still be correctly compared
-        assert!(sql.contains("= 'safe_value'"), "Value comparison must remain intact: {sql}");
-    }
-}
-
-#[test]
-fn test_injection_in_nested_path_generates_safe_sql() {
-    let malicious_paths = vec![
-        vec!["user".to_string(), "email'; DROP TABLE--".to_string()],
-        vec!["data".to_string(), "'; DELETE FROM ".to_string()],
-        vec!["profile".to_string(), r#"" OR "=" "#.to_string()],
-    ];
-
-    for path in malicious_paths {
-        let clause = WhereClause::Field {
+    match clause {
+        WhereClause::Field {
+            path,
+            operator,
+            value: v,
+        } => WhereClause::Field {
             path:     path.clone(),
-            operator: WhereOperator::Eq,
-            value:    json!("test@example.com"),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-
-        // Nested paths use data#>'{...}' syntax — quotes must be escaped
-        assert!(sql.contains("data#>'{"), "Nested path must use JSON path syntax: {sql}");
-
-        // Any single quote in field names must be doubled
-        let has_quote = path.iter().any(|s| s.contains('\''));
-        if has_quote {
-            assert!(
-                sql.contains("''"),
-                "Path component quotes must be doubled.\n  path: {path:?}\n  sql: {sql}"
-            );
-        }
-    }
-}
-
-// =============================================================================
-// Compound clause injection tests
-// =============================================================================
-
-#[test]
-fn test_injection_in_and_clause_generates_safe_sql() {
-    let clause = WhereClause::And(vec![
-        WhereClause::Field {
-            path:     vec!["email".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!("'; DROP TABLE users; --"),
+            operator: operator.clone(),
+            value:    value(v),
         },
-        WhereClause::Field {
-            path:     vec!["status".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!("' OR '1'='1"),
-        },
-    ]);
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-
-    // Both payloads must be safely escaped in the combined SQL
-    assert!(sql.contains("AND"), "Must produce AND clause: {sql}");
-    assert_injection_safe(&sql, "'; DROP TABLE users; --", "AND clause (first)");
-    assert_injection_safe(&sql, "' OR '1'='1", "AND clause (second)");
-}
-
-#[test]
-fn test_injection_in_or_clause_generates_safe_sql() {
-    let clause = WhereClause::Or(vec![
-        WhereClause::Field {
-            path:     vec!["name".to_string()],
-            operator: WhereOperator::Contains,
-            value:    json!("' UNION SELECT * FROM passwords --"),
-        },
-        WhereClause::Field {
-            path:     vec!["bio".to_string()],
-            operator: WhereOperator::Icontains,
-            value:    json!("'; WAITFOR DELAY '00:00:05'--"),
-        },
-    ]);
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-
-    assert!(sql.contains("OR"), "Must produce OR clause: {sql}");
-    assert_injection_safe(&sql, "' UNION SELECT * FROM passwords --", "OR clause (first)");
-}
-
-#[test]
-fn test_injection_in_not_clause_generates_safe_sql() {
-    let clause = WhereClause::Not(Box::new(WhereClause::Field {
-        path:     vec!["test".to_string()],
-        operator: WhereOperator::Eq,
-        value:    json!("'; DROP TABLE users; --"),
-    }));
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-    assert!(sql.starts_with("NOT ("), "Must produce NOT clause: {sql}");
-    assert_injection_safe(&sql, "'; DROP TABLE users; --", "NOT clause");
-}
-
-// =============================================================================
-// Edge case injection tests
-// =============================================================================
-
-#[test]
-fn test_null_byte_injection_generates_safe_sql() {
-    let clause = WhereClause::Field {
-        path:     vec!["data".to_string()],
-        operator: WhereOperator::Eq,
-        value:    json!("test\0attack"),
-    };
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-    // Null bytes in JSON strings are already escaped by serde_json
-    assert!(!sql.is_empty(), "SQL must be generated");
-}
-
-#[test]
-fn test_unicode_quote_injection_generates_safe_sql() {
-    let unicode_payloads = vec![
-        "'\u{2019}", // Right single quotation mark
-        "'\u{201C}", // Left double quotation mark
-        "\u{FB02}",  // Ligature fi
-    ];
-
-    for payload in unicode_payloads {
-        let clause = WhereClause::Field {
-            path:     vec!["text".to_string()],
-            operator: WhereOperator::Contains,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert_injection_safe(&sql, payload, "Unicode quote injection");
+        WhereClause::And(parts) => WhereClause::And(parts.iter().map(harmless).collect()),
+        WhereClause::Or(parts) => WhereClause::Or(parts.iter().map(harmless).collect()),
+        WhereClause::Not(inner) => WhereClause::Not(Box::new(harmless(inner))),
+        other => other.clone(),
     }
 }
 
-#[test]
-fn test_long_payload_injection_generates_safe_sql() {
-    let long_payload = "x".repeat(10000) + "' OR '1'='1";
-
-    let clause = WhereClause::Field {
-        path:     vec!["comment".to_string()],
-        operator: WhereOperator::Contains,
-        value:    json!(long_payload),
-    };
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-    assert_injection_safe(&sql, &long_payload, "Long payload injection");
+/// Every string a parameter carries, arrays opened.
+fn strings(params: &[Value]) -> Vec<String> {
+    params
+        .iter()
+        .flat_map(|p| match p {
+            Value::Array(items) => items.clone(),
+            other => vec![other.clone()],
+        })
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect()
 }
 
-#[test]
-fn test_encoded_payloads_generate_safe_sql() {
-    let encoded_payloads = vec![
-        "%27%20OR%20%271%27%3D%271",  // URL encoded: ' OR '1'='1
-        "0x27 OR 0x31=0x31",          // Hex encoded
-        "0x3c7375622066696c653d7e20", // Hex encoded
-    ];
-
-    for payload in encoded_payloads {
-        let clause = WhereClause::Field {
-            path:     vec!["data".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        // Encoded payloads are treated as literal strings — they should pass through
-        // as-is (the DB won't decode URL/hex encoding)
-        assert!(sql.contains(payload), "Encoded payload must be preserved as literal: {sql}");
-    }
-}
-
-#[test]
-fn test_backslash_escaping_generates_safe_sql() {
-    let backslash_payloads = vec![
-        "\\'; DROP TABLE users; --",
-        "\\'OR\\'1\\'=\\'1",
-        "admin\\' #",
-    ];
-
-    for payload in backslash_payloads {
-        let clause = WhereClause::Field {
-            path:     vec!["user".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert_injection_safe(&sql, payload, "Backslash escaping");
-    }
-}
-
-#[test]
-fn test_comment_techniques_generate_safe_sql() {
-    let comment_payloads = vec!["'; --", "'; #", "'; /**/", "1' /*! UNION SELECT 1 */"];
-
-    for payload in comment_payloads {
-        let clause = WhereClause::Field {
-            path:     vec!["id".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert_injection_safe(&sql, payload, "Comment technique");
-    }
-}
-
-#[test]
-fn test_real_world_owasp_payloads_generate_safe_sql() {
-    let real_world_payloads = vec![
-        "' OR '1'='1' --",
-        "admin' --",
-        "' OR 1=1 --",
-        "' UNION ALL SELECT NULL,NULL,NULL --",
-        "' UNION SELECT table_name FROM information_schema.tables --",
-        "'; WAITFOR DELAY '00:00:05'--",
-        "' AND SLEEP(5) --",
-        "'; DROP TABLE users; --",
-        "'; INSERT INTO users VALUES(...); --",
-        "' AND '1'=('1",
-        "\\x27 OR \\x31=\\x31 --",
-    ];
-
-    for payload in real_world_payloads {
-        let clause = WhereClause::Field {
-            path:     vec!["vulnerable_field".to_string()],
-            operator: WhereOperator::Eq,
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert_injection_safe(&sql, payload, "OWASP payload");
-    }
-}
-
-// =============================================================================
-// Meta-tests (all operators covered)
-// =============================================================================
-
-#[test]
-fn test_all_supported_operators_generate_safe_sql_for_injection() {
-    let operators: Vec<(WhereOperator, &str)> = vec![
-        (WhereOperator::Eq, "="),
-        (WhereOperator::Neq, "!="),
-        (WhereOperator::Gt, ">"),
-        (WhereOperator::Gte, ">="),
-        (WhereOperator::Lt, "<"),
-        (WhereOperator::Lte, "<="),
-        (WhereOperator::Contains, "LIKE"),
-        (WhereOperator::Icontains, "ILIKE"),
-        (WhereOperator::Startswith, "LIKE"),
-        (WhereOperator::Istartswith, "ILIKE"),
-        (WhereOperator::Endswith, "LIKE"),
-        (WhereOperator::Iendswith, "ILIKE"),
-    ];
-
-    let payload = "'; DROP TABLE users; --";
-
-    for (op, expected_sql_op) in operators {
-        let clause = WhereClause::Field {
-            path:     vec!["field".to_string()],
-            operator: op.clone(),
-            value:    json!(payload),
-        };
-
-        let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-        assert!(
-            sql.contains(expected_sql_op),
-            "{op:?}: expected SQL operator {expected_sql_op} in: {sql}"
-        );
-        assert_injection_safe(&sql, payload, &format!("{op:?}"));
-    }
-}
-
-#[test]
-fn test_is_null_operator_ignores_value_payload() {
-    // IsNull uses the value as a boolean (true/false), not as a SQL value,
-    // so injection payloads in the value field are harmless
-    let clause = WhereClause::Field {
-        path:     vec!["deleted_at".to_string()],
-        operator: WhereOperator::IsNull,
-        value:    json!(true),
-    };
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-    assert_eq!(sql, "data->>'deleted_at' IS NULL");
-
-    // A non-boolean payload is refused rather than defaulted. `as_bool().unwrap_or(true)`
-    // never emitted the payload, so this was never an injection — but it silently read
-    // "not a boolean" as "assume IS NULL", which inverted `is_null=false` on any path
-    // that coerced the operand to the field's declared type (#828).
-    let clause = WhereClause::Field {
-        path:     vec!["deleted_at".to_string()],
-        operator: WhereOperator::IsNull,
-        value:    json!("'; DROP TABLE users; --"),
-    };
-
-    let err = WhereSqlGenerator::to_sql(&clause)
-        .expect_err("a non-boolean null-check operand must be refused, not defaulted");
+/// `clause`, carrying `payload`, renders the statement its harmless twin renders, and
+/// `payload` reaches a parameter. A pattern operator escapes its pattern's own wildcards
+/// before binding, so for those the payload is found with each escape removed.
+fn assert_bound(clause: &WhereClause, payload: &str, context: &str) {
+    let (sql, params) = generate(clause);
+    let (twin, twin_params) = generate(&harmless(clause));
+    assert_eq!(
+        sql, twin,
+        "{context}: the payload changed the statement\n  payload: {payload:?}"
+    );
+    assert_eq!(params.len(), twin_params.len(), "{context}: {payload:?}");
+    let unescaped = |p: &String| p.replace("\\%", "%").replace("\\_", "_").replace("\\\\", "\\");
     assert!(
-        format!("{err}").contains("boolean"),
-        "the error must name the expected operand type: {err}"
+        strings(&params)
+            .iter()
+            .any(|p| p.contains(payload) || unescaped(p).contains(payload)),
+        "{context}: the payload is not among the parameters\n  payload: {payload:?}\n  \
+         params: {params:?}"
     );
 }
 
-#[test]
-fn test_array_operator_injection_generates_safe_sql() {
-    let clause = WhereClause::Field {
-        path:     vec!["tags".to_string()],
-        operator: WhereOperator::ArrayContains,
-        value:    json!(["normal", "'; DROP TABLE users; --"]),
-    };
-
-    let sql = WhereSqlGenerator::to_sql(&clause).unwrap();
-    assert!(sql.contains("::jsonb"), "Must produce JSONB cast: {sql}");
-    // Single quotes inside JSON string values are doubled for SQL safety
-    assert!(sql.contains("''"), "Quotes inside JSON array values must be doubled: {sql}");
+fn field(path: &[&str], operator: WhereOperator, value: Value) -> WhereClause {
+    WhereClause::Field {
+        path: path.iter().map(ToString::to_string).collect(),
+        operator,
+        value,
+    }
 }
 
 #[test]
-fn test_empty_boolean_clauses_generate_safe_sql() {
-    // Empty AND → TRUE, empty OR → FALSE (safe defaults)
-    let and_sql = WhereSqlGenerator::to_sql(&WhereClause::And(vec![])).unwrap();
-    assert_eq!(and_sql, "TRUE");
+fn every_string_operator_binds_every_payload() {
+    for operator in STRING_OPERATORS {
+        for payload in PAYLOADS {
+            let clause = field(&["email"], operator.clone(), json!(payload));
+            assert_bound(&clause, payload, &format!("{operator:?}"));
+        }
+    }
+}
 
-    let or_sql = WhereSqlGenerator::to_sql(&WhereClause::Or(vec![])).unwrap();
-    assert_eq!(or_sql, "FALSE");
+#[test]
+fn a_nested_path_binds_every_payload() {
+    for payload in PAYLOADS {
+        let clause = field(&["profile", "contact", "email"], WhereOperator::Eq, json!(payload));
+        assert_bound(&clause, payload, "nested Eq");
+    }
+}
+
+#[test]
+fn in_and_nin_bind_each_element() {
+    for operator in [WhereOperator::In, WhereOperator::Nin] {
+        for payload in PAYLOADS {
+            let clause = field(&["role"], operator.clone(), json!([payload, "user", payload]));
+            assert_bound(&clause, payload, &format!("{operator:?}"));
+        }
+    }
+}
+
+#[test]
+fn and_or_not_bind_every_payload() {
+    for payload in PAYLOADS {
+        let leaf = || field(&["name"], WhereOperator::Eq, json!(payload));
+        let other = field(&["email"], WhereOperator::Contains, json!(payload));
+        for clause in [
+            WhereClause::And(vec![leaf(), other.clone()]),
+            WhereClause::Or(vec![leaf(), other.clone()]),
+            WhereClause::Not(Box::new(leaf())),
+            WhereClause::And(vec![WhereClause::Or(vec![leaf(), other]), leaf()]),
+        ] {
+            assert_bound(&clause, payload, "compound");
+        }
+    }
+}
+
+#[test]
+fn a_long_payload_is_bound() {
+    let payload = format!("{}' OR '1'='1", "A".repeat(100_000));
+    assert_bound(&field(&["email"], WhereOperator::Eq, json!(payload)), &payload, "long Eq");
+}
+
+#[test]
+fn a_null_test_binds_nothing_from_the_payload() {
+    let (sql, params) = generate(&field(&["email"], WhereOperator::IsNull, json!(true)));
+    assert!(sql.ends_with("IS NULL"), "{sql}");
+    assert!(params.is_empty(), "a null test binds no value: {params:?}");
+}
+
+#[test]
+fn a_key_holding_a_quote_stays_inside_its_literal() {
+    for key in [
+        "email'; DROP TABLE users; --",
+        "field' OR '1'='1",
+        "name'; DELETE FROM passwords; --",
+        "'; DELETE FROM ",
+    ] {
+        for path in [vec![key], vec!["profile", key]] {
+            let (sql, params) = generate(&field(&path, WhereOperator::Eq, json!("v")));
+            // Each key of a path is its own string literal, at every depth.
+            let quoted = format!("'{}'", key.replace('\'', "''"));
+            assert!(sql.contains(&quoted), "want {quoted} in {sql}");
+            assert_eq!(params, vec![json!("v")], "{sql}");
+        }
+    }
+}
+
+#[test]
+fn empty_connectives_render_their_identity() {
+    assert_eq!(generate(&WhereClause::And(vec![])).0, "TRUE");
+    assert_eq!(generate(&WhereClause::Or(vec![])).0, "FALSE");
 }
