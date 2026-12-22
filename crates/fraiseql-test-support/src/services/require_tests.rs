@@ -7,7 +7,7 @@
 /// Runs one of this module's `#[ignore]`d probes in a child process with `env` applied
 /// (`None` removes the variable). A child is how the real getter meets a real
 /// environment: this process cannot change its own without racing its other tests.
-fn probe(name: &str, env: &[(&str, Option<&str>)]) -> (bool, String) {
+pub(super) fn in_child(name: &str, env: &[(&str, Option<&str>)]) -> (bool, String) {
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",
@@ -31,7 +31,7 @@ fn probe(name: &str, env: &[(&str, Option<&str>)]) -> (bool, String) {
     (out.status.success(), text)
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -51,7 +51,7 @@ const REDIS: &str = "services::require_tests::probe_redis";
 
 #[test]
 fn redis_fails_where_redis_is_required_and_unset() {
-    let (ok, out) = probe(REDIS, &[("REDIS_URL", None), (super::REQUIRE_REDIS_ENV, Some("1"))]);
+    let (ok, out) = in_child(REDIS, &[("REDIS_URL", None), (super::REQUIRE_REDIS_ENV, Some("1"))]);
     assert!(!ok, "the child returned instead of failing:\n{out}");
     assert!(
         out.contains("REDIS_URL is not set or unreachable, but FRAISEQL_TEST_REQUIRE_REDIS"),
@@ -61,7 +61,7 @@ fn redis_fails_where_redis_is_required_and_unset() {
 
 #[test]
 fn redis_fails_where_redis_is_required_and_unreachable() {
-    let (ok, out) = probe(
+    let (ok, out) = in_child(
         REDIS,
         &[
             ("REDIS_URL", Some(UNREACHABLE_REDIS)),
@@ -77,7 +77,7 @@ fn redis_fails_where_redis_is_required_and_unreachable() {
 #[test]
 fn redis_still_skips_where_redis_is_not_required() {
     for url in [None, Some(UNREACHABLE_REDIS)] {
-        let (ok, out) = probe(REDIS, &[("REDIS_URL", url), (super::REQUIRE_REDIS_ENV, None)]);
+        let (ok, out) = in_child(REDIS, &[("REDIS_URL", url), (super::REQUIRE_REDIS_ENV, None)]);
         assert!(ok, "REDIS_URL={url:?} failed without the switch:\n{out}");
     }
 }
@@ -94,7 +94,8 @@ const MINIO: &str = "services::require_tests::probe_minio";
 
 #[test]
 fn minio_fails_where_s3_is_required_and_unset() {
-    let (ok, out) = probe(MINIO, &[("MINIO_ENDPOINT", None), (super::REQUIRE_S3_ENV, Some("1"))]);
+    let (ok, out) =
+        in_child(MINIO, &[("MINIO_ENDPOINT", None), (super::REQUIRE_S3_ENV, Some("1"))]);
     assert!(!ok, "the child returned instead of failing:\n{out}");
     assert!(
         out.contains("MINIO_ENDPOINT is not set or unreachable, but FRAISEQL_TEST_REQUIRE_S3"),
@@ -104,7 +105,7 @@ fn minio_fails_where_s3_is_required_and_unset() {
 
 #[test]
 fn minio_fails_where_s3_is_required_and_unreachable() {
-    let (ok, out) = probe(
+    let (ok, out) = in_child(
         MINIO,
         &[
             ("MINIO_ENDPOINT", Some(UNREACHABLE_S3)),
@@ -119,7 +120,7 @@ fn minio_fails_where_s3_is_required_and_unreachable() {
 #[test]
 fn minio_still_skips_where_s3_is_not_required() {
     for url in [None, Some(UNREACHABLE_S3)] {
-        let (ok, out) = probe(MINIO, &[("MINIO_ENDPOINT", url), (super::REQUIRE_S3_ENV, None)]);
+        let (ok, out) = in_child(MINIO, &[("MINIO_ENDPOINT", url), (super::REQUIRE_S3_ENV, None)]);
         assert!(ok, "MINIO_ENDPOINT={url:?} failed without the switch:\n{out}");
     }
 }
@@ -136,7 +137,7 @@ const TLS_PG: &str = "services::require_tests::probe_tls_postgres";
 
 #[test]
 fn tls_postgres_fails_where_the_rig_is_required_and_unset() {
-    let (ok, out) = probe(
+    let (ok, out) = in_child(
         TLS_PG,
         &[
             ("TLS_DATABASE_URL", None),
@@ -155,7 +156,7 @@ fn tls_postgres_fails_where_the_rig_is_required_and_unset() {
 
 #[test]
 fn tls_postgres_fails_where_the_rig_is_required_and_unreachable() {
-    let (ok, out) = probe(
+    let (ok, out) = in_child(
         TLS_PG,
         &[
             ("TLS_DATABASE_URL", Some(UNREACHABLE_PG)),
@@ -174,7 +175,7 @@ fn tls_postgres_skips_unless_required_and_refuses_half_a_rig() {
         (None, None),
         (Some(UNREACHABLE_PG), Some("/nonexistent/ca.crt")),
     ] {
-        let (ok, out) = probe(
+        let (ok, out) = in_child(
             TLS_PG,
             &[
                 ("TLS_DATABASE_URL", url),
@@ -184,7 +185,7 @@ fn tls_postgres_skips_unless_required_and_refuses_half_a_rig() {
         );
         assert!(ok, "TLS_DATABASE_URL={url:?} failed without the switch:\n{out}");
     }
-    let (ok, out) = probe(
+    let (ok, out) = in_child(
         TLS_PG,
         &[
             ("TLS_DATABASE_URL", Some(UNREACHABLE_PG)),
@@ -211,7 +212,7 @@ const FEDERATION_VARS: [&str; 4] = [
     "FEDERATION_PRODUCTS_URL",
 ];
 
-/// `probe` with the four stack variables set to `url` (or removed) and the switch as
+/// `in_child` with the four stack variables set to `url` (or removed) and the switch as
 /// `require` says; `half` leaves the last one unset.
 fn probe_stack(url: Option<&str>, require: bool, half: bool) -> (bool, String) {
     let mut env: Vec<(&str, Option<&str>)> =
@@ -220,7 +221,7 @@ fn probe_stack(url: Option<&str>, require: bool, half: bool) -> (bool, String) {
         env[3].1 = None;
     }
     env.push((super::REQUIRE_FEDERATION_ENV, require.then_some("1")));
-    probe(FEDERATION, &env)
+    in_child(FEDERATION, &env)
 }
 
 #[test]

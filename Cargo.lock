@@ -4371,7 +4371,6 @@ dependencies = [
  "rand 0.9.4",
  "serde_json",
  "sqlx",
- "temp-env",
  "testcontainers",
  "testcontainers-modules",
  "tokio",

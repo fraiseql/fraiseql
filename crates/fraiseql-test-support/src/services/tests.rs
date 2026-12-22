@@ -10,49 +10,74 @@ const fn unreachable_port() -> u16 {
     0
 }
 
+/// Runs `postgres()` or `redis()` in a child with `env` applied, and what it found: the URL,
+/// or `none`. In a child, because these tests set the variable the getter reads, and this
+/// process's other tests read it too: a value set here could be what a sibling reads.
+fn found_by(child: &str, env: &[(&str, Option<&str>)]) -> String {
+    let (ok, out) = super::require_tests::in_child(&format!("services::tests::{child}"), env);
+    assert!(ok, "the child failed:\n{out}");
+    let found = out.split_whitespace().find_map(|word| word.strip_prefix("found="));
+    assert!(found.is_some(), "the child printed no `found=`:\n{out}");
+    found.unwrap().to_owned()
+}
+
+#[allow(clippy::print_stdout)] // Reason: the child's answer is read by its parent from stdout
+fn report(found: Option<&super::Service>) {
+    println!("found={}", found.map_or("none", super::Service::url));
+}
+
+#[test]
+#[ignore = "run by the tests below, in a child with the environment they set"]
+fn child_postgres_found() {
+    report(super::require_tests::block_on(postgres()).as_ref());
+}
+
+#[test]
+#[ignore = "run by the tests below, in a child with the environment they set"]
+fn child_redis_found() {
+    report(super::require_tests::block_on(redis()).as_ref());
+}
+
 /// #879: "available" must mean *reachable*, not merely *configured*. A
 /// `DATABASE_URL` pointing at a closed port must read as no-database so the
 /// documented skip path skips instead of hard-failing in test setup. The skip path is the
 /// one a run that binds no database takes, so the switch saying it binds one is unset.
-#[tokio::test]
-async fn postgres_with_unreachable_url_reads_as_unavailable() {
+#[test]
+fn postgres_with_unreachable_url_reads_as_unavailable() {
     let url = format!("postgresql://u:p@127.0.0.1:{}/db", unreachable_port());
-    let found = temp_env::async_with_vars(
-        [
+    let found = found_by(
+        "child_postgres_found",
+        &[
             ("DATABASE_URL", Some(url.as_str())),
             (crate::db::REQUIRE_POSTGRES_ENV, None),
         ],
-        postgres(),
-    )
-    .await;
-    assert!(found.is_none(), "postgres() returned Some for an unreachable DATABASE_URL");
+    );
+    assert_eq!(found, "none", "postgres() returned Some for an unreachable DATABASE_URL");
 }
 
 /// The positive direction: a URL whose host:port accepts TCP connections is
 /// returned as-is (the probe checks reachability, not protocol).
-#[tokio::test]
-async fn postgres_with_reachable_url_is_returned() {
+#[test]
+fn postgres_with_reachable_url_is_returned() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("postgresql://u:p@{}/db", listener.local_addr().unwrap());
-    let found = temp_env::async_with_vars([("DATABASE_URL", Some(url.as_str()))], postgres()).await;
-    let svc = found.expect("reachable DATABASE_URL must resolve");
-    assert_eq!(svc.url(), url);
+    let found = found_by("child_postgres_found", &[("DATABASE_URL", Some(url.as_str()))]);
+    assert_eq!(found, url, "a reachable DATABASE_URL must resolve to itself");
 }
 
 /// The siblings share the policy: an unreachable `REDIS_URL` also skips, in a run that
 /// does not say it binds Redis.
-#[tokio::test]
-async fn redis_with_unreachable_url_reads_as_unavailable() {
+#[test]
+fn redis_with_unreachable_url_reads_as_unavailable() {
     let url = format!("redis://127.0.0.1:{}", unreachable_port());
-    let found = temp_env::async_with_vars(
-        [
+    let found = found_by(
+        "child_redis_found",
+        &[
             ("REDIS_URL", Some(url.as_str())),
             (super::REQUIRE_REDIS_ENV, None),
         ],
-        redis(),
-    )
-    .await;
-    assert!(found.is_none(), "redis() returned Some for an unreachable REDIS_URL");
+    );
+    assert_eq!(found, "none", "redis() returned Some for an unreachable REDIS_URL");
 }
 
 #[test]
