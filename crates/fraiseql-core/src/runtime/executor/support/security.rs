@@ -388,15 +388,22 @@ pub(in super::super) fn refuse_unreadable_where(
         WhereClause::And(clauses) | WhereClause::Or(clauses) => clauses
             .iter()
             .try_for_each(|c| refuse_unreadable_where(schema, type_name, c, security_context)),
+        // A wrapper compares the field of the leaf it holds: an accent-insensitive operator,
+        // a localized label or a hierarchy's node is still a question about that field.
         WhereClause::Not(inner)
         | WhereClause::Typed { inner, .. }
-        | WhereClause::Guarded { inner, .. } => {
+        | WhereClause::Guarded { inner, .. }
+        | WhereClause::InHierarchy { inner, .. }
+        | WhereClause::Localized { inner, .. }
+        | WhereClause::Unaccented { inner, .. } => {
             refuse_unreadable_where(schema, type_name, inner, security_context)
         },
         WhereClause::Field { path, .. } => {
             refuse_unreadable_path(schema, type_name, path, security_context)
         },
-        _ => Ok(()),
+        // A native column comes from an argument the schema author declared, and a key-set
+        // condition is built by the executor: neither is the client's filter.
+        WhereClause::NativeField { .. } | WhereClause::KeyIn { .. } => Ok(()),
     }
 }
 

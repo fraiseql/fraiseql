@@ -1047,21 +1047,67 @@ pub(in super::super) fn guard_relation_filters(
             types: types.clone(),
             inner: Box::new(guard(inner)?),
         },
-        WhereClause::Field { path, .. } => {
-            relation_guards(schema, policy, root_type, path, security_context)?
-                .into_iter()
-                .rev()
-                .fold(clause.clone(), |inner, (under, guard)| WhereClause::Guarded {
-                    under,
-                    guard: Box::new(guard),
-                    inner: Box::new(inner),
-                })
+        WhereClause::InHierarchy { context, inner } => WhereClause::InHierarchy {
+            context: context.clone(),
+            inner:   Box::new(guard(inner)?),
         },
-        // A native column is the root row's own; an already guarded subtree is final; and a
-        // shape this does not know is left to the generators, which refuse what they cannot
-        // render.
-        _ => clause.clone(),
+        WhereClause::Field { path, .. } => {
+            guarded_leaf(schema, policy, root_type, path, clause, security_context)?
+        },
+        // The generator reads the compared field directly under these two, so the guards
+        // go around the whole leaf.
+        WhereClause::Localized { inner, .. } | WhereClause::Unaccented { inner, .. } => {
+            let path = compared_path(inner).ok_or_else(|| FraiseQLError::Validation {
+                message: "a localized or accent-insensitive filter wraps a field comparison"
+                    .to_string(),
+                path:    None,
+            })?;
+            guarded_leaf(schema, policy, root_type, path, clause, security_context)?
+        },
+        // A native column is the root row's own, an already guarded subtree is final, and a
+        // key-set condition is built by the executor, never parsed from a client.
+        WhereClause::NativeField { .. }
+        | WhereClause::Guarded { .. }
+        | WhereClause::KeyIn { .. } => clause.clone(),
     })
+}
+
+/// `leaf`, comparing the field at `path`, inside the guard of every row-gated relation
+/// `path` crosses: the outermost relation's guard outermost.
+fn guarded_leaf(
+    schema: &CompiledSchema,
+    policy: Option<&dyn RLSPolicy>,
+    root_type: &str,
+    path: &[String],
+    leaf: &WhereClause,
+    security_context: Option<&SecurityContext>,
+) -> Result<WhereClause> {
+    Ok(relation_guards(schema, policy, root_type, path, security_context)?
+        .into_iter()
+        .rev()
+        .fold(leaf.clone(), |inner, (under, guard)| WhereClause::Guarded {
+            under,
+            guard: Box::new(guard),
+            inner: Box::new(inner),
+        }))
+}
+
+/// The path of the field a localized or accent-insensitive leaf compares, `None` for a
+/// shape the generator does not render under them.
+fn compared_path(clause: &WhereClause) -> Option<&[String]> {
+    match clause {
+        WhereClause::Field { path, .. } => Some(path),
+        WhereClause::Unaccented { inner, .. } => compared_path(inner),
+        WhereClause::And(_)
+        | WhereClause::Or(_)
+        | WhereClause::Not(_)
+        | WhereClause::NativeField { .. }
+        | WhereClause::Typed { .. }
+        | WhereClause::InHierarchy { .. }
+        | WhereClause::Guarded { .. }
+        | WhereClause::Localized { .. }
+        | WhereClause::KeyIn { .. } => None,
+    }
 }
 
 /// The guard of every to-one relation `path` crosses into a type whose row predicate applies
@@ -1172,7 +1218,13 @@ fn under_path(clause: &WhereClause, under: &[String]) -> WhereClause {
             types: types.clone(),
             inner: Box::new(under_path(inner, under)),
         },
-        other => other.clone(),
+        // Never reached: `reads_only` refuses each of these.
+        WhereClause::NativeField { .. }
+        | WhereClause::InHierarchy { .. }
+        | WhereClause::Guarded { .. }
+        | WhereClause::Localized { .. }
+        | WhereClause::Unaccented { .. }
+        | WhereClause::KeyIn { .. } => clause.clone(),
     }
 }
 
@@ -1182,9 +1234,14 @@ fn reads_only(clause: &WhereClause, paths: &[String]) -> bool {
         WhereClause::Field { path, .. } => path.first().is_some_and(|key| paths.contains(key)),
         WhereClause::And(all) | WhereClause::Or(all) => all.iter().all(|c| reads_only(c, paths)),
         WhereClause::Not(inner) | WhereClause::Typed { inner, .. } => reads_only(inner, paths),
-        // A native column is not in a document, and a shape this does not know reads
-        // something it cannot vouch for.
-        _ => false,
+        // A native column is not in a document, and the rest read through a table, a
+        // locale, a fold or another view that a document projection cannot vouch for.
+        WhereClause::NativeField { .. }
+        | WhereClause::InHierarchy { .. }
+        | WhereClause::Guarded { .. }
+        | WhereClause::Localized { .. }
+        | WhereClause::Unaccented { .. }
+        | WhereClause::KeyIn { .. } => false,
     }
 }
 
@@ -1757,7 +1814,16 @@ fn equalities(clause: &WhereClause, out: &mut Vec<DocumentCondition>) -> bool {
         WhereClause::And(all) => all.iter().all(|c| equalities(c, out)),
         // The declared types steer SQL's casts; the comparison below casts nothing.
         WhereClause::Typed { inner, .. } => equalities(inner, out),
-        _ => false,
+        // Any other comparison, and every other shape, is not an equality on a stored value.
+        WhereClause::Field { .. }
+        | WhereClause::Or(_)
+        | WhereClause::Not(_)
+        | WhereClause::NativeField { .. }
+        | WhereClause::InHierarchy { .. }
+        | WhereClause::Guarded { .. }
+        | WhereClause::Localized { .. }
+        | WhereClause::Unaccented { .. }
+        | WhereClause::KeyIn { .. } => false,
     }
 }
 

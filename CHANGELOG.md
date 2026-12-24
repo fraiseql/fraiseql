@@ -18,6 +18,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **`fraiseql_db::WhereClause` is exhaustive; embedders only.** A `match` over it outside
+  `fraiseql-db` lists every variant and needs no catch-all arm. A variant added to it later
+  is a breaking change, and is announced here as one. A deployment that runs the server
+  binary changes nothing.
+
 - **A WASM function is a component without Wasm GC, exceptions, typed function references
   or the async component ABI.** The WASM runtime's engine now leaves out the Wasm GC
   proposal and its heap (`externref` included), typed function references, exceptions, and
@@ -5033,6 +5038,12 @@ disagreed, and the promise was the part that was wrong.
   way where it registered empty. `registerType` already refused an unannotated class.
 
 ### Security
+
+- **A filter on a localized field, through an accent-insensitive operator or by a
+  hierarchy node is held to the read rules a plain filter is.** A field the caller may not
+  read is refused as a filter however its comparison is written. A filter through a to-one
+  relation into a row-secured type reads the related row only where the caller may read
+  it, as a plain comparison does.
 
 - **An export's terminal error line is sanitized as a buffered read's error is.** An NDJSON
   or CSV export that fails after its first row ends with a terminal line (`{"error":…}`,

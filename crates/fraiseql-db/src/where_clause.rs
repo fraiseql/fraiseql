@@ -60,8 +60,10 @@ struct Discovered {
 ///     },
 /// ]);
 /// ```
+///
+/// The enum is exhaustive: a walk over it lists every variant, so a new one does not compile
+/// until each walk decides what it does with it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub enum WhereClause {
     /// Single field condition.
     Field {

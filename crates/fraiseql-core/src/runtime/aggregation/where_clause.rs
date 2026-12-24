@@ -117,11 +117,15 @@ impl AggregationSqlGenerator {
                     .to_string(),
                 path:    None,
             }),
-            // Reason: non_exhaustive requires catch-all for cross-crate matches
-            _ => Err(crate::FraiseQLError::Validation {
-                message: "Unknown WhereClause variant".to_string(),
-                path:    None,
-            }),
+            // The executor builds these for reads of a type's view, never for a fact table.
+            WhereClause::Guarded { .. } | WhereClause::KeyIn { .. } => {
+                Err(crate::FraiseQLError::Validation {
+                    message: "a row guard or key-set condition is not supported in a \
+                              fact-table aggregate filter"
+                        .to_string(),
+                    path:    None,
+                })
+            },
         }
     }
 

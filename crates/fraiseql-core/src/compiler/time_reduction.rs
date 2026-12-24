@@ -353,8 +353,8 @@ fn mentions(clause: &WhereClause, over: &str) -> bool {
         | WhereClause::Localized { inner, .. }
         | WhereClause::Unaccented { inner, .. } => mentions(inner, over),
         WhereClause::Guarded { guard, inner, .. } => mentions(guard, over) || mentions(inner, over),
-        // Reason: `WhereClause` is non_exhaustive across crates; an unknown kind is refused.
-        _ => true,
+        // Built by the executor, never by a reduction's filter: taken to read it, so refused.
+        WhereClause::KeyIn { .. } => true,
     }
 }
 

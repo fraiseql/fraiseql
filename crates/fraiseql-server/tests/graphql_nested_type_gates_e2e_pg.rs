@@ -47,9 +47,10 @@ use fraiseql_core::{
     prelude::{DatabaseAdapter as _, UserId},
     runtime::{Executor, QueryMatch, RuntimeConfig},
     schema::{
-        ArgumentDefinition, Cardinality, CompiledSchema, FieldDefinition, FieldDenyPolicy,
-        FieldType, InterfaceDefinition, MutationDefinition, MutationOperation, QueryDefinition,
-        Relationship, RoleDefinition, SecurityConfig, TypeDefinition, UnionDefinition,
+        AccentInsensitiveConfig, ArgumentDefinition, Cardinality, CompiledSchema, FieldDefinition,
+        FieldDenyPolicy, FieldType, HierarchyDefinition, InterfaceDefinition, LocaleConfig,
+        LocaleSource, MutationDefinition, MutationOperation, QueryDefinition, Relationship,
+        RoleDefinition, SecurityConfig, TypeDefinition, UnionDefinition,
     },
     security::{
         Authorizer, AuthzDecision, AuthzRequest, CompiledRLSPolicy, ConstrainedPaths,
@@ -2496,5 +2497,220 @@ async fn control_without_a_policy_the_chained_relation_filters_match() {
     ] {
         let out = graphql(&executor, query).await.unwrap_or_else(|e| panic!("{query}: {e}"));
         assert_eq!(root_ids(&out, key), expected, "{query}: {out}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Filters through an accent-insensitive operator, a localized field and a hierarchy
+// ---------------------------------------------------------------------------
+//
+// The parser wraps such a leaf in a node the generator reads (the fold function, the
+// locale chain, the hierarchy table). A filter so wrapped is held to the rules a plain one
+// is: a field the caller may not read is not filtered on, and a path through a to-one into
+// a row-secured type reads the related row only where the caller may read it.
+
+/// The node a team's `path` and `lineage` resolve against: team 1 at `1`, team 2 at `2`.
+const TEAM_NODE_1: &str = "00000000-0000-0000-0000-0000000000b1";
+const TEAM_NODE_2: &str = "00000000-0000-0000-0000-0000000000b2";
+
+/// Each team, and each member's embedded team, also carries `motto` and `label` (its name,
+/// as text and as an `en-US` label), `codename` (the same label, gated) and `path` and
+/// `lineage` (its id, as an ltree path into `tb_team_node`).
+async fn seed_wrapped(adapter: &PostgresAdapter) {
+    let team = |t: &str| {
+        format!(
+            "jsonb_build_object('id', {t}.id, 'tenant_id', {t}.tenant_id, 'name', {t}.name, \
+             'budget', {t}.budget, 'motto', {t}.name, 'label', jsonb_build_object('en-US', \
+             {t}.name), 'codename', jsonb_build_object('en-US', {t}.name), 'path', \
+             {t}.id::text, 'lineage', {t}.id::text)"
+        )
+    };
+    for stmt in [
+        // The extensions and the fold function the accent-insensitive suites also create,
+        // each only where it is missing.
+        "CREATE EXTENSION IF NOT EXISTS unaccent".to_string(),
+        "CREATE EXTENSION IF NOT EXISTS ltree".to_string(),
+        "CREATE SCHEMA IF NOT EXISTS fraiseql".to_string(),
+        "DO $do$ BEGIN IF to_regprocedure('fraiseql.unaccent(text)') IS NULL THEN CREATE \
+         FUNCTION fraiseql.unaccent(text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE \
+         STRICT RETURN public.unaccent('public.unaccent'::regdictionary, $1); END IF; END $do$"
+            .to_string(),
+        format!("CREATE TABLE {SCHEMA}.tb_team_node (id uuid PRIMARY KEY, path ltree NOT NULL)"),
+        format!(
+            "INSERT INTO {SCHEMA}.tb_team_node VALUES ('{TEAM_NODE_1}', '1'), \
+             ('{TEAM_NODE_2}', '2')"
+        ),
+        format!(
+            "CREATE OR REPLACE VIEW {SCHEMA}.v_team AS SELECT t.id, {} AS data FROM \
+             {SCHEMA}.tb_team t",
+            team("t")
+        ),
+        format!(
+            "CREATE OR REPLACE VIEW {SCHEMA}.v_member AS SELECT m.id, jsonb_build_object('id', \
+             m.id, 'tenant_id', m.tenant_id, 'fk_team', m.fk_team, 'team', (SELECT {} FROM \
+             {SCHEMA}.tb_team t WHERE t.id = m.fk_team)) AS data FROM {SCHEMA}.tb_member m",
+            team("t")
+        ),
+    ] {
+        adapter.execute_raw_query(&stmt).await.expect("provision the wrapped fixture");
+    }
+}
+
+/// `filterable("v_user_fk")`, with `Team` carrying the fields [`seed_wrapped`] stores:
+/// `motto` gated, `label` localized, `codename` localized and gated, `path` linked to the
+/// `team_node` hierarchy and `lineage` linked and gated. Accent-insensitive filters are
+/// declared.
+fn wrapped_schema() -> CompiledSchema {
+    let gated = |mut field: FieldDefinition, scope: &str| {
+        field.requires_scope = Some(scope.to_string());
+        field.on_deny = FieldDenyPolicy::Mask;
+        field
+    };
+    let localized = |name: &str| {
+        let mut field = FieldDefinition::nullable(name, FieldType::String);
+        field.localized = true;
+        field
+    };
+    let linked = |name: &str| {
+        let mut field = FieldDefinition::nullable(name, FieldType::Scalar("LTree".to_string()));
+        field.hierarchy = Some("team_node".to_string());
+        field
+    };
+    let mut schema = filterable("v_user_fk");
+    let team = schema.types.iter_mut().find(|t| t.name == "Team").unwrap();
+    team.fields.extend([
+        gated(FieldDefinition::nullable("motto", FieldType::String), "read:motto"),
+        localized("label"),
+        gated(localized("codename"), "read:codename"),
+        linked("path"),
+        gated(linked("lineage"), "read:lineage"),
+    ]);
+    let security = schema.security.as_mut().unwrap();
+    security.add_role(RoleDefinition::new(
+        "teams",
+        ["read:motto", "read:codename", "read:lineage"].map(String::from).to_vec(),
+    ));
+    schema.accent_insensitive = Some(AccentInsensitiveConfig::default());
+    schema.locale = Some(
+        LocaleConfig::new(
+            "en-US",
+            vec!["en-US".to_string()],
+            std::collections::BTreeMap::new(),
+            vec![LocaleSource::Header {
+                header: "accept-language".to_string(),
+            }],
+        )
+        .unwrap(),
+    );
+    schema.hierarchies_config = Some(HashMap::from([(
+        "team_node".to_string(),
+        HierarchyDefinition {
+            table:       format!("{SCHEMA}.tb_team_node"),
+            path_column: "path".to_string(),
+        },
+    )]));
+    schema.build_indexes();
+    schema
+}
+
+async fn wrapped_rig(policy: Policy) -> Option<Executor> {
+    let url = try_database_url()?;
+    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
+    seed(&adapter).await;
+    seed_wrapped(&adapter).await;
+    let schema = wrapped_schema();
+    let config = policy_config(&schema, policy);
+    Some(Executor::with_config(schema, adapter, config))
+}
+
+macro_rules! wrapped_rig_or_skip {
+    ($policy:expr) => {
+        match wrapped_rig($policy).await {
+            Some(executor) => executor,
+            None => {
+                eprintln!("skipping: DATABASE_URL not set");
+                return;
+            },
+        }
+    };
+}
+
+/// The three wrapped filters on a field alice may not read, each matching team 2 alone.
+fn wrapped_unreadable_filters() -> [String; 3] {
+    [
+        r#"{ teams(where: {motto: {aieq: "BLUE"}}) { id } }"#.to_string(),
+        r#"{ teams(where: {codename: {eq: "blue"}}) { id } }"#.to_string(),
+        format!(r#"{{ teams(where: {{lineage: {{descendantOfId: "{TEAM_NODE_2}"}}}}) {{ id }} }}"#),
+    ]
+}
+
+/// The wrapped filters through `Member.team` naming the team called `name`, whose node
+/// is `node`: team 2 (`blue`) is tenant B's, team 1 (`red`) tenant A's.
+fn wrapped_relation_filters(name: &str, node: &str) -> [String; 4] {
+    let upper = name.to_uppercase();
+    [
+        format!(r#"{{ members(where: {{team: {{name: {{aieq: "{upper}"}}}}}}) {{ id }} }}"#),
+        format!(r#"{{ members(where: {{team: {{label: {{eq: "{name}"}}}}}}) {{ id }} }}"#),
+        format!(r#"{{ members(where: {{team: {{label: {{aieq: "{upper}"}}}}}}) {{ id }} }}"#),
+        format!(
+            r#"{{ members(where: {{team: {{path: {{descendantOfId: "{node}"}}}}}}) {{ id }} }}"#
+        ),
+    ]
+}
+
+/// **Reproduction.** A filter on a field alice may not read is refused however its leaf is
+/// wrapped: an accent-insensitive operator, a localized field, an ID-based hierarchy
+/// operator.
+#[tokio::test]
+async fn a_wrapped_filter_on_a_field_the_caller_may_not_read_is_refused() {
+    let executor = wrapped_rig_or_skip!(Policy::None);
+    let mut answered = Vec::new();
+    for query in wrapped_unreadable_filters() {
+        let result = graphql(&executor, &query).await;
+        if !matches!(result, Err(FraiseQLError::Authorization { .. })) {
+            answered.push(format!("{query}: {result:?}"));
+        }
+    }
+    assert!(answered.is_empty(), "answered about a field alice may not read: {answered:#?}");
+}
+
+/// **Reproduction.** Tenant policy: a wrapped filter through `Member.team` cannot match
+/// tenant B's team, as a plain one cannot.
+#[tokio::test]
+async fn a_wrapped_relation_filter_cannot_match_a_team_the_tenant_policy_hides() {
+    let executor = wrapped_rig_or_skip!(Policy::Tenant);
+    let mut wrong = Vec::new();
+    for (name, node, expected) in [
+        ("blue", TEAM_NODE_2, &[][..]),
+        ("red", TEAM_NODE_1, &[1][..]),
+    ] {
+        for query in wrapped_relation_filters(name, node) {
+            match graphql(&executor, &query).await {
+                Ok(out) if root_ids(&out, "members") == expected => {},
+                other => wrong.push(format!("{query}: {other:?}")),
+            }
+        }
+    }
+    // Tenant B's team matches nothing, and tenant A's own still matches: the guard reads the
+    // related row, rather than refusing the filter.
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Control: with no row policy the wrapped relation filters match member 2, and the same
+/// wrappers over readable root fields match team 2: the rig reaches the rows.
+#[tokio::test]
+async fn control_the_wrapped_filters_match_where_nothing_hides_the_row() {
+    let executor = wrapped_rig_or_skip!(Policy::None);
+    for query in wrapped_relation_filters("blue", TEAM_NODE_2) {
+        let out = graphql(&executor, &query).await.unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(root_ids(&out, "members"), [2], "{query}: {out}");
+    }
+    for query in [
+        r#"{ teams(where: {name: {aieq: "BLUE"}}) { id } }"#.to_string(),
+        r#"{ teams(where: {label: {eq: "blue"}}) { id } }"#.to_string(),
+        format!(r#"{{ teams(where: {{path: {{descendantOfId: "{TEAM_NODE_2}"}}}}) {{ id }} }}"#),
+    ] {
+        let out = graphql(&executor, &query).await.unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(root_ids(&out, "teams"), [2], "{query}: {out}");
     }
 }

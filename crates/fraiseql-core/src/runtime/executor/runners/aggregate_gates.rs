@@ -81,9 +81,13 @@ impl<'r> References<'r> {
                 self.add(column, "filter by");
                 Ok(())
             },
-            // `WhereClause` is non-exhaustive; the aggregate and window parsers build none
-            // other. One that cannot be classified is refused, never passed through.
-            _ => Err(FraiseQLError::Validation {
+            // The aggregate and window parsers build none of these. One that cannot be
+            // classified is refused, never passed through.
+            WhereClause::InHierarchy { .. }
+            | WhereClause::Guarded { .. }
+            | WhereClause::Localized { .. }
+            | WhereClause::Unaccented { .. }
+            | WhereClause::KeyIn { .. } => Err(FraiseQLError::Validation {
                 message: "unsupported condition in an aggregate or window filter".to_string(),
                 path:    None,
             }),

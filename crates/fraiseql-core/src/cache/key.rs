@@ -703,9 +703,12 @@ fn hash_where_clause(h: &mut impl Hasher, clause: &WhereClause) {
             h.write_u8(0);
             hash_where_clause(h, predicate);
         },
-        // WhereClause is #[non_exhaustive]; unknown variants get a distinct tag
-        // plus their Debug representation as a conservative fallback.
-        _ => {
+        // Every part of each is hashed, through its Debug representation, under a tag of
+        // its own.
+        WhereClause::NativeField { .. }
+        | WhereClause::InHierarchy { .. }
+        | WhereClause::Localized { .. }
+        | WhereClause::Unaccented { .. } => {
             h.write_u8(b'?');
             h.write(format!("{clause:?}").as_bytes());
         },

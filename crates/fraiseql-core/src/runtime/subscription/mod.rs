@@ -141,13 +141,22 @@ fn collect_eq_conditions(
              delivering unfiltered rows (#596)",
             path.last().map_or("<field>", String::as_str),
         )),
-        // `Or`, `Not`, and `NativeField` (a native-column condition that does not map to
-        // a JSONB event-data key) cannot be enforced as event-stream equality — refuse
-        // rather than silently widen.
-        _ => Err("row-visibility clause uses an `Or`/`Not`/native-column shape that cannot be \
+        // `Or`, `Not`, `NativeField` (a native-column condition that does not map to a
+        // JSONB event-data key) and the wrapped or executor-built shapes cannot be enforced
+        // as event-stream equality — refuse rather than silently widen.
+        WhereClause::Or(_)
+        | WhereClause::Not(_)
+        | WhereClause::NativeField { .. }
+        | WhereClause::InHierarchy { .. }
+        | WhereClause::Guarded { .. }
+        | WhereClause::Localized { .. }
+        | WhereClause::Unaccented { .. }
+        | WhereClause::KeyIn { .. } => {
+            Err("row-visibility clause uses an `Or`/`Not`/native-column shape that cannot be \
                   enforced as event-stream equality — refusing the subscription rather than \
                   delivering unfiltered rows (#596)"
-            .to_string()),
+                .to_string())
+        },
     }
 }
 

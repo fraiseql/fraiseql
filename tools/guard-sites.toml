@@ -6297,6 +6297,11 @@ name = "core-lib-session-header-names"
 crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- schema::compiled::tests::a_session_variable_from_a_credential_header"
 
+[[shard]]
+name = "nested-gates-filters"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test graphql_nested_type_gates_e2e_pg -- --test-threads=1 wrapped relation_filter"
+
 [[site]]
 id = "session-header.refused"
 file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
@@ -6410,3 +6415,34 @@ killers = [
   "a_tenant_session_variable_from_the_servers_api_key_header_is_refused_at_registration",
 ]
 shard = "server-lib-session-header-names"
+
+[[site]]
+id = "read-rules.filter.wrapped-leaf"
+file = "crates/fraiseql-core/src/runtime/executor/support/security.rs"
+function = "refuse_unreadable_where"
+anchor = "        | WhereClause::InHierarchy { inner, .. }\n        | WhereClause::Localized { inner, .. }\n        | WhereClause::Unaccented { inner, .. } => {\n            refuse_unreadable_where(schema, type_name, inner, security_context)\n        },"
+mutant = "        => {\n            refuse_unreadable_where(schema, type_name, inner, security_context)\n        },\n        WhereClause::InHierarchy { .. }\n        | WhereClause::Localized { .. }\n        | WhereClause::Unaccented { .. } => Ok(()),"
+killers = ["a_wrapped_filter_on_a_field_the_caller_may_not_read_is_refused"]
+shard = "nested-gates-filters"
+
+[[site]]
+id = "read-rules.relation-filter.hierarchy"
+file = "crates/fraiseql-core/src/runtime/executor/runners/query_nested.rs"
+function = "guard_relation_filters"
+anchor = "            context: context.clone(),\n            inner:   Box::new(guard(inner)?),"
+mutant = "            context: context.clone(),\n            inner:   inner.clone(),"
+killers = [
+  "a_wrapped_relation_filter_cannot_match_a_team_the_tenant_policy_hides",
+]
+shard = "nested-gates-filters"
+
+[[site]]
+id = "read-rules.relation-filter.compared-leaf"
+file = "crates/fraiseql-core/src/runtime/executor/runners/query_nested.rs"
+function = "guard_relation_filters"
+anchor = "            })?;\n            guarded_leaf(schema, policy, root_type, path, clause, security_context)?"
+mutant = "            })?;\n            {\n                let _ = path;\n                clause.clone()\n            }"
+killers = [
+  "a_wrapped_relation_filter_cannot_match_a_team_the_tenant_policy_hides",
+]
+shard = "nested-gates-filters"
