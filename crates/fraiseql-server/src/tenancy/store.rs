@@ -44,6 +44,9 @@ pub enum TenantChange {
     DomainMapped(String),
     /// This domain no longer maps to the tenant.
     DomainUnmapped(String),
+    /// The tenant's purge begins: it is not served again, and is deleted once its schema
+    /// is dropped. Refused while a domain maps to it.
+    PurgeStarted,
 }
 
 impl TenantChange {
@@ -58,6 +61,7 @@ impl TenantChange {
             Self::Removed => TenantEventKind::Deleted,
             Self::DomainMapped(_) => TenantEventKind::DomainMapped,
             Self::DomainUnmapped(_) => TenantEventKind::DomainUnmapped,
+            Self::PurgeStarted => TenantEventKind::PurgeStarted,
         }
     }
 }

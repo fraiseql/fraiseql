@@ -65,6 +65,15 @@ BEGIN
         CREATE INDEX idx_tenant_domain_tenant
             ON fraiseql_control.tb_tenant_domain (tenant_key);
     END IF;
+    -- A tenant whose purge began: never served again, deleted once its schema is dropped.
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'fraiseql_control.tb_tenant'::regclass
+          AND attname = 'purging' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE fraiseql_control.tb_tenant
+            ADD COLUMN purging BOOLEAN NOT NULL DEFAULT false;
+    END IF;
     IF to_regclass('fraiseql_control.idx_tenant_event_tenant') IS NULL THEN
         CREATE INDEX idx_tenant_event_tenant
             ON fraiseql_control.tb_tenant_event (tenant_key, pk_tenant_event DESC);
@@ -158,7 +167,7 @@ async fn write_change(
             let (schema, connection_ref, quota) = columns(record)?;
             let result = sqlx::query(
                 "UPDATE fraiseql_control.tb_tenant SET schema = $2, connection_ref = $3, \
-                 quota = $4, updated_at = now() WHERE tenant_key = $1",
+                 quota = $4, updated_at = now() WHERE tenant_key = $1 AND NOT purging",
             )
             .bind(key)
             .bind(schema)
@@ -172,7 +181,7 @@ async fn write_change(
         TenantChange::Suspended | TenantChange::Resumed => {
             let result = sqlx::query(
                 "UPDATE fraiseql_control.tb_tenant SET suspended = $2, updated_at = now() \
-                 WHERE tenant_key = $1",
+                 WHERE tenant_key = $1 AND NOT purging",
             )
             .bind(key)
             .bind(matches!(change, TenantChange::Suspended))
@@ -213,8 +222,51 @@ async fn write_change(
             .map_err(|e| database(&e))?;
             one_row(&result, key, "the domain removal")?;
         },
+        TenantChange::PurgeStarted => {
+            // Refused while a domain maps to the tenant, whichever server mapped it: its
+            // schema is not dropped while requests can still be routed to it.
+            let result = sqlx::query(
+                "UPDATE fraiseql_control.tb_tenant SET purging = true, updated_at = now() \
+                 WHERE tenant_key = $1 AND NOT EXISTS ( \
+                     SELECT 1 FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1)",
+            )
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| database(&e))?;
+            if result.rows_affected() == 0 {
+                refuse_purge_while_mapped(tx, key).await?;
+            }
+            one_row(&result, key, "the purge")?;
+        },
     }
     Ok(())
+}
+
+/// Refuse `key`'s purge, naming each domain the registry maps to it, when there is one.
+async fn refuse_purge_while_mapped(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+) -> fraiseql_error::Result<()> {
+    let mapped: Vec<String> = sqlx::query_scalar(
+        "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1 \
+         ORDER BY domain COLLATE \"C\"",
+    )
+    .bind(key)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| database(&e))?;
+    if mapped.is_empty() {
+        return Ok(());
+    }
+    Err(FraiseQLError::Conflict {
+        message: format!(
+            "tenant '{key}' still has domains mapped to it in the tenant registry: {}. \
+             Remove each with DELETE /api/v1/admin/domains/{{domain}} first, on any server \
+             sharing the registry.",
+            mapped.join(", ")
+        ),
+    })
 }
 
 /// Insert `event` for `key` inside `tx`.
@@ -251,6 +303,8 @@ pub struct StoredTenant {
     pub record:    Result<TenantRecord, String>,
     /// Whether it was suspended.
     pub suspended: bool,
+    /// Whether its purge began: it is never served, and its purge is finished instead.
+    pub purging:   bool,
 }
 
 /// Everything the registry holds, as the boot reads it back.
@@ -261,6 +315,9 @@ pub struct StoredTenants {
     /// Every domain and the tenant it maps to, by domain.
     pub domains: Vec<(String, String)>,
 }
+
+/// A `tb_tenant` row as the boot reads it.
+type StoredRow = (String, serde_json::Value, serde_json::Value, serde_json::Value, bool, bool);
 
 impl PgTenantStore {
     /// Read back every stored tenant and domain, as one snapshot.
@@ -274,14 +331,13 @@ impl PgTenantStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| database(&e))?;
-        let rows: Vec<(String, serde_json::Value, serde_json::Value, serde_json::Value, bool)> =
-            sqlx::query_as(
-                "SELECT tenant_key, schema, connection_ref, quota, suspended \
+        let rows: Vec<StoredRow> = sqlx::query_as(
+            "SELECT tenant_key, schema, connection_ref, quota, suspended, purging \
                  FROM fraiseql_control.tb_tenant ORDER BY tenant_key COLLATE \"C\"",
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| database(&e))?;
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| database(&e))?;
         let domains: Vec<(String, String)> = sqlx::query_as(
             "SELECT domain, tenant_key FROM fraiseql_control.tb_tenant_domain \
              ORDER BY domain COLLATE \"C\"",
@@ -293,10 +349,11 @@ impl PgTenantStore {
 
         let tenants = rows
             .into_iter()
-            .map(|(key, schema, connection_ref, quota, suspended)| StoredTenant {
+            .map(|(key, schema, connection_ref, quota, suspended, purging)| StoredTenant {
                 key,
                 record: verify(schema, connection_ref, quota),
                 suspended,
+                purging,
             })
             .collect();
         Ok(StoredTenants { tenants, domains })
@@ -383,6 +440,16 @@ impl TenantStore for PgTenantStore {
                 let mapped_here = owner.as_deref() == Some(key);
                 Ok(mapped_here == matches!(change, TenantChange::DomainMapped(_)))
             },
+            TenantChange::PurgeStarted => {
+                let purging: Option<bool> = sqlx::query_scalar(
+                    "SELECT purging FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
+                )
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| database(&e))?;
+                Ok(purging == Some(true))
+            },
         }
     }
 }
@@ -397,6 +464,7 @@ fn event_kind(label: &str) -> fraiseql_error::Result<TenantEventKind> {
         "deleted" => TenantEventKind::Deleted,
         "domain_mapped" => TenantEventKind::DomainMapped,
         "domain_unmapped" => TenantEventKind::DomainUnmapped,
+        "purge_started" => TenantEventKind::PurgeStarted,
         other => {
             return Err(FraiseQLError::database(format!(
                 "tenant registry: an event names the unknown kind '{other}'"

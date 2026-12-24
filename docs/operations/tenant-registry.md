@@ -21,12 +21,18 @@ is set, and `admin_token` otherwise:
 | Route | Effect |
 |---|---|
 | `PUT /api/v1/admin/tenants/{key}` | Register a tenant, or replace its registration: schema, connection, quota and budgets |
-| `DELETE /api/v1/admin/tenants/{key}` | Remove the tenant. While domains map to it, the answer is 409 naming them: remove each mapping first |
+| `DELETE /api/v1/admin/tenants/{key}` | Remove the tenant. While domains map to it, the answer is 409 naming them: remove each mapping first. With `?purge=true`, a schema-isolated tenant's schema is dropped too (see [Purging a tenant](#purging-a-tenant)) |
 | `POST /api/v1/admin/tenants/{key}/suspend`, `…/resume` | Refuse the tenant's requests (503 with `Retry-After`), or serve them again |
 | `PUT /api/v1/admin/domains/{domain}` | Map a `Host` to a tenant key: `{"tenant_key": "acme"}`, replacing the domain's mapping if it has one; 400 when `{domain}` is not a host name |
 | `DELETE /api/v1/admin/domains/{domain}` | Remove the mapping |
 | `GET /api/v1/admin/tenants`, `…/{key}`, `…/{key}/health`, `…/{key}/events` | Read the registry and the tenant lifecycle events |
 | `GET /api/v1/admin/domains` | Read the domain mappings |
+
+A tenant's `status` is `active`, `suspended`, `held` (stored, not restored: see
+[Held tenants](#held-tenants)) or `purging` (its purge began and is not finished: see
+[Purging a tenant](#purging-a-tenant)). Its events, on `…/{key}/events`, are `created`,
+`config_changed`, `suspended`, `resumed`, `deleted`, `domain_mapped`, `domain_unmapped` and
+`purge_started`.
 
 The request bodies are described with the features that use them:
 [tenant storage quota](tenant-storage-quota.md), [actor cost budgets](actor-policies.md),
@@ -101,6 +107,22 @@ answers: a change the registry holds is applied and answered as made, and one it
 hold answers 503. When the registry cannot be read back either, the answer is 503 with the
 code `CHANGE_OUTCOME_UNKNOWN`: the server serves the tenant as before the change, and the
 tenant's events show whether the change was stored.
+
+### Purging a tenant
+
+`DELETE …/tenants/{key}?purge=true` records that the tenant's purge began and stops
+serving it, then drops its schema, then deletes its registration. The registry refuses to
+begin a purge while a domain maps to the tenant, whichever replica mapped it: the answer
+is 409 naming each domain to remove first, and nothing is dropped.
+
+A purge that stops partway, because the schema could not be dropped or the registration
+could not be deleted, leaves the tenant with the status `purging`: it is never served
+again, and is not registered again, suspended or resumed. Send the same `DELETE` again to
+finish it. A server that starts finishes every purge it finds begun; when the tenant's
+database does not answer, the tenant is held and the purge finishes once it answers.
+
+The registry's table gains a `purging` column for this. The server adds it at boot, as
+it creates the registry's tables.
 
 A domain maps to a stored tenant through a foreign key: the registry refuses to delete a
 tenant while a domain maps to it, as the API does. A domain is stored as a request's

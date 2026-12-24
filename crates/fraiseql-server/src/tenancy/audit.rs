@@ -33,6 +33,9 @@ pub enum TenantEventKind {
     DomainMapped,
     /// A domain mapped to the tenant was removed.
     DomainUnmapped,
+    /// The tenant's purge began: it is no longer served, and its schema is dropped before
+    /// it is deleted.
+    PurgeStarted,
 }
 
 impl TenantEventKind {
@@ -47,6 +50,7 @@ impl TenantEventKind {
             Self::Deleted => "deleted",
             Self::DomainMapped => "domain_mapped",
             Self::DomainUnmapped => "domain_unmapped",
+            Self::PurgeStarted => "purge_started",
         }
     }
 }

@@ -310,6 +310,46 @@ async fn a_read_back_reads_its_own_tenant_alone() {
     assert!(!other_holds(created("acme", 4)).await, "another tenant's registration");
     assert!(!other_holds(TenantChange::Suspended).await, "another tenant's suspension");
     assert!(other_holds(TenantChange::Removed).await, "a tenant never stored is removed");
+
+    rig.apply("acme", TenantChange::PurgeStarted).await.unwrap();
+    assert!(acme_holds(TenantChange::PurgeStarted).await, "its own purge");
+    assert!(!other_holds(TenantChange::PurgeStarted).await, "another tenant's purge");
+}
+
+/// A purge marks the tenant it names, and no other; only that tenant's own domains refuse
+/// it, and the refusal names those alone.
+#[tokio::test]
+async fn a_purge_marks_its_own_tenant_and_only_its_own_domains_refuse_it() {
+    let Some(rig) = Rig::new("treg_purge_own").await else {
+        return;
+    };
+    for key in ["acme", "globex", "initech"] {
+        rig.apply(key, created(key, 1)).await.unwrap();
+    }
+    let mapped = |d: &str| TenantChange::DomainMapped(d.to_string());
+    rig.apply("globex", mapped("globex.example")).await.unwrap();
+    rig.apply("initech", mapped("initech.example")).await.unwrap();
+
+    let purged = rig.apply("acme", TenantChange::PurgeStarted).await;
+    assert!(purged.is_ok(), "another tenant's domain does not refuse it: {purged:?}");
+    let admin = rig.admin().await;
+    let purging: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT tenant_key, purging FROM fraiseql_control.tb_tenant ORDER BY tenant_key",
+    )
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+    let purging: Vec<(&str, bool)> = purging.iter().map(|(k, p)| (k.as_str(), *p)).collect();
+    assert_eq!(purging, [("acme", true), ("globex", false), ("initech", false)]);
+
+    let refused = rig.apply("initech", TenantChange::PurgeStarted).await.unwrap_err();
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("initech.example"), "its own domain is named: {refused}");
+    assert!(
+        !refused.contains("globex.example"),
+        "another tenant's domain is named: {refused}"
+    );
 }
 
 /// RESTRICT: a tenant with a domain is not deleted, and its domain still maps to it.

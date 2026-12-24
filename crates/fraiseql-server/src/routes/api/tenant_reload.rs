@@ -3,7 +3,8 @@
 //! Before the listener opens, every tenant the registry holds is registered again through
 //! the checks and the pool build a registration takes, with its domains and its
 //! suspension. A tenant that cannot be served is held, with the reason, instead of
-//! dropped.
+//! dropped. A tenant whose purge began is never served: its purge is finished instead, now
+//! or, when its database does not answer, by the retry.
 
 use std::sync::Arc;
 
@@ -15,10 +16,11 @@ use super::tenant_admin::{OpenFailure, check_registration, open_tenant};
 use crate::{
     routes::graphql::AppState,
     tenancy::{
+        audit::AuditActor,
         pg_store::{PgTenantStore, StoredTenant},
         pool_factory::TenantPoolConfig,
         registry::{HeldTenant, HoldReason, ServedAgain},
-        store::TenantRecord,
+        store::{TenantChange, TenantRecord},
     },
 };
 
@@ -49,6 +51,12 @@ pub async fn restore(state: &AppState, store: &PgTenantStore) -> Result<Vec<Held
     let (mut served, mut held) = (0_usize, 0_usize);
     let mut pending = Vec::new();
     for tenant in stored.tenants {
+        if tenant.purging {
+            if let Some(held) = finish_stored_purge(state, tenant).await {
+                pending.push(held);
+            }
+            continue;
+        }
         match build_executor(state, &tenant).await {
             Ok((executor, record)) => {
                 registry.upsert_with_quota(&tenant.key, executor, record.quota.clone());
@@ -107,6 +115,12 @@ pub async fn retry(state: AppState, mut pending: Vec<HeldForRetry>, interval: st
             if registry.held(key).as_ref() != Some(&held.seen) {
                 continue;
             }
+            if held.seen.purging {
+                if !retry_purge(&state, &held).await {
+                    again.push(held);
+                }
+                continue;
+            }
             let outcome = match build_executor(&state, &held.tenant).await {
                 Ok((executor, record)) => Ok(ServedAgain {
                     executor,
@@ -130,6 +144,101 @@ pub async fn retry(state: AppState, mut pending: Vec<HeldForRetry>, interval: st
             }
         }
         pending = again;
+    }
+}
+
+/// Who finishes a purge the boot or the retry takes over: the server itself.
+fn system_actor() -> AuditActor {
+    AuditActor {
+        id:         Some("fraiseql".to_string()),
+        actor_type: Some(fraiseql_core::security::ActorType::SystemJob.as_str().to_string()),
+        acting_for: None,
+    }
+}
+
+/// Drop `key`'s schema through `executor`, then delete its stored registration.
+async fn purge(state: &AppState, key: &str, executor: &Executor) -> Result<(), String> {
+    crate::tenancy::destroy_tenant_schema(key, executor)
+        .await
+        .map_err(|e| format!("its schema could not be dropped: {e}"))?;
+    let store = state
+        .tenant_store()
+        .ok_or_else(|| "this server has no tenant store".to_string())?;
+    let schema = crate::tenancy::schema_isolation::tenant_schema_name(key).ok();
+    let payload = serde_json::json!({
+        "purged": true,
+        "schema_retained": null,
+        "schema_dropped": schema,
+        "finished_by": "boot",
+    });
+    store
+        .apply(key, TenantChange::Removed, &system_actor(), Some(payload))
+        .await
+        .map_err(|e| format!("its registration could not be deleted: {e}"))
+}
+
+/// Finish the purge of `tenant`, whose purge began before this boot. Returns it held for
+/// the retry when its database does not answer.
+///
+/// When the purge cannot be finished, the tenant is registered as purging, never served,
+/// and the next `DELETE ?purge=true` finishes it.
+async fn finish_stored_purge(state: &AppState, tenant: StoredTenant) -> Option<HeldForRetry> {
+    let registry = state.tenant_registry()?;
+    let key = tenant.key.clone();
+    match build_executor(state, &tenant).await {
+        Ok((executor, record)) => {
+            if let Err(reason) = purge(state, &key, &executor).await {
+                warn!(tenant_key = %key, reason, "a purge begun before this boot is not finished");
+                registry.upsert_with_quota(&key, executor, record.quota.clone());
+                if let Err(e) = registry.mark_purging(&key) {
+                    warn!(tenant_key = %key, error = %e, "a purging tenant could not be marked");
+                }
+            } else {
+                info!(tenant_key = %key, "a purge begun before this boot is finished");
+            }
+            None
+        },
+        Err(reason) => {
+            warn!(
+                tenant_key = %key,
+                reason = reason.detail(),
+                "a purge begun before this boot waits for its database"
+            );
+            let schema = crate::tenancy::schema_isolation::tenant_schema_name(&key).ok();
+            if !registry.hold_purging(&key, reason, schema) {
+                return None;
+            }
+            let seen = registry.held(&key)?;
+            Some(HeldForRetry { tenant, seen })
+        },
+    }
+}
+
+/// Try again to finish `held`'s purge. Returns `false` while it is still to be tried.
+async fn retry_purge(state: &AppState, held: &HeldForRetry) -> bool {
+    let key = held.tenant.key.as_str();
+    let Ok((executor, _)) = build_executor(state, &held.tenant).await else {
+        return false;
+    };
+    // Admin changes to the key wait for this one.
+    let _key = state.tenant_key_locks.lock(key).await;
+    let Some(registry) = state.tenant_registry() else {
+        return true;
+    };
+    if registry.held(key).as_ref() != Some(&held.seen) {
+        return true;
+    }
+    match purge(state, key, &executor).await {
+        Ok(()) => {
+            if registry.remove(key).is_ok() {
+                info!(tenant_key = %key, "a held tenant's purge is finished");
+            }
+            true
+        },
+        Err(reason) => {
+            warn!(tenant_key = %key, reason, "a held tenant's purge is not finished");
+            false
+        },
     }
 }
 

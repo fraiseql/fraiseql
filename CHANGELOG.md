@@ -2382,6 +2382,11 @@ disagreed, and the promise was the part that was wrong.
   **Migration:** code that names a handler's error type names `SchemaReadRefusal`. A
   deployment that runs the server binary changes nothing.
 
+- **`TenantChange::PurgeStarted`, `TenantEventKind::PurgeStarted` and
+  `TenantStatus::Purging` are new variants; embedders only.** The three enums are not
+  `#[non_exhaustive]`.
+  **Migration:** an exhaustive `match` over one of them adds the new arm.
+
 ### Added
 
 - **`admission::admit`, with `RequestFacts` and `Admitted`; embedders only (#1643).**
@@ -3797,6 +3802,9 @@ disagreed, and the promise was the part that was wrong.
   limit window of zero seconds and an endpoint budget of zero requests, as a project config
   did.
 
+- **The tenant registry table gains a `purging` column.** The server adds it at boot, as
+  it creates the registry's tables. Nothing is run by hand.
+
 ### Fixed
 
 - **`not` over `array_overlaps` leaves out a row whose array is null or absent
@@ -5086,6 +5094,15 @@ disagreed, and the promise was the part that was wrong.
     for both tenants it touches.
   - A change whose registry write answers an error is read back before it is answered: as
     made when the registry holds it, as not changed when it does not.
+
+- **A purge is recorded before its schema is dropped, and is finished if it stops.**
+  `DELETE …?purge=true` records the purge, stops serving the tenant, drops its schema, then
+  deletes its registration.
+  - While a domain maps to the tenant, it is refused with 409 naming each domain, and
+    nothing is dropped.
+  - A purge that stops partway leaves the tenant `purging`: it is never served, and is not
+    registered again, suspended or resumed. The same `DELETE` finishes it, and so does a
+    server start.
 
 ### Security
 

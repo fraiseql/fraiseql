@@ -167,6 +167,46 @@ async fn tenant_registry_boot_builds_the_pinned_shape() {
     boot_builds_the_pinned_shape(&TENANT_REGISTRY).await;
 }
 
+/// A registry created before tenants could be purging gains the column at boot, its rows
+/// none of them purging.
+#[tokio::test]
+async fn tenant_registry_boot_adds_purging_to_an_older_registry() {
+    let Some(db) = fresh_database("tenant_registry_older").await else {
+        eprintln!("SKIP tenant_registry_older: no postgres");
+        return;
+    };
+    let pool = db.pool().await;
+    sqlx::raw_sql(
+        "CREATE SCHEMA fraiseql_control;
+         CREATE TABLE fraiseql_control.tb_tenant (
+             tenant_key     TEXT PRIMARY KEY,
+             schema         JSONB NOT NULL,
+             connection_ref JSONB NOT NULL,
+             quota          JSONB NOT NULL,
+             suspended      BOOLEAN NOT NULL DEFAULT false,
+             created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+             updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+         );
+         INSERT INTO fraiseql_control.tb_tenant (tenant_key, schema, connection_ref, quota)
+         VALUES ('acme', '{}', '{}', '{}');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    apply(pool.clone(), TENANT_REGISTRY_SCHEMA_SQL).await.unwrap();
+
+    let purging: bool = sqlx::query_scalar(
+        "SELECT purging FROM fraiseql_control.tb_tenant WHERE tenant_key = 'acme'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert!(!purging, "a tenant stored before purges existed is not purging");
+}
+
 #[tokio::test]
 async fn token_revocation_second_boot_waits_on_nothing() {
     second_boot_waits_on_nothing(&TOKEN_REVOCATION).await;

@@ -1097,6 +1097,42 @@ killers = ["a_read_back_reads_its_own_tenant_alone"]
 shard = "tenant-registry"
 
 [[site]]
+id = "tenant-sql.tenancy.pg_store.holds.purge"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "holds"
+anchor = "SELECT purging FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
+mutant = "SELECT purging FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_read_back_reads_its_own_tenant_alone"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.write_change.purge"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "WHERE tenant_key = $1 AND NOT EXISTS ("
+mutant = "WHERE (tenant_key = $1 OR TRUE) AND NOT EXISTS ("
+killers = ["a_purge_marks_its_own_tenant_and_only_its_own_domains_refuse_it"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.write_change.purge_mapped"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "write_change"
+anchor = "tb_tenant_domain WHERE tenant_key = $1)"
+mutant = "tb_tenant_domain WHERE (tenant_key = $1 OR TRUE))"
+killers = ["a_purge_marks_its_own_tenant_and_only_its_own_domains_refuse_it"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.refuse_purge_while_mapped"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "refuse_purge_while_mapped"
+anchor = "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1"
+mutant = "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_purge_marks_its_own_tenant_and_only_its_own_domains_refuse_it"]
+shard = "tenant-registry"
+
+[[site]]
 id = "tenant-sql.local_password.reset.start_password_reset"
 file = "crates/fraiseql-auth/src/local_password/reset.rs"
 function = "start_password_reset"

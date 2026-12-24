@@ -25,7 +25,7 @@ use crate::{
         connection_ref::TenantConnectionRef,
         key::normalise_host,
         pool_factory::TenantPoolConfig,
-        registry::{ActorCostBudget, TenantQuota},
+        registry::{ActorCostBudget, TenantQuota, TenantStatus},
         store::{TenantChange, TenantRecord},
     },
 };
@@ -179,7 +179,9 @@ async fn to_the_end<T: Send + 'static>(
 /// What is served follows what the store holds. When the write answers an error, the store
 /// is read back, since the transaction may have committed and its answer been lost: a
 /// change it holds is applied and answered as made, one it does not hold answers 503 and
-/// `apply` never runs. A store that cannot be read back either answers
+/// `apply` never runs. A change the store refuses before committing anything (a purge while
+/// a domain maps to the tenant) answers 409 with the store's reason, and `apply` never
+/// runs. A store that cannot be read back either answers
 /// [`CHANGE_OUTCOME_UNKNOWN`] (503), and memory is left as it was. Without a store, the
 /// event goes to the audit log after `apply`, and a failure there is only logged.
 async fn write_through(
@@ -195,6 +197,10 @@ async fn write_through(
         let Err(e) = store.apply(key, change.clone(), &actor, payload).await else {
             return apply();
         };
+        // A refusal the store answers before committing anything: nothing to read back.
+        if let fraiseql_error::FraiseQLError::Conflict { message } = e {
+            return Err(ApiError::conflict(message));
+        }
         tracing::warn!(tenant_key = %key, error = %e, "tenant store write failed");
         return match read_back(store.as_ref(), key, &change).await {
             Some(true) => {
@@ -513,6 +519,7 @@ async fn upsert_tenant(
     // Held from before the pool is built and the schema provisioned, so a deletion of the
     // key cannot run between the provisioning and the registration.
     let _key = state.tenant_key_locks.lock(&key).await;
+    refuse_purging(registry, &key)?;
 
     let factory = state
         .tenant_executor_factory()
@@ -875,6 +882,9 @@ async fn delete_tenant(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
     let _key = state.tenant_key_locks.lock(&key).await;
+    if !params.purge {
+        refuse_purging(registry, &key)?;
+    }
 
     if let Some(hold) = registry.held(&key) {
         return delete_held_tenant(&state, key, params.purge, &ctx, hold.schema).await;
@@ -902,11 +912,17 @@ async fn delete_tenant(
         .map_err(|e| ApiError::validation_error(e.to_string()))?;
 
     let dropped = if params.purge {
-        // Irreversible, and explicitly asked for. Do it before deregistering, so a
-        // failure leaves the tenant intact and retryable through this same endpoint.
-        crate::tenancy::destroy_tenant_schema(&key, &executor)
-            .await
-            .map_err(|e| ApiError::internal_error(format!("failed to drop tenant schema: {e}")))?;
+        // Irreversible, and explicitly asked for. The purge is recorded first and the
+        // tenant is no longer served, so a drop that fails, or a deletion the registry
+        // refuses after it, leaves a tenant that is never served again over a schema that
+        // may be gone, and that this same request or the next boot finishes.
+        begin_purge(&state, registry, &key, &ctx, schema_name.as_deref()).await?;
+        crate::tenancy::destroy_tenant_schema(&key, &executor).await.map_err(|e| {
+            ApiError::internal_error(format!(
+                "tenant '{key}' is being purged and is no longer served, but its schema \
+                 could not be dropped: {e}. Send DELETE ?purge=true again to finish."
+            ))
+        })?;
         schema_name.clone()
     } else {
         None
@@ -926,7 +942,21 @@ async fn delete_tenant(
             .remove(&key)
             .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
     })
-    .await?;
+    .await
+    .map_err(|e| {
+        if !params.purge {
+            return e;
+        }
+        ApiError::new(
+            format!(
+                "tenant '{key}' is being purged and is no longer served: its schema was \
+                 dropped, and its registration could not be deleted ({}). Send DELETE \
+                 ?purge=true again to finish.",
+                e.error
+            ),
+            e.code,
+        )
+    })?;
     info!(
         tenant_key = %key,
         purged = params.purge,
@@ -974,6 +1004,15 @@ async fn delete_held_tenant(
     schema: Option<String>,
 ) -> Result<Json<TenantResponse>, ApiError> {
     refuse_while_domains_map_to(state, &key)?;
+    if purge && registry_of(state)?.held(&key).is_some_and(|held| held.purging) {
+        return Err(ApiError::new(
+            format!(
+                "tenant '{key}' is being purged and is no longer served, but its database \
+                 cannot be reached: its purge finishes once it answers again."
+            ),
+            "SERVICE_UNAVAILABLE",
+        ));
+    }
     if purge {
         return Err(ApiError::conflict(format!(
             "tenant '{key}' is held: its database cannot be reached, so its schema cannot be \
@@ -1007,6 +1046,53 @@ async fn delete_held_tenant(
         schema_retained: schema,
         schema_dropped: None,
     }))
+}
+
+/// The tenant registry, when multi-tenant mode is on.
+fn registry_of(state: &AppState) -> Result<&crate::tenancy::TenantExecutorRegistry, ApiError> {
+    state
+        .tenant_registry()
+        .map(Arc::as_ref)
+        .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))
+}
+
+/// Refuse every change but its purge to a tenant whose purge began: it is never served
+/// again, so it is not registered again, suspended, resumed, or deleted with its schema left.
+fn refuse_purging(
+    registry: &crate::tenancy::TenantExecutorRegistry,
+    key: &str,
+) -> Result<(), ApiError> {
+    let purging = registry.tenant_status(key).is_ok_and(|s| s == TenantStatus::Purging)
+        || registry.held(key).is_some_and(|held| held.purging);
+    if !purging {
+        return Ok(());
+    }
+    Err(ApiError::conflict(format!(
+        "tenant '{key}' is being purged: it is no longer served. Send \
+         DELETE /api/v1/admin/tenants/{key}?purge=true to finish."
+    )))
+}
+
+/// Record that `key`'s purge begins and stop serving it, unless an earlier purge already
+/// did. The registry refuses it while a domain maps to the tenant, whichever server
+/// mapped it, and nothing is dropped then.
+async fn begin_purge(
+    state: &AppState,
+    registry: &crate::tenancy::TenantExecutorRegistry,
+    key: &str,
+    ctx: &OptionalSecurityContext,
+    schema: Option<&str>,
+) -> Result<(), ApiError> {
+    if registry.tenant_status(key).is_ok_and(|s| s == TenantStatus::Purging) {
+        return Ok(());
+    }
+    let payload = serde_json::json!({ "schema": schema });
+    write_through(state, key, TenantChange::PurgeStarted, ctx, Some(payload), || {
+        registry
+            .mark_purging(key)
+            .map_err(|_| ApiError::not_found(format!("tenant '{key}'")))
+    })
+    .await
 }
 
 /// Refuse a lifecycle change of a held tenant: it is not served, so there is nothing to
@@ -1052,6 +1138,7 @@ async fn suspend_tenant(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     let _key = state.tenant_key_locks.lock(&key).await;
+    refuse_purging(registry, &key)?;
     refuse_held(registry, &key)?;
     known(registry, &key)?;
     write_through(&state, &key, TenantChange::Suspended, &ctx, None, || {
@@ -1093,6 +1180,7 @@ async fn resume_tenant(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     let _key = state.tenant_key_locks.lock(&key).await;
+    refuse_purging(registry, &key)?;
     refuse_held(registry, &key)?;
     known(registry, &key)?;
     write_through(&state, &key, TenantChange::Resumed, &ctx, None, || {

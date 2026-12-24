@@ -1,5 +1,6 @@
 column fraiseql_control.tb_tenant.connection_ref jsonb not null
 column fraiseql_control.tb_tenant.created_at timestamp with time zone not null default now()
+column fraiseql_control.tb_tenant.purging boolean not null default false
 column fraiseql_control.tb_tenant.quota jsonb not null
 column fraiseql_control.tb_tenant.schema jsonb not null
 column fraiseql_control.tb_tenant.suspended boolean not null default false

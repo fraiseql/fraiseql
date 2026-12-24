@@ -39,6 +39,9 @@ pub enum TenantStatus {
     /// `Retry-After` until it is restored, registered again or deleted. Reported, never
     /// stored on an entry: a held tenant has no executor.
     Held      = 2,
+    /// Tenant's purge began and is not finished: it is never served again, and its next
+    /// `DELETE ?purge=true` or the next boot finishes it.
+    Purging   = 3,
 }
 
 impl TenantStatus {
@@ -46,6 +49,7 @@ impl TenantStatus {
         match v {
             1 => Self::Suspended,
             2 => Self::Held,
+            3 => Self::Purging,
             _ => Self::Active,
         }
     }
@@ -57,6 +61,7 @@ impl TenantStatus {
             Self::Active => "active",
             Self::Suspended => "suspended",
             Self::Held => "held",
+            Self::Purging => "purging",
         }
     }
 }
@@ -68,7 +73,8 @@ impl TenantStatus {
 /// database adapter, so it cannot hold a [`TenantExecutorRegistry`] directly. This trait lets it
 /// consult tenant suspension status through a trait object (M-tenant-ws-suspended).
 pub trait TenantStatusSource: Send + Sync {
-    /// Returns `true` if the named tenant is currently **suspended**.
+    /// Returns `true` if the named tenant is currently **suspended**, or its purge began: a
+    /// tenant being purged is never served again.
     ///
     /// An unknown / unregistered tenant is reported as not suspended (active):
     /// unknown-tenant rejection is governed separately by the registry's
@@ -78,7 +84,10 @@ pub trait TenantStatusSource: Send + Sync {
 
 impl TenantStatusSource for TenantExecutorRegistry {
     fn is_suspended(&self, tenant_key: &str) -> bool {
-        matches!(self.tenant_status(tenant_key), Ok(TenantStatus::Suspended))
+        matches!(
+            self.tenant_status(tenant_key),
+            Ok(TenantStatus::Suspended | TenantStatus::Purging)
+        )
     }
 }
 
@@ -491,6 +500,9 @@ pub struct HeldTenant {
     /// Whether its stored registration is suspended. Served again, by the retry or by a
     /// registration, it is served suspended.
     pub suspended: bool,
+    /// Whether its purge began: it is never served again, and the retry finishes its purge
+    /// instead of serving it.
+    pub purging:   bool,
 }
 
 /// Retry hint (seconds) for a held tenant's data requests.
@@ -638,13 +650,16 @@ impl TenantExecutorRegistry {
     /// Returns `FraiseQLError::ServiceUnavailable` with a 60-second retry hint
     /// if the tenant status is `Suspended`.
     fn require_active(&self, key: &str, entry: &TenantEntry) -> fraiseql_error::Result<()> {
-        if entry.status() == TenantStatus::Suspended {
-            return Err(FraiseQLError::ServiceUnavailable {
+        match entry.status() {
+            TenantStatus::Suspended => Err(FraiseQLError::ServiceUnavailable {
                 message:     format!("Tenant '{key}' is suspended"),
                 retry_after: Some(SUSPENDED_RETRY_AFTER_SECS),
-            });
+            }),
+            TenantStatus::Purging => {
+                Err(FraiseQLError::unauthorized(format!("Tenant '{key}' is being deleted")))
+            },
+            TenantStatus::Active | TenantStatus::Held => Ok(()),
         }
-        Ok(())
     }
 
     /// Returns the executor for a tenant regardless of its status.
@@ -1012,6 +1027,18 @@ impl TenantExecutorRegistry {
         Ok(())
     }
 
+    /// Mark a tenant whose purge began: it is never served again, whatever is asked of it
+    /// next, until it is removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FraiseQLError::NotFound` if the tenant key is not registered.
+    pub fn mark_purging(&self, key: &str) -> fraiseql_error::Result<()> {
+        let entry = self.tenants.get(key).ok_or_else(|| FraiseQLError::not_found("tenant", key))?;
+        entry.value().set_status(TenantStatus::Purging);
+        Ok(())
+    }
+
     /// Resume a suspended tenant — data requests are served normally again.
     ///
     /// # Errors
@@ -1083,6 +1110,7 @@ impl TenantExecutorRegistry {
                         since: std::time::SystemTime::now(),
                         schema,
                         suspended,
+                        purging: false,
                     },
                 );
                 self.publish_held();
@@ -1126,10 +1154,34 @@ impl TenantExecutorRegistry {
                                 since: std::time::SystemTime::now(),
                                 schema: seen.schema.clone(),
                                 suspended: seen.suspended,
+                                purging: seen.purging,
                             },
                         );
                     },
                 }
+                self.publish_held();
+                true
+            },
+        }
+    }
+
+    /// Hold `key`, whose purge began, until the retry finishes the purge: its database did
+    /// not answer at boot. Returns `false`, holding nothing, when `key` is served.
+    #[must_use = "a hold on a served tenant is refused"]
+    pub fn hold_purging(&self, key: &str, reason: HoldReason, schema: Option<String>) -> bool {
+        match self.tenants.entry(key.to_string()) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(vacant) => {
+                self.held.insert(
+                    vacant.key().clone(),
+                    HeldTenant {
+                        reason,
+                        since: std::time::SystemTime::now(),
+                        schema,
+                        suspended: false,
+                        purging: true,
+                    },
+                );
                 self.publish_held();
                 true
             },
