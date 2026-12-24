@@ -136,12 +136,38 @@ fn generic_in_empty_returns_false() {
 }
 
 #[test]
-fn generic_nin_empty_returns_true() {
+fn generic_nin_empty_is_true_on_a_present_value_only() {
     let gen = GenericWhereGenerator::new(PostgresDialect);
     let clause = field("status", WhereOperator::Nin, json!([]));
     let (sql, params) = gen.generate(&clause).unwrap();
-    assert_eq!(sql, "TRUE");
+    assert_eq!(sql, "CASE WHEN (data->>'status') IS NULL THEN NULL ELSE TRUE END");
     assert!(params.is_empty(), "{params:?}");
+}
+
+/// An empty `in` or `nin` list on a field read from its native column means what it means
+/// on the document key: `in: []` matches no row, and `nin: []` every row whose column is
+/// not null. SQL has no empty `IN ()`.
+#[test]
+fn an_empty_membership_list_on_a_native_column_writes_no_empty_in() {
+    use std::sync::Arc;
+
+    use crate::{types::sql_hints::ScalarFieldType, where_clause::FieldTypeMap};
+    let gen = GenericWhereGenerator::new(PostgresDialect);
+    let on_column = Arc::new(
+        FieldTypeMap::from_pairs([("priority", ScalarFieldType::Integer)])
+            .with_columns([("priority".to_string(), "priority".to_string())]),
+    );
+    let typed = |op, val| field("priority", op, val).typed(Arc::clone(&on_column));
+    let (sql, _) = gen.generate(&typed(WhereOperator::In, json!([1]))).unwrap();
+    assert!(sql.starts_with("\"priority\" IN ("), "the native column path: {sql}");
+    for (op, expected) in [
+        (WhereOperator::In, "FALSE"),
+        (WhereOperator::Nin, "CASE WHEN (\"priority\") IS NULL THEN NULL ELSE TRUE END"),
+    ] {
+        let (sql, params) = gen.generate(&typed(op, json!([]))).unwrap();
+        assert_eq!(sql, expected);
+        assert!(params.is_empty(), "{params:?}");
+    }
 }
 
 // ── Security: no value interpolation ─────────────────────────────────────

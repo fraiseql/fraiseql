@@ -5124,15 +5124,9 @@ disagreed, and the promise was the part that was wrong.
     registered again, suspended or resumed. The same `DELETE` finishes it, and so does a
     server start.
 
-- **A read computes the period flags at every level it reads.**
-  - A REST read with an embed read `isCurrent`, `isPast` and `isFuture` as stored keys, at
-    the root and in each embedded row, so a flag was null, or a stale stored value. A relay
-    page's embedded rows too.
-  - A nested object whose type scopes its rows is read as a level of its own. On a GraphQL
-    list, relay or `node(id:)` read, and on a REST read without an embed, that level
-    computed every flag false.
-  - Each level's flags are now computed against one reading of the database clock, as on a
-    plain read.
+- **`nin: []` does not return rows whose key is null or absent.** It was true for every
+  row; it is now true on every present value and unknown on a null or absent one, as
+  `docs/filter-operator-semantics.md` states.
 
 ### Security
 

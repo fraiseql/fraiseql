@@ -656,6 +656,17 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
         Ok(format!("(CASE WHEN {} THEN {expr} END)", conditions.join(" AND ")))
     }
 
+    /// `in: []` or `nin: []` on `lhs`. `in: []` is false for every row, null and absent
+    /// included. `nin: []` is true on every present value and unknown on a null or absent
+    /// one, as `nin` over any list is, so adding an element to its list never adds a row.
+    fn empty_membership(&self, lhs: &str, operator: &WhereOperator) -> String {
+        if matches!(operator, WhereOperator::In) {
+            self.dialect.always_false().to_string()
+        } else {
+            format!("CASE WHEN ({lhs}) IS NULL THEN NULL ELSE {} END", self.dialect.always_true())
+        }
+    }
+
     /// A comparison on a field read from its native column (#1561).
     ///
     /// The same comparison [`visit_field`](Self::visit_field) renders, on the column
@@ -721,11 +732,7 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
                     FraiseQLError::validation("IN operator requires an array value".to_string())
                 })?;
                 if arr.is_empty() {
-                    return Ok(if matches!(operator, WhereOperator::In) {
-                        self.dialect.always_false().to_string()
-                    } else {
-                        self.dialect.always_true().to_string()
-                    });
+                    return Ok(self.empty_membership(&lhs, operator));
                 }
                 let in_list = arr.iter().map(&mut operand).collect::<Vec<_>>().join(", ");
                 let sql = format!("{lhs} IN ({in_list})");
@@ -1053,11 +1060,7 @@ impl<D: SqlDialect> GenericWhereGenerator<D> {
                     FraiseQLError::validation("IN operator requires an array value".to_string())
                 })?;
                 if arr.is_empty() {
-                    return Ok(if matches!(operator, WhereOperator::In) {
-                        self.dialect.always_false().to_string()
-                    } else {
-                        self.dialect.always_true().to_string()
-                    });
+                    return Ok(self.empty_membership(&field_expr, operator));
                 }
                 let ty = operand_type(types, path, value);
                 check_temporal_operand(ty, path, operator, value)?;
