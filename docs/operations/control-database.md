@@ -83,7 +83,8 @@ After it creates the tables, and before it listens, the server checks that the e
 serve, listing every finding, when:
 
 - the engine's role is a superuser, may ignore row-level security, or is a member of
-  `pg_write_all_data`;
+  `pg_read_all_data`, `pg_write_all_data`, `pg_read_server_files`, `pg_write_server_files`
+  or `pg_execute_server_program`;
 - the engine's role and the control role are one role, or either is a member of the other;
 - the engine's role holds any privilege on schema `fraiseql_control`, or on a table, column,
   sequence or function in it;

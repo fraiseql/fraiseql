@@ -6302,6 +6302,11 @@ name = "nested-gates-filters"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test graphql_nested_type_gates_e2e_pg -- --test-threads=1 wrapped relation_filter"
 
+[[shard]]
+name = "server-lib-control-schema"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --lib -- control_schema::pg_tests"
+
 [[site]]
 id = "session-header.refused"
 file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
@@ -6446,3 +6451,25 @@ killers = [
   "a_wrapped_relation_filter_cannot_match_a_team_the_tenant_policy_hides",
 ]
 shard = "nested-gates-filters"
+
+[[site]]
+id = "control-schema.engine-privileged.read-all"
+file = "crates/fraiseql-server/src/control_schema.rs"
+function = "separation_refusals"
+anchor = "WHERE r.rolname IN ('pg_read_all_data', 'pg_read_server_files', \\"
+mutant = "WHERE r.rolname IN ('pg_write_all_data', 'pg_read_server_files', \\"
+killers = ["an_engine_in_pg_read_all_data_is_refused"]
+shard = "server-lib-control-schema"
+
+[[site]]
+id = "control-schema.engine-privileged.server-files"
+file = "crates/fraiseql-server/src/control_schema.rs"
+function = "separation_refusals"
+anchor = "'pg_read_server_files', \\\n                'pg_write_server_files', 'pg_execute_server_program') \\"
+mutant = "'pg_write_all_data', \\\n                'pg_write_all_data', 'pg_write_all_data') \\"
+killers = [
+  "an_engine_in_pg_execute_server_program_is_refused",
+  "an_engine_in_pg_read_server_files_is_refused",
+  "an_engine_in_pg_write_server_files_is_refused",
+]
+shard = "server-lib-control-schema"

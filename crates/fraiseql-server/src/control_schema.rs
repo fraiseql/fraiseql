@@ -26,7 +26,8 @@ pub enum Check {
     /// The engine and the control role are two roles.
     DistinctRoles,
     /// The engine is not, and cannot become, a role that ignores privileges: a superuser,
-    /// a role exempt from row-level security, or `pg_write_all_data`.
+    /// a role exempt from row-level security, `pg_read_all_data`, `pg_write_all_data`, or
+    /// one of the roles that read or write the server's files or run its programs.
     EnginePrivileged,
     /// Neither role is a member of the other.
     Membership,
@@ -85,6 +86,11 @@ pub async fn separation_refusals(
     let privileged: Vec<String> = sqlx::query_scalar(
         "SELECT r.rolname::text FROM pg_catalog.pg_roles r \
          WHERE (r.rolsuper OR r.rolbypassrls OR r.rolname = 'pg_write_all_data') \
+           AND pg_catalog.pg_has_role($1::name, r.oid, 'MEMBER') \
+         UNION \
+         SELECT r.rolname::text FROM pg_catalog.pg_roles r \
+         WHERE r.rolname IN ('pg_read_all_data', 'pg_read_server_files', \
+                'pg_write_server_files', 'pg_execute_server_program') \
            AND pg_catalog.pg_has_role($1::name, r.oid, 'MEMBER') \
          ORDER BY 1",
     )

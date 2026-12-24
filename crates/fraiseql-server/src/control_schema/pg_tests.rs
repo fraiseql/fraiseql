@@ -263,6 +263,28 @@ async fn an_engine_in_pg_write_all_data_is_refused() {
 }
 
 #[tokio::test]
+async fn an_engine_in_pg_read_all_data_is_refused() {
+    cell("rad", "GRANT pg_read_all_data TO {e}", Check::EnginePrivileged, &[]).await;
+}
+
+// The three roles `PostgreSQL` documents as able to gain superuser-level access.
+
+#[tokio::test]
+async fn an_engine_in_pg_read_server_files_is_refused() {
+    cell("rsf", "GRANT pg_read_server_files TO {e}", Check::EnginePrivileged, &[]).await;
+}
+
+#[tokio::test]
+async fn an_engine_in_pg_write_server_files_is_refused() {
+    cell("wsf", "GRANT pg_write_server_files TO {e}", Check::EnginePrivileged, &[]).await;
+}
+
+#[tokio::test]
+async fn an_engine_in_pg_execute_server_program_is_refused() {
+    cell("esp", "GRANT pg_execute_server_program TO {e}", Check::EnginePrivileged, &[]).await;
+}
+
+#[tokio::test]
 async fn an_engine_that_is_a_member_of_the_control_role_is_refused() {
     cell(
         "e_in_c",

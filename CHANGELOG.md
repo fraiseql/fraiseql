@@ -5045,6 +5045,11 @@ disagreed, and the promise was the part that was wrong.
   relation into a row-secured type reads the related row only where the caller may read
   it, as a plain comparison does.
 
+- **The control-schema boot check refuses an engine role that can read every table or
+  reach the server's files.** Besides a superuser, a role exempt from row-level security and
+  `pg_write_all_data`, the check now refuses an engine role that is a member of
+  `pg_read_all_data`, `pg_read_server_files`, `pg_write_server_files` or
+  `pg_execute_server_program`.
 - **An export's terminal error line is sanitized as a buffered read's error is.** An NDJSON
   or CSV export that fails after its first row ends with a terminal line (`{"error":…}`,
   `# error: …`) after the rows already sent. That line now carries the message the same
