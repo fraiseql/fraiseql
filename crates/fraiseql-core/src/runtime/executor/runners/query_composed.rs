@@ -47,6 +47,8 @@
 
 use std::collections::HashMap;
 
+use fraiseql_time::jiff::Timestamp;
+
 use super::{
     query::QueryRunner,
     query_projection::field_type_to_where_type,
@@ -159,8 +161,15 @@ impl QueryRunner {
         }
 
         let composed: Vec<serde_json::Value> = rows.iter().map(|r| r.data.clone()).collect();
+        // Each level's documents are read whole, so their period flags are computed here,
+        // against one reading of the database's clock.
+        let now = if !composed.is_empty() && plan.reaches_period(&self.ctx.schema) {
+            Some(crate::runtime::period::database_now(&*self.ctx.adapter).await?)
+        } else {
+            None
+        };
         let projected =
-            self.project_composed(&plan, &composed, query_match.query_def.returns_list)?;
+            self.project_composed(&plan, &composed, query_match.query_def.returns_list, now)?;
         Ok(ResultProjector::wrap_in_data_envelope(projected, query_match.response_key()))
     }
 
@@ -311,21 +320,31 @@ impl QueryRunner {
     }
 
     /// Project a level's composed rows as a flat read of the same query projects its
-    /// rows, then attach each row's embedded values, projected by their own level.
+    /// rows, then attach each row's embedded values, projected by their own level. With
+    /// `now`, each document's period flags are computed first, at every level.
     fn project_composed(
         &self,
         plan: &ComposedPlan,
         rows: &[serde_json::Value],
         returns_list: bool,
+        now: Option<Timestamp>,
     ) -> Result<serde_json::Value> {
-        let documents: Vec<JsonbValue> = rows
+        let documents = rows
             .iter()
             .map(|row| {
-                JsonbValue::new(
-                    row.get(COMPOSED_DOCUMENT_KEY).cloned().unwrap_or(serde_json::Value::Null),
-                )
+                let mut document =
+                    row.get(COMPOSED_DOCUMENT_KEY).cloned().unwrap_or(serde_json::Value::Null);
+                if let Some(now) = now {
+                    crate::runtime::period::stamp(
+                        &mut document,
+                        &plan.query_match.query_def.return_type,
+                        &self.ctx.schema,
+                        now,
+                    )?;
+                }
+                Ok(JsonbValue::new(document))
             })
-            .collect();
+            .collect::<Result<Vec<JsonbValue>>>()?;
         let mut projected = self.project_direct_rows(
             &plan.query_match,
             &plan.resolved.selection,
@@ -337,12 +356,17 @@ impl QueryRunner {
         match &mut projected {
             serde_json::Value::Array(items) => {
                 for (item, row) in items.iter_mut().zip(rows) {
-                    self.attach_embeds(&plan.embeds, item, row.get(COMPOSED_EMBEDS_KEY))?;
+                    self.attach_embeds(&plan.embeds, item, row.get(COMPOSED_EMBEDS_KEY), now)?;
                 }
             },
             serde_json::Value::Object(_) => {
                 if let Some(row) = rows.first() {
-                    self.attach_embeds(&plan.embeds, &mut projected, row.get(COMPOSED_EMBEDS_KEY))?;
+                    self.attach_embeds(
+                        &plan.embeds,
+                        &mut projected,
+                        row.get(COMPOSED_EMBEDS_KEY),
+                        now,
+                    )?;
                 }
             },
             _ => {},
@@ -350,12 +374,14 @@ impl QueryRunner {
         Ok(projected)
     }
 
-    /// Write each embedded value of one composed row into its projected parent object.
+    /// Write each embedded value of one composed row into its projected parent object,
+    /// computing its period flags against `now` when given.
     pub(super) fn attach_embeds(
         &self,
         embeds: &[PlannedEmbed],
         item: &mut serde_json::Value,
         embedded: Option<&serde_json::Value>,
+        now: Option<Timestamp>,
     ) -> Result<()> {
         let Some(object) = item.as_object_mut() else {
             return Ok(());
@@ -369,14 +395,14 @@ impl QueryRunner {
                 EmbedTarget::Count(_) => raw.cloned().unwrap_or_else(|| serde_json::json!(0)),
                 EmbedTarget::Rows(child) if to_one => match raw {
                     Some(row @ serde_json::Value::Object(_)) => {
-                        self.project_composed(child, std::slice::from_ref(row), false)?
+                        self.project_composed(child, std::slice::from_ref(row), false, now)?
                     },
                     _ => serde_json::Value::Null,
                 },
                 EmbedTarget::Rows(child) => {
                     let rows =
                         raw.and_then(serde_json::Value::as_array).map_or(&[][..], Vec::as_slice);
-                    self.project_composed(child, rows, true)?
+                    self.project_composed(child, rows, true, now)?
                 },
             };
             object.insert(embed.output_key.clone(), value);
@@ -385,7 +411,22 @@ impl QueryRunner {
     }
 }
 
+/// Whether a level `embeds` reads, at any depth, holds a period: its flags are computed
+/// when it is served.
+pub(super) fn embeds_reach_period(schema: &CompiledSchema, embeds: &[PlannedEmbed]) -> bool {
+    embeds.iter().any(|embed| match &embed.target {
+        EmbedTarget::Rows(child) => child.reaches_period(schema),
+        EmbedTarget::Count(_) | EmbedTarget::Unreadable => false,
+    })
+}
+
 impl ComposedPlan {
+    /// Whether this level or a level it embeds, at any depth, holds a period.
+    fn reaches_period(&self, schema: &CompiledSchema) -> bool {
+        crate::runtime::period::reaches_period(schema, &self.query_match.query_def.return_type)
+            || embeds_reach_period(schema, &self.embeds)
+    }
+
     /// Refuse a level, at any depth, selecting a nested object whose type scopes its rows.
     ///
     /// Such a level would need a gated level of its own inside this one, and this plan
@@ -506,7 +547,7 @@ impl PlannedEmbed {
                 } else {
                     EmbedShape::Many
                 };
-                (shape, child.lower_level(schema, level_keys(&child.resolved)))
+                (shape, child.lower_level(schema, level_keys(schema, child)))
             },
             EmbedTarget::Count(resolved) => (
                 EmbedShape::Count,
@@ -610,10 +651,12 @@ pub(super) fn correlation_keys(
     )
 }
 
-/// The keys an embedded level may return: every projected field's stored spellings,
-/// with the masked fields' written as `NULL`.
-fn level_keys(resolved: &RootRead) -> LevelKeys {
-    let access = resolved.access();
+/// The keys an embedded level may return: every projected field's stored spellings, with
+/// the masked fields' written as `NULL`, and the keys each selected period flag is computed
+/// from.
+fn level_keys(schema: &CompiledSchema, level: &ComposedPlan) -> LevelKeys {
+    let access = level.resolved.access();
+    let type_name = &level.query_match.query_def.return_type;
     let mut kept = Vec::new();
     let mut masked = Vec::new();
     for field in &access.projected {
@@ -625,6 +668,18 @@ fn level_keys(resolved: &RootRead) -> LevelKeys {
         let (stored, fallback) = crate::runtime::stored_key_candidates(field);
         into.push(stored);
         into.extend(fallback);
+    }
+    // A period flag is computed from the keys of its own document: a selected flag's level
+    // returns them too, unless the caller may not see one.
+    for field in &access.projected {
+        if access.masked.contains(field) {
+            continue;
+        }
+        for key in crate::runtime::period::source_keys(schema, type_name, field) {
+            if !kept.contains(&key) && !masked.contains(&key) {
+                kept.push(key);
+            }
+        }
     }
     LevelKeys::Only { kept, masked }
 }

@@ -384,7 +384,8 @@ impl QueryRunner {
         // Each node is read whole: its period flags are computed here, against the database's
         // clock, read once for the page.
         let clock = if !rows.is_empty()
-            && crate::runtime::period::reaches_period(&self.ctx.schema, &query_def.return_type)
+            && (crate::runtime::period::reaches_period(&self.ctx.schema, &query_def.return_type)
+                || super::query_composed::embeds_reach_period(&self.ctx.schema, embeds))
         {
             Some(crate::runtime::period::database_now(&*self.ctx.adapter).await?)
         } else {
@@ -468,7 +469,7 @@ impl QueryRunner {
                 &self.ctx.schema,
             );
             if !embeds.is_empty() {
-                self.attach_embeds(embeds, &mut node, embedded.as_ref())?;
+                self.attach_embeds(embeds, &mut node, embedded.as_ref(), clock)?;
             }
             edges.push(serde_json::json!({
                 "cursor": cursor_str,

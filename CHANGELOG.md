@@ -5124,6 +5124,16 @@ disagreed, and the promise was the part that was wrong.
     registered again, suspended or resumed. The same `DELETE` finishes it, and so does a
     server start.
 
+- **A read computes the period flags at every level it reads.**
+  - A REST read with an embed read `isCurrent`, `isPast` and `isFuture` as stored keys, at
+    the root and in each embedded row, so a flag was null, or a stale stored value. A relay
+    page's embedded rows too.
+  - A nested object whose type scopes its rows is read as a level of its own. On a GraphQL
+    list, relay or `node(id:)` read, and on a REST read without an embed, that level
+    computed every flag false.
+  - Each level's flags are now computed against one reading of the database clock, as on a
+    plain read.
+
 ### Security
 
 - **A filter on a localized field, through an accent-insensitive operator or by a

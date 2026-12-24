@@ -163,6 +163,7 @@ fn schema(view: &str, default_zone: &str) -> CompiledSchema {
     let mut booking = vec![
         json!({ "name": "id", "field_type": "ID" }),
         json!({ "name": "pk", "field_type": "Int" }),
+        json!({ "name": "next_id", "field_type": "ID" }),
         json!({ "name": "contract", "field_type": { "Object": "Term" } }),
         json!({ "name": "slots", "field_type": { "List": { "item": { "Object": "Term" } } } }),
     ];
@@ -175,9 +176,27 @@ fn schema(view: &str, default_zone: &str) -> CompiledSchema {
                 "sql_source": view,
                 "relay": true,
                 "implements": ["Node"],
-                "fields": booking
+                "fields": booking,
+                "relationships": [{
+                    "name": "next", "target_type": "Booking", "cardinality": "ManyToOne",
+                    "foreign_key": "next_id", "referenced_key": "id"
+                }]
             },
-            { "name": "Term", "sql_source": "", "embedded": true, "fields": term }
+            { "name": "Term", "sql_source": "", "embedded": true, "fields": term },
+            {
+                "name": "Ledger",
+                "sql_source": format!("{view}_ledger"),
+                "relay": true,
+                "fields": [
+                    { "name": "id", "field_type": "ID" },
+                    { "name": "pk", "field_type": "Int" },
+                    { "name": "booking_id", "field_type": "ID" }
+                ],
+                "relationships": [{
+                    "name": "booking", "target_type": "Booking", "cardinality": "ManyToOne",
+                    "foreign_key": "booking_id", "referenced_key": "id"
+                }]
+            }
         ],
         "interfaces": [
             { "name": "Node", "fields": [{ "name": "id", "field_type": "ID" }] }
@@ -190,6 +209,11 @@ fn schema(view: &str, default_zone: &str) -> CompiledSchema {
             {
                 "name": "bookingsConnection", "return_type": "Booking", "returns_list": true,
                 "sql_source": view, "relay": true, "relay_cursor_column": "pk"
+            },
+            {
+                "name": "ledgersConnection", "return_type": "Ledger", "returns_list": true,
+                "sql_source": format!("{view}_ledger"), "relay": true,
+                "relay_cursor_column": "pk"
             },
             {
                 "name": "nodes", "return_type": "Node", "returns_list": true,
@@ -212,6 +236,59 @@ fn schema(view: &str, default_zone: &str) -> CompiledSchema {
     });
     CompiledSchema::from_json(&document.to_string(), false)
         .unwrap_or_else(|e| panic!("load the schema: {e}"))
+}
+
+/// The ledgers alone, each embedding its stay: a period type whose read scopes its rows by
+/// tenant, as the ledgers' reads scope theirs, so a stay is read as a level of its own,
+/// filtered on the tenant key it carries. Ledger is the schema's one Node type.
+fn scoped_schema(view: &str, default_zone: &str) -> CompiledSchema {
+    let mut stay = vec![
+        json!({ "name": "id", "field_type": "ID" }),
+        json!({ "name": "tenant_id", "field_type": "String" }),
+    ];
+    stay.extend(stored_fields());
+    stay.extend(flag_fields(default_zone));
+    let ledgers = format!("{view}_ledger");
+    let scope = json!({ "tenant_id": { "source": "jwt", "claim": "tenant" } });
+    let document = json!({
+        "types": [
+            {
+                "name": "Ledger",
+                "sql_source": ledgers,
+                "relay": true,
+                "implements": ["Node"],
+                "fields": [
+                    { "name": "id", "field_type": "ID" },
+                    { "name": "pk", "field_type": "Int" },
+                    {
+                        "name": "stay", "field_type": { "Object": "Stay" },
+                        "scoped_like_parent": true
+                    }
+                ]
+            },
+            { "name": "Stay", "sql_source": format!("{view}_stay"), "fields": stay }
+        ],
+        "interfaces": [
+            { "name": "Node", "fields": [{ "name": "id", "field_type": "ID" }] }
+        ],
+        "queries": [
+            {
+                "name": "ledgers", "return_type": "Ledger", "returns_list": true,
+                "sql_source": ledgers, "inject_params": scope
+            },
+            {
+                "name": "ledgersConnection", "return_type": "Ledger", "returns_list": true,
+                "sql_source": ledgers, "relay": true, "relay_cursor_column": "pk",
+                "inject_params": scope
+            },
+            {
+                "name": "stays", "return_type": "Stay", "returns_list": true,
+                "sql_source": format!("{view}_stay"), "inject_params": scope
+            }
+        ]
+    });
+    CompiledSchema::from_json(&document.to_string(), false)
+        .unwrap_or_else(|e| panic!("load the scoped schema: {e}"))
 }
 
 /// A JSON object, in SQL, carrying the period `spec`, its dates derived from `now()` in its
@@ -278,6 +355,15 @@ struct Cell {
 }
 
 async fn cell(tag: &str, rows: &[Spec]) -> Option<Cell> {
+    cell_of(tag, rows, schema).await
+}
+
+/// [`cell`], its executor over the schema `build` makes.
+async fn cell_of(
+    tag: &str,
+    rows: &[Spec],
+    build: fn(&str, &str) -> CompiledSchema,
+) -> Option<Cell> {
     let url = fraiseql_test_support::try_database_url()?;
     let adapter = PostgresAdapter::new(&url).await.unwrap();
     let view = format!("tv_{tag}");
@@ -287,13 +373,43 @@ async fn cell(tag: &str, rows: &[Spec]) -> Option<Cell> {
         .enumerate()
         .map(|(i, row)| {
             let pk = i + 1;
+            let next_pk = (i + 1) % rows.len() + 1;
             let next = rows[(i + 1) % rows.len()];
             let next = period_sql(next, default_zone);
             format!(
-                "({pk}, jsonb_build_object('id', '{pk}', 'pk', {pk}, 'contract', \
+                "({pk}, jsonb_build_object('id', '{pk}', 'pk', {pk}, 'next_id', '{next_pk}', \
+                 'contract', \
                  {next} || jsonb_build_object('id', 'c{pk}'), 'slots', \
                  jsonb_build_array({next} || jsonb_build_object('id', 's{pk}'))) || {own})",
                 own = period_sql(*row, default_zone),
+            )
+        })
+        .collect();
+    // One ledger row per booking, `L<pk>` naming booking `<pk>`: a type with no period whose
+    // rows embed one that has.
+    // Each embeds stay `S<pk>` too, booking `<pk>`'s period, of tenant `t1` as the ledger is:
+    // the scoped schema's level.
+    let stay = |i: usize, row: &Spec| {
+        format!(
+            "{own} || jsonb_build_object('id', 'S{pk}', 'tenant_id', 't1')",
+            pk = i + 1,
+            own = period_sql(*row, default_zone),
+        )
+    };
+    let stays: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| format!("({}, 't1', {})", i + 1, stay(i, row)))
+        .collect();
+    let ledgers: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            format!(
+                "({pk}, 't1', jsonb_build_object('id', 'L{pk}', 'pk', {pk}, 'booking_id', \
+                 '{pk}', 'tenant_id', 't1', 'stay', {stay}))",
+                pk = i + 1,
+                stay = stay(i, row),
             )
         })
         .collect();
@@ -301,6 +417,12 @@ async fn cell(tag: &str, rows: &[Spec]) -> Option<Cell> {
         format!("DROP TABLE IF EXISTS {view}"),
         format!("CREATE TABLE {view} (pk bigint, data jsonb)"),
         format!("INSERT INTO {view} VALUES {}", values.join(", ")),
+        format!("DROP TABLE IF EXISTS {view}_ledger"),
+        format!("CREATE TABLE {view}_ledger (pk bigint, tenant_id text, data jsonb)"),
+        format!("INSERT INTO {view}_ledger VALUES {}", ledgers.join(", ")),
+        format!("DROP TABLE IF EXISTS {view}_stay"),
+        format!("CREATE TABLE {view}_stay (pk bigint, tenant_id text, data jsonb)"),
+        format!("INSERT INTO {view}_stay VALUES {}", stays.join(", ")),
     ]
     .into_iter()
     .chain(touch_function(&view))
@@ -308,7 +430,7 @@ async fn cell(tag: &str, rows: &[Spec]) -> Option<Cell> {
         let _: Vec<HashMap<String, Value>> = adapter.execute_raw_query(&ddl).await.unwrap();
     }
     let executor = Executor::new_with_relay(
-        schema(&view, default_zone),
+        build(&view, default_zone),
         Arc::new(PostgresAdapter::new(&url).await.unwrap()),
     );
     Some(Cell { adapter, executor })
@@ -352,8 +474,21 @@ async fn stable<T, F>(tag: &str, rows: &[Spec], read: F) -> Option<T>
 where
     F: AsyncFn(&Executor) -> T,
 {
+    stable_of(tag, rows, schema, read).await
+}
+
+/// [`stable`], over the schema `build` makes.
+async fn stable_of<T, F>(
+    tag: &str,
+    rows: &[Spec],
+    build: fn(&str, &str) -> CompiledSchema,
+    read: F,
+) -> Option<T>
+where
+    F: AsyncFn(&Executor) -> T,
+{
     for _ in 0..3 {
-        let cell = cell(tag, rows).await?;
+        let cell = cell_of(tag, rows, build).await?;
         let before = dates(&cell.adapter).await;
         let out = read(&cell.executor).await;
         if dates(&cell.adapter).await == before {
@@ -464,6 +599,175 @@ async fn a_direct_read_computes_the_same_flags() {
     };
     let rows = rows.get("data").map_or(rows.clone(), |data| data["bookings"].clone());
     assert_flags(&json!({ "bookings": rows }), "bookings");
+}
+
+/// A composed read, as REST makes one for a read with an embed, takes each level's
+/// documents whole: the flags agree with the document read's, at the root and in the
+/// embedded row.
+#[tokio::test]
+async fn a_composed_read_computes_the_same_flags_at_every_level() {
+    let query =
+        format!("{{ bookings {{ id {FLAGS} contract {{ {FLAGS} }} slots {{ {FLAGS} }} }} }}");
+    let next = fraiseql_core::runtime::EmbedSelection {
+        relationship: "next".to_string(),
+        output_key: "next".to_string(),
+        fields: ["id", "isCurrent", "isPast", "isFuture"].map(str::to_string).to_vec(),
+        ..fraiseql_core::runtime::EmbedSelection::default()
+    };
+    let Some(rows) = stable("period_composed", &ROWS, async |executor| {
+        executor
+            .execute_query_composed(
+                &matched(executor, &query),
+                std::slice::from_ref(&next),
+                &[],
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+    })
+    .await
+    else {
+        return;
+    };
+    let rows = rows.get("data").map_or(rows.clone(), |data| data["bookings"].clone());
+    let data = json!({ "bookings": rows });
+    assert_flags(&data, "bookings");
+    for (i, row) in rows_of(&data, "bookings").iter().enumerate() {
+        let next = ROWS[(i + 1) % ROWS.len()];
+        assert_eq!(flags_of(&row["next"]), expected(next), "next of row {}: {row}", i + 1);
+    }
+}
+
+/// A relay page of a type with no period, as REST makes one for a connection with an embed,
+/// computes the flags of the rows it embeds.
+#[tokio::test]
+async fn a_relay_page_computes_the_flags_of_the_rows_it_embeds() {
+    let query = "{ ledgersConnection(first: 50) { edges { node { id } } } }";
+    let booking = fraiseql_core::runtime::EmbedSelection {
+        relationship: "booking".to_string(),
+        output_key: "booking".to_string(),
+        fields: ["id", "isCurrent", "isPast", "isFuture"].map(str::to_string).to_vec(),
+        ..fraiseql_core::runtime::EmbedSelection::default()
+    };
+    let Some(page) = stable("period_relay_embed", &ROWS, async |executor| {
+        executor
+            .execute_relay_composed(
+                &matched(executor, query),
+                std::slice::from_ref(&booking),
+                &[],
+                None,
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+    })
+    .await
+    else {
+        return;
+    };
+    let edges = page["data"]["ledgersConnection"]["edges"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(edges.len(), ROWS.len(), "{page}");
+    for edge in &edges {
+        let booking = &edge["node"]["booking"];
+        let pk: usize = booking["id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("an embedded booking with no id: {edge}"));
+        assert_eq!(flags_of(booking), expected(ROWS[pk - 1]), "booking {pk}: {edge}");
+    }
+}
+
+/// A caller whose token names tenant `t1`, the tenant of every ledger and stay.
+fn tenant_t1() -> fraiseql_core::security::SecurityContext {
+    fraiseql_core::security::SecurityContext {
+        user_id:          "user-1".into(),
+        roles:            vec![],
+        tenant_id:        None,
+        scopes:           vec![],
+        attributes:       HashMap::from([("tenant".to_string(), json!("t1"))]),
+        request_id:       "req-1".to_string(),
+        ip_address:       None,
+        expires_at:       fraiseql_time::Timestamp::now()
+            + fraiseql_time::jiff::SignedDuration::from_hours(1),
+        authenticated_at: fraiseql_time::Timestamp::now(),
+        issuer:           None,
+        audience:         None,
+        email:            None,
+        display_name:     None,
+    }
+}
+
+/// Each ledger's stay whose flags are not its period's: on `root`, a list or a connection,
+/// or (no root) on each of the response's `node(id:)` reads.
+fn wrong_stay_flags(data: &Value, root: Option<&str>) -> Vec<String> {
+    let ledgers: Vec<Value> = match root {
+        Some(root) => data[root].get("edges").map_or_else(
+            || data[root].as_array().cloned().unwrap_or_default(),
+            |edges| edges.as_array().unwrap().iter().map(|e| e["node"].clone()).collect(),
+        ),
+        None => data.as_object().unwrap().values().cloned().collect(),
+    };
+    assert_eq!(ledgers.len(), ROWS.len(), "{data}");
+    ledgers
+        .iter()
+        .filter_map(|ledger| {
+            let stay = &ledger["stay"];
+            let pk: usize = stay["id"]
+                .as_str()
+                .and_then(|id| id.strip_prefix('S'))
+                .and_then(|pk| pk.parse().ok())
+                .unwrap_or_else(|| panic!("a ledger with no stay: {ledger}"));
+            (flags_of(stay) != expected(ROWS[pk - 1]))
+                .then(|| format!("stay {pk}: {stay}, its period {:?}", ROWS[pk - 1]))
+        })
+        .collect()
+}
+
+/// A nested object whose type scopes its rows is read as a level of its own, in a list
+/// read, a relay page and a `node(id:)` read: the level computes the flags of the rows it
+/// reads.
+#[tokio::test]
+async fn a_scoped_nested_level_computes_the_flags_of_its_rows() {
+    let caller = tenant_t1();
+    let selection = format!("id stay {{ id {FLAGS} }}");
+    let nodes: Vec<String> = (1..=ROWS.len())
+        .map(|pk| {
+            let id = fraiseql_core::runtime::relay::encode_node_id("Ledger", &format!("L{pk}"));
+            format!("l{pk}: node(id: \"{id}\") {{ ... on Ledger {{ {selection} }} }}")
+        })
+        .collect();
+    let mut wrong = Vec::new();
+    for (reader, root, query) in [
+        ("a list read", Some("ledgers"), format!("{{ ledgers {{ {selection} }} }}")),
+        (
+            "a relay page",
+            Some("ledgersConnection"),
+            format!("{{ ledgersConnection(first: 50) {{ edges {{ node {{ {selection} }} }} }} }}"),
+        ),
+        ("node(id:)", None, format!("{{ {} }}", nodes.join(" "))),
+    ] {
+        let Some(response) =
+            stable_of("period_scoped_level", &ROWS, scoped_schema, async |executor| {
+                executor
+                    .execute_with_security(&query, None, &caller)
+                    .await
+                    .unwrap_or_else(|e| panic!("{query}: {e}"))
+            })
+            .await
+        else {
+            return;
+        };
+        assert!(response.get("errors").is_none(), "{query}: {response}");
+        for stay in wrong_stay_flags(&response["data"], root) {
+            wrong.push(format!("{reader}: {stay}"));
+        }
+    }
+    assert!(wrong.is_empty(), "flags not the period's:\n{}", wrong.join("\n"));
 }
 
 /// A streamed read, as a REST export makes one, computes each row's flags as the row

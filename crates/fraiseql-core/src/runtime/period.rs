@@ -95,6 +95,24 @@ pub async fn clock_if_declared<A: DatabaseAdapter + ?Sized>(
     }
 }
 
+/// The stored keys a period flag `field` of `type_name` is computed from: its start, end,
+/// zone and exclusion keys. Empty when `field` is not a period flag.
+#[must_use]
+pub fn source_keys(schema: &CompiledSchema, type_name: &str, field: &str) -> Vec<String> {
+    let period = schema
+        .find_type(type_name)
+        .and_then(|t| t.fields.iter().find(|f| f.name.as_str() == field))
+        .and_then(|f| f.period.as_ref());
+    period.map_or_else(Vec::new, |period| {
+        std::iter::once(period.start.as_str())
+            .chain(period.end.as_deref())
+            .chain(period.zone.as_deref())
+            .chain(period.exclude_when.as_deref())
+            .map(to_snake_case)
+            .collect()
+    })
+}
+
 /// Whether a document of `type_name` can hold a period flag, at any depth.
 ///
 /// A lookup: the walk over the schema runs once, on the first call, for every type,

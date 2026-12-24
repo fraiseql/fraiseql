@@ -2996,7 +2996,7 @@ shard = "rest-relay-embed"
 id = "relay-embed.level.keys"
 file = "crates/fraiseql-core/src/runtime/executor/runners/query_composed.rs"
 function = "PlannedEmbed::lower"
-anchor = "(shape, child.lower_level(schema, level_keys(&child.resolved)))"
+anchor = "(shape, child.lower_level(schema, level_keys(schema, child)))"
 mutant = "(shape, { let _ = level_keys; child.lower_level(schema, LevelKeys::Whole) })"
 killers = ["a_masked_field_of_the_target_is_null_in_the_statement"]
 shard = "core-lib-gates"

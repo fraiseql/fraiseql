@@ -1246,7 +1246,8 @@ fn reads_only(clause: &WhereClause, paths: &[String]) -> bool {
 }
 
 /// The keys a nested level returns: every selected field's stored spellings, masked ones
-/// as `NULL`, and none of those its own embedded levels replace.
+/// as `NULL`, none of those its own embedded levels replace, and the keys each selected
+/// period flag is computed from.
 fn level_keys(
     schema: &CompiledSchema,
     type_name: &str,
@@ -1256,6 +1257,7 @@ fn level_keys(
 ) -> LevelKeys {
     let mut kept = Vec::new();
     let mut masked = Vec::new();
+    let mut flags = Vec::new();
     for sel in effective_selections(selections, type_name, schema) {
         if sel.name == "__typename" {
             continue;
@@ -1267,11 +1269,21 @@ fn level_keys(
         let into = if access.masks(type_name, &sel.name) {
             &mut masked
         } else {
+            flags.push(sel.name.clone());
             &mut kept
         };
         for key in std::iter::once(stored).chain(fallback) {
             if !into.contains(&key) {
                 into.push(key);
+            }
+        }
+    }
+    // A period flag is computed from the keys of its own document: a selected flag's level
+    // returns them too, unless the caller may not see one.
+    for field in &flags {
+        for key in crate::runtime::period::source_keys(schema, type_name, field) {
+            if !kept.contains(&key) && !masked.contains(&key) {
+                kept.push(key);
             }
         }
     }
