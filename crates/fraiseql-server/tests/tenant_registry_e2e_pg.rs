@@ -1290,4 +1290,131 @@ mod boot {
         };
         assert_eq!(event["fields"]["domain"], "\"a:b:c\"", "{event}");
     }
+
+    /// Whether the schema named `schema` exists in `db`.
+    async fn schema_exists(db: &SeparatedDatabase, schema: &str) -> bool {
+        let admin = db.admin_pool().await;
+        let (exists,): (bool,) =
+            sqlx::query_as("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
+                .bind(schema)
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        admin.close().await;
+        exists
+    }
+
+    /// A purge whose deregistration the registry refuses never answers "not changed" over
+    /// a dropped schema.
+    ///
+    /// The registry refuses it here because a domain maps to the tenant in the store and
+    /// not in this server's memory, as a mapping made through another replica does: the
+    /// foreign key refuses the deletion.
+    #[tokio::test]
+    async fn a_purge_the_registry_refuses_does_not_drop_the_schema_it_reports_unchanged() {
+        let Some(db) = separated_database("treg_purge_refused").await else {
+            eprintln!("skipping treg_purge_refused: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            Server::boot(config(&db), Some(secrets(dir.path(), &db, "acme"))).await.unwrap();
+        let mut schema = tenant_schema();
+        schema["security"] =
+            json!({ "tenancy": { "mode": "schema", "tenant_claim": "tenant_id" } });
+        put_schema(&server, "acme", schema).await;
+        let tenant_schema_name =
+            fraiseql_server::tenancy::schema_isolation::tenant_schema_name("acme").unwrap();
+        assert!(schema_exists(&db, &tenant_schema_name).await, "the registration provisions it");
+
+        let admin = db.admin_pool().await;
+        sqlx::query(
+            "INSERT INTO fraiseql_control.tb_tenant_domain (domain, tenant_key) \
+             VALUES ('acme.example', 'acme')",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+
+        let (status, body) =
+            server.call(Method::DELETE, "/api/v1/admin/tenants/acme?purge=true", None).await;
+        let still_there = schema_exists(&db, &tenant_schema_name).await;
+        let (_, acme) = tenant(&server, "acme").await;
+        server.shutdown().await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "the registry refuses the purge: {body}");
+        assert!(
+            body.to_string().contains("acme.example"),
+            "the refusal names the domain to remove first: {body}"
+        );
+        assert!(
+            still_there || !body.to_string().contains("was not changed"),
+            "the answer says the tenant was not changed, and its schema is gone: {body}"
+        );
+        assert!(
+            still_there || acme["status"] != json!("active"),
+            "a tenant whose schema is gone is still served: {acme}"
+        );
+    }
+
+    /// Make `schema` belong to the superuser, so the engine's role cannot drop it, or give it
+    /// back to the engine's role.
+    async fn own_schema(db: &SeparatedDatabase, schema: &str, by_engine: bool) {
+        let admin = db.admin_pool().await;
+        let owner = if by_engine {
+            db.engine_role().to_string()
+        } else {
+            "CURRENT_USER".to_string()
+        };
+        // Reason: a schema name derived from a checked key, and a role name from the rig.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER SCHEMA {schema} OWNER TO {owner}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
+    /// A purge whose drop fails is finished later: the tenant is not served meanwhile, and
+    /// once the drop can succeed, a restart completes it.
+    #[tokio::test]
+    async fn a_purge_whose_drop_fails_is_completed_after_a_restart() {
+        let Some(db) = separated_database("treg_purge_resume").await else {
+            eprintln!("skipping treg_purge_resume: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets(dir.path(), &db, "acme");
+        let first = Server::boot(config(&db), Some(secrets.clone())).await.unwrap();
+        let mut schema = tenant_schema();
+        schema["security"] =
+            json!({ "tenancy": { "mode": "schema", "tenant_claim": "tenant_id" } });
+        put_schema(&first, "acme", schema).await;
+        let tenant_schema_name =
+            fraiseql_server::tenancy::schema_isolation::tenant_schema_name("acme").unwrap();
+        assert!(schema_exists(&db, &tenant_schema_name).await, "the registration provisions it");
+
+        own_schema(&db, &tenant_schema_name, false).await;
+        let (status, body) =
+            first.call(Method::DELETE, "/api/v1/admin/tenants/acme?purge=true", None).await;
+        assert_ne!(status, StatusCode::OK, "the drop was refused: {body}");
+        let (_, acme) = tenant(&first, "acme").await;
+        assert_ne!(acme["status"], json!("active"), "a tenant being purged is not served: {acme}");
+        first.shutdown().await;
+
+        own_schema(&db, &tenant_schema_name, true).await;
+        let second = Server::boot(config(&db), Some(secrets)).await.unwrap();
+        let mut dropped = false;
+        for _ in 0..100 {
+            if !schema_exists(&db, &tenant_schema_name).await {
+                dropped = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let (status, acme) = tenant(&second, "acme").await;
+        second.shutdown().await;
+        assert!(dropped, "the restart finishes the purge: the schema is still there");
+        assert_eq!(status, StatusCode::NOT_FOUND, "the purged tenant is gone: {acme}");
+    }
 }

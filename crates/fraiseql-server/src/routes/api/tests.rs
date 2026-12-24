@@ -1211,6 +1211,141 @@ mod schema_identity_tests {
             assert!(entries.is_empty(), "{uri}: {entries:?}");
         }
     }
+
+    /// A schema with the type `name`, and the type `{name}Audit`, which needs the role
+    /// `auditor`.
+    fn schema_with_type(name: &str) -> CompiledSchema {
+        CompiledSchema::from_json(
+            &serde_json::json!({
+                "types": [
+                    {"name": name, "sql_source": "v_thing",
+                     "fields": [{"name": "id", "field_type": "ID", "nullable": false}]},
+                    {"name": format!("{name}Audit"), "sql_source": "v_audit",
+                     "requires_role": "auditor",
+                     "fields": [{"name": "id", "field_type": "ID", "nullable": false}]}
+                ],
+                "queries": [],
+                "security": {"role_definitions": [{"name": "auditor", "scopes": []}]}
+            })
+            .to_string(),
+            false,
+        )
+        .expect("fixture schema loads")
+    }
+
+    /// Every schema read over a tenancy runtime serving `acme`, suspended, and `globex`.
+    /// The default schema has the types `Fallback` and `FallbackAudit`; each tenant's has
+    /// `{Key}Only` and `{Key}OnlyAudit`.
+    fn tenancy_router() -> Router {
+        let default =
+            Arc::new(Executor::new(schema_with_type("Fallback"), Arc::new(FailingAdapter::new())));
+        let state = AppState::new(default);
+        let registry = crate::tenancy::TenantExecutorRegistry::new(state.executor.clone());
+        let state = state.with_tenant_registry(Arc::new(registry));
+        let tenants = state.tenant_registry().unwrap();
+        for (key, only) in [("acme", "AcmeOnly"), ("globex", "GlobexOnly")] {
+            tenants.upsert(
+                key,
+                Arc::new(Executor::new(schema_with_type(only), Arc::new(FailingAdapter::new()))),
+            );
+        }
+        tenants.suspend("acme").unwrap();
+        Router::new()
+            .route("/api/v1/schema.graphql", get(export_sdl_handler))
+            .route("/api/v1/schema.json", get(export_json_handler))
+            .route("/api/v1/schema/metadata", get(metadata_handler))
+            .route("/introspection", get(crate::routes::introspection::introspection_handler))
+            .with_state(state)
+            .layer(Extension(crate::middleware::oidc_auth::TenantClaim(Arc::from("tenant_id"))))
+    }
+
+    /// A request for `uri` with a token bound to `tenant`, holding `roles`.
+    fn as_tenant(uri: &str, tenant: &str, roles: &[&str]) -> Request<Body> {
+        let mut request = Request::builder().uri(uri).body(Body::empty()).expect("request builds");
+        let mut claims = std::collections::HashMap::new();
+        claims.insert("tenant_id".to_string(), serde_json::json!(tenant));
+        claims.insert("roles".to_string(), serde_json::json!(roles));
+        request.extensions_mut().insert(AuthUser(AuthenticatedUser {
+            user_id:      UserId(format!("{tenant}-user")),
+            email:        None,
+            display_name: None,
+            scopes:       Vec::new(),
+            expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+                + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+            extra_claims: claims,
+            provenance:   fraiseql_core::security::Provenance::BearerToken,
+        }));
+        request
+    }
+
+    async fn answer_of(router: &Router, request: Request<Body>) -> (StatusCode, String) {
+        let response = router.clone().oneshot(request).await.expect("the router answers");
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    /// A suspended tenant's token reads no schema, as every other transport refuses it: 503,
+    /// the answer a suspended tenant gets everywhere.
+    #[tokio::test]
+    async fn a_suspended_tenants_token_is_refused_every_schema_read() {
+        let router = tenancy_router();
+        for uri in READS {
+            let (status, body) = answer_of(&router, as_tenant(uri, "acme", &[])).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        }
+    }
+
+    /// An anonymous request that names no tenant, on a host the default tenant is not served
+    /// on, reads no schema: `/graphql` answers it 421.
+    #[tokio::test]
+    async fn an_anonymous_read_on_a_host_no_tenant_is_served_on_is_refused() {
+        let router = tenancy_router();
+        for uri in READS {
+            let request = Request::builder()
+                .uri(uri)
+                .header("host", "elsewhere.example")
+                .body(Body::empty())
+                .expect("request builds");
+            let (status, body) = answer_of(&router, request).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{uri}: {body}");
+        }
+    }
+
+    /// A tenant's token reads its own tenant's schema, never the default one.
+    #[tokio::test]
+    async fn a_tenants_token_reads_its_own_tenants_schema() {
+        let router = tenancy_router();
+        let (status, body) =
+            answer_of(&router, as_tenant("/api/v1/schema.json", "globex", &[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("GlobexOnly"), "{body}");
+        assert!(!body.contains("Fallback"), "the default schema is not the tenant's: {body}");
+    }
+
+    /// A role a tenant's token holds is read against its own tenant's schema: one that the
+    /// default schema also names opens none of the default's types.
+    #[tokio::test]
+    async fn a_tenants_role_opens_none_of_the_default_schemas_types() {
+        let router = tenancy_router();
+        for uri in READS {
+            let (status, body) = answer_of(&router, as_tenant(uri, "globex", &["auditor"])).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert!(!body.contains("FallbackAudit"), "{uri}: {body}");
+        }
+    }
+
+    /// A tenant this server does not serve reads no schema either; an active one does.
+    #[tokio::test]
+    async fn an_unknown_tenant_is_refused_and_an_active_one_reads() {
+        let router = tenancy_router();
+        for uri in READS {
+            let (status, body) = answer_of(&router, as_tenant(uri, "gone", &[])).await;
+            assert_ne!(status, StatusCode::OK, "{uri}: {body}");
+            let (status, body) = answer_of(&router, as_tenant(uri, "globex", &[])).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        }
+    }
 }
 
 mod tenant_admin_tests {
@@ -2752,6 +2887,288 @@ mod tenant_admin_tests {
                     assert!(third.is_err(), "a lock still held excludes the next change");
                     drop(second);
                     assert!(!locks.has("hooli"), "the last holder removes the key");
+                }
+            }
+        }
+
+        /// Two changes that meet, a client that leaves, a commit whose answer is lost: what is
+        /// served stays what the store keeps.
+        ///
+        /// The store here commits each change when `apply` is called, then waits to be released
+        /// before it answers, so a test chooses the order in which changes commit and in which
+        /// their callers carry on. Each test asserts only that served and stored agree once
+        /// every change is settled, so it holds for any order the code allows.
+        mod races {
+            use std::time::Duration;
+
+            use tokio::sync::oneshot;
+
+            use super::*;
+
+            /// Commits every change as it arrives, then waits to be released before answering;
+            /// with `lose_answers`, answers an error after the commit.
+            #[derive(Default)]
+            struct Parked {
+                lose_answers: bool,
+                park:         bool,
+                writes:       Mutex<Vec<(String, TenantChange)>>,
+                waiting:      Mutex<Vec<(TenantChange, oneshot::Sender<()>)>>,
+            }
+
+            #[async_trait]
+            impl TenantStore for Parked {
+                async fn apply(
+                    &self,
+                    key: &str,
+                    change: TenantChange,
+                    _actor: &AuditActor,
+                    _payload: Option<serde_json::Value>,
+                ) -> FraiseQLResult<()> {
+                    self.writes.lock().unwrap().push((key.to_string(), change.clone()));
+                    if self.park {
+                        let (release, released) = oneshot::channel();
+                        self.waiting.lock().unwrap().push((change, release));
+                        let _ = released.await;
+                    }
+                    if self.lose_answers {
+                        return Err(fraiseql_error::FraiseQLError::database(
+                            "connection reset while committing",
+                        ));
+                    }
+                    Ok(())
+                }
+            }
+
+            impl Parked {
+                /// Whether `change` is parked within a short wait: `false` when the code keeps
+                /// it from reaching the store while another change is parked.
+                async fn arrives(&self, change: &TenantChange) -> bool {
+                    for _ in 0..60 {
+                        if self.waiting.lock().unwrap().iter().any(|(c, _)| c == change) {
+                            return true;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    false
+                }
+
+                fn release(&self, change: &TenantChange) {
+                    let mut parked = self.waiting.lock().unwrap();
+                    let at = parked.iter().position(|(c, _)| c == change).unwrap();
+                    let (_, release) = parked.remove(at);
+                    let _ = release.send(());
+                }
+
+                /// `key`'s status as the store keeps it: its last suspension or resumption.
+                fn stored_status(&self, key: &str, initially: TenantStatus) -> TenantStatus {
+                    self.writes.lock().unwrap().iter().filter(|(k, _)| k == key).fold(
+                        initially,
+                        |status, (_, change)| match change {
+                            TenantChange::Suspended => TenantStatus::Suspended,
+                            TenantChange::Resumed => TenantStatus::Active,
+                            _ => status,
+                        },
+                    )
+                }
+
+                /// The tenant `domain` maps to as the store keeps it.
+                fn stored_route(&self, domain: &str) -> Option<String> {
+                    self.writes.lock().unwrap().iter().fold(None, |route, (key, change)| {
+                        match change {
+                            TenantChange::DomainMapped(d) if d == domain => Some(key.clone()),
+                            TenantChange::DomainUnmapped(d) if d == domain => None,
+                            _ => route,
+                        }
+                    })
+                }
+            }
+
+            /// `acme` and `initech` served and active, over `store`.
+            fn state_over(store: Arc<Parked>) -> AppState {
+                let state = make_multitenant_state().with_tenant_store(store);
+                let registry = state.tenant_registry().unwrap();
+                for key in ["acme", "initech"] {
+                    let executor = Arc::new(Executor::read_only(
+                        CompiledSchema::default(),
+                        Arc::new(StubAdapter),
+                    ));
+                    registry.upsert(key, executor);
+                }
+                state
+            }
+
+            fn served_status(state: &AppState, key: &str) -> TenantStatus {
+                state.tenant_registry().unwrap().tenant_status(key).unwrap()
+            }
+
+            async fn suspend(state: AppState) {
+                let _ = admin::suspend_tenant_handler(
+                    State(state),
+                    Path("acme".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await;
+            }
+
+            async fn resume(state: AppState) {
+                let _ = admin::resume_tenant_handler(
+                    State(state),
+                    Path("acme".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await;
+            }
+
+            async fn map(state: AppState, key: &'static str) {
+                let body =
+                    serde_json::from_value(serde_json::json!({ "tenant_key": key })).unwrap();
+                let _ = admin::upsert_domain_handler(
+                    State(state),
+                    Path("acme.example".to_string()),
+                    OptionalSecurityContext(None),
+                    axum::Json(body),
+                )
+                .await;
+            }
+
+            /// A resumption commits, a suspension commits, the suspension is applied, then the
+            /// resumption: a tenant stored suspended must not be served active.
+            #[tokio::test]
+            async fn a_suspension_and_a_resumption_that_meet_serve_what_is_stored() {
+                let store = Arc::new(Parked {
+                    park: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let resuming = tokio::spawn(resume(state.clone()));
+                assert!(store.arrives(&TenantChange::Resumed).await);
+                let suspending = tokio::spawn(suspend(state.clone()));
+                if store.arrives(&TenantChange::Suspended).await {
+                    store.release(&TenantChange::Suspended);
+                    suspending.await.unwrap();
+                    store.release(&TenantChange::Resumed);
+                    resuming.await.unwrap();
+                } else {
+                    store.release(&TenantChange::Resumed);
+                    resuming.await.unwrap();
+                    assert!(store.arrives(&TenantChange::Suspended).await);
+                    store.release(&TenantChange::Suspended);
+                    suspending.await.unwrap();
+                }
+                assert_eq!(
+                    served_status(&state, "acme"),
+                    store.stored_status("acme", TenantStatus::Active),
+                    "served and stored disagree"
+                );
+            }
+
+            /// Two mappings of one domain, to `acme` then `initech`, that meet: the host must
+            /// route where the store says.
+            #[tokio::test]
+            async fn two_mappings_of_one_domain_that_meet_route_where_the_store_says() {
+                let store = Arc::new(Parked {
+                    park: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let to_acme = TenantChange::DomainMapped("acme.example".to_string());
+                let first = tokio::spawn(map(state.clone(), "acme"));
+                assert!(store.arrives(&to_acme).await);
+                let second = tokio::spawn(map(state.clone(), "initech"));
+                // Both changes carry the same domain: the second is the one still parked once
+                // the first is released.
+                let both = {
+                    let mut met = false;
+                    for _ in 0..60 {
+                        if store.waiting.lock().unwrap().len() == 2 {
+                            met = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    met
+                };
+                if both {
+                    // Release the later commit (initech) first, then the earlier one.
+                    let (_, release) = store.waiting.lock().unwrap().remove(1);
+                    let _ = release.send(());
+                    second.await.unwrap();
+                    store.release(&to_acme);
+                    first.await.unwrap();
+                } else {
+                    store.release(&to_acme);
+                    first.await.unwrap();
+                    assert!(store.arrives(&to_acme).await);
+                    store.release(&to_acme);
+                    second.await.unwrap();
+                }
+                assert_eq!(
+                    state.domain_registry().lookup("acme.example"),
+                    store.stored_route("acme.example"),
+                    "the host routes to another tenant than the store maps it to"
+                );
+            }
+
+            /// A client that leaves after the store committed its change: the change is served
+            /// all the same, once it settles.
+            #[tokio::test]
+            async fn a_change_whose_client_leaves_after_the_commit_is_served() {
+                let store = Arc::new(Parked {
+                    park: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let suspending = tokio::spawn(suspend(state.clone()));
+                assert!(store.arrives(&TenantChange::Suspended).await);
+                suspending.abort();
+                let _ = suspending.await;
+                if store.waiting.lock().unwrap().iter().any(|(c, _)| *c == TenantChange::Suspended)
+                {
+                    store.release(&TenantChange::Suspended);
+                }
+                let mut settled = false;
+                for _ in 0..200 {
+                    if served_status(&state, "acme")
+                        == store.stored_status("acme", TenantStatus::Active)
+                    {
+                        settled = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(
+                    settled,
+                    "stored {:?}, served {:?}",
+                    store.stored_status("acme", TenantStatus::Active),
+                    served_status(&state, "acme")
+                );
+            }
+
+            /// A commit whose answer is lost: the change is stored, so it is served, and the
+            /// answer does not say it was not made.
+            #[tokio::test]
+            async fn a_change_whose_commit_answer_is_lost_is_served_as_stored() {
+                let store = Arc::new(Parked {
+                    lose_answers: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let answer = admin::suspend_tenant_handler(
+                    State(state.clone()),
+                    Path("acme".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await;
+                assert_eq!(
+                    served_status(&state, "acme"),
+                    store.stored_status("acme", TenantStatus::Active),
+                    "served and stored disagree"
+                );
+                if let Err(refused) = answer {
+                    assert!(
+                        !refused.error.contains("was not changed"),
+                        "the change is stored and the answer says it was not: {refused}"
+                    );
                 }
             }
         }
