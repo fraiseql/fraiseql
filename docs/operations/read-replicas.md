@@ -190,7 +190,4 @@ affected: they store their own rows.
 
 ## Limitations
 
-- **The wire backend refuses replica configuration** at boot (no replica
-  routing exists there; accepting the config would silently serve every read
-  from the primary).
 - No geographic / latency-aware selection — see the tracking issue.

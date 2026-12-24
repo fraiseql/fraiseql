@@ -108,10 +108,9 @@ pub enum WhereClause {
     /// cast from the operator instead is what made every non-numeric range
     /// filter a hard error (#798). The annotation is a node of the clause rather
     /// than a parameter of the generator on purpose: a clause travels through
-    /// `ProjectionRequest`, the relay cursor path, the wire adapter, federation
-    /// and the cache key, and an extra argument on any one of those seams is an
-    /// extra place to drop it. Carried by the clause, it cannot be dropped
-    /// without deleting the clause.
+    /// `ProjectionRequest`, the relay cursor path, federation and the cache key,
+    /// and an extra argument on any one of those seams is an extra place to drop
+    /// it. Carried by the clause, it cannot be dropped without deleting the clause.
     ///
     /// Only the *user-supplied* filter is wrapped. RLS and injected-parameter
     /// conditions are composed separately and stay untyped — they compare

@@ -628,11 +628,14 @@ impl QueryDefinition {
     /// already counts through `Prefer: count=exact`.
     ///
     /// `function` is dropped for a different reason than the rest: a count is
-    /// `SELECT COUNT(*)` over a relation, and a function-backed field has none —
+    /// `SELECT COUNT(*)` over a relation, and a field resolved by `function` has none —
     /// which is why `count = true` beside `function` is a compile error (#1329).
     /// Dropping it here means a sibling hand-built through this constructor fails
     /// as "no SQL source" rather than invoking the function and projecting its
-    /// object as a scalar total.
+    /// object as a scalar total. A query whose `sql_source` is a set-returning
+    /// function is another case: its rows are a relation, so its count sibling is
+    /// allowed and counts the rows of the same call (#1729); `sql_source` and its
+    /// kind are inherited with the rest.
     #[must_use]
     pub fn count_sibling(&self) -> Self {
         Self {

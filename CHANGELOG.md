@@ -2479,8 +2479,8 @@ disagreed, and the promise was the part that was wrong.
   which `fraiseql compile` prints for each period. Through an embedded object that is
   absent or `null`, the flag is unknown, as any field of it is: neither `eq: true` nor
   `eq: false` matches the row, and `isnull: true` does. A flag is no `orderBy` key. The
-  gRPC transport, federation `_entities` and the wire backend's `where` do not compute the
-  flags, and refuse a read selecting or filtering on one by name. For embedders,
+  gRPC transport and federation `_entities` do not compute the flags, and refuse a read
+  selecting or filtering on one by name. For embedders,
   `FieldDefinition`, `ProjectionField` and `WhereFieldInfo` gain `period`; a struct
   literal adds the field.
 
@@ -3279,8 +3279,8 @@ disagreed, and the promise was the part that was wrong.
   the admin token gates and gRPC answer it `401` (gRPC `UNAUTHENTICATED`) with
   `Invalid Authorization header format`, and record one `auth_failure` as they record
   another scheme. A mount that reads the access cookie reads it only when the request
-  sends no `Authorization` header. MCP and SCIM answer such a header as one carrying no
-  credential, and the rate limiter keys such a request on its client address.
+  sends no `Authorization` header. MCP and SCIM refuse such a header the same way, and
+  the rate limiter keys such a request on its client address.
   **Migration:** a request meant to be served anonymously where authentication is
   optional sends no `Authorization` header: a header that is sent must be a bearer
   credential, `Bearer <token>` in visible ASCII.
@@ -4012,12 +4012,6 @@ disagreed, and the promise was the part that was wrong.
 - **Flight `DoPut` and `DoExchange` store text as sent, whatever the database settings.**
   A `Utf8` or `LargeUtf8` value holding quotes or backslashes is stored exactly as the
   client sent it, under every database and role configuration.
-
-- **A gRPC read's filter, and the wire adapter's, match text as sent, whatever the database
-  settings.** A filter value or key holding quotes or backslashes is written into the query
-  as a literal PostgreSQL reads the same way under every `standard_conforming_strings`
-  setting, by the one writer Flight uploads use. Where the setting was `off`, such a value
-  was read differently from what the client sent.
 
 - **`/metrics` shortens a query label to 80 characters, not 80 bytes.** The `query` label
   of the database statistics series keeps the first 80 characters of the query text, cut
