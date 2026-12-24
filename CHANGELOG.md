@@ -5071,6 +5071,10 @@ disagreed, and the promise was the part that was wrong.
   does. They answer with the schema of the caller's tenant, or the default schema when the
   request resolves no tenant.
 
+- **A tenant restored at server start records its `after:mutation` functions.** The
+  function dispatch ledger is bound before stored tenants are restored, so a restored
+  tenant gets its dispatch table as a tenant registered at run time does.
+
 ### Security
 
 - **A filter on a localized field, through an accent-insensitive operator or by a
