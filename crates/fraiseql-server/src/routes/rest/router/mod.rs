@@ -152,7 +152,7 @@ fn derive_rest_context(
     let base_path = config.path;
     let idempotency_store = super::idempotency::create_store(config.idempotency_ttl_seconds);
 
-    let rest_state = RestState {
+    let rest_state = RestState(Arc::new(RestStateInner {
         executor: state.executor.load_full(),
         route_table: route_table.clone(),
         app: state.clone(),
@@ -168,7 +168,7 @@ fn derive_rest_context(
         xlsx_semaphore: Arc::new(tokio::sync::Semaphore::new(mount.export.max_concurrent_xlsx)),
         #[cfg(any(feature = "export-csv", feature = "export-xlsx"))]
         export: Arc::clone(&mount.export),
-    };
+    }));
 
     Some((base_path, route_table, rest_state))
 }
@@ -563,9 +563,21 @@ impl RestState {
     }
 }
 
-/// Shared state for REST handlers.
+/// Shared state for REST handlers, behind one `Arc`: axum clones a handler's state for
+/// each extractor that reads it, several times a request, and each clone is then a count.
 #[derive(Clone)]
-struct RestState {
+struct RestState(Arc<RestStateInner>);
+
+impl std::ops::Deref for RestState {
+    type Target = RestStateInner;
+
+    fn deref(&self) -> &RestStateInner {
+        &self.0
+    }
+}
+
+/// What a [`RestState`] holds.
+struct RestStateInner {
     executor:          Arc<Executor>,
     route_table:       Arc<RestRouteTable>,
     /// The server state, for the per-request tenant dispatch (#1550): a request that
