@@ -129,13 +129,61 @@ mod credential {
         }
     }
 
-    /// No header is refused naming the form expected, as before, and writes no record.
+    /// No header is refused naming the form expected, and recorded once as a request with
+    /// no credential, naming the client.
     #[tokio::test]
-    async fn no_header_is_refused_naming_the_form_expected() {
+    async fn no_header_is_refused_naming_the_form_expected_and_recorded() {
         let (status, challenge, body, records) = send(None).await;
         assert_eq!(status, 401, "{body}");
         assert_eq!(challenge, "Bearer");
         assert!(body.contains(super::super::CREDENTIAL_FORM_REQUIRED), "{body}");
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0].starts_with("auth_failure@authenticate "), "{records:?}");
+        assert!(records[0].contains(crate::middleware::oidc_auth::ABSENT), "{records:?}");
+        assert!(records[0].contains("203.0.113.7"), "{records:?}");
+    }
+
+    /// The records of `error`'s refusal, from `203.0.113.7`, and its status.
+    fn refusal_of(error: &fraiseql_auth::AuthError) -> (u16, Vec<String>) {
+        let origin = crate::admission::audit::Origin::new("203.0.113.7".to_string(), None);
+        captured::take_entries();
+        let response = super::super::refused_token(&origin, error);
+        let records = captured::take_entries()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}@{} {:?} {:?}",
+                    e.event_type.as_str(),
+                    e.operation,
+                    e.error_message,
+                    e.context
+                )
+            })
+            .collect();
+        (response.status().as_u16(), records)
+    }
+
+    /// A token the store does not hold, or holds withdrawn, is refused and recorded once.
+    #[test]
+    fn a_token_the_store_refuses_is_recorded() {
+        let (status, records) = refusal_of(&fraiseql_auth::AuthError::InvalidToken {
+            reason: "unknown or revoked SCIM provisioning token".to_string(),
+        });
+        assert_eq!(status, 401);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0].starts_with("auth_failure@authenticate "), "{records:?}");
+        assert!(records[0].contains(super::super::INVALID_TOKEN), "{records:?}");
+        assert!(records[0].contains("203.0.113.7"), "{records:?}");
+    }
+
+    /// A store that could not be asked judged no credential: refused, never recorded as a
+    /// refused credential.
+    #[test]
+    fn a_store_that_could_not_be_asked_records_no_refused_credential() {
+        let (status, records) = refusal_of(&fraiseql_auth::AuthError::DatabaseError {
+            message: "connection refused".to_string(),
+        });
+        assert_eq!(status, 401);
         assert!(records.is_empty(), "{records:?}");
     }
 }

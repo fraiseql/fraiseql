@@ -5124,11 +5124,10 @@ disagreed, and the promise was the part that was wrong.
     registered again, suspended or resumed. The same `DELETE` finishes it, and so does a
     server start.
 
-- **The `--types` workflow refuses a malformed schema document.** A type with no string
-  `name`, a `types` map entry that is not an object, and a `types`, `queries` or `mutations`
-  section of the wrong shape were dropped, and the document compiled without them; the
-  `types` map case stopped the compiler. Each is now refused naming its place, as the other
-  workflows refuse it.
+- **SCIM records a request with no token, and a token it does not hold.** Each is answered
+  `401` as before and now records one `auth_failure` at `authenticate` naming the client,
+  as a malformed `Authorization` header already did. A token store that cannot be reached is
+  answered `401` and records nothing, as on `/graphql`.
 
 ### Security
 

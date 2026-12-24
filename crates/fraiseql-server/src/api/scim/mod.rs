@@ -159,6 +159,32 @@ const CREDENTIAL_FORM_REQUIRED: &str =
 /// credential, as on every other door.
 const MALFORMED: &str = crate::middleware::oidc_auth::MALFORMED;
 
+/// The refusal, and the record, of a provisioning token the store does not hold, or holds
+/// withdrawn.
+const INVALID_TOKEN: &str = "Invalid provisioning token";
+
+/// The answer to a provisioning token the store refused with `error`, from `origin`.
+///
+/// A token the store does not hold, or holds withdrawn, is recorded as an `auth_failure` as
+/// every other door records a refused credential. A store that could not be asked refuses
+/// the request alike but records nothing: no credential was judged.
+fn refused_token(
+    origin: &crate::admission::audit::Origin,
+    error: &fraiseql_auth::AuthError,
+) -> Response {
+    if matches!(error, fraiseql_auth::AuthError::InvalidToken { .. }) {
+        crate::middleware::oidc_auth::record_unauthenticated(origin, INVALID_TOKEN);
+    } else {
+        tracing::warn!(error = %error, "SCIM provisioning token could not be checked");
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        Json(error_response(401, INVALID_TOKEN, None)),
+    )
+        .into_response()
+}
+
 /// Authenticate the provisioning bearer token and attach the principal to the request.
 ///
 /// The tenant comes from the credential and nothing else, so an `IdP` cannot provision into a
@@ -170,20 +196,20 @@ async fn scim_auth_middleware(
 ) -> Response {
     // Read as every transport reads a bearer credential: the `Bearer` scheme exactly, and a
     // credential that is not empty. No header is refused naming the form expected; a header
-    // that is not a bearer credential is refused as malformed, and recorded.
+    // that is not a bearer credential is refused as malformed. Each refusal is recorded.
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+    let origin = crate::middleware::oidc_auth::unauthenticated_origin(
+        &state.client_address,
+        request.headers(),
+        peer,
+    );
     let token = match crate::admission::credential::authorization(request.headers()) {
         crate::admission::credential::Authorization::Bearer(token) => Some(token.to_string()),
         crate::admission::credential::Authorization::Absent => None,
         crate::admission::credential::Authorization::Malformed(_) => {
-            let peer = request
-                .extensions()
-                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                .map(|info| info.0.ip());
-            let origin = crate::middleware::oidc_auth::unauthenticated_origin(
-                &state.client_address,
-                request.headers(),
-                peer,
-            );
             crate::middleware::oidc_auth::record_unauthenticated(&origin, MALFORMED);
             return (
                 StatusCode::UNAUTHORIZED,
@@ -195,6 +221,10 @@ async fn scim_auth_middleware(
     };
 
     let Some(token) = token else {
+        crate::middleware::oidc_auth::record_unauthenticated(
+            &origin,
+            crate::middleware::oidc_auth::ABSENT,
+        );
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -208,15 +238,7 @@ async fn scim_auth_middleware(
             request.extensions_mut().insert(principal);
             next.run(request).await
         },
-        Err(e) => {
-            tracing::warn!(error = %e, "SCIM provisioning token rejected");
-            (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer")],
-                Json(error_response(401, "Invalid provisioning token", None)),
-            )
-                .into_response()
-        },
+        Err(e) => refused_token(&origin, &e),
     }
 }
 
