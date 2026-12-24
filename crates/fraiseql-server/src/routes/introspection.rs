@@ -97,8 +97,8 @@ pub async fn introspection_handler(
 ) -> Result<Json<IntrospectionResponse>, SchemaReadRefusal> {
     debug!("Introspection requested");
 
-    let caller = resolved_caller(&state, &headers, peer, security_context).await?;
-    let schema = state.executor().schema_for(caller.as_ref());
+    let (caller, executor) = resolved_caller(&state, &headers, peer, security_context).await?;
+    let schema = executor.schema_for(caller.as_ref());
 
     let types: Vec<TypeInfo> = schema
         .types

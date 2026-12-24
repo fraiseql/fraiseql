@@ -806,18 +806,18 @@ const NOT_TRANSPORTS: &[(&str, &str)] = &[
     ("playground", "an HTML page; its queries go through the `graphql` row"),
     (
         "introspection",
-        "the schema's declarations and no rows; its tenant is resolved and refused as \
-         `/graphql`'s (routes/api/tests.rs, schema_identity_tests)",
+        "its tenant's schema declarations and no rows; the tenant is resolved and refused \
+         as `/graphql`'s (routes/api/tests.rs, schema_identity_tests)",
     ),
     (
         "schema-export",
-        "the schema's declarations and no rows; its tenant is resolved and refused as \
-         `/graphql`'s (routes/api/tests.rs, schema_identity_tests)",
+        "its tenant's schema declarations and no rows; the tenant is resolved and refused \
+         as `/graphql`'s (routes/api/tests.rs, schema_identity_tests)",
     ),
     (
         "schema-metadata",
-        "the schema's declarations and no rows; its tenant is resolved and refused as \
-         `/graphql`'s (routes/api/tests.rs, schema_identity_tests)",
+        "its tenant's schema declarations and no rows; the tenant is resolved and refused \
+         as `/graphql`'s (routes/api/tests.rs, schema_identity_tests)",
     ),
     ("metrics", "process-wide counters behind `metrics_token`, no rows"),
     ("design-audit", "audits of the compiled schema, behind the admin scope, no rows"),

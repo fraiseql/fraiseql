@@ -104,8 +104,8 @@ pub async fn metadata_handler(
     peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
 ) -> Result<Json<ApiResponse<MetadataResponse>>, SchemaReadRefusal> {
-    let caller = resolved_caller(&state, &headers, peer, caller).await?;
-    let metadata = flatten_field_metadata(&state.executor().schema_for(caller.as_ref()));
+    let (caller, executor) = resolved_caller(&state, &headers, peer, caller).await?;
+    let metadata = flatten_field_metadata(&executor.schema_for(caller.as_ref()));
     Ok(Json(ApiResponse {
         status: "success".to_string(),
         data:   MetadataResponse { metadata },

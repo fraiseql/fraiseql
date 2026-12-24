@@ -5068,7 +5068,8 @@ disagreed, and the promise was the part that was wrong.
 - **A schema read resolves its caller's tenant, as `/graphql` does.** `/introspection`,
   the SDL and JSON exports and the security metadata now refuse a suspended or unregistered
   tenant with 503 and `Retry-After`, and a malformed tenant hint, as every other transport
-  does.
+  does. They answer with the schema of the caller's tenant, or the default schema when the
+  request resolves no tenant.
 
 ### Security
 

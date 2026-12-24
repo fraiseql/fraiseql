@@ -10,6 +10,10 @@
 //! `schema_export_require_auth` every caller is anonymous and is answered the operations
 //! no role gates. Its identity is resolved as every transport resolves it, since
 //! enrichment can add roles and refuses a subject it does not know.
+//!
+//! Under a tenancy runtime the schema is the caller's tenant's, resolved and refused as
+//! `/graphql` resolves and refuses it; a request that resolves no tenant reads the default
+//! schema.
 
 use axum::{
     Json,
@@ -143,25 +147,29 @@ impl From<Refusal> for SchemaReadRefusal {
     }
 }
 
-/// The caller as admission identifies it, from the principal the auth layer produced, once
-/// the tenant it runs as is served here: the refusal every transport answers a denied
-/// subject (403), a resolver outage (503), or a tenant that is suspended, not registered or
-/// not named on a host no tenant is served on, with. Admission records each refusal at the
-/// step that refuses, naming the client `headers` and `peer` give by the server's proxy
-/// rule.
+/// The executor of the tenant a schema read runs as, which holds the schema it answers.
+pub(crate) type TenantExecutor = arc_swap::Guard<std::sync::Arc<fraiseql_core::runtime::Executor>>;
+
+/// The caller as admission identifies it, from the principal the auth layer produced, and
+/// the executor of the tenant it runs as, whose schema the read answers: the default
+/// executor when the request resolves no tenant. Refused as every transport refuses a
+/// denied subject (403), a resolver outage (503), or a tenant that is suspended, not
+/// registered or not named on a host no tenant is served on. Admission records each refusal
+/// at the step that refuses, naming the client `headers` and `peer` give by the server's
+/// proxy rule.
 pub(crate) async fn resolved_caller(
     state: &AppState,
     headers: &HeaderMap,
     peer: Peer,
     caller: Option<SecurityContext>,
-) -> Result<Option<SecurityContext>, SchemaReadRefusal> {
+) -> Result<(Option<SecurityContext>, TenantExecutor), SchemaReadRefusal> {
     let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(address))| address.ip());
     let identified =
         admission::identify(state, headers, peer, caller, &AdmissionPolicy::SCHEMA).await?;
     // The tenant is resolved as `/graphql` resolves it, and refused here as there. Reading
     // its executor charges none of its quotas.
-    identified.tenant(state, headers)?.executor(state)?;
-    Ok(identified.into_security_context())
+    let executor = identified.tenant(state, headers)?.executor(state)?;
+    Ok((identified.into_security_context(), executor))
 }
 
 /// Export compiled schema as GraphQL SDL.
@@ -181,8 +189,8 @@ pub async fn export_sdl_handler(
     peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
 ) -> Result<Response, SchemaReadRefusal> {
-    let caller = resolved_caller(&state, &headers, peer, caller).await?;
-    let schema_sdl = state.executor().schema_for(caller.as_ref()).raw_schema();
+    let (caller, executor) = resolved_caller(&state, &headers, peer, caller).await?;
+    let schema_sdl = executor.schema_for(caller.as_ref()).raw_schema();
     Ok((StatusCode::OK, schema_sdl).into_response())
 }
 
@@ -205,9 +213,9 @@ pub async fn export_json_handler(
     peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
 ) -> Result<Json<ApiResponse<JsonSchemaResponse>>, SchemaReadRefusal> {
-    let caller = resolved_caller(&state, &headers, peer, caller).await?;
+    let (caller, executor) = resolved_caller(&state, &headers, peer, caller).await?;
     let response = JsonSchemaResponse {
-        schema: SchemaExport::from(state.executor().schema_for(caller.as_ref())),
+        schema: SchemaExport::from(executor.schema_for(caller.as_ref())),
     };
 
     Ok(Json(ApiResponse {
