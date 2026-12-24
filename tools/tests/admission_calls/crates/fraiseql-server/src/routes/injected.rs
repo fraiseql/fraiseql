@@ -22,6 +22,16 @@ fn tenant_of(state: &AppState, headers: &HeaderMap) -> Option<String> {
     crate::tenancy::dispatch::resolve_tenant_key(state, None, headers).ok().flatten()
 }
 
+/// A token's claims asked of the store by hand.
+async fn claims_of(state: &AppState, jti: &str, sub: &str) -> bool {
+    revocation::check_claims(state.revocation(), Some(jti), sub, None).await.is_ok()
+}
+
+/// A tenant's cost meter taken by hand: the function passed as a value.
+fn metered(state: &AppState, keys: &[Option<&str>]) {
+    keys.iter().for_each(|key| drop(key.map(|k| dispatch::tenant_cost_meter(state, k, None))));
+}
+
 /// A tenant's executor, dispatched to by hand: the function passed as a value.
 fn serve_all(state: &AppState, keys: &[Option<&str>]) {
     keys.iter().for_each(|key| drop(dispatch::dispatch_to_tenant(state, *key)));

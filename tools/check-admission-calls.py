@@ -15,9 +15,10 @@ RULES
 A *site* is one of these, in code position (never a comment, a string's text or a
 `use` line):
 
-1. A reference to `check_token`, `check_revocation`, `resolve_request_identity`,
-   `resolve_tenant_key`, `dispatch_to_tenant`, `bearer_credential`, `extract_real_ip` or
-   `registry_cost_meter`, called or passed as a value. The site is the name.
+1. A reference to `check_token`, `check_revocation`, `check_claims`,
+   `resolve_request_identity`, `resolve_tenant_key`, `dispatch_to_tenant`,
+   `bearer_credential`, `extract_real_ip`, `registry_cost_meter` or `tenant_cost_meter`,
+   called or passed as a value. The site is the name.
 2. A `.get(..)`, `.get_all(..)` or `.contains_key(..)` whose first argument names the
    `Authorization` or `Cookie` header (a path ending in `AUTHORIZATION` or `COOKIE`, or
    the string literal `"authorization"` or `"cookie"` in any case), the service-account
@@ -80,6 +81,8 @@ NAMES = (
     "bearer_credential",
     "extract_real_ip",
     "registry_cost_meter",
+    "tenant_cost_meter",
+    "check_claims",
 )
 NAME = re.compile(r"(?<![\w])(" + "|".join(NAMES) + r")(?!\w)")
 READ = re.compile(r"\.\s*(get|get_all|contains_key)\s*(?:::\s*<[^>]*>\s*)?\(")
