@@ -1951,6 +1951,11 @@ mod tenant_admin_tests {
                 ));
                 Ok(())
             }
+
+            /// A store that refuses every write holds none of them.
+            async fn holds(&self, _key: &str, _change: &TenantChange) -> FraiseQLResult<bool> {
+                Ok(!self.refuse)
+            }
         }
 
         struct Rig {
@@ -2686,6 +2691,14 @@ mod tenant_admin_tests {
                         }
                         Ok(())
                     }
+
+                    async fn holds(
+                        &self,
+                        _key: &str,
+                        change: &TenantChange,
+                    ) -> FraiseQLResult<bool> {
+                        Ok(self.writes.lock().unwrap().contains(change))
+                    }
                 }
 
                 fn rig() -> (AppState, Arc<Held>) {
@@ -2936,6 +2949,12 @@ mod tenant_admin_tests {
                         ));
                     }
                     Ok(())
+                }
+
+                /// Every write is committed before it answers, so the store holds each one
+                /// written.
+                async fn holds(&self, key: &str, change: &TenantChange) -> FraiseQLResult<bool> {
+                    Ok(self.writes.lock().unwrap().iter().any(|(k, c)| k == key && c == change))
                 }
             }
 

@@ -52,22 +52,27 @@ fn audit_actor(ctx: &OptionalSecurityContext) -> AuditActor {
     )
 }
 
-/// One lock per tenant key, held by the admin changes that read whether a key is
-/// registered and then write the registry and update it in memory.
+/// One lock per tenant key, or per domain, held by an admin change from before it reads
+/// what is registered until both the store and memory hold its result.
 ///
-/// A registration and a deletion each read the registry in memory, write the store, then
-/// change memory. Two of them on one key that interleave between those steps serve what the
-/// store did not keep: a replacement applied after a deletion re-inserts the tenant, and of
-/// two replacements the one served can be the one overwritten. So `PUT` and `DELETE` each
-/// hold their key's lock across all three steps.
+/// Every change reads the registry in memory, writes the store, then changes memory. Two
+/// changes to one tenant, or to one domain, that interleave between those steps serve what
+/// the store did not keep: a replacement applied after a deletion re-inserts the tenant, a
+/// resumption applied after a suspension serves a tenant stored suspended, and of two
+/// mappings of one domain the host can route to the one the store replaced. So each change
+/// holds its locks across all three steps:
 ///
-/// Suspend and resume take none. A replacement applied after a suspension carries the
-/// entry's current status over, so it lands suspended, and a suspension applied after a
-/// deletion finds no entry and changes nothing. Suspend and resume also refuse a key that is
-/// new or held, so they never race a first registration.
+/// - a registration, a deletion, a suspension and a resumption hold their tenant's key, a
+///   registration from before its pool is built;
+/// - a domain change holds the domain's lock, then the key of every tenant it touches (the tenant
+///   it maps the domain to and the one it maps it from), in sorted order. Locks are always taken
+///   domain first, then keys in order, so no two changes each wait for a lock the other holds.
 ///
-/// One map per [`AppState`], shared by its clones: two servers in one process lock nothing
-/// of each other's.
+/// A deletion holds its key while it checks that no domain maps to the tenant, and a domain
+/// change to that tenant waits for the same key, so none is mapped in between.
+///
+/// One map per [`AppState`] for keys and one for domains, shared by its clones: two servers
+/// in one process lock nothing of each other's.
 #[derive(Debug, Default)]
 pub(crate) struct TenantKeyLocks(DashMap<String, Arc<tokio::sync::Mutex<()>>>);
 
@@ -109,12 +114,74 @@ impl Drop for KeyLock {
     }
 }
 
+/// The locks a change to `domain` holds: the domain's, then the key of the tenant it maps to
+/// now and of `to`, the tenant it is mapped to, in sorted order.
+///
+/// The tenant it maps to is read once the domain's lock is held, so no other change to the
+/// domain moves it in between.
+async fn domain_locks(state: &AppState, domain: &str, to: Option<&str>) -> Vec<KeyLock> {
+    let mut held = vec![state.tenant_domain_locks.lock(domain).await];
+    let mut keys: Vec<String> = state.domain_registry().lookup(domain).into_iter().collect();
+    keys.extend(to.map(str::to_string));
+    keys.sort_unstable();
+    keys.dedup();
+    for key in keys {
+        held.push(state.tenant_key_locks.lock(&key).await);
+    }
+    held
+}
+
+/// The waits before each read-back of a change whose write answered an error.
+const READ_BACK_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::ZERO,
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(4),
+];
+
+/// The code a change whose outcome is unknown is answered with (503).
+pub(crate) const CHANGE_OUTCOME_UNKNOWN: &str = "CHANGE_OUTCOME_UNKNOWN";
+
+/// Whether `store` holds `change` to `key`: `None` when it cannot be read back.
+async fn read_back(
+    store: &dyn crate::tenancy::store::TenantStore,
+    key: &str,
+    change: &TenantChange,
+) -> Option<bool> {
+    for wait in READ_BACK_WAITS {
+        tokio::time::sleep(wait).await;
+        match store.holds(key, change).await {
+            Ok(held) => return Some(held),
+            Err(e) => {
+                tracing::warn!(tenant_key = %key, error = %e, "tenant registry could not be read back");
+            },
+        }
+    }
+    None
+}
+
+/// Run an admin change to its end, whatever happens to the request that asked for it.
+///
+/// A client that disconnects, or a request timeout, drops the request's future. A change
+/// dropped between its store write and its memory update would leave the tenant stored
+/// one way and served another until a restart, so the change runs as a task of its own and
+/// the request only waits for it.
+async fn to_the_end<T: Send + 'static>(
+    change: impl std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(change).await.unwrap_or_else(|e| {
+        Err(ApiError::internal_error(format!("the tenant change did not finish: {e}")))
+    })
+}
+
 /// Make `change` to `key`: written with its event through the tenant store first, when
 /// there is one, then applied in memory by `apply`.
 ///
-/// A store that cannot be written answers 503 and `apply` never runs, so what is served
-/// never runs ahead of what the next boot restores. Without a store, the event goes to
-/// the audit log after `apply`, and a failure there is only logged.
+/// What is served follows what the store holds. When the write answers an error, the store
+/// is read back, since the transaction may have committed and its answer been lost: a
+/// change it holds is applied and answered as made, one it does not hold answers 503 and
+/// `apply` never runs. A store that cannot be read back either answers
+/// [`CHANGE_OUTCOME_UNKNOWN`] (503), and memory is left as it was. Without a store, the
+/// event goes to the audit log after `apply`, and a failure there is only logged.
 async fn write_through(
     state: &AppState,
     key: &str,
@@ -125,14 +192,31 @@ async fn write_through(
 ) -> Result<(), ApiError> {
     let actor = audit_actor(ctx);
     if let Some(store) = state.tenant_store() {
-        store.apply(key, change, &actor, payload).await.map_err(|e| {
-            tracing::warn!(tenant_key = %key, error = %e, "tenant store write failed");
-            ApiError::new(
+        let Err(e) = store.apply(key, change.clone(), &actor, payload).await else {
+            return apply();
+        };
+        tracing::warn!(tenant_key = %key, error = %e, "tenant store write failed");
+        return match read_back(store.as_ref(), key, &change).await {
+            Some(true) => {
+                tracing::warn!(
+                    tenant_key = %key,
+                    "the tenant store write answered an error and the change is stored: applied"
+                );
+                apply()
+            },
+            Some(false) => Err(ApiError::new(
                 format!("tenant '{key}' was not changed: the tenant registry could not be written"),
                 "SERVICE_UNAVAILABLE",
-            )
-        })?;
-        return apply();
+            )),
+            None => Err(ApiError::new(
+                format!(
+                    "the change to tenant '{key}' may or may not be stored: the tenant \
+                     registry could not be read back. This server serves the tenant as before \
+                     the change; its events show whether it was stored"
+                ),
+                CHANGE_OUTCOME_UNKNOWN,
+            )),
+        };
     }
     apply()?;
     if let Some(audit_log) = state.tenant_audit_log() {
@@ -406,6 +490,17 @@ pub async fn upsert_tenant_handler(
     ctx: OptionalSecurityContext,
     Json(body): Json<TenantRegistrationRequest>,
 ) -> Result<Json<TenantResponse>, ApiError> {
+    // Boxed: a registration builds a pool and a schema, a large future to move.
+    to_the_end(Box::pin(upsert_tenant(state, key, ctx, body))).await
+}
+
+/// [`upsert_tenant_handler`], run to its end.
+async fn upsert_tenant(
+    state: AppState,
+    key: String,
+    ctx: OptionalSecurityContext,
+    body: TenantRegistrationRequest,
+) -> Result<Json<TenantResponse>, ApiError> {
     // Reject keys that the header validator would accept but schema-mode
     // provisioning would later reject, so the drift surfaces at registration
     // time rather than at the first schema-mode DDL job (#333).
@@ -415,6 +510,9 @@ pub async fn upsert_tenant_handler(
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
+    // Held from before the pool is built and the schema provisioned, so a deletion of the
+    // key cannot run between the provisioning and the registration.
+    let _key = state.tenant_key_locks.lock(&key).await;
 
     let factory = state
         .tenant_executor_factory()
@@ -458,7 +556,6 @@ pub async fn upsert_tenant_handler(
         })?;
 
     if let Some(connection_ref) = connection_ref {
-        let _key = state.tenant_key_locks.lock(&key).await;
         let record = Box::new(TenantRecord {
             schema: body.schema,
             connection_ref,
@@ -764,6 +861,16 @@ pub async fn delete_tenant_handler(
     Query(params): Query<DeleteTenantQuery>,
     ctx: OptionalSecurityContext,
 ) -> Result<Json<TenantResponse>, ApiError> {
+    to_the_end(delete_tenant(state, key, params, ctx)).await
+}
+
+/// [`delete_tenant_handler`], run to its end.
+async fn delete_tenant(
+    state: AppState,
+    key: String,
+    params: DeleteTenantQuery,
+    ctx: OptionalSecurityContext,
+) -> Result<Json<TenantResponse>, ApiError> {
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
@@ -931,10 +1038,20 @@ pub async fn suspend_tenant_handler(
     Path(key): Path<String>,
     ctx: OptionalSecurityContext,
 ) -> Result<Json<TenantResponse>, ApiError> {
+    to_the_end(suspend_tenant(state, key, ctx)).await
+}
+
+/// [`suspend_tenant_handler`], run to its end.
+async fn suspend_tenant(
+    state: AppState,
+    key: String,
+    ctx: OptionalSecurityContext,
+) -> Result<Json<TenantResponse>, ApiError> {
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
+    let _key = state.tenant_key_locks.lock(&key).await;
     refuse_held(registry, &key)?;
     known(registry, &key)?;
     write_through(&state, &key, TenantChange::Suspended, &ctx, None, || {
@@ -962,10 +1079,20 @@ pub async fn resume_tenant_handler(
     Path(key): Path<String>,
     ctx: OptionalSecurityContext,
 ) -> Result<Json<TenantResponse>, ApiError> {
+    to_the_end(resume_tenant(state, key, ctx)).await
+}
+
+/// [`resume_tenant_handler`], run to its end.
+async fn resume_tenant(
+    state: AppState,
+    key: String,
+    ctx: OptionalSecurityContext,
+) -> Result<Json<TenantResponse>, ApiError> {
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
+    let _key = state.tenant_key_locks.lock(&key).await;
     refuse_held(registry, &key)?;
     known(registry, &key)?;
     write_through(&state, &key, TenantChange::Resumed, &ctx, None, || {
@@ -1152,19 +1279,30 @@ pub async fn upsert_domain_handler(
     ctx: OptionalSecurityContext,
     Json(body): Json<DomainRegistrationRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
+    to_the_end(upsert_domain(state, domain, ctx, body)).await
+}
+
+/// [`upsert_domain_handler`], run to its end.
+async fn upsert_domain(
+    state: AppState,
+    domain: String,
+    ctx: OptionalSecurityContext,
+    body: DomainRegistrationRequest,
+) -> Result<Json<DomainResponse>, ApiError> {
     // Multi-tenant mode must be enabled
     let registry = state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
+    // Stored, persisted and answered as a request's `Host` is compared.
+    let domain = normalise_host(&domain)
+        .ok_or_else(|| ApiError::validation_error(format!("{domain:?} is not a host name")))?;
+    let _locks = domain_locks(&state, &domain, Some(&body.tenant_key)).await;
+
     // Verify the tenant key is actually registered
     registry
         .executor_for(Some(&body.tenant_key))
         .map_err(|_| ApiError::not_found(format!("tenant '{}'", body.tenant_key)))?;
-
-    // Stored, persisted and answered as a request's `Host` is compared.
-    let domain = normalise_host(&domain)
-        .ok_or_else(|| ApiError::validation_error(format!("{domain:?} is not a host name")))?;
     let change = TenantChange::DomainMapped(domain.clone());
     write_through(&state, &body.tenant_key, change, &ctx, None, || {
         let _ = state.domain_registry().register(&domain, &body.tenant_key);
@@ -1193,6 +1331,15 @@ pub async fn delete_domain_handler(
     Path(domain): Path<String>,
     ctx: OptionalSecurityContext,
 ) -> Result<Json<DomainResponse>, ApiError> {
+    to_the_end(delete_domain(state, domain, ctx)).await
+}
+
+/// [`delete_domain_handler`], run to its end.
+async fn delete_domain(
+    state: AppState,
+    domain: String,
+    ctx: OptionalSecurityContext,
+) -> Result<Json<DomainResponse>, ApiError> {
     state
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
@@ -1200,6 +1347,7 @@ pub async fn delete_domain_handler(
     let not_found = || ApiError::not_found(format!("domain '{domain}'"));
     // Removed under whatever spelling it was mapped with: the row holds the normalised one.
     let domain = normalise_host(&domain).ok_or_else(not_found)?;
+    let _locks = domain_locks(&state, &domain, None).await;
     let key = state.domain_registry().lookup(&domain).ok_or_else(not_found)?;
     let change = TenantChange::DomainUnmapped(domain.clone());
     write_through(&state, &key, change, &ctx, None, || {

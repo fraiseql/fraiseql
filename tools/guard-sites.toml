@@ -1000,7 +1000,7 @@ shard = "tenant-rest"
 [[site]]
 id = "tenancy.domain.registered"
 file = "crates/fraiseql-server/src/routes/api/tenant_admin.rs"
-function = "upsert_domain_handler"
+function = "upsert_domain"
 anchor = "        .executor_for(Some(&body.tenant_key))\n"
 mutant = "        .executor_for(None)\n"
 killers = ["a_domain_for_an_unregistered_tenant_is_refused_and_maps_nothing"]
@@ -1067,6 +1067,33 @@ function = "events_for"
 anchor = "FROM fraiseql_control.tb_tenant_event WHERE tenant_key = $1"
 mutant = "FROM fraiseql_control.tb_tenant_event WHERE (tenant_key = $1 OR TRUE)"
 killers = ["a_deleted_tenant_keeps_its_events", "events_page_newest_first"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.holds.registration"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "holds"
+anchor = "                         WHERE tenant_key = $1\""
+mutant = "                         WHERE (tenant_key = $1 OR TRUE)\""
+killers = ["a_read_back_reads_its_own_tenant_alone"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.holds.suspension"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "holds"
+anchor = "SELECT suspended FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
+mutant = "SELECT suspended FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_read_back_reads_its_own_tenant_alone"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.holds.deletion"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "holds"
+anchor = "SELECT 1 FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
+mutant = "SELECT 1 FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_read_back_reads_its_own_tenant_alone"]
 shard = "tenant-registry"
 
 [[site]]

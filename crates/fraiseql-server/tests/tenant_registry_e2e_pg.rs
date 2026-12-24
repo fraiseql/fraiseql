@@ -290,6 +290,28 @@ async fn domains_are_mapped_moved_and_unmapped() {
     assert_eq!(rig.events("globex").await, ["domain_unmapped", "domain_mapped", "created"]);
 }
 
+/// A change is read back from the tenant it names, and from no other: a tenant never
+/// stored holds neither another's registration nor its suspension, and is removed.
+#[tokio::test]
+async fn a_read_back_reads_its_own_tenant_alone() {
+    let Some(rig) = Rig::new("treg_holds_own").await else {
+        return;
+    };
+    rig.apply("acme", created("acme", 4)).await.unwrap();
+    rig.apply("acme", TenantChange::Suspended).await.unwrap();
+
+    let store = &rig.store;
+    let acme_holds = |change| async move { store.holds("acme", &change).await.unwrap() };
+    assert!(acme_holds(created("acme", 4)).await, "its own registration");
+    assert!(acme_holds(TenantChange::Suspended).await, "its own suspension");
+    assert!(!acme_holds(TenantChange::Removed).await, "it is stored");
+
+    let other_holds = |change| async move { store.holds("globex", &change).await.unwrap() };
+    assert!(!other_holds(created("acme", 4)).await, "another tenant's registration");
+    assert!(!other_holds(TenantChange::Suspended).await, "another tenant's suspension");
+    assert!(other_holds(TenantChange::Removed).await, "a tenant never stored is removed");
+}
+
 /// RESTRICT: a tenant with a domain is not deleted, and its domain still maps to it.
 #[tokio::test]
 async fn a_tenant_a_domain_maps_to_is_not_deleted() {

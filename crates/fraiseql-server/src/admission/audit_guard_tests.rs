@@ -342,7 +342,7 @@ const TENANT_CALLERS: &[(&str, &str, &str)] = &[
     ),
     (
         "routes/api/tenant_admin.rs",
-        "upsert_domain_handler",
+        "upsert_domain",
         "the operator checks a tenant key is registered; no tenant's request is refused",
     ),
     (

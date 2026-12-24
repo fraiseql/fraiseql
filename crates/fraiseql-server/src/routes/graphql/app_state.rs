@@ -184,6 +184,9 @@ pub struct AppState {
     /// The admin changes in progress, one lock per tenant key: see
     /// [`TenantKeyLocks`](crate::routes::api::tenant_admin::TenantKeyLocks).
     pub(crate) tenant_key_locks: Arc<crate::routes::api::tenant_admin::TenantKeyLocks>,
+    /// The domain changes in progress, one lock per domain: see
+    /// [`TenantKeyLocks`](crate::routes::api::tenant_admin::TenantKeyLocks).
+    pub(crate) tenant_domain_locks: Arc<crate::routes::api::tenant_admin::TenantKeyLocks>,
     /// Usage aggregator — shared with the `MutationAuditLayer` tracing subscriber.
     ///
     /// Always present (never `Option`): when audit logging is disabled the
@@ -316,6 +319,7 @@ impl AppState {
             #[cfg(feature = "secrets")]
             tenant_secrets: None,
             tenant_key_locks: Arc::default(),
+            tenant_domain_locks: Arc::default(),
             usage: Arc::clone(crate::usage::aggregator::global_aggregator()),
             before_mutation_hooks: None,
             #[cfg(feature = "auth")]

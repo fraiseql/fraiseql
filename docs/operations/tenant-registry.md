@@ -93,6 +93,15 @@ one transaction, and only then applied to the running server. A change the regis
 refuses is not applied, and the answer is 503. The events route reads the events back
 from the registry, newest first, and a deleted tenant's events stay.
 
+A change runs to its end once the server has received it, even when the client
+disconnects or the request times out, so the server never serves a tenant otherwise than
+the registry keeps it. Changes to one tenant, and to one domain, run one after the other.
+When the registry write answers an error, the server reads the registry back before it
+answers: a change the registry holds is applied and answered as made, and one it does not
+hold answers 503. When the registry cannot be read back either, the answer is 503 with the
+code `CHANGE_OUTCOME_UNKNOWN`: the server serves the tenant as before the change, and the
+tenant's events show whether the change was stored.
+
 A domain maps to a stored tenant through a foreign key: the registry refuses to delete a
 tenant while a domain maps to it, as the API does. A domain is stored as a request's
 `Host` is compared (see [A host no tenant is served on](#a-host-no-tenant-is-served-on)),

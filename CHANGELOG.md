@@ -3152,6 +3152,10 @@ disagreed, and the promise was the part that was wrong.
   name is flagged as deprecated with the reason, and a key a `fraiseql.toml` table owns
   names that table. Every object of the schema is closed.
 
+- **`CHANGE_OUTCOME_UNKNOWN`.** A tenant or domain change whose outcome the server cannot
+  learn, because the registry answers neither its write nor a read back, is answered 503
+  with this code. The tenant's events show whether it was stored.
+
 ### Changed
 
 - **An ended session's refusal names its principal in the audit trail.** A valid bearer
@@ -5074,6 +5078,14 @@ disagreed, and the promise was the part that was wrong.
 - **A tenant restored at server start records its `after:mutation` functions.** The
   function dispatch ledger is bound before stored tenants are restored, so a restored
   tenant gets its dispatch table as a tenant registered at run time does.
+
+- **A tenant or domain change made through the admin API runs to its end.** It finishes
+  even when the client disconnects or the request times out, so the server never serves a
+  tenant otherwise than the registry keeps it.
+  - Changes to one tenant, and to one domain, run one after the other. A domain move waits
+    for both tenants it touches.
+  - A change whose registry write answers an error is read back before it is answered: as
+    made when the registry holds it, as not changed when it does not.
 
 ### Security
 

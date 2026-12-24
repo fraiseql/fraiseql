@@ -335,6 +335,56 @@ impl TenantStore for PgTenantStore {
         insert_event(&mut tx, key, &change.event(), Some(actor), payload).await?;
         tx.commit().await.map_err(|e| database(&e))
     }
+
+    async fn holds(&self, key: &str, change: &TenantChange) -> fraiseql_error::Result<bool> {
+        match change {
+            TenantChange::Created(record) | TenantChange::ConfigChanged(record) => {
+                let row: Option<(serde_json::Value, serde_json::Value, serde_json::Value)> =
+                    sqlx::query_as(
+                        "SELECT schema, connection_ref, quota FROM fraiseql_control.tb_tenant \
+                         WHERE tenant_key = $1",
+                    )
+                    .bind(key)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|e| database(&e))?;
+                Ok(row.is_some_and(|(schema, connection_ref, quota)| {
+                    verify(schema, connection_ref, quota).is_ok_and(|stored| stored == **record)
+                }))
+            },
+            TenantChange::Suspended | TenantChange::Resumed => {
+                let suspended: Option<bool> = sqlx::query_scalar(
+                    "SELECT suspended FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
+                )
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| database(&e))?;
+                Ok(suspended == Some(matches!(change, TenantChange::Suspended)))
+            },
+            TenantChange::Removed => {
+                let present: Option<i32> = sqlx::query_scalar(
+                    "SELECT 1 FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
+                )
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| database(&e))?;
+                Ok(present.is_none())
+            },
+            TenantChange::DomainMapped(domain) | TenantChange::DomainUnmapped(domain) => {
+                let owner: Option<String> = sqlx::query_scalar(
+                    "SELECT tenant_key FROM fraiseql_control.tb_tenant_domain WHERE domain = $1",
+                )
+                .bind(domain)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| database(&e))?;
+                let mapped_here = owner.as_deref() == Some(key);
+                Ok(mapped_here == matches!(change, TenantChange::DomainMapped(_)))
+            },
+        }
+    }
 }
 
 /// The event kind `label` names, as [`TenantEventKind::as_str`] spells it.

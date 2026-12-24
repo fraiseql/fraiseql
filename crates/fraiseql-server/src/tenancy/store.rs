@@ -79,6 +79,20 @@ pub trait TenantStore: Send + Sync {
         actor: &AuditActor,
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()>;
+
+    /// Whether the store holds `change` to `key` now: read back after [`apply`] answered an
+    /// error, when the transaction may have committed and its answer been lost.
+    ///
+    /// The caller holds every lock the change takes, so no other change to the same rows
+    /// runs in this server between the write and this read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the store cannot be read: whether the change is stored is
+    /// then unknown.
+    ///
+    /// [`apply`]: Self::apply
+    async fn holds(&self, key: &str, change: &TenantChange) -> fraiseql_error::Result<bool>;
 }
 
 /// A shared [`TenantStore`].
