@@ -16,7 +16,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::{
     audit::{AuditActor, TenantAuditLog, TenantEvent, TenantEventKind},
-    store::{TenantChange, TenantRecord, TenantStore},
+    store::{ApplyError, StoredKey, TenantChange, TenantRecord, TenantStore},
 };
 
 /// DDL for the tenant registry.
@@ -114,6 +114,32 @@ impl PgTenantStore {
     pub const fn pool(&self) -> &PgPool {
         &self.pool
     }
+}
+
+/// The transaction-level lock every registry transaction takes, reads included, so a read
+/// never passes a write whose commit is in flight: `"frtreglk"`.
+const REGISTRY_LOCK_KEY: i64 = 0x6672_7472_6567_6c6b;
+
+/// How long a registry transaction waits for the one before it.
+const REGISTRY_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
+
+/// A transaction on `pool` that holds the registry's lock: it starts once no other
+/// registry transaction is in flight, on any server sharing the registry.
+async fn begin_locked(pool: &PgPool) -> fraiseql_error::Result<Transaction<'static, Postgres>> {
+    let mut tx = pool.begin().await.map_err(|e| database(&e))?;
+    sqlx::query(REGISTRY_LOCK_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database(&e))?;
+    // Not the DDL lock: it orders the registry's row reads and writes on every server
+    // sharing the registry, and no DDL runs under it; the migration lock's key would make
+    // each of them wait on another server's migration.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(REGISTRY_LOCK_KEY)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database(&e))?;
+    Ok(tx)
 }
 
 /// A database error as the registry reports it.
@@ -317,18 +343,7 @@ async fn insert_event(
     Ok(())
 }
 
-/// A stored tenant, as the boot reads it back.
-#[derive(Debug)]
-pub struct StoredTenant {
-    /// Its key.
-    pub key:       String,
-    /// Its registration, or why its stored row does not verify.
-    pub record:    Result<TenantRecord, String>,
-    /// Whether it was suspended.
-    pub suspended: bool,
-    /// Whether its purge began: it is never served, and its purge is finished instead.
-    pub purging:   bool,
-}
+pub use super::store::StoredTenant;
 
 /// Everything the registry holds, as the boot reads it back.
 #[derive(Debug, Default)]
@@ -370,16 +385,20 @@ impl PgTenantStore {
         .map_err(|e| database(&e))?;
         tx.commit().await.map_err(|e| database(&e))?;
 
-        let tenants = rows
-            .into_iter()
-            .map(|(key, schema, connection_ref, quota, suspended, purging)| StoredTenant {
-                key,
-                record: verify(schema, connection_ref, quota),
-                suspended,
-                purging,
-            })
-            .collect();
+        let tenants = rows.into_iter().map(stored_tenant).collect();
         Ok(StoredTenants { tenants, domains })
+    }
+}
+
+/// The tenant a stored row holds.
+fn stored_tenant(
+    (key, schema, connection_ref, quota, suspended, purging): StoredRow,
+) -> StoredTenant {
+    StoredTenant {
+        key,
+        record: verify(schema, connection_ref, quota),
+        suspended,
+        purging,
     }
 }
 
@@ -410,29 +429,58 @@ impl TenantStore for PgTenantStore {
         change_id: uuid::Uuid,
         actor: &AuditActor,
         payload: Option<serde_json::Value>,
-    ) -> fraiseql_error::Result<()> {
-        let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
-        write_change(&mut tx, key, &change).await?;
+    ) -> Result<(), ApplyError> {
+        // Until the commit is sent, an error rolls the transaction back: nothing changed.
+        let mut tx = begin_locked(&self.pool).await.map_err(ApplyError::NotCommitted)?;
+        write_change(&mut tx, key, &change).await.map_err(ApplyError::NotCommitted)?;
         let event = Event {
             kind: &change.event(),
             change_id: Some(change_id),
             actor: Some(actor),
             payload,
         };
-        insert_event(&mut tx, key, event).await?;
-        tx.commit().await.map_err(|e| database(&e))
+        insert_event(&mut tx, key, event).await.map_err(ApplyError::NotCommitted)?;
+        tx.commit().await.map_err(|e| ApplyError::Unknown(database(&e)))
     }
 
     async fn committed(&self, key: &str, change_id: uuid::Uuid) -> fraiseql_error::Result<bool> {
-        sqlx::query_scalar(
+        let mut tx = begin_locked(&self.pool).await?;
+        let committed = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM fraiseql_control.tb_tenant_event \
              WHERE tenant_key = $1 AND change_id = $2)",
         )
         .bind(key)
         .bind(change_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|e| database(&e))
+        .map_err(|e| database(&e))?;
+        tx.commit().await.map_err(|e| database(&e))?;
+        Ok(committed)
+    }
+
+    async fn stored(&self, key: &str) -> fraiseql_error::Result<StoredKey> {
+        let mut tx = begin_locked(&self.pool).await?;
+        let row: Option<StoredRow> = sqlx::query_as(
+            "SELECT tenant_key, schema, connection_ref, quota, suspended, purging \
+             FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
+        )
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| database(&e))?;
+        let domains: Vec<String> = sqlx::query_scalar(
+            "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1 \
+             ORDER BY domain COLLATE \"C\"",
+        )
+        .bind(key)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| database(&e))?;
+        tx.commit().await.map_err(|e| database(&e))?;
+        Ok(StoredKey {
+            tenant: row.map(stored_tenant),
+            domains,
+        })
     }
 }
 

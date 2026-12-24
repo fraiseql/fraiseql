@@ -14,6 +14,7 @@ use axum::{
 };
 use dashmap::DashMap;
 use fraiseql_core::{schema::TenancyMode, security::ActorType};
+use fraiseql_error::FraiseQLError;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
@@ -26,7 +27,7 @@ use crate::{
         key::normalise_host,
         pool_factory::TenantPoolConfig,
         registry::{ActorCostBudget, TenantQuota, TenantStatus},
-        store::{TenantChange, TenantRecord},
+        store::{ApplyError, TenantChange, TenantRecord},
     },
 };
 
@@ -101,7 +102,7 @@ impl TenantKeyLocks {
     }
 
     /// How many hold or await `key`'s lock, the map's own reference included.
-    #[cfg(all(test, feature = "secrets"))]
+    #[cfg(test)]
     pub(super) fn holders(&self, key: &str) -> usize {
         self.0.get(key).map_or(0, |lock| Arc::strong_count(&lock))
     }
@@ -119,16 +120,26 @@ impl Drop for KeyLock {
 ///
 /// The tenant it maps to is read once the domain's lock is held, so no other change to the
 /// domain moves it in between.
-async fn domain_locks(state: &AppState, domain: &str, to: Option<&str>) -> Vec<KeyLock> {
+///
+/// Each tenant an earlier change left unsettled is brought to the store before the change
+/// decides.
+async fn domain_locks(
+    state: &AppState,
+    domain: &str,
+    to: Option<&str>,
+) -> Result<Vec<KeyLock>, ApiError> {
     let mut held = vec![state.tenant_domain_locks.lock(domain).await];
     let mut keys: Vec<String> = state.domain_registry().lookup(domain).into_iter().collect();
     keys.extend(to.map(str::to_string));
     keys.sort_unstable();
     keys.dedup();
-    for key in keys {
-        held.push(state.tenant_key_locks.lock(&key).await);
+    for key in &keys {
+        held.push(state.tenant_key_locks.lock(key).await);
     }
-    held
+    for key in &keys {
+        settle_first(state, key).await?;
+    }
+    Ok(held)
 }
 
 /// The code a change whose outcome is unknown is answered with (503).
@@ -154,14 +165,19 @@ async fn to_the_end<T: Send + 'static>(
 /// Make `change` to `key`: written with its event through the tenant store first, when
 /// there is one, then applied in memory by `apply`.
 ///
-/// What is served follows what the store holds. When the write answers an error, the
-/// store is asked once whether this write committed, by the id it was written with, since
-/// its answer may have been lost after the commit: a write that committed is applied and
-/// answered as made, one that did not answers 503 and `apply` never runs. A change the
-/// store refuses before writing anything (a purge while a domain maps to the tenant)
-/// answers 409 with the store's reason. A store that cannot be asked answers
-/// [`CHANGE_OUTCOME_UNKNOWN`] (503), and memory is left as it was. Without a store, the
-/// event goes to the audit log after `apply`, and a failure there is only logged.
+/// What is served follows what the store holds:
+///
+/// - a write that committed is applied, `apply` running;
+/// - one that did not commit answers 503, or 409 with the store's reason when the store refused it
+///   before writing (a purge while a domain maps to the tenant), and memory is brought to what the
+///   store holds of the tenant;
+/// - one whose commit was sent and not answered is asked about once, by the id its event was
+///   written with, and is then one of the two above. When the store cannot answer, the answer is
+///   [`CHANGE_OUTCOME_UNKNOWN`] (503): memory is brought to what the store holds if it can be read,
+///   and otherwise the tenant is refused until it can.
+///
+/// Without a store, the event goes to the audit log after `apply`, and a failure there is
+/// only logged.
 async fn write_through(
     state: &AppState,
     key: &str,
@@ -171,48 +187,102 @@ async fn write_through(
     apply: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     let actor = audit_actor(ctx);
-    if let Some(store) = state.tenant_store() {
-        let change_id = uuid::Uuid::new_v4();
-        let Err(e) = store.apply(key, change, change_id, &actor, payload).await else {
-            return apply();
-        };
-        if let fraiseql_error::FraiseQLError::Conflict { message } = e {
+    let Some(store) = state.tenant_store() else {
+        apply()?;
+        if let Some(audit_log) = state.tenant_audit_log() {
+            if let Err(e) = audit_log.record(key, change.event(), Some(&actor), payload).await {
+                tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
+            }
+        }
+        return Ok(());
+    };
+    let registration = matches!(change, TenantChange::Created(_) | TenantChange::ConfigChanged(_));
+    let change_id = uuid::Uuid::new_v4();
+    let not_changed = || {
+        ApiError::new(
+            format!("tenant '{key}' was not changed: the tenant registry could not be written"),
+            "SERVICE_UNAVAILABLE",
+        )
+    };
+    let unknown = match store.apply(key, change, change_id, &actor, payload).await {
+        Ok(()) => return apply(),
+        Err(ApplyError::NotCommitted(FraiseQLError::Conflict { message })) => {
+            follow_store(state, key, registration, false).await;
             return Err(ApiError::conflict(message));
-        }
-        tracing::warn!(tenant_key = %key, %change_id, error = %e, "tenant store write failed");
-        return match store.committed(key, change_id).await {
-            Ok(true) => {
-                tracing::warn!(
-                    tenant_key = %key,
-                    %change_id,
-                    "the tenant store write answered an error after it committed: applied"
-                );
-                apply()
-            },
-            Ok(false) => Err(ApiError::new(
-                format!("tenant '{key}' was not changed: the tenant registry could not be written"),
-                "SERVICE_UNAVAILABLE",
-            )),
-            Err(read) => {
-                tracing::warn!(tenant_key = %key, %change_id, error = %read, "tenant registry could not be read back");
-                Err(ApiError::new(
-                    format!(
-                        "the change to tenant '{key}' may or may not be stored: the tenant \
-                         registry could not be read back. This server serves the tenant as \
-                         before the change; its events show whether it was stored"
-                    ),
-                    CHANGE_OUTCOME_UNKNOWN,
-                ))
-            },
-        };
+        },
+        Err(ApplyError::NotCommitted(e)) => {
+            tracing::warn!(tenant_key = %key, %change_id, error = %e, "tenant store write failed");
+            follow_store(state, key, registration, false).await;
+            return Err(not_changed());
+        },
+        Err(ApplyError::Unknown(e)) => e,
+    };
+    tracing::warn!(tenant_key = %key, %change_id, error = %unknown, "tenant store commit unanswered");
+    match store.committed(key, change_id).await {
+        Ok(true) => {
+            tracing::warn!(tenant_key = %key, %change_id, "an unanswered tenant store commit committed: applied");
+            apply()
+        },
+        Ok(false) => {
+            follow_store(state, key, registration, false).await;
+            Err(not_changed())
+        },
+        Err(read) => {
+            tracing::warn!(tenant_key = %key, %change_id, error = %read, "tenant registry could not be read back");
+            let served = if follow_store(state, key, registration, true).await {
+                "This server now serves the tenant as the registry holds it"
+            } else {
+                "This server refuses the tenant until the registry can be read"
+            };
+            Err(ApiError::new(
+                format!(
+                    "the change to tenant '{key}' may or may not be stored: the tenant \
+                     registry could not be read back. {served}; its events show whether the \
+                     change was stored"
+                ),
+                CHANGE_OUTCOME_UNKNOWN,
+            ))
+        },
     }
-    apply()?;
-    if let Some(audit_log) = state.tenant_audit_log() {
-        if let Err(e) = audit_log.record(key, change.event(), Some(&actor), payload).await {
-            tracing::warn!(tenant_key = %key, error = %e, "failed to record audit event");
-        }
+}
+
+/// Bring memory of `key` to what the store holds, after a change that did not settle.
+/// Returns whether it was. When the store cannot be read and `unsettle` is set (the
+/// change's outcome is unknown), `key` is refused until a read succeeds; otherwise memory,
+/// which the change left as it was, stands.
+async fn follow_store(state: &AppState, key: &str, rebuild: bool, unsettle: bool) -> bool {
+    match super::tenant_reload::bring_to_store(state, key, rebuild).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(tenant_key = %key, error = %e, "tenant registry could not be read");
+            if unsettle {
+                if let Some(registry) = state.tenant_registry() {
+                    registry.unsettle(key);
+                    super::tenant_reload::settle_later(state.clone(), key.to_string());
+                }
+            }
+            false
+        },
     }
-    Ok(())
+}
+
+/// Before a change to `key`: when an earlier change left it unsettled, bring memory to the
+/// store first, so the change decides from what is stored. The caller holds `key`'s lock.
+async fn settle_first(state: &AppState, key: &str) -> Result<(), ApiError> {
+    let unsettled = state.tenant_registry().is_some_and(|registry| registry.is_unsettled(key));
+    if !unsettled {
+        return Ok(());
+    }
+    super::tenant_reload::bring_to_store(state, key, true).await.map_err(|e| {
+        tracing::warn!(tenant_key = %key, error = %e, "tenant registry could not be read");
+        ApiError::new(
+            format!(
+                "tenant '{key}' was not changed: an earlier change's outcome is not known, and \
+                 the tenant registry cannot be read to learn it"
+            ),
+            "SERVICE_UNAVAILABLE",
+        )
+    })
 }
 
 /// 404 unless `key` is registered or held.
@@ -501,6 +571,7 @@ async fn upsert_tenant(
     // Held from before the pool is built and the schema provisioned, so a deletion of the
     // key cannot run between the provisioning and the registration.
     let _key = state.tenant_key_locks.lock(&key).await;
+    settle_first(&state, &key).await?;
     refuse_purging(registry, &key)?;
 
     let factory = state
@@ -864,6 +935,7 @@ async fn delete_tenant(
         .tenant_registry()
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
     let _key = state.tenant_key_locks.lock(&key).await;
+    settle_first(&state, &key).await?;
     if !params.purge {
         refuse_purging(registry, &key)?;
     }
@@ -1120,6 +1192,7 @@ async fn suspend_tenant(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     let _key = state.tenant_key_locks.lock(&key).await;
+    settle_first(&state, &key).await?;
     refuse_purging(registry, &key)?;
     refuse_held(registry, &key)?;
     known(registry, &key)?;
@@ -1162,6 +1235,7 @@ async fn resume_tenant(
         .ok_or_else(|| ApiError::not_found("multi-tenant mode not enabled"))?;
 
     let _key = state.tenant_key_locks.lock(&key).await;
+    settle_first(&state, &key).await?;
     refuse_purging(registry, &key)?;
     refuse_held(registry, &key)?;
     known(registry, &key)?;
@@ -1367,7 +1441,7 @@ async fn upsert_domain(
     // Stored, persisted and answered as a request's `Host` is compared.
     let domain = normalise_host(&domain)
         .ok_or_else(|| ApiError::validation_error(format!("{domain:?} is not a host name")))?;
-    let _locks = domain_locks(&state, &domain, Some(&body.tenant_key)).await;
+    let _locks = domain_locks(&state, &domain, Some(&body.tenant_key)).await?;
 
     // Verify the tenant key is actually registered
     registry
@@ -1417,7 +1491,7 @@ async fn delete_domain(
     let not_found = || ApiError::not_found(format!("domain '{domain}'"));
     // Removed under whatever spelling it was mapped with: the row holds the normalised one.
     let domain = normalise_host(&domain).ok_or_else(not_found)?;
-    let _locks = domain_locks(&state, &domain, None).await;
+    let _locks = domain_locks(&state, &domain, None).await?;
     let key = state.domain_registry().lookup(&domain).ok_or_else(not_found)?;
     let change = TenantChange::DomainUnmapped(domain.clone());
     write_through(&state, &key, change, &ctx, None, || {

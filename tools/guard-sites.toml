@@ -1079,6 +1079,24 @@ killers = ["a_change_is_known_committed_by_its_own_id_alone"]
 shard = "tenant-registry"
 
 [[site]]
+id = "tenant-sql.tenancy.pg_store.stored.tenant"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "stored"
+anchor = "FROM fraiseql_control.tb_tenant WHERE tenant_key = $1\""
+mutant = "FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)\""
+killers = ["a_key_is_read_back_from_its_own_row_and_domains_alone"]
+shard = "tenant-registry"
+
+[[site]]
+id = "tenant-sql.tenancy.pg_store.stored.domains"
+file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
+function = "stored"
+anchor = "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1"
+mutant = "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE (tenant_key = $1 OR TRUE)"
+killers = ["a_key_is_read_back_from_its_own_row_and_domains_alone"]
+shard = "tenant-registry"
+
+[[site]]
 id = "tenant-sql.tenancy.pg_store.write_change.purge"
 file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
 function = "write_change"

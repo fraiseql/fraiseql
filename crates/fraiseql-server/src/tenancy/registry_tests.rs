@@ -174,6 +174,20 @@ fn tenant_status_source_reports_suspension() {
     assert!(!registry.is_suspended("tenant-abc"), "a resumed tenant is active again");
 }
 
+/// An unsettled tenant's subscriptions are withheld as a suspended tenant's are, until it
+/// settles: whether it is suspended is not known meanwhile.
+#[test]
+fn tenant_status_source_reports_an_unsettled_tenant_suspended() {
+    let registry = TenantExecutorRegistry::new(default_executor());
+    registry.upsert("tenant-abc", tenant_executor("abc"));
+
+    registry.unsettle("tenant-abc");
+    assert!(registry.is_suspended("tenant-abc"), "an unsettled tenant must report suspended");
+
+    registry.settle("tenant-abc");
+    assert!(!registry.is_suspended("tenant-abc"), "a settled active tenant is active again");
+}
+
 #[test]
 fn test_registry_falls_back_to_default_for_no_key() {
     let registry = TenantExecutorRegistry::new(default_executor());

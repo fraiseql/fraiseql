@@ -73,8 +73,8 @@ impl TenantStatus {
 /// database adapter, so it cannot hold a [`TenantExecutorRegistry`] directly. This trait lets it
 /// consult tenant suspension status through a trait object (M-tenant-ws-suspended).
 pub trait TenantStatusSource: Send + Sync {
-    /// Returns `true` if the named tenant is currently **suspended**, or its purge began: a
-    /// tenant being purged is never served again.
+    /// Returns `true` if the named tenant is currently **suspended**, its purge began, or it
+    /// is unsettled: none of them is served.
     ///
     /// An unknown / unregistered tenant is reported as not suspended (active):
     /// unknown-tenant rejection is governed separately by the registry's
@@ -84,10 +84,11 @@ pub trait TenantStatusSource: Send + Sync {
 
 impl TenantStatusSource for TenantExecutorRegistry {
     fn is_suspended(&self, tenant_key: &str) -> bool {
-        matches!(
-            self.tenant_status(tenant_key),
-            Ok(TenantStatus::Suspended | TenantStatus::Purging)
-        )
+        self.is_unsettled(tenant_key)
+            || matches!(
+                self.tenant_status(tenant_key),
+                Ok(TenantStatus::Suspended | TenantStatus::Purging)
+            )
     }
 }
 
@@ -505,6 +506,9 @@ pub struct HeldTenant {
     pub purging:   bool,
 }
 
+/// Retry hint (seconds) for an unsettled tenant's data requests.
+const UNSETTLED_RETRY_AFTER_SECS: u64 = 5;
+
 /// Retry hint (seconds) for a held tenant's data requests.
 const HELD_RETRY_AFTER_SECS: u64 = 30;
 
@@ -528,6 +532,9 @@ pub struct TenantExecutorRegistry {
     /// Stored tenants that could not be restored, keyed like `tenants` and never in it. A
     /// key enters or leaves it only under its `tenants` entry's lock.
     held: DashMap<String, HeldTenant>,
+    /// Tenants whose stored state this server does not know: a change to them answered no
+    /// outcome and the store could not be read back. Refused until the store is read.
+    unsettled: DashMap<String, ()>,
     /// Compiled `[security.cost_budget] per_tenant_per_minute_default` (#379),
     /// read once from the default executor's schema at construction. Seeds a
     /// cost window for every registered tenant that does not set its own
@@ -564,6 +571,7 @@ impl TenantExecutorRegistry {
             default,
             tenants: DashMap::new(),
             held: DashMap::new(),
+            unsettled: DashMap::new(),
             default_minute_budget,
             serves_tenants: AtomicBool::new(false),
             #[cfg(test)]
@@ -626,6 +634,12 @@ impl TenantExecutorRegistry {
         match tenant_key {
             None => Ok(self.default.load()),
             Some(key) => {
+                if self.is_unsettled(key) {
+                    return Err(FraiseQLError::ServiceUnavailable {
+                        message:     format!("Tenant '{key}' is unavailable"),
+                        retry_after: Some(UNSETTLED_RETRY_AFTER_SECS),
+                    });
+                }
                 let Some(entry) = self.tenants.get(key) else {
                     if self.held.contains_key(key) {
                         return Err(FraiseQLError::ServiceUnavailable {
@@ -1186,6 +1200,22 @@ impl TenantExecutorRegistry {
                 true
             },
         }
+    }
+
+    /// Refuse `key` until [`settle`](Self::settle): its stored state is not known here.
+    pub fn unsettle(&self, key: &str) {
+        self.unsettled.insert(key.to_string(), ());
+    }
+
+    /// Serve `key` as its entry says again: memory was brought to what the store holds.
+    pub fn settle(&self, key: &str) {
+        self.unsettled.remove(key);
+    }
+
+    /// Whether `key` is refused until its stored state is read.
+    #[must_use]
+    pub fn is_unsettled(&self, key: &str) -> bool {
+        self.unsettled.contains_key(key)
     }
 
     /// `key`'s hold, if it is held.

@@ -17,7 +17,7 @@ use fraiseql_server::tenancy::{
     connection_ref::TenantConnectionRef,
     pg_store::{PgTenantStore, TENANT_REGISTRY_SCHEMA_SQL},
     registry::TenantQuota,
-    store::{TenantChange, TenantRecord, TenantStore},
+    store::{ApplyError, StoredKey, TenantChange, TenantRecord, TenantStore},
 };
 use fraiseql_test_support::separated::{SeparatedDatabase, separated_database};
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ impl Rig {
         })
     }
 
-    async fn apply(&self, key: &str, change: TenantChange) -> fraiseql_error::Result<()> {
+    async fn apply(&self, key: &str, change: TenantChange) -> Result<(), ApplyError> {
         self.apply_as(key, change, fraiseql_server::uuid::Uuid::new_v4()).await
     }
 
@@ -61,7 +61,7 @@ impl Rig {
         key: &str,
         change: TenantChange,
         change_id: fraiseql_server::uuid::Uuid,
-    ) -> fraiseql_error::Result<()> {
+    ) -> Result<(), ApplyError> {
         self.store
             .apply(key, change, change_id, &actor(), Some(json!({ "by": "test" })))
             .await
@@ -188,6 +188,86 @@ async fn a_change_is_known_committed_by_its_own_id_alone() {
     assert!(!rig.store.committed("globex", made).await.unwrap(), "another tenant's key");
     assert!(!rig.store.committed("acme", refused).await.unwrap(), "a refused change");
     assert!(!rig.store.committed("acme", never).await.unwrap(), "an id never written");
+}
+
+/// Install, as the superuser, a trigger on the events table that fails: on each insert, or
+/// at the commit when `deferred`.
+async fn failing_event_trigger(rig: &Rig, deferred: bool) {
+    let admin = rig.admin().await;
+    let timing = if deferred {
+        "CREATE CONSTRAINT TRIGGER refuse_event AFTER INSERT ON fraiseql_control.tb_tenant_event \
+         DEFERRABLE INITIALLY DEFERRED"
+    } else {
+        "CREATE TRIGGER refuse_event BEFORE INSERT ON fraiseql_control.tb_tenant_event"
+    };
+    // Reason: test SQL, one of two fixed statements.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION fraiseql_control.refuse_event() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'events refused by the test'; END $$;
+         {timing} FOR EACH ROW EXECUTE FUNCTION fraiseql_control.refuse_event();"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+}
+
+/// A write that fails before its commit is sent did not commit.
+#[tokio::test]
+async fn a_write_refused_before_its_commit_is_not_committed() {
+    let Some(rig) = Rig::new("treg_precommit").await else {
+        return;
+    };
+    failing_event_trigger(&rig, false).await;
+    let refused = rig.apply("acme", created("acme", 1)).await.unwrap_err();
+    assert!(matches!(refused, ApplyError::NotCommitted(_)), "{refused}");
+    assert_eq!(rig.row("acme").await, None);
+}
+
+/// A write whose commit itself answers an error is of unknown outcome: the commit was sent.
+#[tokio::test]
+async fn a_write_whose_commit_fails_is_of_unknown_outcome() {
+    let Some(rig) = Rig::new("treg_atcommit").await else {
+        return;
+    };
+    failing_event_trigger(&rig, true).await;
+    let change_id = fraiseql_server::uuid::Uuid::new_v4();
+    let refused = rig.apply_as("acme", created("acme", 1), change_id).await.unwrap_err();
+    assert!(matches!(refused, ApplyError::Unknown(_)), "{refused}");
+    assert!(!rig.store.committed("acme", change_id).await.unwrap(), "the commit failed");
+}
+
+/// A read of the registry waits for a write in flight: it never answers past a commit that
+/// was sent and has not yet landed.
+#[tokio::test]
+async fn a_read_back_waits_for_a_write_in_flight() {
+    let Some(rig) = Rig::new("treg_inflight").await else {
+        return;
+    };
+    // A transaction holding the registry's lock, as a write whose commit is in flight does.
+    let admin = rig.admin().await;
+    let mut writer = admin.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(x'6672747265676c6b'::bigint)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let change_id = fraiseql_server::uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO fraiseql_control.tb_tenant_event (tenant_key, event, change_id) \
+         VALUES ('acme', 'created', $1)",
+    )
+    .bind(change_id)
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+
+    let store = rig.store.clone();
+    let read = tokio::spawn(async move { store.committed("acme", change_id).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!read.is_finished(), "the read answered past a write in flight");
+    writer.commit().await.unwrap();
+    assert!(read.await.unwrap().unwrap(), "the read sees the write that landed");
+    admin.close().await;
 }
 
 #[tokio::test]
@@ -353,6 +433,28 @@ async fn a_purge_marks_its_own_tenant_and_only_its_own_domains_refuse_it() {
         !refused.contains("globex.example"),
         "another tenant's domain is named: {refused}"
     );
+}
+
+/// A key is read back from its own row and its own domains alone: another tenant's are not
+/// its, and a key never stored has neither.
+#[tokio::test]
+async fn a_key_is_read_back_from_its_own_row_and_domains_alone() {
+    let Some(rig) = Rig::new("treg_stored_own").await else {
+        return;
+    };
+    let mapped = |d: &str| TenantChange::DomainMapped(d.to_string());
+    for key in ["acme", "globex"] {
+        rig.apply(key, created(key, 4)).await.unwrap();
+        rig.apply(key, mapped(&format!("{key}.example"))).await.unwrap();
+    }
+
+    let acme = rig.store.stored("acme").await.unwrap();
+    let tenant = acme.tenant.map(|t| (t.key, t.record.ok()));
+    assert_eq!(tenant, Some(("acme".to_string(), Some(record("acme", 4)))));
+    assert_eq!(acme.domains, ["acme.example"], "its own domains alone");
+
+    let never = rig.store.stored("initech").await.unwrap();
+    assert_eq!(never, StoredKey::default(), "a key never stored has no row and no domain");
 }
 
 /// RESTRICT: a tenant with a domain is not deleted, and its domain still maps to it.

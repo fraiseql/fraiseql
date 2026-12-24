@@ -101,13 +101,20 @@ from the registry, newest first, and a deleted tenant's events stay.
 
 A change runs to its end once the server has received it, even when the client
 disconnects or the request times out, so the server never serves a tenant otherwise than
-the registry keeps it. Changes to one tenant, and to one domain, run one after the other.
-When the registry write answers an error, the server asks the registry once, by an id
-the change's event is written with, whether that write committed: a change that committed
-is applied and answered as made, and one that did not answers 503. When the registry
-cannot be asked either, the answer is 503 with the code `CHANGE_OUTCOME_UNKNOWN`: the
-server serves the tenant as before the change, and the tenant's events show whether the
-change was stored.
+the registry keeps it. Changes to one tenant, and to one domain, run one after the other,
+and the registry's transactions run one at a time across every server sharing it.
+
+- A change the registry refuses, or that fails before its commit is sent, answers 503
+  (409 with the reason when the registry refuses it outright). The server then reads the
+  tenant back and serves it as the registry holds it.
+- A change whose commit is sent and not answered is looked up by the id its event is
+  written with, once any write in flight has ended: it is then made, or answered 503 as
+  above.
+- When the registry cannot be read to learn it, the answer is 503 with the code
+  `CHANGE_OUTCOME_UNKNOWN`, and the tenant's events show whether the change was stored.
+  The server reads the tenant back and serves it as the registry holds it; when it cannot
+  read it either, it refuses the tenant's requests (503 with `Retry-After`) and reads
+  again every few seconds, and before the next change to it, until it can.
 
 A change holds its tenant, or its domain, until the registry answers its write, even
 after its request has timed out: a registry that stops answering holds back the next

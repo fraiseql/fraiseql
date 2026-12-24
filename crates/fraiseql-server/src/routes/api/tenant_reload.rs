@@ -242,6 +242,120 @@ async fn retry_purge(state: &AppState, held: &HeldForRetry) -> bool {
     }
 }
 
+/// How long an unsettled tenant waits between reads of the store.
+const SETTLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Bring this server's memory of `key` to what the store holds: its registration, its
+/// suspension, its purge and its domains. The caller holds `key`'s lock.
+///
+/// A tenant served here is rebuilt from its stored registration when `rebuild` is set,
+/// which a change of registration that did not settle asks for; otherwise only its status
+/// follows the store. A tenant the store holds and this server does not is built as the
+/// boot builds it, or held. A held tenant stays held: its retry serves it.
+///
+/// # Errors
+///
+/// The store could not be read: memory is left as it was.
+pub(super) async fn bring_to_store(
+    state: &AppState,
+    key: &str,
+    rebuild: bool,
+) -> Result<(), FraiseQLError> {
+    let (Some(store), Some(registry)) = (state.tenant_store(), state.tenant_registry()) else {
+        return Ok(());
+    };
+    let stored = store.stored(key).await?;
+    let served = registry.executor_for_admin(key).is_ok();
+    let held = registry.held(key);
+    match stored.tenant {
+        None => {
+            if served || held.is_some() {
+                let _ = registry.remove(key);
+            }
+        },
+        Some(tenant) if tenant.purging => {
+            if served {
+                let _ = registry.mark_purging(key);
+            } else if !held.as_ref().is_some_and(|held| held.purging) {
+                if held.is_some() {
+                    let _ = registry.remove(key);
+                }
+                let schema = crate::tenancy::schema_isolation::tenant_schema_name(key).ok();
+                let reason = HoldReason::Refused(
+                    "its purge began: the next DELETE ?purge=true or the next boot finishes it"
+                        .to_string(),
+                );
+                let _ = registry.hold_purging(key, reason, schema);
+            }
+        },
+        Some(tenant) => {
+            if (served && rebuild) || (!served && held.is_none()) {
+                match build_executor(state, &tenant).await {
+                    Ok((executor, record)) => {
+                        registry.upsert_with_quota(key, executor, record.quota.clone());
+                        registry.measure_storage(key).await;
+                    },
+                    Err(reason) => {
+                        let schema = tenant
+                            .record
+                            .as_ref()
+                            .ok()
+                            .and_then(|record| isolating_schema(key, record));
+                        let _ = registry.remove(key);
+                        let _ = registry.hold(key, reason, schema, tenant.suspended);
+                    },
+                }
+            }
+            if registry.executor_for_admin(key).is_ok() {
+                let _ = if tenant.suspended {
+                    registry.suspend(key)
+                } else {
+                    registry.resume(key)
+                };
+            }
+        },
+    }
+    let domains = state.domain_registry();
+    for domain in domains.domains_of(key) {
+        if !stored.domains.contains(&domain) {
+            let _ = domains.remove(&domain);
+        }
+    }
+    for domain in &stored.domains {
+        if domains.lookup(domain).as_deref() != Some(key) {
+            let _ = domains.register(domain, key);
+        }
+    }
+    registry.settle(key);
+    Ok(())
+}
+
+/// Read the store for `key` every [`SETTLE_INTERVAL`] until memory is brought to it.
+/// Each attempt takes `key`'s lock, and none sleeps holding it.
+pub(super) fn settle_later(state: AppState, key: String) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(SETTLE_INTERVAL).await;
+            let _key = state.tenant_key_locks.lock(&key).await;
+            let Some(registry) = state.tenant_registry() else {
+                return;
+            };
+            if !registry.is_unsettled(&key) {
+                return;
+            }
+            match bring_to_store(&state, &key, true).await {
+                Ok(()) => {
+                    info!(tenant_key = %key, "an unsettled tenant is served as stored");
+                    return;
+                },
+                Err(e) => {
+                    warn!(tenant_key = %key, error = %e, "an unsettled tenant's registry is still unreadable");
+                },
+            }
+        }
+    });
+}
+
 /// `tenant`'s executor, built as its registration was, or why it is held.
 async fn build_executor<'a>(
     state: &AppState,

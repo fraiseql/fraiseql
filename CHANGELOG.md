@@ -2387,12 +2387,17 @@ disagreed, and the promise was the part that was wrong.
   `#[non_exhaustive]`.
   **Migration:** an exhaustive `match` over one of them adds the new arm.
 
-- **`TenantStore::apply` takes the change's id, and `committed` is required; embedders
-  that implement the tenant store only.** `apply` takes `change_id: uuid::Uuid`, which the
-  store keeps with the change's event, and `committed(key, change_id)` answers whether
-  that call committed.
-  **Migration:** an embedder's store keeps the id it is given with the change's event and
-  answers `committed` from it. `PgTenantStore` does this already.
+- **`TenantStore` changes; embedders that implement the tenant store only.**
+  - `apply` takes the change's id (`change_id: uuid::Uuid`) and returns
+    `Result<(), ApplyError>`. `ApplyError::NotCommitted` means nothing was changed;
+    `ApplyError::Unknown` means the commit was sent and not answered.
+  - Two methods are required: `committed(key, change_id)`, whether that call committed, and
+    `stored(key)`, the key as the store holds it now.
+  - `StoredTenant` moves from `tenancy::pg_store` to `tenancy::store`, beside the new
+    `StoredKey`.
+  **Migration:** an embedder's store keeps the id it is given with the change's event,
+  answers `committed` from it, and answers `stored` with one read of the key.
+  `PgTenantStore` does all of this already.
 
 ### Added
 
@@ -3165,8 +3170,9 @@ disagreed, and the promise was the part that was wrong.
   names that table. Every object of the schema is closed.
 
 - **`CHANGE_OUTCOME_UNKNOWN`.** A tenant or domain change whose outcome the server cannot
-  learn, because the registry answers neither its write nor a read back, is answered 503
-  with this code. The tenant's events show whether it was stored.
+  learn, because the registry cannot be read after its commit went unanswered, is answered
+  503 with this code. The tenant's events show whether it was stored. Until the server can
+  read the tenant back, it refuses that tenant's requests with 503 and `Retry-After`.
 
 ### Changed
 
@@ -5102,6 +5108,8 @@ disagreed, and the promise was the part that was wrong.
     for both tenants it touches.
   - A change whose commit is not answered is looked up by its own id, then answered as
     made or as not changed.
+  - After a change that did not commit, the server reads the tenant back and serves it as
+    stored.
 
 - **A purge is recorded before its schema is dropped, and is finished if it stops.**
   `DELETE …?purge=true` records the purge, stops serving the tenant, drops its schema, then

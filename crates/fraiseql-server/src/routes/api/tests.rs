@@ -1916,17 +1916,107 @@ mod tenant_admin_tests {
             tenancy::{
                 audit::{AuditActor, InMemoryAuditLog, TenantAuditLog},
                 registry::{HoldReason, TenantStatus},
-                store::{TenantChange, TenantStore},
+                store::{
+                    ApplyError, StoredKey, StoredTenant, TenantChange, TenantRecord, TenantStore,
+                },
             },
         };
 
         type Write = (String, TenantChange, Option<String>, Option<serde_json::Value>);
 
-        /// Records every write, or refuses every one.
+        /// What a test store holds, as the registry's tables would: each committed change
+        /// folds into it.
+        #[derive(Default)]
+        struct Model {
+            /// Each stored tenant: suspended, purging, its registration when it was written.
+            tenants:   std::collections::BTreeMap<String, (bool, bool, Option<TenantRecord>)>,
+            /// Each stored domain and its tenant.
+            domains:   std::collections::BTreeMap<String, String>,
+            /// The ids of the changes that committed.
+            committed: Vec<uuid::Uuid>,
+        }
+
+        impl Model {
+            /// `active` and `suspended` stored, with no registration of theirs written.
+            fn seeded(active: &[&str], suspended: &[&str]) -> Self {
+                let mut model = Self::default();
+                for key in active {
+                    model.tenants.insert((*key).to_string(), (false, false, None));
+                }
+                for key in suspended {
+                    model.tenants.insert((*key).to_string(), (true, false, None));
+                }
+                model
+            }
+
+            fn commit(&mut self, key: &str, change: &TenantChange, change_id: uuid::Uuid) {
+                let key = key.to_string();
+                match change {
+                    TenantChange::Created(record) | TenantChange::ConfigChanged(record) => {
+                        let entry = self.tenants.entry(key).or_insert((false, false, None));
+                        entry.2 = Some((**record).clone());
+                    },
+                    TenantChange::Suspended | TenantChange::Resumed => {
+                        if let Some(entry) = self.tenants.get_mut(&key) {
+                            entry.0 = matches!(change, TenantChange::Suspended);
+                        }
+                    },
+                    TenantChange::PurgeStarted => {
+                        if let Some(entry) = self.tenants.get_mut(&key) {
+                            entry.1 = true;
+                        }
+                    },
+                    TenantChange::Removed => {
+                        self.tenants.remove(&key);
+                    },
+                    TenantChange::DomainMapped(domain) => {
+                        self.domains.insert(domain.clone(), key);
+                    },
+                    TenantChange::DomainUnmapped(domain) => {
+                        self.domains.remove(domain);
+                    },
+                }
+                self.committed.push(change_id);
+            }
+
+            fn stored(&self, key: &str) -> StoredKey {
+                StoredKey {
+                    tenant:  self.tenants.get(key).map(|(suspended, purging, record)| {
+                        StoredTenant {
+                            key:       key.to_string(),
+                            record:    record
+                                .clone()
+                                .ok_or_else(|| "seeded with no registration".to_string()),
+                            suspended: *suspended,
+                            purging:   *purging,
+                        }
+                    }),
+                    domains: self
+                        .domains
+                        .iter()
+                        .filter(|(_, k)| *k == key)
+                        .map(|(d, _)| d.clone())
+                        .collect(),
+                }
+            }
+        }
+
+        /// Records every write over a [`Model`], or refuses every one. `lose_next` commits
+        /// the next write and answers it as unanswered; `committed_fails` and `stored_fails`
+        /// make those reads fail.
         #[derive(Default)]
         struct Store {
-            refuse: bool,
-            writes: Mutex<Vec<Write>>,
+            refuse:          bool,
+            lose_next:       std::sync::atomic::AtomicBool,
+            committed_fails: std::sync::atomic::AtomicBool,
+            stored_fails:    std::sync::atomic::AtomicBool,
+            writes:          Mutex<Vec<Write>>,
+            model:           Mutex<Model>,
+        }
+
+        /// A read the test made fail.
+        fn unreadable() -> fraiseql_error::FraiseQLError {
+            fraiseql_error::FraiseQLError::database("connection reset while reading")
         }
 
         #[async_trait]
@@ -1935,27 +2025,42 @@ mod tenant_admin_tests {
                 &self,
                 key: &str,
                 change: TenantChange,
-                _change_id: uuid::Uuid,
+                change_id: uuid::Uuid,
                 actor: &AuditActor,
                 payload: Option<serde_json::Value>,
-            ) -> FraiseQLResult<()> {
+            ) -> Result<(), ApplyError> {
                 if self.refuse {
-                    return Err(fraiseql_error::FraiseQLError::database(
+                    return Err(ApplyError::NotCommitted(fraiseql_error::FraiseQLError::database(
                         "could not connect: password=hunter2",
-                    ));
+                    )));
                 }
+                self.model.lock().unwrap().commit(key, &change, change_id);
                 self.writes.lock().unwrap().push((
                     key.to_string(),
                     change,
                     actor.id.clone(),
                     payload,
                 ));
+                if self.lose_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    return Err(ApplyError::Unknown(fraiseql_error::FraiseQLError::database(
+                        "connection reset while committing",
+                    )));
+                }
                 Ok(())
             }
 
-            /// A refused write commits nothing, and an accepted one is never asked about.
-            async fn committed(&self, _key: &str, _change_id: uuid::Uuid) -> FraiseQLResult<bool> {
-                Ok(false)
+            async fn committed(&self, _key: &str, change_id: uuid::Uuid) -> FraiseQLResult<bool> {
+                if self.committed_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(unreadable());
+                }
+                Ok(self.model.lock().unwrap().committed.contains(&change_id))
+            }
+
+            async fn stored(&self, key: &str) -> FraiseQLResult<StoredKey> {
+                if self.stored_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(unreadable());
+                }
+                Ok(self.model.lock().unwrap().stored(key))
             }
         }
 
@@ -1970,6 +2075,7 @@ mod tenant_admin_tests {
             fn new(refuse: bool) -> Self {
                 let store = Arc::new(Store {
                     refuse,
+                    model: Mutex::new(Model::seeded(&["acme", "globex"], &["initech"])),
                     ..Store::default()
                 });
                 let events = Arc::new(InMemoryAuditLog::new());
@@ -2031,10 +2137,19 @@ mod tenant_admin_tests {
                 domain: &str,
                 key: &str,
             ) -> Result<(), super::super::super::types::ApiError> {
+                Self::map_on(&self.state, domain, key).await
+            }
+
+            /// Map `domain` to `key` on `state`, as `PUT /domains/{domain}` does.
+            async fn map_on(
+                state: &AppState,
+                domain: &str,
+                key: &str,
+            ) -> Result<(), super::super::super::types::ApiError> {
                 let body =
                     serde_json::from_value(serde_json::json!({ "tenant_key": key })).unwrap();
                 admin::upsert_domain_handler(
-                    State(self.state.clone()),
+                    State(state.clone()),
                     Path(domain.to_string()),
                     OptionalSecurityContext(None),
                     axum::Json(body),
@@ -2095,6 +2210,129 @@ mod tenant_admin_tests {
             let rig = Rig::new(true);
             unwritten(&refusal(rig.suspend("acme").await));
             assert_eq!(rig.status("acme"), Some(TenantStatus::Active));
+        }
+
+        /// A write the store refused stored nothing: a store that then cannot be read leaves
+        /// the tenant served as it was, not refused as one whose change may have been stored.
+        #[tokio::test]
+        async fn a_refused_write_over_an_unreadable_store_keeps_the_tenant_served() {
+            use std::sync::atomic::Ordering;
+
+            let rig = Rig::new(true);
+            rig.store.stored_fails.store(true, Ordering::SeqCst);
+            unwritten(&refusal(rig.suspend("acme").await));
+            let registry = rig.state.tenant_registry().unwrap();
+            assert!(!registry.is_unsettled("acme"));
+            assert!(registry.executor_for(Some("acme")).is_ok(), "a refused write unserved it");
+        }
+
+        /// Each change to a tenant an earlier change left unsettled reads the store first, and
+        /// is refused, writing nothing, while it cannot be read.
+        #[tokio::test]
+        async fn every_change_to_an_unsettled_tenant_reads_the_store_first() {
+            use std::sync::atomic::Ordering;
+
+            let not_known = |answer: Result<(), super::super::super::types::ApiError>| {
+                let refused = refusal(answer);
+                assert_eq!(refused.code, "SERVICE_UNAVAILABLE", "{refused}");
+                assert!(
+                    refused.error.contains("an earlier change's outcome is not known"),
+                    "{refused}"
+                );
+            };
+            let unsettled = |key: &str| {
+                let rig = Rig::new(false);
+                rig.store.stored_fails.store(true, Ordering::SeqCst);
+                rig.state.tenant_registry().unwrap().unsettle(key);
+                rig
+            };
+
+            let rig = unsettled("acme");
+            not_known(rig.suspend("acme").await);
+            assert!(rig.writes().is_empty(), "suspend: {:?}", rig.writes());
+
+            let rig = unsettled("initech");
+            not_known(rig.resume("initech").await);
+            assert!(rig.writes().is_empty(), "resume: {:?}", rig.writes());
+
+            let rig = unsettled("acme");
+            let query = serde_json::from_value(serde_json::json!({})).unwrap();
+            not_known(
+                admin::delete_tenant_handler(
+                    State(rig.state.clone()),
+                    Path("acme".to_string()),
+                    axum::extract::Query(query),
+                    OptionalSecurityContext(None),
+                )
+                .await
+                .map(drop),
+            );
+            assert!(rig.writes().is_empty(), "delete: {:?}", rig.writes());
+
+            let rig = unsettled("acme");
+            not_known(rig.map("acme.com", "acme").await);
+            assert!(rig.writes().is_empty(), "map: {:?}", rig.writes());
+        }
+
+        /// Two domain moves that cross, `a.example` from acme to hooli and `h.example` from
+        /// hooli to acme, take their tenants' locks in one order and both finish.
+        #[tokio::test]
+        async fn two_domain_moves_that_cross_both_finish() {
+            let rig = Rig::new(false);
+            rig.store
+                .model
+                .lock()
+                .unwrap()
+                .tenants
+                .insert("hooli".to_string(), (false, false, None));
+            rig.state.tenant_registry().unwrap().upsert(
+                "hooli",
+                Arc::new(Executor::read_only(CompiledSchema::default(), Arc::new(StubAdapter))),
+            );
+            for (domain, key) in [("a.example", "acme"), ("h.example", "hooli")] {
+                rig.store
+                    .model
+                    .lock()
+                    .unwrap()
+                    .domains
+                    .insert(domain.to_string(), key.to_string());
+                rig.state.domain_registry().register(domain, key);
+            }
+            // Held here, so each move waits for acme with whatever it took before it. Each
+            // move is spawned once the one before it waits on acme: the map, this test and
+            // each waiting move hold acme's lock.
+            let locks = rig.state.tenant_key_locks.clone();
+            let waiting = |holders: usize| {
+                let locks = locks.clone();
+                async move {
+                    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while locks.holders("acme") != holders {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("a move never waited on acme's lock");
+                }
+            };
+            let acme = rig.state.tenant_key_locks.lock("acme").await;
+            let state = rig.state.clone();
+            let first =
+                tokio::spawn(async move { Rig::map_on(&state, "a.example", "hooli").await });
+            waiting(3).await;
+            let state = rig.state.clone();
+            let second =
+                tokio::spawn(async move { Rig::map_on(&state, "h.example", "acme").await });
+            waiting(4).await;
+            drop(acme);
+            let both = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                (first.await.unwrap(), second.await.unwrap())
+            })
+            .await
+            .expect("the two moves wait on each other's tenant lock");
+            answer(both.0);
+            answer(both.1);
+            assert_eq!(rig.route("a.example").as_deref(), Some("hooli"));
+            assert_eq!(rig.route("h.example").as_deref(), Some("acme"));
         }
 
         #[tokio::test]
@@ -2211,6 +2449,12 @@ mod tenant_admin_tests {
         #[tokio::test]
         async fn an_unmapping_the_store_refuses_keeps_the_route() {
             let rig = Rig::new(true);
+            rig.store
+                .model
+                .lock()
+                .unwrap()
+                .domains
+                .insert("acme.com".to_string(), "acme".to_string());
             rig.state.domain_registry().register("acme.com", "acme");
             unwritten(&refusal(rig.unmap("acme.com").await));
             assert_eq!(rig.route("acme.com").as_deref(), Some("acme"));
@@ -2410,6 +2654,26 @@ mod tenant_admin_tests {
                     "schema": schema(),
                     "connection_ref": { "secret_ref": format!("fraiseql/tenants/{key}/primary") },
                 })
+            }
+
+            /// A registration that committed with its answer lost, over a store that could not
+            /// then be read: the registration sent again is made, without a restart.
+            #[tokio::test]
+            async fn a_registration_of_unknown_outcome_is_made_when_sent_again() {
+                use std::sync::atomic::Ordering;
+
+                let (rig, _factory) = stored(false);
+                rig.store.lose_next.store(true, Ordering::SeqCst);
+                rig.store.committed_fails.store(true, Ordering::SeqCst);
+                rig.store.stored_fails.store(true, Ordering::SeqCst);
+                let first = put(&rig.state, "hooli", by_ref("hooli")).await.unwrap_err();
+                assert_eq!(first.code, "CHANGE_OUTCOME_UNKNOWN", "{first}");
+
+                rig.store.committed_fails.store(false, Ordering::SeqCst);
+                rig.store.stored_fails.store(false, Ordering::SeqCst);
+                let again = put(&rig.state, "hooli", by_ref("hooli")).await;
+                assert_eq!(again.unwrap(), "updated", "the stored registration is replaced");
+                assert_eq!(rig.status("hooli"), Some(TenantStatus::Active));
             }
 
             async fn put(
@@ -2670,6 +2934,7 @@ mod tenant_admin_tests {
                 /// its memory update.
                 #[derive(Default)]
                 struct Held {
+                    model:   Mutex<Model>,
                     writes:  Mutex<Vec<TenantChange>>,
                     first:   AtomicBool,
                     entered: Notify,
@@ -2680,12 +2945,13 @@ mod tenant_admin_tests {
                 impl TenantStore for Held {
                     async fn apply(
                         &self,
-                        _key: &str,
+                        key: &str,
                         change: TenantChange,
-                        _change_id: uuid::Uuid,
+                        change_id: uuid::Uuid,
                         _actor: &AuditActor,
                         _payload: Option<serde_json::Value>,
-                    ) -> FraiseQLResult<()> {
+                    ) -> Result<(), ApplyError> {
+                        self.model.lock().unwrap().commit(key, &change, change_id);
                         self.writes.lock().unwrap().push(change);
                         if !self.first.swap(true, Ordering::SeqCst) {
                             self.entered.notify_one();
@@ -2694,13 +2960,16 @@ mod tenant_admin_tests {
                         Ok(())
                     }
 
-                    /// Every write succeeds, so none is asked about.
                     async fn committed(
                         &self,
                         _key: &str,
-                        _change_id: uuid::Uuid,
+                        change_id: uuid::Uuid,
                     ) -> FraiseQLResult<bool> {
-                        Ok(false)
+                        Ok(self.model.lock().unwrap().committed.contains(&change_id))
+                    }
+
+                    async fn stored(&self, key: &str) -> FraiseQLResult<StoredKey> {
+                        Ok(self.model.lock().unwrap().stored(key))
                     }
                 }
 
@@ -2929,8 +3198,9 @@ mod tenant_admin_tests {
                 lose_answers: bool,
                 unreadable:   bool,
                 park:         bool,
+                stored_fails: bool,
                 writes:       Mutex<Vec<(String, TenantChange)>>,
-                committed:    Mutex<Vec<uuid::Uuid>>,
+                model:        Mutex<Model>,
                 waiting:      Mutex<Vec<(TenantChange, oneshot::Sender<()>)>>,
             }
 
@@ -2943,18 +3213,18 @@ mod tenant_admin_tests {
                     change_id: uuid::Uuid,
                     _actor: &AuditActor,
                     _payload: Option<serde_json::Value>,
-                ) -> FraiseQLResult<()> {
+                ) -> Result<(), ApplyError> {
                     self.writes.lock().unwrap().push((key.to_string(), change.clone()));
-                    self.committed.lock().unwrap().push(change_id);
+                    self.model.lock().unwrap().commit(key, &change, change_id);
                     if self.park {
                         let (release, released) = oneshot::channel();
                         self.waiting.lock().unwrap().push((change, release));
                         let _ = released.await;
                     }
                     if self.lose_answers {
-                        return Err(fraiseql_error::FraiseQLError::database(
+                        return Err(ApplyError::Unknown(fraiseql_error::FraiseQLError::database(
                             "connection reset while committing",
-                        ));
+                        )));
                     }
                     Ok(())
                 }
@@ -2966,11 +3236,16 @@ mod tenant_admin_tests {
                     change_id: uuid::Uuid,
                 ) -> FraiseQLResult<bool> {
                     if self.unreadable {
-                        return Err(fraiseql_error::FraiseQLError::database(
-                            "connection reset while reading",
-                        ));
+                        return Err(unreadable());
                     }
-                    Ok(self.committed.lock().unwrap().contains(&change_id))
+                    Ok(self.model.lock().unwrap().committed.contains(&change_id))
+                }
+
+                async fn stored(&self, key: &str) -> FraiseQLResult<StoredKey> {
+                    if self.stored_fails {
+                        return Err(unreadable());
+                    }
+                    Ok(self.model.lock().unwrap().stored(key))
                 }
             }
 
@@ -3020,6 +3295,7 @@ mod tenant_admin_tests {
 
             /// `acme` and `initech` served and active, over `store`.
             fn state_over(store: Arc<Parked>) -> AppState {
+                *store.model.lock().unwrap() = Model::seeded(&["acme", "initech"], &[]);
                 let state = make_multitenant_state().with_tenant_store(store);
                 let registry = state.tenant_registry().unwrap();
                 for key in ["acme", "initech"] {
@@ -3164,10 +3440,11 @@ mod tenant_admin_tests {
                 assert_eq!(state.domain_registry().lookup("b.example").as_deref(), Some("acme"));
             }
 
-            /// A change whose answer is lost, over a store that then cannot be asked whether it
-            /// committed: the answer says the outcome is unknown, and memory is left as it was.
+            /// A suspension whose answer is lost and whose id cannot be looked up, though it
+            /// committed: the answer says the outcome is unknown, and the tenant is served as the
+            /// store holds it, suspended.
             #[tokio::test]
-            async fn a_change_that_cannot_be_read_back_is_unknown_and_not_applied() {
+            async fn a_suspension_of_unknown_outcome_that_committed_is_not_served() {
                 let store = Arc::new(Parked {
                     lose_answers: true,
                     unreadable: true,
@@ -3182,7 +3459,31 @@ mod tenant_admin_tests {
                 .await
                 .unwrap_err();
                 assert_eq!(refused.code, "CHANGE_OUTCOME_UNKNOWN", "{refused}");
-                assert_eq!(served_status(&state, "acme"), TenantStatus::Active);
+                assert_eq!(served_status(&state, "acme"), TenantStatus::Suspended);
+                assert!(state.tenant_registry().unwrap().executor_for(Some("acme")).is_err());
+            }
+
+            /// The same, over a store that cannot be read at all: the tenant is refused until
+            /// it can, and never served as it was before the change.
+            #[tokio::test]
+            async fn a_suspension_of_unknown_outcome_over_an_unreadable_store_is_refused() {
+                let store = Arc::new(Parked {
+                    lose_answers: true,
+                    unreadable: true,
+                    stored_fails: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let refused = admin::suspend_tenant_handler(
+                    State(state.clone()),
+                    Path("acme".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(refused.code, "CHANGE_OUTCOME_UNKNOWN", "{refused}");
+                let served = state.tenant_registry().unwrap().executor_for(Some("acme"));
+                assert!(served.is_err(), "a tenant of unknown stored state is served");
             }
 
             /// A resumption commits, a suspension commits, the suspension is applied, then the
