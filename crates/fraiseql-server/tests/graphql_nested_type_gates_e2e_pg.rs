@@ -49,8 +49,9 @@ use fraiseql_core::{
     schema::{
         AccentInsensitiveConfig, ArgumentDefinition, Cardinality, CompiledSchema, FieldDefinition,
         FieldDenyPolicy, FieldType, HierarchyDefinition, InterfaceDefinition, LocaleConfig,
-        LocaleSource, MutationDefinition, MutationOperation, QueryDefinition, Relationship,
-        RoleDefinition, SecurityConfig, TypeDefinition, UnionDefinition,
+        LocaleSource, MutationDefinition, MutationOperation, PeriodFlag, PeriodFlagKind,
+        QueryDefinition, Relationship, RoleDefinition, SecurityConfig, TypeDefinition,
+        UnionDefinition,
     },
     security::{
         Authorizer, AuthzDecision, AuthzRequest, CompiledRLSPolicy, ConstrainedPaths,
@@ -2713,4 +2714,131 @@ async fn control_the_wrapped_filters_match_where_nothing_hides_the_row() {
         let out = graphql(&executor, &query).await.unwrap_or_else(|e| panic!("{query}: {e}"));
         assert_eq!(root_ids(&out, "teams"), [2], "{query}: {out}");
     }
+}
+
+/// Over [`seed`]: member 3 is tenant A's and has no team, and every team started 30 days
+/// ago, so its `active` flag holds today.
+async fn seed_period(adapter: &PostgresAdapter) {
+    let team = |t: &str| {
+        format!(
+            "jsonb_build_object('id', {t}.id, 'tenant_id', {t}.tenant_id, 'name', {t}.name, \
+             'budget', {t}.budget, 'since', (current_date - 30)::text)"
+        )
+    };
+    for stmt in [
+        format!("ALTER TABLE {SCHEMA}.tb_member ALTER COLUMN fk_team DROP NOT NULL"),
+        format!("INSERT INTO {SCHEMA}.tb_member VALUES (3, 'A', NULL)"),
+        format!(
+            "CREATE OR REPLACE VIEW {SCHEMA}.v_team AS SELECT t.id, {} AS data FROM \
+             {SCHEMA}.tb_team t",
+            team("t")
+        ),
+        format!(
+            "CREATE OR REPLACE VIEW {SCHEMA}.v_member AS SELECT m.id, jsonb_build_object('id', \
+             m.id, 'tenant_id', m.tenant_id, 'fk_team', m.fk_team, 'team', (SELECT {} FROM \
+             {SCHEMA}.tb_team t WHERE t.id = m.fk_team)) AS data FROM {SCHEMA}.tb_member m",
+            team("t")
+        ),
+    ] {
+        adapter.execute_raw_query(&stmt).await.expect("provision the period fixture");
+    }
+}
+
+/// `filterable("v_user_fk")`, with `Team` storing `since` and computing `active` from it.
+fn period_schema() -> CompiledSchema {
+    let mut schema = filterable("v_user_fk");
+    let team = schema.types.iter_mut().find(|t| t.name == "Team").unwrap();
+    let mut active = FieldDefinition::nullable("active", FieldType::Boolean);
+    active.period = Some(PeriodFlag {
+        name:         "tenure".to_string(),
+        flag:         PeriodFlagKind::Current,
+        start:        "since".to_string(),
+        end:          None,
+        zone:         None,
+        default_zone: "UTC".to_string(),
+        exclude_when: None,
+    });
+    team.fields
+        .extend([FieldDefinition::nullable("since", FieldType::Date), active]);
+    schema.build_indexes();
+    schema
+}
+
+async fn period_rig(policy: Policy) -> Option<Executor> {
+    let url = try_database_url()?;
+    let adapter = Arc::new(PostgresAdapter::new(&url).await.expect("connect"));
+    seed(&adapter).await;
+    seed_period(&adapter).await;
+    let schema = period_schema();
+    let config = policy_config(&schema, policy);
+    Some(Executor::with_config(schema, adapter, config))
+}
+
+macro_rules! period_rig_or_skip {
+    ($policy:expr) => {
+        match period_rig($policy).await {
+            Some(executor) => executor,
+            None => {
+                eprintln!("skipping: DATABASE_URL not set");
+                return;
+            },
+        }
+    };
+}
+
+/// The filters on `Member.team`'s `active` flag.
+const PERIOD_FILTERS: [&str; 4] = [
+    "{ members(where: {team: {active: {eq: true}}}) { id } }",
+    "{ members(where: {team: {active: {eq: false}}}) { id } }",
+    "{ members(where: {team: {active: {isnull: true}}}) { id } }",
+    "{ members(where: {team: {active: {isnull: false}}}) { id } }",
+];
+
+/// **Reproduction.** Tenant policy: member 2's team is tenant B's, member 3 has none. No
+/// filter on the team's period flag tells the two apart: each matches both or neither,
+/// and member 1's own team still matches as active.
+#[tokio::test]
+async fn a_period_flag_filter_cannot_tell_a_hidden_team_from_none() {
+    let executor = period_rig_or_skip!(Policy::Tenant);
+    let mut told = Vec::new();
+    for query in PERIOD_FILTERS {
+        match graphql(&executor, query).await {
+            Ok(out) => {
+                let ids = root_ids(&out, "members");
+                if ids.contains(&2) != ids.contains(&3) {
+                    told.push(format!("{query}: {ids:?}"));
+                }
+            },
+            Err(e) => told.push(format!("{query}: {e}")),
+        }
+    }
+    assert!(told.is_empty(), "told a hidden team from none: {told:#?}");
+    let out = graphql(&executor, PERIOD_FILTERS[0]).await.unwrap();
+    assert_eq!(root_ids(&out, "members"), [1], "{out}");
+}
+
+/// Control: with no row policy both teams are active, so members 1 and 2 match, and the
+/// rig reaches the flag through the relation.
+#[tokio::test]
+async fn control_a_period_flag_filter_through_a_relation_matches_active_teams() {
+    let executor = period_rig_or_skip!(Policy::None);
+    let out = graphql(&executor, PERIOD_FILTERS[0]).await.unwrap();
+    let mut ids = root_ids(&out, "members");
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2], "{out}");
+}
+
+/// **Reproduction.** With no row policy, member 3 has no team: its team's flag is unknown,
+/// as a leaf over an absent key is, so `eq: false` does not match it and `isnull` does.
+#[tokio::test]
+async fn a_period_flag_of_no_team_is_unknown() {
+    let executor = period_rig_or_skip!(Policy::None);
+    let mut wrong = Vec::new();
+    for (query, expected) in [(PERIOD_FILTERS[1], &[][..]), (PERIOD_FILTERS[2], &[3][..])] {
+        match graphql(&executor, query).await {
+            Ok(out) if root_ids(&out, "members") == expected => {},
+            other => wrong.push(format!("{query}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

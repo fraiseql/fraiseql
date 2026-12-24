@@ -1088,9 +1088,9 @@ fn period_filter(path: &[&str], value: serde_json::Value) -> WhereClause {
 fn current_over(object: &str) -> String {
     let today = "((now() AT TIME ZONE 'UTC')::date)";
     format!(
-        "(COALESCE((({object}->>'starts_on')::date) <= {today} AND \
-         ((({object}->>'ends_on')::date) IS NULL OR (({object}->>'ends_on')::date) >= {today}) \
-         AND true, false))::boolean = $1"
+        "(CASE WHEN jsonb_typeof({object}) = 'object' THEN COALESCE((({object}->>'starts_on')::date) \
+         <= {today} AND ((({object}->>'ends_on')::date) IS NULL OR (({object}->>'ends_on')::date) \
+         >= {today}) AND true, false) END)::boolean = $1"
     )
 }
 

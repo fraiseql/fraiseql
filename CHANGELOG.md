@@ -2441,8 +2441,10 @@ disagreed, and the promise was the part that was wrong.
   `no-store`, and `fraiseql compile` refuses `cache_ttl_seconds` on its query. A `where`
   compares a flag as computed, by the same rules, at the root, under `_and`/`_or`/`_not`
   and through an embedded object, reading every row of its source: no index serves it,
-  which `fraiseql compile` prints for each period. A flag is no `orderBy` key. The gRPC
-  transport, federation `_entities` and the wire backend's `where` do not compute the
+  which `fraiseql compile` prints for each period. Through an embedded object that is
+  absent or `null`, the flag is unknown, as any field of it is: neither `eq: true` nor
+  `eq: false` matches the row, and `isnull: true` does. A flag is no `orderBy` key. The
+  gRPC transport, federation `_entities` and the wire backend's `where` do not compute the
   flags, and refuse a read selecting or filtering on one by name. For embedders,
   `FieldDefinition`, `ProjectionField` and `WhereFieldInfo` gain `period`; a struct
   literal adds the field.

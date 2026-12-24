@@ -520,7 +520,10 @@ impl PeriodRead {
             },
             PeriodKind::Future => format!("{start} > {today}"),
         };
-        format!("COALESCE({condition}, false)")
+        // The flag belongs to the object at `path`. Where there is none (the key absent or
+        // `null`), the flag is unknown, as it is for an object a row policy keeps from the
+        // reader, so no comparison tells one from the other.
+        format!("CASE WHEN jsonb_typeof({path}) = 'object' THEN COALESCE({condition}, false) END")
     }
 }
 
