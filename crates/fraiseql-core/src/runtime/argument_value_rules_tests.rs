@@ -194,6 +194,55 @@ fn a_rule_is_enforced_one_input_object_deeper() {
     assert_eq!(path.as_deref(), Some("input.nested.email"), "{message}");
 }
 
+/// `leaf` under `levels` nested copies of the input.
+fn nested(levels: usize, leaf: Value) -> Value {
+    (0..levels).fold(leaf, |inner, _| json!({ "nested": inner }))
+}
+
+/// A value nested deeper than the old 32-level stop, within the literal cap, is still
+/// held to its rules at the bottom.
+#[test]
+fn a_rule_is_enforced_forty_input_objects_deep() {
+    let (message, path) = refusal(&nested(40, json!({"email": "x"})));
+    assert!(path.as_deref().is_some_and(|p| p.ends_with(".nested.email")), "{message}");
+    assert!(message.contains("`email`"), "{message}");
+}
+
+/// A value nested past the limit is refused, not passed unchecked below it.
+#[test]
+fn a_value_nested_past_the_limit_is_refused() {
+    let (message, _) = refusal(&nested(MAX_WALK_DEPTH + 4, json!({"email": "ada@example.org"})));
+    assert!(message.contains("deeper than"), "{message}");
+}
+
+/// An argument whose compiled type nests lists past the limit is refused there too: the
+/// walk of a compiled type stops at the limit as the walk of a written one does.
+#[test]
+fn an_argument_listed_past_the_limit_is_refused() {
+    let mut declared = FieldType::String;
+    let mut value = json!("x");
+    for _ in 0..MAX_WALK_DEPTH + 4 {
+        declared = FieldType::List {
+            item:           Box::new(declared),
+            nullable_items: true,
+        };
+        value = json!([value]);
+    }
+    let arguments = vec![ArgumentDefinition::optional("tags", declared)];
+    let values = json!({ "tags": value });
+    match validate_mutation_argument_values(
+        &CompiledSchema::new(),
+        "Mutation.tag",
+        &arguments,
+        Some(&values),
+    ) {
+        Err(FraiseQLError::Validation { message, .. }) => {
+            assert!(message.contains("deeper than"), "{message}");
+        },
+        other => panic!("a list nested past the limit must be refused, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_rule_is_enforced_inside_a_list_of_input_objects() {
     let (message, path) =

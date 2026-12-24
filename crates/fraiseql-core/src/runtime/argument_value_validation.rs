@@ -496,14 +496,26 @@ pub fn validate_variable_values(
 // ── Enum membership — § 5.6.1 and § 6.1.2 for the one kind the schema fully
 // ── specifies (#1362) ────────────────────────────────────────────────────────
 
-/// How deep the walk follows nested input objects before giving up.
+/// How deep the walk follows nested lists and input objects; a value nested deeper is
+/// refused, never passed unchecked.
 ///
 /// The recursion is driven by the *value*, which is finite, so this is a stack
 /// guard and not a termination argument: a self-referential input object like
 /// `OrderWhereInput._and: [OrderWhereInput!]` recurses only as far as the client
-/// actually nested. Matches `value_json`'s own literal-nesting cap, so a document
-/// that parsed cannot be refused here for depth it was already allowed.
-const MAX_WALK_DEPTH: usize = 32;
+/// actually nested. It is `value_json`'s literal-nesting cap, counted the same way, so
+/// a literal that parsed is never refused here; a variable or a request body, which
+/// that cap never sees, is held to the same depth.
+const MAX_WALK_DEPTH: usize = crate::graphql::value_json::MAX_DEPTH;
+
+/// The refusal of a value under `subject` nested past [`MAX_WALK_DEPTH`] at `path`.
+fn too_deep(subject: &str, path: &str) -> FraiseQLError {
+    FraiseQLError::Validation {
+        message: format!(
+            "{subject}: the value at `{path}` nests deeper than the {MAX_WALK_DEPTH}-level limit"
+        ),
+        path:    Some(path.to_string()),
+    }
+}
 
 /// At most this many members are named in a refusal before it summarises.
 const MAX_MEMBERS_LISTED: usize = 12;
@@ -772,8 +784,11 @@ fn walk_field_type(
     value: &Value,
     depth: usize,
 ) -> Result<()> {
-    if value.is_null() || depth > MAX_WALK_DEPTH || rules.leaves(value) {
+    if value.is_null() || rules.leaves(value) {
         return Ok(());
+    }
+    if depth > MAX_WALK_DEPTH {
+        return Err(too_deep(subject, path));
     }
     match declared {
         FieldType::List {
@@ -814,8 +829,11 @@ fn walk_type_ref(
     value: &Value,
     depth: usize,
 ) -> Result<()> {
-    if depth > MAX_WALK_DEPTH || rules.leaves(value) {
+    if rules.leaves(value) {
         return Ok(());
+    }
+    if depth > MAX_WALK_DEPTH {
+        return Err(too_deep(subject, path));
     }
     let declared = declared.trim();
     // `!` before `[`: `[X]!` peels to `[X]` and then to `X`, and `[X!]` to `X!`

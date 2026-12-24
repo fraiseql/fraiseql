@@ -3823,6 +3823,12 @@ disagreed, and the promise was the part that was wrong.
   it.** Each takes a transaction-scoped lock in the control database first, and waits for
   it at most 5 seconds.
 
+- **An input value nested deeper than 64 levels is refused.** The write and read input
+  checks stopped at 32 levels and accepted what lay below unchecked. They now follow a value
+  to the 64-level limit GraphQL literals already have, and refuse one nested deeper,
+  whether it came as a literal, a variable or a request body.
+  **Migration:** none for a value under 64 levels.
+
 ### Fixed
 
 - **`not` over `array_overlaps` leaves out a row whose array is null or absent
