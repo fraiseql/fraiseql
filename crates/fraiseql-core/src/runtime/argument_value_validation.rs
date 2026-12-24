@@ -921,10 +921,6 @@ fn walk_input_object(
         }
     }
     for field in &input_type.fields {
-        // A localized field holds a locale map by now, checked by its own pass.
-        if rules.write && field.localized {
-            continue;
-        }
         // The client writes the *surface* name, which under `camelCase` differs
         // from the stored one. Both are accepted: `display_name` is what the
         // required-field check (#414) looks the value up by, and the canonical
@@ -932,6 +928,27 @@ fn walk_input_object(
         // only one of the two would leave the other transport's enums unchecked
         // — and a value present under either key is a value that reaches SQL.
         let surface = schema.display_name(&field.name);
+        // One field carries one value. Given under both spellings, the value checked here
+        // and the value a later step reads would be two separate choices, so the object is
+        // refused whatever either holds.
+        if surface != field.name
+            && object.contains_key(surface.as_str())
+            && object.contains_key(&field.name)
+        {
+            let at = child_path(&surface);
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "{subject} at `{at}`: input type `{name}` field `{surface}` is given twice, \
+                     also as `{}`",
+                    field.name
+                ),
+                path:    Some(at),
+            });
+        }
+        // A localized field holds a locale map by now, checked by its own pass.
+        if rules.write && field.localized {
+            continue;
+        }
         let value = object
             .get(surface.as_str())
             .or_else(|| (surface != field.name).then(|| object.get(&field.name)).flatten());

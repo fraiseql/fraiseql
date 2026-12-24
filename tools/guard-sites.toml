@@ -6473,3 +6473,16 @@ killers = [
   "an_engine_in_pg_write_server_files_is_refused",
 ]
 shard = "server-lib-control-schema"
+
+[[site]]
+id = "input-fields.one-spelling"
+file = "crates/fraiseql-core/src/runtime/argument_value_validation.rs"
+function = "walk_input_object"
+anchor = "            && object.contains_key(surface.as_str())\n            && object.contains_key(&field.name)"
+mutant = "            && object.contains_key(surface.as_str())\n            && false"
+killers = [
+  "a_field_given_under_both_spellings_is_refused_before_the_write",
+  "a_read_giving_one_field_under_both_spellings_is_refused",
+  "a_write_giving_one_field_under_both_spellings_is_refused",
+]
+shard = "core-lib-gates"

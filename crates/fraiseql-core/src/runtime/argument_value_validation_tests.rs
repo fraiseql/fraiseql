@@ -1028,3 +1028,74 @@ fn a_big_int_argument_and_variable_take_the_same_values() {
     assert!(supplied(r#""x""#).is_err());
     assert!(supplied("1.5").is_err());
 }
+
+// ── One field, one value ──────────────────────────────────────────────────────
+
+/// A `camelCase` schema whose `CreateOrderInput` gains `shipping_note`, published as
+/// `shippingNote`, and a localized `display_label`, published as `displayLabel`.
+fn two_spellings_schema() -> CompiledSchema {
+    let mut schema = enum_schema();
+    schema.naming_convention = crate::schema::NamingConvention::CamelCase;
+    let mut label = InputFieldDefinition::new("display_label", "String");
+    label.localized = true;
+    schema.input_types[0]
+        .fields
+        .extend([InputFieldDefinition::new("shipping_note", "String"), label]);
+    schema
+}
+
+/// A write that gives one field under both spellings is refused, naming the field; a
+/// localized field too, though its value is left to its own pass.
+#[test]
+fn a_write_giving_one_field_under_both_spellings_is_refused() {
+    let schema = two_spellings_schema();
+    for (field, input) in [
+        ("shippingNote", json!({"shippingNote": "a", "shipping_note": "b"})),
+        (
+            "displayLabel",
+            json!({"displayLabel": {"fr-FR": "a"}, "display_label": {"fr-FR": "b"}}),
+        ),
+    ] {
+        let values = json!({ "input": input });
+        let err =
+            message(validate_mutation_argument_values(&schema, "M.m", &input_arg(), Some(&values)));
+        assert!(
+            err.contains(&format!("`input.{field}`")) && err.contains("given twice"),
+            "{err}"
+        );
+    }
+    for input in [
+        json!({"shippingNote": "a", "displayLabel": {"fr-FR": "a"}}),
+        json!({"shipping_note": "a", "display_label": {"fr-FR": "a"}}),
+    ] {
+        let values = json!({ "input": input });
+        assert!(
+            validate_mutation_argument_values(&schema, "M.m", &input_arg(), Some(&values)).is_ok(),
+            "{values}"
+        );
+    }
+}
+
+/// A read's resolved argument that gives one field under both spellings is refused too.
+#[test]
+fn a_read_giving_one_field_under_both_spellings_is_refused() {
+    let schema = two_spellings_schema();
+    let both = json!({"shippingNote": "a", "shipping_note": "b"});
+    let err = message(validate_resolved_arguments(
+        &schema,
+        || "Query.orders".to_string(),
+        &input_arg(),
+        |name| (name == "input").then_some(&both),
+    ));
+    assert!(err.contains("`input.shippingNote`") && err.contains("given twice"), "{err}");
+    let one = json!({"shipping_note": "b"});
+    assert!(
+        validate_resolved_arguments(
+            &schema,
+            || "Query.orders".to_string(),
+            &input_arg(),
+            |name| (name == "input").then_some(&one),
+        )
+        .is_ok()
+    );
+}

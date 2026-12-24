@@ -3566,6 +3566,162 @@ mod mutation {
         let data = result.get("data").and_then(|d| d.get("updateUser")).unwrap();
         assert_eq!(data.get("updatedFields"), Some(&json!(["name"])), "got {data}");
     }
+    // ── one input field under both of its spellings ──
+
+    /// A `camelCase` project whose input fields are authored in `snake_case`, so each
+    /// field has two spellings: `contactEmail` (what the schema publishes) and
+    /// `contact_email` (what it stores). `update_account` passes the whole input as one
+    /// JSONB argument; `create_account` is a `jsonb`-style insert. The input holds a field
+    /// with a declared rule, a built-in scalar, an enum and a nested input object whose
+    /// own field declares a rule.
+    fn schema_with_two_spellings() -> CompiledSchema {
+        use crate::{
+            schema::{
+                ArgumentDefinition, EnumDefinition, EnumValueDefinition, FieldType,
+                InputFieldDefinition, InputObjectDefinition, InputStyle, MutationDefinition,
+                MutationOperation, NamingConvention,
+            },
+            validation::ValidationRule,
+        };
+        let mut schema = CompiledSchema::new();
+        schema.naming_convention = NamingConvention::CamelCase;
+        schema.enums.push(
+            EnumDefinition::new("PlanTier")
+                .with_value(EnumValueDefinition::new("FREE"))
+                .with_value(EnumValueDefinition::new("PRO")),
+        );
+        schema.input_types.push(
+            InputObjectDefinition::new("BillingInput").with_field(
+                InputFieldDefinition::new("contact_email", "String")
+                    .with_validation_rule(ValidationRule::Email),
+            ),
+        );
+        schema.input_types.push(
+            InputObjectDefinition::new("AccountInput")
+                .with_field(InputFieldDefinition::new("id", "ID"))
+                .with_field(
+                    InputFieldDefinition::new("contact_email", "String")
+                        .with_validation_rule(ValidationRule::Email),
+                )
+                .with_field(InputFieldDefinition::new("max_seats", "Int"))
+                .with_field(InputFieldDefinition::new("plan_tier", "PlanTier"))
+                .with_field(InputFieldDefinition::new("billing_info", "BillingInput")),
+        );
+        // The compiler emits an input-type argument as `Object`, never `Input`.
+        let input = || {
+            vec![ArgumentDefinition::optional(
+                "input",
+                FieldType::Object("AccountInput".to_string()),
+            )]
+        };
+        schema.mutations.push(MutationDefinition {
+            name: "update_account".to_string(),
+            return_type: "Account".to_string(),
+            sql_source: Some("update_account".to_string()),
+            operation: MutationOperation::Update {
+                table: "update_account".to_string(),
+            },
+            arguments: input(),
+            ..MutationDefinition::new("update_account", "Account")
+        });
+        schema.mutations.push(MutationDefinition {
+            name: "create_account".to_string(),
+            return_type: "Account".to_string(),
+            sql_source: Some("create_account".to_string()),
+            operation: MutationOperation::Insert {
+                table: "create_account".to_string(),
+            },
+            input_style: InputStyle::Jsonb,
+            arguments: input(),
+            ..MutationDefinition::new("create_account", "Account")
+        });
+        schema
+    }
+
+    /// Each input gives one field under both spellings, the value its rules refuse last.
+    fn both_spellings_inputs() -> Vec<(&'static str, serde_json::Value)> {
+        use serde_json::json;
+        vec![
+            (
+                "declared rule",
+                json!({"contactEmail": "ok@example.com", "contact_email": "not an email"}),
+            ),
+            (
+                "declared rule, stored first",
+                json!({"contact_email": "not an email", "contactEmail": "ok@example.com"}),
+            ),
+            ("built-in scalar", json!({"maxSeats": 5, "max_seats": "many"})),
+            ("enum", json!({"planTier": "PRO", "plan_tier": "BANANA"})),
+            (
+                "nested input",
+                json!({"billingInfo": {"contactEmail": "ok@example.com", "contact_email": "not an email"}}),
+            ),
+            (
+                "nested input object",
+                json!({"billingInfo": {"contactEmail": "ok@example.com"}, "billing_info": {"contactEmail": "not an email"}}),
+            ),
+            (
+                "both valid",
+                json!({"contactEmail": "a@example.com", "contact_email": "b@example.com"}),
+            ),
+        ]
+    }
+
+    /// An input object that gives one field under both of its spellings is refused before
+    /// the write, whichever value comes last and whatever either holds: one field carries
+    /// one value. Before, one spelling was checked and the other was written in its place.
+    #[tokio::test]
+    async fn a_field_given_under_both_spellings_is_refused_before_the_write() {
+        let mut written = Vec::new();
+        for mutation in ["update_account", "create_account"] {
+            for (case, input) in both_spellings_inputs() {
+                let adapter = Arc::new(CapturingFunctionCallAdapter::new());
+                let adapter_ref = Arc::clone(&adapter);
+                let executor = Executor::new(schema_with_two_spellings(), adapter);
+                let vars = serde_json::json!({ "input": input });
+                let outcome =
+                    executor.execute_mutation(mutation, Some(&vars), any_write_selections()).await;
+                let refused = matches!(outcome, Err(FraiseQLError::Validation { .. }));
+                if !refused || !adapter_ref.args().is_empty() {
+                    written.push(format!(
+                        "{mutation} / {case}: {} -> {:?}",
+                        if refused { "refused" } else { "not refused" },
+                        adapter_ref.args()
+                    ));
+                }
+            }
+        }
+        assert!(written.is_empty(), "a field given under both spellings: {written:#?}");
+    }
+
+    /// Control: each spelling alone is accepted and reaches the function under the stored
+    /// name, so the refusal above is about the pair, not either spelling.
+    #[tokio::test]
+    async fn control_either_spelling_alone_reaches_the_function() {
+        use serde_json::json;
+        for mutation in ["update_account", "create_account"] {
+            for input in [
+                json!({"contactEmail": "a@example.com", "billingInfo": {"contactEmail": "b@example.com"}}),
+                json!({"contact_email": "a@example.com", "billing_info": {"contact_email": "b@example.com"}}),
+            ] {
+                let adapter = Arc::new(CapturingFunctionCallAdapter::new());
+                let adapter_ref = Arc::clone(&adapter);
+                let executor = Executor::new(schema_with_two_spellings(), adapter);
+                let vars = json!({ "input": input });
+                executor
+                    .execute_mutation(mutation, Some(&vars), any_write_selections())
+                    .await
+                    .unwrap_or_else(|e| panic!("{mutation} {input}: {e}"));
+                let args = adapter_ref.args();
+                assert_eq!(args.len(), 1, "{mutation}: one JSONB argument, got {args:?}");
+                assert_eq!(args[0]["contact_email"], "a@example.com", "{mutation}: {args:?}");
+                assert_eq!(
+                    args[0]["billing_info"]["contact_email"], "b@example.com",
+                    "{mutation}: {args:?}"
+                );
+            }
+        }
+    }
 }
 
 // ── mod mutation_audit: audit event emission ──────────────────────────────

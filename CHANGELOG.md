@@ -5050,6 +5050,11 @@ disagreed, and the promise was the part that was wrong.
   `pg_write_all_data`, the check now refuses an engine role that is a member of
   `pg_read_all_data`, `pg_read_server_files`, `pg_write_server_files` or
   `pg_execute_server_program`.
+- **An input object that gives one field under two spellings is refused.** Under
+  `camelCase`, an input field authored in `snake_case` is accepted under its published
+  name or its stored one. An input object, at any depth, that gives the same field under
+  both is now refused before anything runs, whatever either value holds, so the value its
+  rules check is the value the write receives.
 - **An export's terminal error line is sanitized as a buffered read's error is.** An NDJSON
   or CSV export that fails after its first row ends with a terminal line (`{"error":…}`,
   `# error: …`) after the rows already sent. That line now carries the message the same
