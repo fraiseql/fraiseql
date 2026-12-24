@@ -21,8 +21,8 @@ use crate::{
     extractors::OptionalSecurityContext,
     routes::{
         api::{
-            schema::{Peer, resolved_caller},
-            types::{ApiError, ApiResponse},
+            schema::{Peer, SchemaReadRefusal, resolved_caller},
+            types::ApiResponse,
         },
         graphql::AppState,
     },
@@ -96,13 +96,14 @@ pub struct MetadataResponse {
 ///
 /// # Errors
 ///
-/// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
+/// [`SchemaReadRefusal`] when the caller's identity is denied or cannot be resolved, or its
+/// tenant is not served here.
 pub async fn metadata_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
-) -> Result<Json<ApiResponse<MetadataResponse>>, ApiError> {
+) -> Result<Json<ApiResponse<MetadataResponse>>, SchemaReadRefusal> {
     let caller = resolved_caller(&state, &headers, peer, caller).await?;
     let metadata = flatten_field_metadata(&state.executor().schema_for(caller.as_ref()));
     Ok(Json(ApiResponse {

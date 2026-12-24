@@ -103,28 +103,65 @@ impl From<CompiledSchema> for SchemaExport {
 /// addresses.
 pub(crate) type Peer = Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
 
-/// The caller as admission identifies it, from the principal the auth layer produced, or
-/// the refusal every transport answers a denied subject (403) or a resolver outage (503)
-/// with. Admission records a refusal at `identify`, naming the client `headers` and `peer`
-/// give by the server's proxy rule.
+/// Why a schema read is refused.
+#[derive(Debug)]
+pub enum SchemaReadRefusal {
+    /// The caller's identity is denied (403) or cannot be resolved (503).
+    Identity(ApiError),
+    /// The caller's tenant is not served here: suspended (503 with `Retry-After`), not
+    /// registered (403), or not named on a host no tenant is served on (421). Answered as
+    /// `/graphql` answers the same tenant.
+    Tenant(crate::error::ErrorResponse),
+}
+
+impl IntoResponse for SchemaReadRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Identity(error) => error.into_response(),
+            Self::Tenant(error) => error.into_response(),
+        }
+    }
+}
+
+impl From<Refusal> for SchemaReadRefusal {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::IdentityUnavailable => Self::Identity(ApiError::new(
+                EnrichmentOutcome::UNAVAILABLE_MESSAGE,
+                "SERVICE_UNAVAILABLE",
+            )),
+            Refusal::Tenant(error) => {
+                Self::Tenant(crate::error::GraphQLError::from_fraiseql_error(&error).into())
+            },
+            Refusal::Dispatch(error) => {
+                Self::Tenant(crate::routes::graphql::handler::tenant_dispatch_error(&error).into())
+            },
+            // A denied subject. The schema policy reads no API key and charges no cost, so
+            // no other refusal reaches here; were one to, it is refused all the same.
+            _ => Self::Identity(ApiError::new(EnrichmentOutcome::DENIED_MESSAGE, "FORBIDDEN")),
+        }
+    }
+}
+
+/// The caller as admission identifies it, from the principal the auth layer produced, once
+/// the tenant it runs as is served here: the refusal every transport answers a denied
+/// subject (403), a resolver outage (503), or a tenant that is suspended, not registered or
+/// not named on a host no tenant is served on, with. Admission records each refusal at the
+/// step that refuses, naming the client `headers` and `peer` give by the server's proxy
+/// rule.
 pub(crate) async fn resolved_caller(
     state: &AppState,
     headers: &HeaderMap,
     peer: Peer,
     caller: Option<SecurityContext>,
-) -> Result<Option<SecurityContext>, ApiError> {
+) -> Result<Option<SecurityContext>, SchemaReadRefusal> {
     let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(address))| address.ip());
-    admission::identify(state, headers, peer, caller, &AdmissionPolicy::SCHEMA)
-        .await
-        .map(admission::Identified::into_security_context)
-        .map_err(|refusal| match refusal {
-            Refusal::IdentityUnavailable => {
-                ApiError::new(EnrichmentOutcome::UNAVAILABLE_MESSAGE, "SERVICE_UNAVAILABLE")
-            },
-            // A denied subject. The schema policy reads no API key and runs no tenant step,
-            // so no other refusal reaches here; were one to, it is refused all the same.
-            _ => ApiError::new(EnrichmentOutcome::DENIED_MESSAGE, "FORBIDDEN"),
-        })
+    let identified =
+        admission::identify(state, headers, peer, caller, &AdmissionPolicy::SCHEMA).await?;
+    // The tenant is resolved as `/graphql` resolves it, and refused here as there. Reading
+    // its executor charges none of its quotas.
+    identified.tenant(state, headers)?.executor(state)?;
+    Ok(identified.into_security_context())
 }
 
 /// Export compiled schema as GraphQL SDL.
@@ -136,13 +173,14 @@ pub(crate) async fn resolved_caller(
 ///
 /// # Errors
 ///
-/// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
+/// [`SchemaReadRefusal`] when the caller's identity is denied or cannot be resolved, or its
+/// tenant is not served here.
 pub async fn export_sdl_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
-) -> Result<Response, ApiError> {
+) -> Result<Response, SchemaReadRefusal> {
     let caller = resolved_caller(&state, &headers, peer, caller).await?;
     let schema_sdl = state.executor().schema_for(caller.as_ref()).raw_schema();
     Ok((StatusCode::OK, schema_sdl).into_response())
@@ -159,13 +197,14 @@ pub async fn export_sdl_handler(
 ///
 /// # Errors
 ///
-/// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
+/// [`SchemaReadRefusal`] when the caller's identity is denied or cannot be resolved, or its
+/// tenant is not served here.
 pub async fn export_json_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     peer: Peer,
     OptionalSecurityContext(caller): OptionalSecurityContext,
-) -> Result<Json<ApiResponse<JsonSchemaResponse>>, ApiError> {
+) -> Result<Json<ApiResponse<JsonSchemaResponse>>, SchemaReadRefusal> {
     let caller = resolved_caller(&state, &headers, peer, caller).await?;
     let response = JsonSchemaResponse {
         schema: SchemaExport::from(state.executor().schema_for(caller.as_ref())),

@@ -428,9 +428,12 @@ enum Surface {
     FunctionsBridge,
     /// The query-explain endpoint, which plans a document without executing it.
     Explain,
+    /// Introspection, the SDL and JSON exports and the security metadata: the schema as its
+    /// caller may see it, which runs no document.
+    SchemaRead,
 }
 
-const SURFACES: [Surface; 10] = [
+const SURFACES: [Surface; 11] = [
     Surface::GraphQl,
     Surface::Subscriptions,
     Surface::AsyncOperations,
@@ -441,6 +444,7 @@ const SURFACES: [Surface; 10] = [
     Surface::Grpc,
     Surface::FunctionsBridge,
     Surface::Explain,
+    Surface::SchemaRead,
 ];
 
 /// A check a surface owes the documents it runs.
@@ -905,6 +909,29 @@ fn cell(surface: Surface, check: Check) -> Cell {
             | StreamDeliveryCost => NotApplicable("the document is planned, never executed"),
             ResultRead => NotApplicable(NO_STORED_RESULT),
         },
+        Surface::SchemaRead => match check {
+            HostRouting => Applied(at(
+                "fraiseql-server/src/routes/api/schema.rs",
+                "resolved_caller",
+                ".tenant",
+            )),
+            MalformedAuthorization => Applied(at(
+                "fraiseql-server/src/middleware/oidc_auth.rs",
+                "extract_bearer_or_cookie",
+                "credential::authorization",
+            )),
+            TrustedDocuments
+            | StructuralLimits
+            | SingleRootField
+            | ExecutionRecheck
+            | TenantCostBudget
+            | HookReadCost
+            | FunctionQueryReadCost
+            | StreamDeliveryCost => NotApplicable(
+                "a schema read runs no document: it answers the schema's declarations",
+            ),
+            ResultRead => NotApplicable(NO_STORED_RESULT),
+        },
     }
 }
 
@@ -917,12 +944,12 @@ const fn surface_of(transport: Transport) -> Option<Surface> {
         Transport::Rest => Some(Surface::Rest),
         Transport::Mcp => Some(Surface::Mcp),
         Transport::Storage => Some(Surface::Storage),
+        Transport::Introspection => Some(Surface::SchemaRead),
         Transport::AdminBearer
         | Transport::AdminPrincipal
         | Transport::AdminOidc
         | Transport::AdminDual
         | Transport::Scim
-        | Transport::Introspection
         | Transport::DesignAudit
         | Transport::Metrics
         | Transport::Playground

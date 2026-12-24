@@ -2375,6 +2375,13 @@ disagreed, and the promise was the part that was wrong.
   compile and at load, naming it. Rename such a variable into a namespace of your own
   (`app.role`) and read that name in the database.
 
+- **The schema-read handlers answer their refusals as `SchemaReadRefusal`; embedders
+  only.** `metadata_handler`, `export_sdl_handler`, `export_json_handler` and
+  `introspection_handler` return it instead of `ApiError`: a schema read is refused by the
+  tenant step as well as by admission.
+  **Migration:** code that names a handler's error type names `SchemaReadRefusal`. A
+  deployment that runs the server binary changes nothing.
+
 ### Added
 
 - **`admission::admit`, with `RequestFacts` and `Admitted`; embedders only (#1643).**
@@ -5057,6 +5064,11 @@ disagreed, and the promise was the part that was wrong.
   class with no `@GraphQLField`. Both are now refused, naming the class and what is
   missing. A class carrying only `@GraphQLInput`, which nothing reads, is refused the same
   way where it registered empty. `registerType` already refused an unannotated class.
+
+- **A schema read resolves its caller's tenant, as `/graphql` does.** `/introspection`,
+  the SDL and JSON exports and the security metadata now refuse a suspended or unregistered
+  tenant with 503 and `Retry-After`, and a malformed tenant hint, as every other transport
+  does.
 
 ### Security
 

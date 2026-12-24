@@ -10,10 +10,7 @@ use tracing::debug;
 use crate::{
     extractors::OptionalSecurityContext,
     routes::{
-        api::{
-            schema::{Peer, resolved_caller},
-            types::ApiError,
-        },
+        api::schema::{Peer, SchemaReadRefusal, resolved_caller},
         graphql::AppState,
     },
 };
@@ -90,13 +87,14 @@ pub struct MutationInfo {
 ///
 /// # Errors
 ///
-/// Returns `ApiError` when the caller's identity is denied or cannot be resolved.
+/// [`SchemaReadRefusal`] when the caller's identity is denied or cannot be resolved, or its
+/// tenant is not served here.
 pub async fn introspection_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     peer: Peer,
     OptionalSecurityContext(security_context): OptionalSecurityContext,
-) -> Result<Json<IntrospectionResponse>, ApiError> {
+) -> Result<Json<IntrospectionResponse>, SchemaReadRefusal> {
     debug!("Introspection requested");
 
     let caller = resolved_caller(&state, &headers, peer, security_context).await?;
