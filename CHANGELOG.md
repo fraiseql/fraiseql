@@ -5124,9 +5124,11 @@ disagreed, and the promise was the part that was wrong.
     registered again, suspended or resumed. The same `DELETE` finishes it, and so does a
     server start.
 
-- **`nin: []` does not return rows whose key is null or absent.** It was true for every
-  row; it is now true on every present value and unknown on a null or absent one, as
-  `docs/filter-operator-semantics.md` states.
+- **The `--types` workflow refuses a malformed schema document.** A type with no string
+  `name`, a `types` map entry that is not an object, and a `types`, `queries` or `mutations`
+  section of the wrong shape were dropped, and the document compiled without them; the
+  `types` map case stopped the compiler. Each is now refused naming its place, as the other
+  workflows refuse it.
 
 ### Security
 

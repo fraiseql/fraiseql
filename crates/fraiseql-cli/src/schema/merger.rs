@@ -530,6 +530,19 @@ impl SchemaMerger {
         Self::merge_values(&types_value, &toml_schema, toml_path)
     }
 
+    /// The definitions of `section` in `document`, which must be an array when present.
+    fn section_list<'a>(document: &'a Value, section: &str) -> Result<Option<&'a Vec<Value>>> {
+        match document.get(section) {
+            None => Ok(None),
+            Some(Value::Array(items)) => Ok(Some(items)),
+            Some(other) => anyhow::bail!(
+                "the schema document: section `{section}` must be an array of definitions, \
+                 found {}",
+                super::seam::json_type_name(other)
+            ),
+        }
+    }
+
     /// Merge JSON types with TOML schema
     #[allow(clippy::cognitive_complexity)] // Reason: deep merge of two schema formats with many field-level transformations
     /// `toml_path` names the TOML file in a refusal.
@@ -584,19 +597,30 @@ impl SchemaMerger {
             match types_obj {
                 // Handle array format (from language SDKs)
                 Value::Array(types_list) => {
-                    for type_item in types_list {
-                        if let Some(type_name) = type_item.get("name").and_then(|v| v.as_str()) {
-                            let mut enriched_type = type_item.clone();
-                            if let Some(toml_type) = toml_schema.types.get(type_name) {
-                                Self::enrich_type_from_toml(&mut enriched_type, toml_type);
-                            }
-                            types_array.push(enriched_type);
+                    for (index, type_item) in types_list.iter().enumerate() {
+                        let Some(type_name) = type_item.get("name").and_then(Value::as_str) else {
+                            anyhow::bail!(
+                                "the schema document: `types[{index}]` has no `name`: every \
+                                 type is named by a string `name` key"
+                            );
+                        };
+                        let mut enriched_type = type_item.clone();
+                        if let Some(toml_type) = toml_schema.types.get(type_name) {
+                            Self::enrich_type_from_toml(&mut enriched_type, toml_type);
                         }
+                        types_array.push(enriched_type);
                     }
                 },
                 // Handle object format (from TOML-only, for backward compatibility)
                 Value::Object(types_map) => {
                     for (type_name, type_value) in types_map {
+                        if !type_value.is_object() {
+                            anyhow::bail!(
+                                "the schema document: `types.{type_name}` must be an object, \
+                                 found {}",
+                                super::seam::json_type_name(type_value)
+                            );
+                        }
                         let mut enriched_type = type_value.clone();
                         enriched_type["name"] = json!(type_name);
 
@@ -620,7 +644,11 @@ impl SchemaMerger {
                         types_array.push(enriched_type);
                     }
                 },
-                _ => {},
+                other => anyhow::bail!(
+                    "the schema document: section `types` must be an array of definitions, \
+                     found {}",
+                    super::seam::json_type_name(other)
+                ),
             }
         }
 
@@ -640,7 +668,7 @@ impl SchemaMerger {
             }
         }
 
-        if let Some(Value::Array(queries_list)) = types_value.get("queries") {
+        if let Some(queries_list) = Self::section_list(types_value, "queries")? {
             queries_array.clone_from(queries_list);
         }
 
@@ -657,7 +685,7 @@ impl SchemaMerger {
             }));
         }
 
-        if let Some(Value::Array(mutations_list)) = types_value.get("mutations") {
+        if let Some(mutations_list) = Self::section_list(types_value, "mutations")? {
             mutations_array.clone_from(mutations_list);
         }
 

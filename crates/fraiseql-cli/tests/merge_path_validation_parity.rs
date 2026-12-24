@@ -180,3 +180,57 @@ fn a_query_may_still_reference_a_type_from_types_json() -> Result<()> {
 
     Ok(())
 }
+
+/// A `schema.json` whose sections are malformed, paired with the substring the refusal
+/// must name.
+const MALFORMED_DOCUMENTS: &[(&str, &str, &str)] = &[
+    ("a type with no name", r#"{"types": [{"sql_source": "v_user"}]}"#, "`types[0]`"),
+    (
+        "a type whose name key is misspelt",
+        r#"{"types": [{"nmae": "User"}]}"#,
+        "`types[0]`",
+    ),
+    (
+        "a type map entry that is not an object",
+        r#"{"types": {"User": 5}}"#,
+        "`types.User`",
+    ),
+    ("a types section that is a number", r#"{"types": 5}"#, "section `types`"),
+    (
+        "a queries section that is an object",
+        r#"{"queries": {"users": {}}}"#,
+        "section `queries`",
+    ),
+    (
+        "a mutations section that is a string",
+        r#"{"mutations": "none"}"#,
+        "section `mutations`",
+    ),
+];
+
+/// The `--types` path refuses a malformed section or type as the other workflows do,
+/// rather than compiling the document without it.
+#[test]
+fn a_malformed_types_document_is_refused_on_the_types_path() -> Result<()> {
+    let mut compiled_anyway = Vec::new();
+    for (what, document, expected) in MALFORMED_DOCUMENTS {
+        let temp = TempDir::new()?;
+        let (types_path, toml_path) = fixture(&temp, "")?;
+        fs::write(&types_path, document)?;
+        match SchemaMerger::merge_files(&types_path, &toml_path) {
+            Ok(_) => compiled_anyway.push(*what),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                assert!(
+                    msg.contains(expected),
+                    "{what}: refused, but not naming {expected:?}: {msg}"
+                );
+            },
+        }
+    }
+    assert!(
+        compiled_anyway.is_empty(),
+        "compiled without the malformed part: {compiled_anyway:?}"
+    );
+    Ok(())
+}
