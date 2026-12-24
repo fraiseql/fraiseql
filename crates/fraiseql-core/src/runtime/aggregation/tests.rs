@@ -961,6 +961,76 @@ fn test_parameterized_in_array_expands_to_multiple_placeholders() {
     assert_eq!(result.params[2], serde_json::json!("c"));
 }
 
+/// An empty `in` or `nin` list, on a denormalized column (`status`) and on a dimension
+/// (`category`), writes no `IN ()`, which PostgreSQL refuses as a syntax error.
+#[test]
+fn an_empty_membership_list_writes_no_empty_in() {
+    for (field, extract) in [("status", "status"), ("category", "data->>'category'")] {
+        for (operator, expected) in [
+            (WhereOperator::In, "FALSE".to_string()),
+            (
+                WhereOperator::Nin,
+                format!("CASE WHEN ({extract}) IS NULL THEN NULL ELSE TRUE END"),
+            ),
+        ] {
+            let request = AggregationRequest {
+                table_name:   "tf_sales".to_string(),
+                where_clause: Some(WhereClause::Field {
+                    path:     vec![field.to_string()],
+                    operator: operator.clone(),
+                    value:    serde_json::json!([]),
+                }),
+                group_by:     vec![],
+                aggregates:   vec![AggregateSelection::Count {
+                    alias: "count".to_string(),
+                }],
+                having:       vec![],
+                order_by:     vec![],
+                limit:        None,
+                offset:       None,
+            };
+            let plan = crate::compiler::aggregation::AggregationPlanner::plan(
+                request,
+                status_and_category_metadata(),
+            )
+            .unwrap();
+            let result = AggregationSqlGenerator::new(DatabaseType::PostgreSQL)
+                .generate_parameterized(&plan);
+            let sql = result.unwrap_or_else(|e| panic!("{field} {operator:?}: {e}")).sql;
+            assert!(!sql.contains("IN ()"), "{field} {operator:?}: {sql}");
+            assert!(sql.contains(&expected), "{field} {operator:?}: {sql}");
+        }
+    }
+}
+
+/// `tf_sales`, with `status` a denormalized column and `category` a dimension.
+fn status_and_category_metadata() -> FactTableMetadata {
+    FactTableMetadata {
+        table_name:               "tf_sales".to_string(),
+        type_name:                None,
+        row_scope:                FactRowScope::Server,
+        inject_params:            indexmap::IndexMap::default(),
+        measures:                 vec![],
+        dimensions:               DimensionColumn {
+            name:  "data".to_string(),
+            paths: vec![crate::compiler::fact_table::DimensionPath {
+                name:      "category".to_string(),
+                json_path: "data->>'category'".to_string(),
+                data_type: "text".to_string(),
+            }],
+        },
+        denormalized_filters:     vec![FilterColumn {
+            name:      "status".to_string(),
+            sql_type:  SqlType::Text,
+            indexed:   true,
+            hierarchy: None,
+        }],
+        calendar_dimensions:      vec![],
+        grain:                    None,
+        native_dimension_mapping: std::collections::HashMap::new(),
+    }
+}
+
 // ==================== Measure Column Tests ====================
 
 /// `tf_daily_sales` publishes `volume`, stored as `volume_total`.

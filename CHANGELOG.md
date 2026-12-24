@@ -5129,6 +5129,10 @@ disagreed, and the promise was the part that was wrong.
   as a malformed `Authorization` header already did. A token store that cannot be reached is
   answered `401` and records nothing, as on `/graphql`.
 
+- **An empty `in` or `nin` list on an aggregate filter answers instead of failing.** It
+  wrote `IN ()`, which PostgreSQL refuses; `in: []` now matches no row and `nin: []` every
+  row whose value is present.
+
 ### Security
 
 - **A filter on a localized field, through an accent-insensitive operator or by a

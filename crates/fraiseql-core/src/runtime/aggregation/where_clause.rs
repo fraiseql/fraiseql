@@ -156,6 +156,9 @@ impl AggregationSqlGenerator {
             let arr = value.as_array().ok_or_else(|| {
                 FraiseQLError::validation("IN/NOT IN operators require array values")
             })?;
+            if arr.is_empty() {
+                return Ok(empty_membership(field, operator));
+            }
             let phs: Vec<String> =
                 arr.iter().map(|v| self.emit_cast_param(v, pg_cast, params)).collect();
             return Ok(format!("{field} {op_sql} ({})", phs.join(", ")));
@@ -265,6 +268,9 @@ impl AggregationSqlGenerator {
             let arr = value.as_array().ok_or_else(|| {
                 FraiseQLError::validation("IN/NOT IN operators require array values")
             })?;
+            if arr.is_empty() {
+                return Ok(empty_membership(jsonb_extract, operator));
+            }
             let phs: Vec<String> = arr.iter().map(|v| self.emit_value_param(v, params)).collect();
             return Ok(format!("{jsonb_extract} {op_sql} ({})", phs.join(", ")));
         }
@@ -501,4 +507,15 @@ fn null_test(operator: &WhereOperator, value: &serde_json::Value) -> Result<Opti
     } else {
         "IS NULL"
     }))
+}
+
+/// `in: []` or `nin: []` on `expr`, which SQL cannot write as an empty `IN ()`: as the
+/// main filter generator renders them, `in: []` is false for every row and `nin: []` is
+/// true on every present value and unknown on a null one.
+fn empty_membership(expr: &str, operator: &WhereOperator) -> String {
+    if matches!(operator, WhereOperator::In) {
+        "FALSE".to_string()
+    } else {
+        format!("CASE WHEN ({}) IS NULL THEN NULL ELSE TRUE END", expr.trim_end())
+    }
 }
