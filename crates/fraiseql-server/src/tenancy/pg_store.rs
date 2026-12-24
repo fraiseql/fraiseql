@@ -74,6 +74,15 @@ BEGIN
         ALTER TABLE fraiseql_control.tb_tenant
             ADD COLUMN purging BOOLEAN NOT NULL DEFAULT false;
     END IF;
+    -- The id of the admin change an event records: read back to learn whether that
+    -- change's transaction committed when its answer was lost.
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'fraiseql_control.tb_tenant_event'::regclass
+          AND attname = 'change_id' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE fraiseql_control.tb_tenant_event ADD COLUMN change_id UUID;
+    END IF;
     IF to_regclass('fraiseql_control.idx_tenant_event_tenant') IS NULL THEN
         CREATE INDEX idx_tenant_event_tenant
             ON fraiseql_control.tb_tenant_event (tenant_key, pk_tenant_event DESC);
@@ -269,25 +278,39 @@ async fn refuse_purge_while_mapped(
     })
 }
 
+/// An event as it is stored.
+struct Event<'a> {
+    kind:      &'a TenantEventKind,
+    /// The id of the store change it records, when it records one.
+    change_id: Option<uuid::Uuid>,
+    actor:     Option<&'a AuditActor>,
+    payload:   Option<serde_json::Value>,
+}
+
 /// Insert `event` for `key` inside `tx`.
 async fn insert_event(
     tx: &mut Transaction<'_, Postgres>,
     key: &str,
-    event: &TenantEventKind,
-    actor: Option<&AuditActor>,
-    payload: Option<serde_json::Value>,
+    event: Event<'_>,
 ) -> fraiseql_error::Result<()> {
+    let Event {
+        kind,
+        change_id,
+        actor,
+        payload,
+    } = event;
     sqlx::query(
         "INSERT INTO fraiseql_control.tb_tenant_event \
-         (tenant_key, event, actor, actor_type, acting_for_user_id, payload) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         (tenant_key, event, actor, actor_type, acting_for_user_id, payload, change_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(key)
-    .bind(event.as_str())
+    .bind(kind.as_str())
     .bind(actor.and_then(|a| a.id.clone()))
     .bind(actor.and_then(|a| a.actor_type.clone()))
     .bind(actor.and_then(|a| a.acting_for))
     .bind(payload)
+    .bind(change_id)
     .execute(&mut **tx)
     .await
     .map_err(|e| database(&e))?;
@@ -384,73 +407,32 @@ impl TenantStore for PgTenantStore {
         &self,
         key: &str,
         change: TenantChange,
+        change_id: uuid::Uuid,
         actor: &AuditActor,
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()> {
         let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
         write_change(&mut tx, key, &change).await?;
-        insert_event(&mut tx, key, &change.event(), Some(actor), payload).await?;
+        let event = Event {
+            kind: &change.event(),
+            change_id: Some(change_id),
+            actor: Some(actor),
+            payload,
+        };
+        insert_event(&mut tx, key, event).await?;
         tx.commit().await.map_err(|e| database(&e))
     }
 
-    async fn holds(&self, key: &str, change: &TenantChange) -> fraiseql_error::Result<bool> {
-        match change {
-            TenantChange::Created(record) | TenantChange::ConfigChanged(record) => {
-                let row: Option<(serde_json::Value, serde_json::Value, serde_json::Value)> =
-                    sqlx::query_as(
-                        "SELECT schema, connection_ref, quota FROM fraiseql_control.tb_tenant \
-                         WHERE tenant_key = $1",
-                    )
-                    .bind(key)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|e| database(&e))?;
-                Ok(row.is_some_and(|(schema, connection_ref, quota)| {
-                    verify(schema, connection_ref, quota).is_ok_and(|stored| stored == **record)
-                }))
-            },
-            TenantChange::Suspended | TenantChange::Resumed => {
-                let suspended: Option<bool> = sqlx::query_scalar(
-                    "SELECT suspended FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
-                )
-                .bind(key)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| database(&e))?;
-                Ok(suspended == Some(matches!(change, TenantChange::Suspended)))
-            },
-            TenantChange::Removed => {
-                let present: Option<i32> = sqlx::query_scalar(
-                    "SELECT 1 FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
-                )
-                .bind(key)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| database(&e))?;
-                Ok(present.is_none())
-            },
-            TenantChange::DomainMapped(domain) | TenantChange::DomainUnmapped(domain) => {
-                let owner: Option<String> = sqlx::query_scalar(
-                    "SELECT tenant_key FROM fraiseql_control.tb_tenant_domain WHERE domain = $1",
-                )
-                .bind(domain)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| database(&e))?;
-                let mapped_here = owner.as_deref() == Some(key);
-                Ok(mapped_here == matches!(change, TenantChange::DomainMapped(_)))
-            },
-            TenantChange::PurgeStarted => {
-                let purging: Option<bool> = sqlx::query_scalar(
-                    "SELECT purging FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
-                )
-                .bind(key)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| database(&e))?;
-                Ok(purging == Some(true))
-            },
-        }
+    async fn committed(&self, key: &str, change_id: uuid::Uuid) -> fraiseql_error::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM fraiseql_control.tb_tenant_event \
+             WHERE tenant_key = $1 AND change_id = $2)",
+        )
+        .bind(key)
+        .bind(change_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| database(&e))
     }
 }
 
@@ -484,7 +466,13 @@ impl TenantAuditLog for PgTenantStore {
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()> {
         let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
-        insert_event(&mut tx, tenant_key, &event, actor, payload).await?;
+        let event = Event {
+            kind: &event,
+            change_id: None,
+            actor,
+            payload,
+        };
+        insert_event(&mut tx, tenant_key, event).await?;
         tx.commit().await.map_err(|e| database(&e))
     }
 

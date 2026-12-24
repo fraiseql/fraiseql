@@ -172,7 +172,7 @@ async fn purge(state: &AppState, key: &str, executor: &Executor) -> Result<(), S
         "finished_by": "boot",
     });
     store
-        .apply(key, TenantChange::Removed, &system_actor(), Some(payload))
+        .apply(key, TenantChange::Removed, uuid::Uuid::new_v4(), &system_actor(), Some(payload))
         .await
         .map_err(|e| format!("its registration could not be deleted: {e}"))
 }

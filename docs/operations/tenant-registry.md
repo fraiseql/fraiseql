@@ -102,11 +102,16 @@ from the registry, newest first, and a deleted tenant's events stay.
 A change runs to its end once the server has received it, even when the client
 disconnects or the request times out, so the server never serves a tenant otherwise than
 the registry keeps it. Changes to one tenant, and to one domain, run one after the other.
-When the registry write answers an error, the server reads the registry back before it
-answers: a change the registry holds is applied and answered as made, and one it does not
-hold answers 503. When the registry cannot be read back either, the answer is 503 with the
-code `CHANGE_OUTCOME_UNKNOWN`: the server serves the tenant as before the change, and the
-tenant's events show whether the change was stored.
+When the registry write answers an error, the server asks the registry once, by an id
+the change's event is written with, whether that write committed: a change that committed
+is applied and answered as made, and one that did not answers 503. When the registry
+cannot be asked either, the answer is 503 with the code `CHANGE_OUTCOME_UNKNOWN`: the
+server serves the tenant as before the change, and the tenant's events show whether the
+change was stored.
+
+A change holds its tenant, or its domain, until the registry answers its write, even
+after its request has timed out: a registry that stops answering holds back the next
+change to the same tenant or domain until it answers or its connection fails.
 
 ### Purging a tenant
 

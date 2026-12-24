@@ -53,7 +53,18 @@ impl Rig {
     }
 
     async fn apply(&self, key: &str, change: TenantChange) -> fraiseql_error::Result<()> {
-        self.store.apply(key, change, &actor(), Some(json!({ "by": "test" }))).await
+        self.apply_as(key, change, fraiseql_server::uuid::Uuid::new_v4()).await
+    }
+
+    async fn apply_as(
+        &self,
+        key: &str,
+        change: TenantChange,
+        change_id: fraiseql_server::uuid::Uuid,
+    ) -> fraiseql_error::Result<()> {
+        self.store
+            .apply(key, change, change_id, &actor(), Some(json!({ "by": "test" })))
+            .await
     }
 
     /// The pool of a role that may read every table: the test's view of what is stored.
@@ -159,6 +170,24 @@ async fn a_new_tenant_is_stored_with_its_event() {
     assert_eq!(events[0].actor.as_deref(), Some("ops@example.com"));
     assert_eq!(events[0].actor_type.as_deref(), Some("human_user"));
     assert_eq!(events[0].payload, Some(json!({ "by": "test" })));
+}
+
+/// A change is known as committed by its own id, and by no other: not a change to another
+/// tenant, nor one the store refused, nor an id never written.
+#[tokio::test]
+async fn a_change_is_known_committed_by_its_own_id_alone() {
+    let Some(rig) = Rig::new("treg_committed").await else {
+        return;
+    };
+    let new_id = fraiseql_server::uuid::Uuid::new_v4;
+    let (made, refused, never) = (new_id(), new_id(), new_id());
+    rig.apply_as("acme", created("acme", 1), made).await.unwrap();
+    rig.apply_as("acme", created("acme", 2), refused).await.unwrap_err();
+
+    assert!(rig.store.committed("acme", made).await.unwrap(), "its own change");
+    assert!(!rig.store.committed("globex", made).await.unwrap(), "another tenant's key");
+    assert!(!rig.store.committed("acme", refused).await.unwrap(), "a refused change");
+    assert!(!rig.store.committed("acme", never).await.unwrap(), "an id never written");
 }
 
 #[tokio::test]
@@ -288,32 +317,6 @@ async fn domains_are_mapped_moved_and_unmapped() {
 
     assert_eq!(rig.events("acme").await, ["domain_mapped", "domain_mapped", "created"]);
     assert_eq!(rig.events("globex").await, ["domain_unmapped", "domain_mapped", "created"]);
-}
-
-/// A change is read back from the tenant it names, and from no other: a tenant never
-/// stored holds neither another's registration nor its suspension, and is removed.
-#[tokio::test]
-async fn a_read_back_reads_its_own_tenant_alone() {
-    let Some(rig) = Rig::new("treg_holds_own").await else {
-        return;
-    };
-    rig.apply("acme", created("acme", 4)).await.unwrap();
-    rig.apply("acme", TenantChange::Suspended).await.unwrap();
-
-    let store = &rig.store;
-    let acme_holds = |change| async move { store.holds("acme", &change).await.unwrap() };
-    assert!(acme_holds(created("acme", 4)).await, "its own registration");
-    assert!(acme_holds(TenantChange::Suspended).await, "its own suspension");
-    assert!(!acme_holds(TenantChange::Removed).await, "it is stored");
-
-    let other_holds = |change| async move { store.holds("globex", &change).await.unwrap() };
-    assert!(!other_holds(created("acme", 4)).await, "another tenant's registration");
-    assert!(!other_holds(TenantChange::Suspended).await, "another tenant's suspension");
-    assert!(other_holds(TenantChange::Removed).await, "a tenant never stored is removed");
-
-    rig.apply("acme", TenantChange::PurgeStarted).await.unwrap();
-    assert!(acme_holds(TenantChange::PurgeStarted).await, "its own purge");
-    assert!(!other_holds(TenantChange::PurgeStarted).await, "another tenant's purge");
 }
 
 /// A purge marks the tenant it names, and no other; only that tenant's own domains refuse
@@ -1364,6 +1367,102 @@ mod boot {
                 .unwrap();
         admin.close().await;
         exists
+    }
+
+    /// Make every event insert fail, so a change's transaction commits nothing: as the
+    /// superuser, which the control role cannot undo.
+    async fn refuse_events(db: &SeparatedDatabase) {
+        let admin = db.admin_pool().await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION fraiseql_control.refuse_event() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'events refused by the test'; END $$;
+             CREATE TRIGGER refuse_event BEFORE INSERT ON fraiseql_control.tb_tenant_event
+             FOR EACH ROW EXECUTE FUNCTION fraiseql_control.refuse_event();",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+    }
+
+    /// How many events of `event` the registry holds for `key`.
+    async fn events_of(db: &SeparatedDatabase, key: &str, event: &str) -> i64 {
+        let admin = db.admin_pool().await;
+        let (count,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM fraiseql_control.tb_tenant_event \
+             WHERE tenant_key = $1 AND event = $2",
+        )
+        .bind(key)
+        .bind(event)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+        count
+    }
+
+    /// A change whose write committed nothing is not answered as made, even when the
+    /// registry already holds what it asked for: here, a second suspension.
+    #[tokio::test]
+    async fn a_change_that_committed_nothing_is_not_made_though_the_registry_matches_it() {
+        let Some(db) = separated_database("treg_noop_write").await else {
+            eprintln!("skipping treg_noop_write: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            Server::boot(config(&db), Some(secrets(dir.path(), &db, "acme"))).await.unwrap();
+        put_schema(&server, "acme", tenant_schema()).await;
+        let suspend = "/api/v1/admin/tenants/acme/suspend";
+        let (status, body) = server.call(Method::POST, suspend, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        refuse_events(&db).await;
+        let (status, body) = server.call(Method::POST, suspend, None).await;
+        let suspensions = events_of(&db, "acme", "suspended").await;
+        server.shutdown().await;
+
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the second suspension committed nothing: {body}"
+        );
+        assert_eq!(suspensions, 1, "one suspension is recorded");
+    }
+
+    /// The same change made by another server sharing the registry is not this server's:
+    /// a change of its own that committed nothing is not answered as made.
+    #[tokio::test]
+    async fn another_servers_identical_change_is_not_taken_for_this_ones() {
+        let Some(db) = separated_database("treg_other_replica").await else {
+            eprintln!("skipping treg_other_replica: DATABASE_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            Server::boot(config(&db), Some(secrets(dir.path(), &db, "acme"))).await.unwrap();
+        put_schema(&server, "acme", tenant_schema()).await;
+
+        // Another server suspended it: the registry holds it suspended, this one serves it.
+        let admin = db.admin_pool().await;
+        sqlx::query(
+            "UPDATE fraiseql_control.tb_tenant SET suspended = true WHERE tenant_key = 'acme'",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+
+        refuse_events(&db).await;
+        let (status, body) =
+            server.call(Method::POST, "/api/v1/admin/tenants/acme/suspend", None).await;
+        server.shutdown().await;
+
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this server's suspension committed nothing: {body}"
+        );
     }
 
     /// A purge whose deregistration the registry refuses never answers "not changed" over

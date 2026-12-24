@@ -2387,6 +2387,13 @@ disagreed, and the promise was the part that was wrong.
   `#[non_exhaustive]`.
   **Migration:** an exhaustive `match` over one of them adds the new arm.
 
+- **`TenantStore::apply` takes the change's id, and `committed` is required; embedders
+  that implement the tenant store only.** `apply` takes `change_id: uuid::Uuid`, which the
+  store keeps with the change's event, and `committed(key, change_id)` answers whether
+  that call committed.
+  **Migration:** an embedder's store keeps the id it is given with the change's event and
+  answers `committed` from it. `PgTenantStore` does this already.
+
 ### Added
 
 - **`admission::admit`, with `RequestFacts` and `Admitted`; embedders only (#1643).**
@@ -3802,8 +3809,9 @@ disagreed, and the promise was the part that was wrong.
   limit window of zero seconds and an endpoint budget of zero requests, as a project config
   did.
 
-- **The tenant registry table gains a `purging` column.** The server adds it at boot, as
-  it creates the registry's tables. Nothing is run by hand.
+- **The tenant registry gains a `purging` column, and its event table a `change_id`
+  column.** The server adds both at boot, as it creates the registry's tables. Nothing is
+  run by hand.
 
 ### Fixed
 
@@ -5092,8 +5100,8 @@ disagreed, and the promise was the part that was wrong.
   tenant otherwise than the registry keeps it.
   - Changes to one tenant, and to one domain, run one after the other. A domain move waits
     for both tenants it touches.
-  - A change whose registry write answers an error is read back before it is answered: as
-    made when the registry holds it, as not changed when it does not.
+  - A change whose commit is not answered is looked up by its own id, then answered as
+    made or as not changed.
 
 - **A purge is recorded before its schema is dropped, and is finished if it stops.**
   `DELETE …?purge=true` records the purge, stops serving the tenant, drops its schema, then

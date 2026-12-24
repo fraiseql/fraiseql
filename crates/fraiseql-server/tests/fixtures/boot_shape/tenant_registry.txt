@@ -12,6 +12,7 @@ column fraiseql_control.tb_tenant_domain.tenant_key text not null
 column fraiseql_control.tb_tenant_event.acting_for_user_id uuid null
 column fraiseql_control.tb_tenant_event.actor text null
 column fraiseql_control.tb_tenant_event.actor_type text null
+column fraiseql_control.tb_tenant_event.change_id uuid null
 column fraiseql_control.tb_tenant_event.event text not null
 column fraiseql_control.tb_tenant_event.occurred_at timestamp with time zone not null default now()
 column fraiseql_control.tb_tenant_event.payload jsonb null

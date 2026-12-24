@@ -1070,39 +1070,12 @@ killers = ["a_deleted_tenant_keeps_its_events", "events_page_newest_first"]
 shard = "tenant-registry"
 
 [[site]]
-id = "tenant-sql.tenancy.pg_store.holds.registration"
+id = "tenant-sql.tenancy.pg_store.committed"
 file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
-function = "holds"
-anchor = "                         WHERE tenant_key = $1\""
-mutant = "                         WHERE (tenant_key = $1 OR TRUE)\""
-killers = ["a_read_back_reads_its_own_tenant_alone"]
-shard = "tenant-registry"
-
-[[site]]
-id = "tenant-sql.tenancy.pg_store.holds.suspension"
-file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
-function = "holds"
-anchor = "SELECT suspended FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
-mutant = "SELECT suspended FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
-killers = ["a_read_back_reads_its_own_tenant_alone"]
-shard = "tenant-registry"
-
-[[site]]
-id = "tenant-sql.tenancy.pg_store.holds.deletion"
-file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
-function = "holds"
-anchor = "SELECT 1 FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
-mutant = "SELECT 1 FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
-killers = ["a_read_back_reads_its_own_tenant_alone"]
-shard = "tenant-registry"
-
-[[site]]
-id = "tenant-sql.tenancy.pg_store.holds.purge"
-file = "crates/fraiseql-server/src/tenancy/pg_store.rs"
-function = "holds"
-anchor = "SELECT purging FROM fraiseql_control.tb_tenant WHERE tenant_key = $1"
-mutant = "SELECT purging FROM fraiseql_control.tb_tenant WHERE (tenant_key = $1 OR TRUE)"
-killers = ["a_read_back_reads_its_own_tenant_alone"]
+function = "committed"
+anchor = "WHERE tenant_key = $1 AND change_id = $2"
+mutant = "WHERE (tenant_key = $1 OR TRUE) AND change_id = $2"
+killers = ["a_change_is_known_committed_by_its_own_id_alone"]
 shard = "tenant-registry"
 
 [[site]]

@@ -70,33 +70,44 @@ impl TenantChange {
 // Reason: async_trait required for dyn compatibility (held in AppState)
 #[async_trait]
 pub trait TenantStore: Send + Sync {
-    /// Apply `change` to `key` and record its event, with `actor` and `payload`, in one
-    /// transaction.
+    /// Apply `change` to `key` and record its event, with `change_id`, `actor` and
+    /// `payload`, in one transaction.
+    ///
+    /// `change_id` is new for every call. The store keeps it with the event, so that
+    /// [`committed`] can tell afterwards whether this call's transaction committed.
     ///
     /// # Errors
     ///
-    /// Returns an error when the transaction does not commit. Nothing is then changed.
+    /// Returns an error when the change is refused or the transaction may not have
+    /// committed. An error whose answer was lost can follow a commit: [`committed`] tells
+    /// which. A refusal the store reaches before writing anything is
+    /// [`FraiseQLError::Conflict`](fraiseql_error::FraiseQLError::Conflict), answered to the
+    /// caller as it is.
+    ///
+    /// [`committed`]: Self::committed
     async fn apply(
         &self,
         key: &str,
         change: TenantChange,
+        change_id: uuid::Uuid,
         actor: &AuditActor,
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()>;
 
-    /// Whether the store holds `change` to `key` now: read back after [`apply`] answered an
-    /// error, when the transaction may have committed and its answer been lost.
+    /// Whether the [`apply`] call given `change_id` for `key` committed: read once after it
+    /// answered an error.
     ///
-    /// The caller holds every lock the change takes, so no other change to the same rows
-    /// runs in this server between the write and this read.
+    /// Answers for that call alone. A change that left the tenant as it was, or the same
+    /// change made by another server sharing the store, has its own id and is not this
+    /// call's.
     ///
     /// # Errors
     ///
-    /// Returns an error when the store cannot be read: whether the change is stored is
-    /// then unknown.
+    /// Returns an error when the store cannot be read: whether the call committed is then
+    /// unknown, and the caller answers so.
     ///
     /// [`apply`]: Self::apply
-    async fn holds(&self, key: &str, change: &TenantChange) -> fraiseql_error::Result<bool>;
+    async fn committed(&self, key: &str, change_id: uuid::Uuid) -> fraiseql_error::Result<bool>;
 }
 
 /// A shared [`TenantStore`].

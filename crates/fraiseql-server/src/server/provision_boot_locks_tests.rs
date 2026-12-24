@@ -167,8 +167,9 @@ async fn tenant_registry_boot_builds_the_pinned_shape() {
     boot_builds_the_pinned_shape(&TENANT_REGISTRY).await;
 }
 
-/// A registry created before tenants could be purging gains the column at boot, its rows
-/// none of them purging.
+/// A registry created before tenants could be purging, and before events kept their
+/// change's id, gains both columns at boot: none of its tenants purging, none of its events
+/// claimed by a change.
 #[tokio::test]
 async fn tenant_registry_boot_adds_purging_to_an_older_registry() {
     let Some(db) = fresh_database("tenant_registry_older").await else {
@@ -187,8 +188,20 @@ async fn tenant_registry_boot_adds_purging_to_an_older_registry() {
              created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
              updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
          );
+         CREATE TABLE fraiseql_control.tb_tenant_event (
+             pk_tenant_event    BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+             tenant_key         TEXT NOT NULL,
+             event              TEXT NOT NULL,
+             actor              TEXT,
+             actor_type         TEXT,
+             acting_for_user_id UUID,
+             payload            JSONB,
+             occurred_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+         );
          INSERT INTO fraiseql_control.tb_tenant (tenant_key, schema, connection_ref, quota)
-         VALUES ('acme', '{}', '{}', '{}');",
+         VALUES ('acme', '{}', '{}', '{}');
+         INSERT INTO fraiseql_control.tb_tenant_event (tenant_key, event)
+         VALUES ('acme', 'created');",
     )
     .execute(&pool)
     .await
@@ -202,9 +215,16 @@ async fn tenant_registry_boot_adds_purging_to_an_older_registry() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    let unclaimed: bool = sqlx::query_scalar(
+        "SELECT change_id IS NULL FROM fraiseql_control.tb_tenant_event WHERE tenant_key = 'acme'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     pool.close().await;
     db.drop().await;
     assert!(!purging, "a tenant stored before purges existed is not purging");
+    assert!(unclaimed, "an event stored before change ids existed is no change's");
 }
 
 #[tokio::test]

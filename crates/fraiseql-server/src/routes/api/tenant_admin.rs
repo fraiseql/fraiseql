@@ -131,57 +131,35 @@ async fn domain_locks(state: &AppState, domain: &str, to: Option<&str>) -> Vec<K
     held
 }
 
-/// The waits before each read-back of a change whose write answered an error.
-const READ_BACK_WAITS: [std::time::Duration; 3] = [
-    std::time::Duration::ZERO,
-    std::time::Duration::from_secs(1),
-    std::time::Duration::from_secs(4),
-];
-
 /// The code a change whose outcome is unknown is answered with (503).
 pub(crate) const CHANGE_OUTCOME_UNKNOWN: &str = "CHANGE_OUTCOME_UNKNOWN";
-
-/// Whether `store` holds `change` to `key`: `None` when it cannot be read back.
-async fn read_back(
-    store: &dyn crate::tenancy::store::TenantStore,
-    key: &str,
-    change: &TenantChange,
-) -> Option<bool> {
-    for wait in READ_BACK_WAITS {
-        tokio::time::sleep(wait).await;
-        match store.holds(key, change).await {
-            Ok(held) => return Some(held),
-            Err(e) => {
-                tracing::warn!(tenant_key = %key, error = %e, "tenant registry could not be read back");
-            },
-        }
-    }
-    None
-}
 
 /// Run an admin change to its end, whatever happens to the request that asked for it.
 ///
 /// A client that disconnects, or a request timeout, drops the request's future. A change
 /// dropped between its store write and its memory update would leave the tenant stored
 /// one way and served another until a restart, so the change runs as a task of its own and
-/// the request only waits for it.
+/// the request only waits for it. The change keeps its locks until its store write
+/// returns, so a store that does not answer holds back later changes to the same tenant
+/// or domain until it does.
 async fn to_the_end<T: Send + 'static>(
     change: impl std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::spawn(change).await.unwrap_or_else(|e| {
-        Err(ApiError::internal_error(format!("the tenant change did not finish: {e}")))
+        tracing::error!(error = %e, "a tenant change did not finish");
+        Err(ApiError::internal_error("the tenant change did not finish"))
     })
 }
 
 /// Make `change` to `key`: written with its event through the tenant store first, when
 /// there is one, then applied in memory by `apply`.
 ///
-/// What is served follows what the store holds. When the write answers an error, the store
-/// is read back, since the transaction may have committed and its answer been lost: a
-/// change it holds is applied and answered as made, one it does not hold answers 503 and
-/// `apply` never runs. A change the store refuses before committing anything (a purge while
-/// a domain maps to the tenant) answers 409 with the store's reason, and `apply` never
-/// runs. A store that cannot be read back either answers
+/// What is served follows what the store holds. When the write answers an error, the
+/// store is asked once whether this write committed, by the id it was written with, since
+/// its answer may have been lost after the commit: a write that committed is applied and
+/// answered as made, one that did not answers 503 and `apply` never runs. A change the
+/// store refuses before writing anything (a purge while a domain maps to the tenant)
+/// answers 409 with the store's reason. A store that cannot be asked answers
 /// [`CHANGE_OUTCOME_UNKNOWN`] (503), and memory is left as it was. Without a store, the
 /// event goes to the audit log after `apply`, and a failure there is only logged.
 async fn write_through(
@@ -194,34 +172,38 @@ async fn write_through(
 ) -> Result<(), ApiError> {
     let actor = audit_actor(ctx);
     if let Some(store) = state.tenant_store() {
-        let Err(e) = store.apply(key, change.clone(), &actor, payload).await else {
+        let change_id = uuid::Uuid::new_v4();
+        let Err(e) = store.apply(key, change, change_id, &actor, payload).await else {
             return apply();
         };
-        // A refusal the store answers before committing anything: nothing to read back.
         if let fraiseql_error::FraiseQLError::Conflict { message } = e {
             return Err(ApiError::conflict(message));
         }
-        tracing::warn!(tenant_key = %key, error = %e, "tenant store write failed");
-        return match read_back(store.as_ref(), key, &change).await {
-            Some(true) => {
+        tracing::warn!(tenant_key = %key, %change_id, error = %e, "tenant store write failed");
+        return match store.committed(key, change_id).await {
+            Ok(true) => {
                 tracing::warn!(
                     tenant_key = %key,
-                    "the tenant store write answered an error and the change is stored: applied"
+                    %change_id,
+                    "the tenant store write answered an error after it committed: applied"
                 );
                 apply()
             },
-            Some(false) => Err(ApiError::new(
+            Ok(false) => Err(ApiError::new(
                 format!("tenant '{key}' was not changed: the tenant registry could not be written"),
                 "SERVICE_UNAVAILABLE",
             )),
-            None => Err(ApiError::new(
-                format!(
-                    "the change to tenant '{key}' may or may not be stored: the tenant \
-                     registry could not be read back. This server serves the tenant as before \
-                     the change; its events show whether it was stored"
-                ),
-                CHANGE_OUTCOME_UNKNOWN,
-            )),
+            Err(read) => {
+                tracing::warn!(tenant_key = %key, %change_id, error = %read, "tenant registry could not be read back");
+                Err(ApiError::new(
+                    format!(
+                        "the change to tenant '{key}' may or may not be stored: the tenant \
+                         registry could not be read back. This server serves the tenant as \
+                         before the change; its events show whether it was stored"
+                    ),
+                    CHANGE_OUTCOME_UNKNOWN,
+                ))
+            },
         };
     }
     apply()?;

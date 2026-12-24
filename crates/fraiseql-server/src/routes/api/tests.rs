@@ -1935,6 +1935,7 @@ mod tenant_admin_tests {
                 &self,
                 key: &str,
                 change: TenantChange,
+                _change_id: uuid::Uuid,
                 actor: &AuditActor,
                 payload: Option<serde_json::Value>,
             ) -> FraiseQLResult<()> {
@@ -1952,9 +1953,9 @@ mod tenant_admin_tests {
                 Ok(())
             }
 
-            /// A store that refuses every write holds none of them.
-            async fn holds(&self, _key: &str, _change: &TenantChange) -> FraiseQLResult<bool> {
-                Ok(!self.refuse)
+            /// A refused write commits nothing, and an accepted one is never asked about.
+            async fn committed(&self, _key: &str, _change_id: uuid::Uuid) -> FraiseQLResult<bool> {
+                Ok(false)
             }
         }
 
@@ -2681,6 +2682,7 @@ mod tenant_admin_tests {
                         &self,
                         _key: &str,
                         change: TenantChange,
+                        _change_id: uuid::Uuid,
                         _actor: &AuditActor,
                         _payload: Option<serde_json::Value>,
                     ) -> FraiseQLResult<()> {
@@ -2692,12 +2694,13 @@ mod tenant_admin_tests {
                         Ok(())
                     }
 
-                    async fn holds(
+                    /// Every write succeeds, so none is asked about.
+                    async fn committed(
                         &self,
                         _key: &str,
-                        change: &TenantChange,
+                        _change_id: uuid::Uuid,
                     ) -> FraiseQLResult<bool> {
-                        Ok(self.writes.lock().unwrap().contains(change))
+                        Ok(false)
                     }
                 }
 
@@ -2919,12 +2922,15 @@ mod tenant_admin_tests {
             use super::*;
 
             /// Commits every change as it arrives, then waits to be released before answering;
-            /// with `lose_answers`, answers an error after the commit.
+            /// with `lose_answers`, answers an error after the commit; with `unreadable`, cannot
+            /// be asked afterwards whether a change committed.
             #[derive(Default)]
             struct Parked {
                 lose_answers: bool,
+                unreadable:   bool,
                 park:         bool,
                 writes:       Mutex<Vec<(String, TenantChange)>>,
+                committed:    Mutex<Vec<uuid::Uuid>>,
                 waiting:      Mutex<Vec<(TenantChange, oneshot::Sender<()>)>>,
             }
 
@@ -2934,10 +2940,12 @@ mod tenant_admin_tests {
                     &self,
                     key: &str,
                     change: TenantChange,
+                    change_id: uuid::Uuid,
                     _actor: &AuditActor,
                     _payload: Option<serde_json::Value>,
                 ) -> FraiseQLResult<()> {
                     self.writes.lock().unwrap().push((key.to_string(), change.clone()));
+                    self.committed.lock().unwrap().push(change_id);
                     if self.park {
                         let (release, released) = oneshot::channel();
                         self.waiting.lock().unwrap().push((change, release));
@@ -2951,10 +2959,18 @@ mod tenant_admin_tests {
                     Ok(())
                 }
 
-                /// Every write is committed before it answers, so the store holds each one
-                /// written.
-                async fn holds(&self, key: &str, change: &TenantChange) -> FraiseQLResult<bool> {
-                    Ok(self.writes.lock().unwrap().iter().any(|(k, c)| k == key && c == change))
+                /// Every write is committed before it answers.
+                async fn committed(
+                    &self,
+                    _key: &str,
+                    change_id: uuid::Uuid,
+                ) -> FraiseQLResult<bool> {
+                    if self.unreadable {
+                        return Err(fraiseql_error::FraiseQLError::database(
+                            "connection reset while reading",
+                        ));
+                    }
+                    Ok(self.committed.lock().unwrap().contains(&change_id))
                 }
             }
 
@@ -3048,6 +3064,125 @@ mod tenant_admin_tests {
                     axum::Json(body),
                 )
                 .await;
+            }
+
+            async fn map_domain(state: AppState, domain: &'static str, key: &'static str) {
+                let body =
+                    serde_json::from_value(serde_json::json!({ "tenant_key": key })).unwrap();
+                let _ = admin::upsert_domain_handler(
+                    State(state),
+                    Path(domain.to_string()),
+                    OptionalSecurityContext(None),
+                    axum::Json(body),
+                )
+                .await;
+            }
+
+            async fn delete(state: AppState, key: &'static str) {
+                let query = serde_json::from_value(serde_json::json!({})).unwrap();
+                let _ = admin::delete_tenant_handler(
+                    State(state),
+                    Path(key.to_string()),
+                    axum::extract::Query(query),
+                    OptionalSecurityContext(None),
+                )
+                .await;
+            }
+
+            /// A domain moved to `initech` while `initech` is deleted: the host never routes
+            /// to a tenant that is gone.
+            #[tokio::test]
+            async fn a_domain_moved_to_a_tenant_being_deleted_never_routes_to_it_gone() {
+                let store = Arc::new(Parked {
+                    park: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let _ = state.domain_registry().register("acme.example", "acme");
+                let moved = TenantChange::DomainMapped("acme.example".to_string());
+                let moving = tokio::spawn(map_domain(state.clone(), "acme.example", "initech"));
+                assert!(store.arrives(&moved).await);
+                let deleting = tokio::spawn(delete(state.clone(), "initech"));
+                if store.arrives(&TenantChange::Removed).await {
+                    store.release(&TenantChange::Removed);
+                    deleting.await.unwrap();
+                    store.release(&moved);
+                    moving.await.unwrap();
+                } else {
+                    store.release(&moved);
+                    moving.await.unwrap();
+                    if store.arrives(&TenantChange::Removed).await {
+                        store.release(&TenantChange::Removed);
+                    }
+                    deleting.await.unwrap();
+                }
+                let route = state.domain_registry().lookup("acme.example");
+                let registry = state.tenant_registry().unwrap();
+                assert!(
+                    route.as_deref().is_none_or(|key| registry.tenant_status(key).is_ok()),
+                    "the host routes to {route:?}, which is not registered"
+                );
+            }
+
+            /// Two domain changes that swap the tenants of two domains, at once: both finish.
+            /// Each takes its domain, then both tenants' keys, in one order.
+            #[tokio::test]
+            async fn two_domain_changes_that_swap_tenants_both_finish() {
+                let store = Arc::new(Parked {
+                    park: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let _ = state.domain_registry().register("a.example", "acme");
+                let _ = state.domain_registry().register("b.example", "initech");
+                let mut first = tokio::spawn(map_domain(state.clone(), "a.example", "initech"));
+                let mut second = tokio::spawn(map_domain(state.clone(), "b.example", "acme"));
+                let finished = tokio::time::timeout(Duration::from_secs(5), async {
+                    let (mut first_done, mut second_done) = (false, false);
+                    while !(first_done && second_done) {
+                        let parked: Vec<_> = store.waiting.lock().unwrap().drain(..).collect();
+                        for (_, release) in parked {
+                            let _ = release.send(());
+                        }
+                        if !first_done {
+                            first_done =
+                                tokio::time::timeout(Duration::from_millis(10), &mut first)
+                                    .await
+                                    .is_ok();
+                        }
+                        if !second_done {
+                            second_done =
+                                tokio::time::timeout(Duration::from_millis(10), &mut second)
+                                    .await
+                                    .is_ok();
+                        }
+                    }
+                })
+                .await;
+                assert!(finished.is_ok(), "two domain changes wait on each other");
+                assert_eq!(state.domain_registry().lookup("a.example").as_deref(), Some("initech"));
+                assert_eq!(state.domain_registry().lookup("b.example").as_deref(), Some("acme"));
+            }
+
+            /// A change whose answer is lost, over a store that then cannot be asked whether it
+            /// committed: the answer says the outcome is unknown, and memory is left as it was.
+            #[tokio::test]
+            async fn a_change_that_cannot_be_read_back_is_unknown_and_not_applied() {
+                let store = Arc::new(Parked {
+                    lose_answers: true,
+                    unreadable: true,
+                    ..Parked::default()
+                });
+                let state = state_over(store.clone());
+                let refused = admin::suspend_tenant_handler(
+                    State(state.clone()),
+                    Path("acme".to_string()),
+                    OptionalSecurityContext(None),
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(refused.code, "CHANGE_OUTCOME_UNKNOWN", "{refused}");
+                assert_eq!(served_status(&state, "acme"), TenantStatus::Active);
             }
 
             /// A resumption commits, a suspension commits, the suspension is applied, then the
