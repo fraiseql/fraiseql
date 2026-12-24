@@ -1194,19 +1194,6 @@ mod matcher_tests {
 }
 
 #[cfg(test)]
-mod storage_tests {
-    #[tokio::test]
-    async fn test_postgres_query_events() {
-        if fraiseql_test_support::try_database_url().is_none() {
-            eprintln!("Skipping: DATABASE_URL not set");
-            return;
-        }
-        // This test would require a test database setup
-        // Skipping for now - integration tests will cover this
-    }
-}
-
-#[cfg(test)]
 mod traits_tests {
     use uuid::Uuid;
 

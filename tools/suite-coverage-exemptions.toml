@@ -44,3 +44,11 @@ reason = "not required yet: the oracle gates a merge once it has been green on d
 # GitHub Actions `run:` blocks and sees that job directly, so the claim is
 # checked rather than asserted: delete a `--test` flag from that step and the
 # gate reports four orphans.
+
+[[exempt]]
+target = "fraiseql-test-support::lib::db::tests::probe_postgres"
+reason = "a child case, not a suite: `#[ignore]`d, run by its sibling tests in a child process with the environment each case sets, which assert on its outcome (#2273)"
+
+[[exempt]]
+target = "fraiseql-test-support::lib::db::tests::probe_try_database_url"
+reason = "a child case, not a suite: `#[ignore]`d, run by its sibling tests in a child process with the environment each case sets, which assert on its outcome (#2273)"

@@ -1664,6 +1664,14 @@ test-suite-coverage-inner-gates:
 test-suite-coverage-undefined-feature:
 	@bash tools/tests/suite_coverage_undefined_feature_test.sh
 
+# Red-capability pin for the SERVICE-READING-TEST side of check-suite-coverage.py. An
+# ungated lib test module compiles with every lib run, so a test in it that reads a
+# database was credited to a leg binding none, where it returns before it asserts
+# anything. Pure text; no cargo, no toolchain.
+.PHONY: test-suite-coverage-service-fns
+test-suite-coverage-service-fns:
+	@bash tools/tests/suite_coverage_service_fns_test.sh
+
 .PHONY: test-suite-coverage-filters
 test-suite-coverage-filters:
 	@bash tools/tests/suite_coverage_filters_test.sh
@@ -2372,6 +2380,10 @@ shell-gates: test-suite-coverage-filters
 # ...and the pin for the features `--all-features` can turn on (#2619): a suite
 # gated on a name its crate does not define is built by no leg.
 shell-gates: test-suite-coverage-undefined-feature
+
+# ...and the pin for its service-reading-test side: a test in an ungated lib module
+# that reads a database is covered only by a leg binding one that selects it.
+shell-gates: test-suite-coverage-service-fns
 
 # The conformance harness's own four properties (#1118). `project.py` cited a
 # `selftest.py` that had never existed, so the growth property — a new construct

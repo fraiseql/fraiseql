@@ -31,6 +31,10 @@
      legs reads green forever without asserting anything (#960's shape);
    - a feature-gated lib test module compiled out of, or filtered out of,
      every lib invocation (#981's shape);
+   - a test of an ungated lib module that reads a service (itself, or through a
+     helper of its file) selected by no invocation in a leg binding that service:
+     the module compiles with every lib run, so a leg binding none was credited
+     with a test that there returns before it asserts anything;
    - the reverse direction: an invocation naming a `--test` binary that no
      longer exists (#883's lesson).
 
@@ -312,6 +316,9 @@ class LibTestModule:
         self.needs: set[str] = set()  # service-group names from SERVICES
         self.n_tests = 0
         self.n_ignored = 0
+        # One test fn of an ungated module that reads a service (see `service_fns`):
+        # its path is the test's, and only a leg binding that service covers it.
+        self.single_test = False
 
     @property
     def ignored_only(self) -> bool:
@@ -1084,6 +1091,18 @@ def discover_lib_modules(crate_dir: Path, crate: str) -> list[LibTestModule]:
             # file: every service any of its tests reaches, and its own counts.
             _score(whole, text, scrub_source(text, blank_strings=True))
             out.append(whole)
+        else:
+            # An ungated module always compiles with the lib, so every lib run is credited
+            # with it, including one in a leg that binds no service. A test there that
+            # reads one returns before it asserts anything; each such test is a target
+            # of its own, which only a leg binding its services covers.
+            for test, needs, ignored in service_fns(text):
+                one = LibTestModule(crate, f"{module_path}::{test}", set(), tf)
+                one.single_test = True
+                one.needs = needs
+                one.n_tests = 1
+                one.n_ignored = int(ignored)
+                out.append(one)
         for gate in inner_gate_requirements(text):
             path = f"{module_path}::{gate.submodule}" if gate.submodule else module_path
             mod = LibTestModule(
@@ -1107,6 +1126,101 @@ def discover_lib_modules(crate_dir: Path, crate: str) -> list[LibTestModule]:
             # needing Postgres and Redis, which its own 23 tests do not touch.
             _score(mod, gate.source, gate.code)
             out.append(mod)
+    return out
+
+
+# A test setting a variable itself: `temp_env::with_var("X", …)`, `set_var("X", …)`.
+_SETS_VAR = re.compile(r"(?:with_var|set_var)\(\s*\"([A-Za-z_][A-Za-z0-9_]*)\"")
+_VAR_NAME = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"')
+
+
+def _fn_scopes(structural: str) -> list[tuple[str, tuple[str, ...], int, int]]:
+    """Each fn with a body in a file: its name, the inline mods around it, its span."""
+    mods = _inline_mod_spans(structural)
+    out = []
+    for f in _FN_AT.finditer(structural):
+        body = structural.find("{", f.end())
+        semi = structural.find(";", f.end())
+        if body < 0 or 0 <= semi < body:
+            continue
+        scope = tuple(name for name, start, end in mods if start < f.start() < end)
+        out.append((f.group(1), scope, f.start(), _brace_end(structural, body)))
+    return out
+
+
+def _reads(source: str, start: int, end: int) -> set[str]:
+    """The services the code in `source[start:end]` reads itself.
+
+    A variable the code sets itself (`temp_env::with_var` or `set_var` on that
+    variable) before reading it is no read of a service: the code supplies the value.
+    """
+    seg = source[start:end]
+    sets = {m.group(1): m.start() for m in _SETS_VAR.finditer(seg)}
+    needs = set()
+    for group, spec in SERVICES.items():
+        for m in spec["detect"].finditer(seg):
+            # The variable a match names, and whether it is the set itself or a read
+            # after one: neither needs the service.
+            named = _VAR_NAME.search(m.group(0))
+            if named and named.group(1) in sets and sets[named.group(1)] <= m.start():
+                continue
+            needs.add(group)
+            break
+    return needs
+
+
+def service_fns(text: str) -> list[tuple[str, set[str], bool]]:
+    """Each test fn of a file that reads a service: its path, the services, `#[ignore]`.
+
+    A test reads a service when its body does, or when a fn of the same file it calls
+    does, followed through the fns those call. A call resolves as Rust resolves a name
+    it does not import: to the fn of that name in the innermost inline mod around the
+    caller that defines one, then in each mod around that. Two helpers of one name in
+    two mods are two fns.
+    """
+    structural = scrub_source(text, blank_strings=True)
+    source = scrub_source(text)
+    fns = _fn_scopes(structural)
+    defined: dict[tuple[tuple[str, ...], str], int] = {}
+    for i, (name, scope, _, _) in enumerate(fns):
+        defined.setdefault((scope, name), i)
+
+    def resolve(name: str, scope: tuple[str, ...]) -> int | None:
+        for depth in range(len(scope), -1, -1):
+            hit = defined.get((scope[:depth], name))
+            if hit is not None:
+                return hit
+        return None
+
+    calls: list[set[int]] = []
+    for name, scope, start, end in fns:
+        body = structural[start:end]
+        callees = set()
+        for m in re.finditer(r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|::<)", body):
+            if m.start() == body.find(name):
+                continue
+            hit = resolve(m.group(1), scope)
+            if hit is not None:
+                callees.add(hit)
+        calls.append(callees)
+    needs = [_reads(source, start, end) for _, _, start, end in fns]
+    changed = True
+    while changed:
+        changed = False
+        for i, callees in enumerate(calls):
+            for j in callees:
+                if j != i and not needs[j] <= needs[i]:
+                    needs[i] |= needs[j]
+                    changed = True
+    by_start = {start: i for i, (_, _, start, _) in enumerate(fns)}
+    out = []
+    for path, attr_at, end in _test_fn_spans(structural):
+        f = _FN_AT.search(structural, attr_at)
+        i = by_start.get(f.start()) if f else None
+        if i is None or not needs[i]:
+            continue
+        ignored = bool(re.search(r"#\[ignore\b", structural[attr_at:f.start()]))
+        out.append((path, needs[i], ignored))
     return out
 
 
@@ -2882,6 +2996,14 @@ def main() -> int:
         if mod.target_id in exemptions:
             used_exemptions.add(mod.target_id)
             continue
+        if mod.single_test:
+            ran = "runs it with `--ignored`" if mod.ignored_only else "selects it"
+            failures.append(
+                f"ORPHAN {mod.target_id}: needs={sorted(mod.needs)} and no invocation in a "
+                f"leg binding it {ran} — without the service it returns before it asserts "
+                f"anything"
+            )
+            continue
         want = f"features={sorted(mod.features)}"
         if mod.forbidden:
             want += f", requires OFF={sorted(mod.forbidden)}"
@@ -2985,12 +3107,17 @@ def main() -> int:
                 f"delete the row rather than leaving a granted exemption nothing needs"
             )
 
+    tests_needing = sum(mod.single_test for mod in modules)
+    lib_targets = (
+        f"{len(modules) - tests_needing} feature-gated lib modules, {tests_needing} "
+        f"lib tests needing a service"
+    )
     if failures:
         print(f"suite-coverage: FAIL — {len(failures)} finding(s):\n")
         for f in sorted(failures):
             print(f"  ✗ {f}")
         print(
-            f"\n  {len(binaries)} binaries / {len(modules)} feature-gated lib modules "
+            f"\n  {len(binaries)} binaries / {lib_targets} "
             f"checked against {len(invocations)} invocations "
             f"({len(dagger_invocations)} Dagger, {len(workflow_invocations)} workflow)."
         )
@@ -3007,8 +3134,7 @@ def main() -> int:
         return 1
 
     print(
-        f"suite-coverage: OK — {len(binaries)} binaries and {len(modules)} feature-gated "
-        f"lib modules all covered ({len(dagger_invocations)} Dagger + "
+        f"suite-coverage: OK — {len(binaries)} binaries and {lib_targets} all covered ({len(dagger_invocations)} Dagger + "
         f"{len(workflow_invocations)} workflow invocations, "
         f"{len(used_exemptions)} exemptions in use); "
         f"{len(gating_legs)} of {len(leg_gating)} legs can fail a merge, "

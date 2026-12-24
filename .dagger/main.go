@@ -1542,7 +1542,10 @@ func (m *FraiseqlCi) integrationPostgres(ctx context.Context, source *dagger.Dir
 		// mounts; its SQL-console cases need `admin-sql`, which the Test leg's lib run leaves out.
 		// `control_schema::pg_tests`: the control-schema boot check against a real catalog; the
 		// Test leg binds no database, so each cell there returns before it checks anything.
-		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib -- inbound:: control_schema::pg_tests:: server::provision_tests:: server::provision_boot_locks_tests:: server::parity_tests:: server::routing::mount_gate_tests:: server::routing::admin_gate_pin_tests:: server_config::tests::refused_in_every_deployment::",
+		// `async_operations::store::tests::`, `migration_lock::tests::` and
+		// `tenancy::tests::transaction_retry_tests::`: each holds a test that needs a database
+		// and returns without one, as in the Test leg.
+		"cargo test -p fraiseql-server --features '" + serverUnifiedFeatures + "' --lib -- inbound:: control_schema::pg_tests:: async_operations::store::tests:: migration_lock::tests:: tenancy::tests::transaction_retry_tests:: server::provision_tests:: server::provision_boot_locks_tests:: server::parity_tests:: server::routing::mount_gate_tests:: server::routing::admin_gate_pin_tests:: server_config::tests::refused_in_every_deployment::",
 		// #974: the storage bucket-policy admin API (PUT/GET/DELETE) against a
 		// real policy store — the split-token separation, the request-time
 		// refusal that leaves the running policy in place, and the wholesale

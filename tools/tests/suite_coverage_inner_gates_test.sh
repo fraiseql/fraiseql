@@ -310,8 +310,13 @@ fn always_runs() {
 #[test]
 fn touches_nothing() {}'
 
+# The ungated test that reads Redis is a target of its own, in a leg binding none: it is
+# the one finding, and the gated target is not charged with its read.
 make_fixture "$WORK/svc_split" "$FEATS" "$SPLIT_BODY" "cargo test -p demo --lib --features parquet"
-expect "...and a service used OUTSIDE the gate is not the gate's need" 0 "$WORK/svc_split"
+expect "...and a service used OUTSIDE the gate is not the gate's need" 1 "$WORK/svc_split" \
+    "1 finding(s)"
+expect "...the one finding is the test that reads it" 1 "$WORK/svc_split" \
+    "ORPHAN demo::lib::tests::always_runs: needs=['redis']"
 
 echo
 echo "── the #[ignore] axis, at the granularity of the gate ──"
