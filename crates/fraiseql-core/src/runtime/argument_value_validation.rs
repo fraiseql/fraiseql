@@ -534,8 +534,9 @@ const MAX_MEMBERS_LISTED: usize = 12;
 /// `provided` is the map arguments are read out of — the value under each
 /// argument's own name. An argument with no entry is not adjudicated; whether it
 /// was required is the mutation runner's question, asked a few lines later. A
-/// `localized` argument or input field is skipped: its value is a locale map by the
-/// time this runs, checked by its own strict pass (`localized_input`).
+/// `localized` argument or input field is a locale map by the time this runs, its
+/// locales and shape checked by its own strict pass (`localized_input`): its type is not
+/// walked, and each label of a localized input field is held to the field's rules.
 ///
 /// Wider than the read path's walk on purpose. A read's input objects are predicates
 /// (`where:`) with their own operators and surface; a write's are records whose every
@@ -963,10 +964,6 @@ fn walk_input_object(
                 path:    Some(at),
             });
         }
-        // A localized field holds a locale map by now, checked by its own pass.
-        if rules.write && field.localized {
-            continue;
-        }
         let value = object
             .get(surface.as_str())
             .or_else(|| (surface != field.name).then(|| object.get(&field.name)).flatten());
@@ -974,6 +971,16 @@ fn walk_input_object(
             continue;
         };
         let child = child_path(&surface);
+        // A localized field holds a locale map by now, its locales and shape checked by
+        // its own pass. Each label is a value of the field, held to its rules.
+        if rules.write && field.localized {
+            if let (true, Some(labels)) = (rules.declared, value.as_object()) {
+                for (locale, label) in labels {
+                    check_declared(subject, &format!("{child}.{locale}"), field, label)?;
+                }
+            }
+            continue;
+        }
         walk_type_ref(schema, rules, subject, &child, &field.field_type, value, depth + 1)?;
         if rules.declared {
             check_declared(subject, &child, field, value)?;

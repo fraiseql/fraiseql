@@ -288,6 +288,93 @@ async fn an_invalid_localized_input_is_refused_before_any_sql() {
     assert_eq!(adapter.query_count(), 0, "no statement ran");
 }
 
+/// `schema()` with `rule` declared on `CreateLocaleProductInput.name`, which is localized.
+fn schema_with_name_rule(rule: fraiseql_core::validation::ValidationRule) -> CompiledSchema {
+    let mut schema = schema();
+    let input = schema
+        .input_types
+        .iter_mut()
+        .find(|i| i.name == "CreateLocaleProductInput")
+        .unwrap();
+    let name = input.fields.iter_mut().find(|f| f.name == "name").unwrap();
+    name.validation_rules.push(rule);
+    schema.build_indexes();
+    schema
+}
+
+/// A rule on a localized field holds each label, in every shape the client writes: a label
+/// that breaks it is refused before any SQL, the error naming the field, the locale and the
+/// rule; a label that keeps it is not.
+#[tokio::test]
+async fn each_label_of_a_localized_field_is_held_to_its_rules() {
+    use fraiseql_core::validation::{CompiledPattern, ValidationRule};
+
+    let create = |name: &str| {
+        format!(
+            r#"mutation {{ createLocaleProduct(input: {{ id: "{CHERRY}", name: {name} }}) {{ id }} }}"#
+        )
+    };
+    let cases = [
+        (
+            ValidationRule::Length {
+                min: None,
+                max: Some(5),
+            },
+            "length",
+            "Pomme",
+            "far too long",
+        ),
+        (
+            ValidationRule::Pattern {
+                pattern: CompiledPattern::new("[A-Z][a-z]+").unwrap(),
+                message: None,
+            },
+            "pattern",
+            "Pomme",
+            "pomme!",
+        ),
+        (
+            ValidationRule::Enum {
+                values: vec!["Pomme".to_string(), "Apple".to_string()],
+            },
+            "enum",
+            "Apple",
+            "Poire",
+        ),
+    ];
+    for (rule, kind, kept, broken) in cases {
+        let adapter = Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new());
+        let executor = Executor::new(schema_with_name_rule(rule), adapter.clone());
+        for (written, locale) in [
+            (format!(r#"{{ value: "{broken}" }}"#), "fr-FR"),
+            (
+                format!(
+                    r#"{{ translations: [{{ locale: "en-US", value: "{kept}" }}, {{ locale: "de-DE", value: "{broken}" }}] }}"#
+                ),
+                "de-DE",
+            ),
+        ] {
+            let query = create(&written);
+            let err = with_request_locale("fr-FR", executor.execute(&query, None))
+                .await
+                .expect_err(&query);
+            let message = err.to_string();
+            assert!(
+                matches!(err, fraiseql_core::error::FraiseQLError::Validation { .. })
+                    && message.contains(&format!("input.name.{locale}"))
+                    && message.contains(&format!("`{kind}`")),
+                "{kind} {query}: {message}"
+            );
+        }
+        assert_eq!(adapter.query_count(), 0, "{kind}: no statement ran");
+
+        // A label that keeps the rule reaches the database.
+        let query = create(&format!(r#"{{ value: "{kept}" }}"#));
+        let _ = with_request_locale("fr-FR", executor.execute(&query, None)).await;
+        assert!(adapter.query_count() > 0, "{kind}: a kept label is not refused");
+    }
+}
+
 /// The payload's entity reads its localized field as the request locale's label.
 #[tokio::test]
 async fn the_payload_entity_is_localized() {

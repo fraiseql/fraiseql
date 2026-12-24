@@ -63,8 +63,9 @@ yet; the [support matrix](../../sdks/official/README.md) lists the gap.
 
 A field's rules apply in the order declared, and the first one broken is the one reported.
 On a list field every item is held to them, and the path names the item
-(`input.tags[1]`). A `null` is not checked: whether a field may be null is its type's
-business.
+(`input.tags[1]`). On a localized field every label is held to them, whichever shape the
+client wrote, and the path names the locale (`input.name.fr-FR`). A `null` is not checked:
+whether a field may be null is its type's business.
 
 The compiler checks every rule against its field's type, and so does the server when it
 loads the artifact: `length` on an `Int`, or a `range` whose `min` exceeds its `max`, does

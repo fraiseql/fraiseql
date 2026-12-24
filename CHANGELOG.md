@@ -5124,10 +5124,10 @@ disagreed, and the promise was the part that was wrong.
     registered again, suspended or resumed. The same `DELETE` finishes it, and so does a
     server start.
 
-- **SCIM records a request with no token, and a token it does not hold.** Each is answered
-  `401` as before and now records one `auth_failure` at `authenticate` naming the client,
-  as a malformed `Authorization` header already did. A token store that cannot be reached is
-  answered `401` and records nothing, as on `/graphql`.
+- **A rule on a localized input field holds each label.** A `length`, `pattern`, `enum` or
+  other rule declared on a localized field was published and accepted by the compiler but no
+  write checked it. Each label of the locale map is now held to the field's rules, whichever
+  shape the client wrote, and a refusal names the locale (`input.name.fr-FR`).
 
 - **An empty `in` or `nin` list on an aggregate filter answers instead of failing.** It
   wrote `IN ()`, which PostgreSQL refuses; `in: []` now matches no row and `nin: []` every
