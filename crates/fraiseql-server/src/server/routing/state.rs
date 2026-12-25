@@ -58,6 +58,9 @@ impl Server {
                 pending,
                 interval,
             ));
+            // A tenant a change leaves unsettled is read again from the store until it is
+            // not, on the same task set.
+            self.tasks.spawn(crate::routes::api::tenant_reload::settle(state.clone()));
         }
         // The dispatched functions' query bridge runs against the executor this state
         // serves, so the observer learns it here, the one place every entry point's state

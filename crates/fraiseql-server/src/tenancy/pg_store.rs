@@ -123,23 +123,43 @@ const REGISTRY_LOCK_KEY: i64 = 0x6672_7472_6567_6c6b;
 /// How long a registry transaction waits for the one before it.
 const REGISTRY_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
 
-/// A transaction on `pool` that holds the registry's lock: it starts once no other
-/// registry transaction is in flight, on any server sharing the registry.
-async fn begin_locked(pool: &PgPool) -> fraiseql_error::Result<Transaction<'static, Postgres>> {
-    let mut tx = pool.begin().await.map_err(|e| database(&e))?;
-    sqlx::query(REGISTRY_LOCK_TIMEOUT)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| database(&e))?;
-    // Not the DDL lock: it orders the registry's row reads and writes on every server
-    // sharing the registry, and no DDL runs under it; the migration lock's key would make
-    // each of them wait on another server's migration.
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(REGISTRY_LOCK_KEY)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| database(&e))?;
-    Ok(tx)
+/// A registry transaction that holds the registry's lock. Every statement on the
+/// registry's tables runs in one: a read never passes a write in flight, and a write is
+/// never in flight unseen. Only [`Locked::take`] makes one.
+struct Locked(Transaction<'static, Postgres>);
+
+impl Locked {
+    /// Take the registry's lock in `tx`, waiting at most `REGISTRY_LOCK_TIMEOUT` for the
+    /// registry transaction before it, on any server sharing the registry.
+    async fn take(mut tx: Transaction<'static, Postgres>) -> fraiseql_error::Result<Self> {
+        sqlx::query(REGISTRY_LOCK_TIMEOUT)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database(&e))?;
+        // Not the DDL lock: it orders the registry's row reads and writes on every server
+        // sharing the registry, and no DDL runs under it; the migration lock's key would
+        // make each of them wait on another server's migration.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(REGISTRY_LOCK_KEY)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database(&e))?;
+        Ok(Self(tx))
+    }
+
+    /// The connection its statements run on.
+    fn conn(&mut self) -> &mut sqlx::PgConnection {
+        &mut self.0
+    }
+
+    async fn commit(self) -> Result<(), sqlx::Error> {
+        self.0.commit().await
+    }
+}
+
+/// A registry transaction on `pool`, holding the registry's lock.
+async fn begin_locked(pool: &PgPool) -> fraiseql_error::Result<Locked> {
+    Locked::take(pool.begin().await.map_err(|e| database(&e))?).await
 }
 
 /// A database error as the registry reports it.
@@ -179,7 +199,7 @@ fn one_row(
 
 /// Write `change` to `key`'s rows inside `tx`.
 async fn write_change(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut Locked,
     key: &str,
     change: &TenantChange,
 ) -> fraiseql_error::Result<()> {
@@ -194,7 +214,7 @@ async fn write_change(
             .bind(schema)
             .bind(connection_ref)
             .bind(quota)
-            .execute(&mut **tx)
+            .execute(tx.conn())
             .await
             .map_err(|e| database(&e))?;
         },
@@ -208,7 +228,7 @@ async fn write_change(
             .bind(schema)
             .bind(connection_ref)
             .bind(quota)
-            .execute(&mut **tx)
+            .execute(tx.conn())
             .await
             .map_err(|e| database(&e))?;
             one_row(&result, key, "the registration")?;
@@ -220,7 +240,7 @@ async fn write_change(
             )
             .bind(key)
             .bind(matches!(change, TenantChange::Suspended))
-            .execute(&mut **tx)
+            .execute(tx.conn())
             .await
             .map_err(|e| database(&e))?;
             one_row(&result, key, "the suspension")?;
@@ -229,7 +249,7 @@ async fn write_change(
             let result =
                 sqlx::query("DELETE FROM fraiseql_control.tb_tenant WHERE tenant_key = $1")
                     .bind(key)
-                    .execute(&mut **tx)
+                    .execute(tx.conn())
                     .await
                     .map_err(|e| database(&e))?;
             one_row(&result, key, "the deletion")?;
@@ -241,7 +261,7 @@ async fn write_change(
             )
             .bind(domain)
             .bind(key)
-            .execute(&mut **tx)
+            .execute(tx.conn())
             .await
             .map_err(|e| database(&e))?;
         },
@@ -252,7 +272,7 @@ async fn write_change(
             )
             .bind(domain)
             .bind(key)
-            .execute(&mut **tx)
+            .execute(tx.conn())
             .await
             .map_err(|e| database(&e))?;
             one_row(&result, key, "the domain removal")?;
@@ -266,7 +286,7 @@ async fn write_change(
                      SELECT 1 FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1)",
             )
             .bind(key)
-            .execute(&mut **tx)
+            .execute(tx.conn())
             .await
             .map_err(|e| database(&e))?;
             if result.rows_affected() == 0 {
@@ -279,16 +299,13 @@ async fn write_change(
 }
 
 /// Refuse `key`'s purge, naming each domain the registry maps to it, when there is one.
-async fn refuse_purge_while_mapped(
-    tx: &mut Transaction<'_, Postgres>,
-    key: &str,
-) -> fraiseql_error::Result<()> {
+async fn refuse_purge_while_mapped(tx: &mut Locked, key: &str) -> fraiseql_error::Result<()> {
     let mapped: Vec<String> = sqlx::query_scalar(
         "SELECT domain FROM fraiseql_control.tb_tenant_domain WHERE tenant_key = $1 \
          ORDER BY domain COLLATE \"C\"",
     )
     .bind(key)
-    .fetch_all(&mut **tx)
+    .fetch_all(tx.conn())
     .await
     .map_err(|e| database(&e))?;
     if mapped.is_empty() {
@@ -314,11 +331,7 @@ struct Event<'a> {
 }
 
 /// Insert `event` for `key` inside `tx`.
-async fn insert_event(
-    tx: &mut Transaction<'_, Postgres>,
-    key: &str,
-    event: Event<'_>,
-) -> fraiseql_error::Result<()> {
+async fn insert_event(tx: &mut Locked, key: &str, event: Event<'_>) -> fraiseql_error::Result<()> {
     let Event {
         kind,
         change_id,
@@ -337,7 +350,7 @@ async fn insert_event(
     .bind(actor.and_then(|a| a.acting_for))
     .bind(payload)
     .bind(change_id)
-    .execute(&mut **tx)
+    .execute(tx.conn())
     .await
     .map_err(|e| database(&e))?;
     Ok(())
@@ -369,18 +382,19 @@ impl PgTenantStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| database(&e))?;
+        let mut tx = Locked::take(tx).await?;
         let rows: Vec<StoredRow> = sqlx::query_as(
             "SELECT tenant_key, schema, connection_ref, quota, suspended, purging \
                  FROM fraiseql_control.tb_tenant ORDER BY tenant_key COLLATE \"C\"",
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(tx.conn())
         .await
         .map_err(|e| database(&e))?;
         let domains: Vec<(String, String)> = sqlx::query_as(
             "SELECT domain, tenant_key FROM fraiseql_control.tb_tenant_domain \
              ORDER BY domain COLLATE \"C\"",
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(tx.conn())
         .await
         .map_err(|e| database(&e))?;
         tx.commit().await.map_err(|e| database(&e))?;
@@ -451,7 +465,7 @@ impl TenantStore for PgTenantStore {
         )
         .bind(key)
         .bind(change_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(tx.conn())
         .await
         .map_err(|e| database(&e))?;
         tx.commit().await.map_err(|e| database(&e))?;
@@ -465,7 +479,7 @@ impl TenantStore for PgTenantStore {
              FROM fraiseql_control.tb_tenant WHERE tenant_key = $1",
         )
         .bind(key)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(tx.conn())
         .await
         .map_err(|e| database(&e))?;
         let domains: Vec<String> = sqlx::query_scalar(
@@ -473,7 +487,7 @@ impl TenantStore for PgTenantStore {
              ORDER BY domain COLLATE \"C\"",
         )
         .bind(key)
-        .fetch_all(&mut *tx)
+        .fetch_all(tx.conn())
         .await
         .map_err(|e| database(&e))?;
         tx.commit().await.map_err(|e| database(&e))?;
@@ -513,7 +527,7 @@ impl TenantAuditLog for PgTenantStore {
         actor: Option<&AuditActor>,
         payload: Option<serde_json::Value>,
     ) -> fraiseql_error::Result<()> {
-        let mut tx = self.pool.begin().await.map_err(|e| database(&e))?;
+        let mut tx = begin_locked(&self.pool).await?;
         let event = Event {
             kind: &event,
             change_id: None,
@@ -557,3 +571,7 @@ impl TenantAuditLog for PgTenantStore {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "pg_store_tests.rs"]
+mod tests;

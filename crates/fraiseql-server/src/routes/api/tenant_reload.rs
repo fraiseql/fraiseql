@@ -330,30 +330,49 @@ pub(super) async fn bring_to_store(
     Ok(())
 }
 
-/// Read the store for `key` every [`SETTLE_INTERVAL`] until memory is brought to it.
-/// Each attempt takes `key`'s lock, and none sleeps holding it.
-pub(super) fn settle_later(state: AppState, key: String) {
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(SETTLE_INTERVAL).await;
+/// Bring every unsettled tenant to the store, for as long as the server runs: idle until a
+/// change leaves a tenant unsettled, then reading the store every [`SETTLE_INTERVAL`] until
+/// none is. Spawned once at boot, on the server's task set, so a graceful shutdown ends it.
+pub async fn settle(state: AppState) {
+    loop {
+        state.tenant_settle_wake.notified().await;
+        settle_while_unsettled(&state, SETTLE_INTERVAL).await;
+    }
+}
+
+/// Read the store for each unsettled tenant every `interval`, until none is unsettled.
+/// Each read takes the tenant's lock, and none sleeps holding it. A tenant whose store
+/// stays unreadable is logged when it first fails and when it settles, not at every read.
+pub(super) async fn settle_while_unsettled(state: &AppState, interval: std::time::Duration) {
+    let Some(registry) = state.tenant_registry().cloned() else {
+        return;
+    };
+    let mut failing = std::collections::HashSet::new();
+    loop {
+        let unsettled = registry.unsettled_keys();
+        if unsettled.is_empty() {
+            return;
+        }
+        tokio::time::sleep(interval).await;
+        for key in unsettled {
             let _key = state.tenant_key_locks.lock(&key).await;
-            let Some(registry) = state.tenant_registry() else {
-                return;
-            };
             if !registry.is_unsettled(&key) {
-                return;
+                failing.remove(&key);
+                continue;
             }
-            match bring_to_store(&state, &key, true).await {
+            match bring_to_store(state, &key, true).await {
                 Ok(()) => {
+                    failing.remove(&key);
                     info!(tenant_key = %key, "an unsettled tenant is served as stored");
-                    return;
                 },
                 Err(e) => {
-                    warn!(tenant_key = %key, error = %e, "an unsettled tenant's registry is still unreadable");
+                    if failing.insert(key.clone()) {
+                        warn!(tenant_key = %key, error = %e, "an unsettled tenant's registry is unreadable; reading again until it answers");
+                    }
                 },
             }
         }
-    });
+    }
 }
 
 /// `tenant`'s executor, built as its registration was, or why it is held.

@@ -2205,6 +2205,43 @@ mod tenant_admin_tests {
             assert_eq!(rig.logged("acme").await, 0, "the store records the event");
         }
 
+        /// The settling task reads the store while a tenant is unsettled, refusing it meanwhile,
+        /// and returns once none is.
+        #[tokio::test]
+        async fn the_settling_task_ends_once_the_tenant_settles() {
+            use std::sync::atomic::Ordering;
+
+            let rig = Rig::new(false);
+            let registry = rig.state.tenant_registry().unwrap().clone();
+            rig.store.stored_fails.store(true, Ordering::SeqCst);
+            registry.unsettle("acme");
+            let state = rig.state.clone();
+            let mut settling = tokio::spawn(async move {
+                super::super::super::tenant_reload::settle_while_unsettled(
+                    &state,
+                    std::time::Duration::from_millis(10),
+                )
+                .await;
+            });
+            let early =
+                tokio::time::timeout(std::time::Duration::from_millis(100), &mut settling).await;
+            assert!(early.is_err(), "it ended while the tenant was unsettled");
+            assert!(registry.executor_for(Some("acme")).is_err(), "an unsettled tenant is served");
+
+            rig.store.stored_fails.store(false, Ordering::SeqCst);
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(2), settling).await;
+            assert!(ended.is_ok(), "it still runs once the tenant settled");
+            assert!(!registry.is_unsettled("acme"));
+            // The settled tenant is served as the store holds it: this store holds `acme` with
+            // no registration, so it is rebuilt from none and held with the store's reason.
+            let held = registry.held("acme").expect("served as stored: held");
+            assert!(
+                matches!(&held.reason, HoldReason::Refused(r) if r == "seeded with no registration"),
+                "{:?}",
+                held.reason
+            );
+        }
+
         #[tokio::test]
         async fn a_suspension_the_store_refuses_changes_nothing() {
             let rig = Rig::new(true);
@@ -2674,6 +2711,44 @@ mod tenant_admin_tests {
                 let again = put(&rig.state, "hooli", by_ref("hooli")).await;
                 assert_eq!(again.unwrap(), "updated", "the stored registration is replaced");
                 assert_eq!(rig.status("hooli"), Some(TenantStatus::Active));
+            }
+
+            /// A tenant stored active with a registration is refused while unsettled, and
+            /// served again, rebuilt from that registration, once the settling task reads it.
+            #[tokio::test]
+            async fn an_unsettled_tenant_stored_active_is_served_once_it_settles() {
+                use std::sync::atomic::Ordering;
+
+                let (rig, factory) = stored(false);
+                assert_eq!(put(&rig.state, "hooli", by_ref("hooli")).await.unwrap(), "created");
+                let registry = rig.state.tenant_registry().unwrap().clone();
+                let opened = factory.built().len();
+                rig.store.stored_fails.store(true, Ordering::SeqCst);
+                registry.unsettle("hooli");
+                let state = rig.state.clone();
+                let settling = tokio::spawn(async move {
+                    crate::routes::api::tenant_reload::settle_while_unsettled(
+                        &state,
+                        std::time::Duration::from_millis(10),
+                    )
+                    .await;
+                });
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                assert!(
+                    registry.executor_for(Some("hooli")).is_err(),
+                    "an unsettled tenant is served"
+                );
+
+                rig.store.stored_fails.store(false, Ordering::SeqCst);
+                let ended = tokio::time::timeout(std::time::Duration::from_secs(2), settling).await;
+                assert!(ended.is_ok(), "it still runs once the tenant settled");
+                assert!(!registry.is_unsettled("hooli"));
+                assert!(
+                    registry.executor_for(Some("hooli")).is_ok(),
+                    "the settled tenant is refused"
+                );
+                assert_eq!(rig.status("hooli"), Some(TenantStatus::Active));
+                assert_eq!(factory.built().len(), opened + 1, "rebuilt from its registration");
             }
 
             async fn put(

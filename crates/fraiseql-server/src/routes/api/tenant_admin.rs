@@ -258,7 +258,7 @@ async fn follow_store(state: &AppState, key: &str, rebuild: bool, unsettle: bool
             if unsettle {
                 if let Some(registry) = state.tenant_registry() {
                     registry.unsettle(key);
-                    super::tenant_reload::settle_later(state.clone(), key.to_string());
+                    state.tenant_settle_wake.notify_one();
                 }
             }
             false

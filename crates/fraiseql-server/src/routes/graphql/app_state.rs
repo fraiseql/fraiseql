@@ -187,6 +187,9 @@ pub struct AppState {
     /// The domain changes in progress, one lock per domain: see
     /// [`TenantKeyLocks`](crate::routes::api::tenant_admin::TenantKeyLocks).
     pub(crate) tenant_domain_locks: Arc<crate::routes::api::tenant_admin::TenantKeyLocks>,
+    /// Wakes the task that reads the store for unsettled tenants: see
+    /// [`settle`](crate::routes::api::tenant_reload::settle).
+    pub(crate) tenant_settle_wake: Arc<tokio::sync::Notify>,
     /// Usage aggregator — shared with the `MutationAuditLayer` tracing subscriber.
     ///
     /// Always present (never `Option`): when audit logging is disabled the
@@ -320,6 +323,7 @@ impl AppState {
             tenant_secrets: None,
             tenant_key_locks: Arc::default(),
             tenant_domain_locks: Arc::default(),
+            tenant_settle_wake: Arc::default(),
             usage: Arc::clone(crate::usage::aggregator::global_aggregator()),
             before_mutation_hooks: None,
             #[cfg(feature = "auth")]

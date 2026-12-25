@@ -1205,11 +1205,28 @@ impl TenantExecutorRegistry {
     /// Refuse `key` until [`settle`](Self::settle): its stored state is not known here.
     pub fn unsettle(&self, key: &str) {
         self.unsettled.insert(key.to_string(), ());
+        self.publish_unsettled();
     }
 
     /// Serve `key` as its entry says again: memory was brought to what the store holds.
     pub fn settle(&self, key: &str) {
-        self.unsettled.remove(key);
+        if self.unsettled.remove(key).is_some() {
+            self.publish_unsettled();
+        }
+    }
+
+    /// Every unsettled tenant, sorted.
+    #[must_use]
+    pub fn unsettled_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.unsettled.iter().map(|e| e.key().clone()).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Set `fraiseql_tenants_unsettled` to the number of unsettled tenants.
+    fn publish_unsettled(&self) {
+        #[allow(clippy::cast_precision_loss)] // Reason: a gauge; f64 is the facade's type
+        metrics::gauge!("fraiseql_tenants_unsettled").set(self.unsettled.len() as f64);
     }
 
     /// Whether `key` is refused until its stored state is read.

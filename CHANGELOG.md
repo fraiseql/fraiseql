@@ -3819,6 +3819,10 @@ disagreed, and the promise was the part that was wrong.
   column.** The server adds both at boot, as it creates the registry's tables. Nothing is
   run by hand.
 
+- **The tenant registry's transactions run one at a time across the servers that share
+  it.** Each takes a transaction-scoped lock in the control database first, and waits for
+  it at most 5 seconds.
+
 ### Fixed
 
 - **`not` over `array_overlaps` leaves out a row whose array is null or absent
