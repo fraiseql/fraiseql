@@ -73,7 +73,8 @@ mod revocation_e2e {
             ..ServerConfig::default()
         };
         let mut service = fraiseql_arrow::FraiseQLFlightService::new().with_session_secret(SECRET);
-        service.set_oidc_validator(idp.validator(false));
+        service
+            .set_bearer_admission(crate::admission::flight::bearer_admission(idp.validator(false)));
         let server = Box::pin(Server::with_flight_service(
             config,
             fraiseql_core::schema::CompiledSchema::new(),
@@ -313,7 +314,8 @@ mod limits_e2e {
         };
         adjust(&mut config);
         let mut service = fraiseql_arrow::FraiseQLFlightService::new().with_session_secret(SECRET);
-        service.set_oidc_validator(idp.validator(false));
+        service
+            .set_bearer_admission(crate::admission::flight::bearer_admission(idp.validator(false)));
         let server = Box::pin(Server::with_flight_service(
             config,
             schema(),

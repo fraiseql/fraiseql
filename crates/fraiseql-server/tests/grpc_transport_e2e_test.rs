@@ -3368,8 +3368,8 @@ mod refusal_cells {
         );
     }
 
-    /// A token whose session was ended is recorded once ended, and the same token,
-    /// admitted from the same client before, wrote no record.
+    /// A token whose session was ended is recorded once ended, naming the principal it
+    /// names, and the same token, admitted from the same client before, wrote no record.
     #[tokio::test]
     async fn a_token_whose_session_was_ended_is_recorded() {
         let seam = Seam::start().await;
@@ -3386,10 +3386,13 @@ mod refusal_cells {
             seam.get_user_from(Some("203.0.113.35"), &[("authorization", header)]).await;
         assert_eq!(status.as_deref(), Some("16"));
         let (event, step, _, subject) = the_record_from("203.0.113.35", &[&token, &signature]);
+        // The token is valid, so the record names the principal it names, and its tenant.
         assert_eq!(
-            (event.as_str(), step.as_str(), subject),
-            ("auth_failure", "authenticate", None)
+            (event.as_str(), step.as_str(), subject.as_deref()),
+            ("auth_failure", "authenticate", Some("u-p3c-ended"))
         );
+        let context = records_from("203.0.113.35")[0].context.clone().unwrap_or_default();
+        assert!(context.contains(r#"tenant="ta""#), "the record names its tenant: {context}");
     }
 
     /// Behind a proxy the limiter trusts, the record names the forwarded client the

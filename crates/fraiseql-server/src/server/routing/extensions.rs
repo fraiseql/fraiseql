@@ -581,32 +581,31 @@ async fn identify_storage_caller(
     let (principal, claims) = match (principal, token, validator) {
         (Some(principal), ..) => (Some(principal), fraiseql_storage::ClaimValues::new()),
         (None, Some(token), Some(validator)) => {
-            let user = validator.validate_token(&token).await.map_err(|e| {
-                tracing::debug!(error = %e, "Storage auth: token validation failed");
-                let refusal = Refusal::from_token_error(&e);
-                admission::audit::refused(&refusal, &origin, "validate", None);
-                Box::new(storage_refusal(refusal))
-            })?;
+            // The schema's tenant claim, as `/graphql` reads it: the tenant step dispatches
+            // on it.
+            let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();
+            let check = admission::bearer::BearerCheck {
+                validator,
+                revocation: state.revocation_manager.as_ref(),
+                tenant_claim: &tenant_claim,
+            };
+            let steps = admission::bearer::BearerSteps {
+                validate:   "validate",
+                revocation: "check_revocation",
+            };
+            let admitted = admission::bearer::authenticate(check, &token, &origin, steps)
+                .await
+                .map_err(|refused| Box::new(storage_refusal(Refusal::from(&refused))))?;
+            let user = admitted.user;
             // #974: a token is the only credential carrying claims, so it is the only one
             // a `require_claims` rule can match.
             let claims = fraiseql_storage::normalise_claims(&user.extra_claims);
             let request_id = uuid::Uuid::new_v4().to_string();
-            // The schema's tenant claim, as `/graphql` reads it: the tenant step dispatches
-            // on it.
-            let tenant_claim = state.executor().public_schema().tenant_claim().to_owned();
             let principal = fraiseql_core::security::SecurityContext::from_token_claims(
                 &user,
                 request_id,
                 Some(&tenant_claim),
             );
-            admission::check_revocation(
-                state,
-                &user,
-                &token,
-                &origin.as_principal(Some(&principal)),
-            )
-            .await
-            .map_err(|refusal| Box::new(storage_refusal(refusal)))?;
             (Some(principal), claims)
         },
         (None, Some(_), None) => {

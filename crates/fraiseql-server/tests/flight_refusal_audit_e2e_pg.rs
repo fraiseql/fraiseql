@@ -44,6 +44,8 @@ mod common;
 use crate::common::test_issuer::oidc_config;
 
 const SUBJECT: &str = "flight-refusal-user";
+/// The tenant claim a bearer whose session is ended carries, which its record names.
+const TENANT: &str = "flight-refusal-tenant";
 const SCHEMA: &str = "flight_refusal_audit";
 /// The proxy every cell's calls come through: the test's own loopback.
 const PROXY: &str = "127.0.0.1/32";
@@ -201,6 +203,19 @@ impl Rig {
         self.issuer.mint(&claims)
     }
 
+    /// A bearer as [`Self::mint`] makes, carrying the tenant claim [`TENANT`].
+    fn mint_in_tenant(&self, jti: &str, expires: i64) -> String {
+        let claims: Claims = self
+            .issuer
+            .claims()
+            .set("sub", SUBJECT)
+            .set("jti", jti)
+            .set("tenant_id", TENANT)
+            .set("iat", now() - 60)
+            .set("exp", now() + expires);
+        self.issuer.mint(&claims)
+    }
+
     async fn client(&self) -> FlightServiceClient<fraiseql_arrow::tonic::transport::Channel> {
         let channel = Endpoint::from_shared(self.flight.clone()).unwrap().connect().await.unwrap();
         FlightServiceClient::new(channel)
@@ -284,6 +299,30 @@ fn the_record_from(peer_ip: &str, secrets: &[&str]) -> (String, String, String, 
     )
 }
 
+/// The principal the one record naming `peer_ip` names: its subject, and whether its context
+/// names the tenant [`TENANT`].
+fn the_principal_from(peer_ip: &str) -> (Option<String>, bool) {
+    let records = records_from(peer_ip);
+    assert_eq!(records.len(), 1, "one record names {peer_ip}: {records:?}");
+    let tenant = format!("tenant=\"{TENANT}\"");
+    let names_tenant = records[0]
+        .context
+        .as_deref()
+        .is_some_and(|context| context.split("; ").any(|field| field == tenant));
+    (records[0].subject.clone(), names_tenant)
+}
+
+/// A valid bearer's ended session is recorded naming its principal and that principal's
+/// tenant; every other refusal names no principal.
+fn assert_names_the_principal(peer_ip: &str, ended: bool) {
+    let expected = if ended {
+        (Some(SUBJECT.to_string()), true)
+    } else {
+        (None, false)
+    };
+    assert_eq!(the_principal_from(peer_ip), expected, "{peer_ip}");
+}
+
 /// An authentication failure at `authenticate`, of a `secret`, for `reason`.
 fn auth_failure(secret: &str, reason: &str) -> (String, String, String, Option<String>) {
     (
@@ -310,14 +349,15 @@ fn assert_unauthenticated<T: std::fmt::Debug>(outcome: Result<T, Status>, what: 
 /// The handshake's own refusals: no bearer, a payload that is not one, a payload with a byte
 /// outside visible ASCII (not UTF-8, not ASCII, a control byte, a trailing line break), a
 /// token that does not validate, one past its validity, one revoked. Each is one record
-/// naming its client, as presenting a bearer token.
+/// naming its client, as presenting a bearer token; the ended session's names its
+/// principal and tenant too.
 #[tokio::test]
 async fn each_handshake_refusal_is_recorded_once_naming_its_client() {
     let Some(url) = url_or_skip("each_handshake_refusal_is_recorded_once_naming_its_client") else {
         return;
     };
     let rig = serve(&url, Proxy::Trusted { per_ip: UNLIMITED }).await;
-    let revoked = rig.mint("p3d-jti-revoked", 3600);
+    let revoked = rig.mint_in_tenant("p3d-jti-revoked", 3600);
     rig.revocation.revoke("p3d-jti-revoked", 3600).await.unwrap();
     let expired = rig.mint("p3d-jti-expired", -3600);
     let kept = rig.mint("p3d-jti-non-ascii", 3600);
@@ -376,6 +416,7 @@ async fn each_handshake_refusal_is_recorded_once_naming_its_client() {
         }
         let secrets: &[&str] = if secret.is_empty() { &[] } else { &[secret] };
         assert_eq!(the_record_from(client, secrets), auth_failure("jwt_token", reason), "{client}");
+        assert_names_the_principal(client, *secret == revoked.as_str());
     }
 }
 
@@ -384,7 +425,8 @@ const MALFORMED: &str = "Invalid Authorization header format";
 
 /// A session call's refusals: no session, a header that is not one, a session that does
 /// not validate, a session whose bearer was revoked after it opened. Each is one record
-/// naming its client, as presenting a session token.
+/// naming its client, as presenting a session token; the ended session's names its
+/// principal and tenant too.
 #[tokio::test]
 async fn each_session_refusal_is_recorded_once_naming_its_client() {
     let Some(url) = url_or_skip("each_session_refusal_is_recorded_once_naming_its_client") else {
@@ -417,7 +459,7 @@ async fn each_session_refusal_is_recorded_once_naming_its_client() {
 
     let ended = "198.51.100.24";
     let session = rig
-        .handshake(&format!("Bearer {}", rig.mint("p3d-jti-ended", 3600)), ended)
+        .handshake(&format!("Bearer {}", rig.mint_in_tenant("p3d-jti-ended", 3600)), ended)
         .await;
     let session = session.unwrap();
     rig.revocation.revoke("p3d-jti-ended", 3600).await.unwrap();
@@ -429,6 +471,14 @@ async fn each_session_refusal_is_recorded_once_naming_its_client() {
         the_record_from(ended, &[&session]),
         auth_failure("session_token", "Token has been revoked")
     );
+    for (client, is_ended) in [
+        (no_session, false),
+        (not_bearer, false),
+        (invalid, false),
+        (ended, true),
+    ] {
+        assert_names_the_principal(client, is_ended);
+    }
 }
 
 /// The control: a handshake and a session call that are admitted write no record.
@@ -499,7 +549,8 @@ async fn from_an_untrusted_peer_the_record_names_the_peer() {
 }
 
 /// An exchange carries requests with no headers of their own: one refused once the
-/// exchange's bearer is revoked is recorded as from the client that opened it.
+/// exchange's session has ended is recorded as from the client that opened it, naming its
+/// principal and tenant.
 #[tokio::test]
 async fn a_refused_exchange_request_is_recorded_as_from_the_client_that_opened_it() {
     let Some(url) =
@@ -510,7 +561,7 @@ async fn a_refused_exchange_request_is_recorded_as_from_the_client_that_opened_i
     let rig = serve(&url, Proxy::Trusted { per_ip: UNLIMITED }).await;
     let client = "198.51.100.71";
     let session = rig
-        .handshake(&format!("Bearer {}", rig.mint("p3d-jti-exchange", 3600)), client)
+        .handshake(&format!("Bearer {}", rig.mint_in_tenant("p3d-jti-exchange", 3600)), client)
         .await
         .unwrap();
 
@@ -555,6 +606,7 @@ async fn a_refused_exchange_request_is_recorded_as_from_the_client_that_opened_i
         the_record_from(client, &[&session]),
         auth_failure("session_token", "Token has been revoked")
     );
+    assert_names_the_principal(client, true);
 }
 
 /// The document this suite serves loads, checked with no database.

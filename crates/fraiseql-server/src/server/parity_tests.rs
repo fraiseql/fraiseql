@@ -671,7 +671,7 @@ async fn with_flight_service_wires_the_oidc_validator_into_the_passed_service() 
         let flight_service =
             FraiseQLFlightService::new().with_session_secret("parity-flight-session-secret");
         assert!(
-            !flight_service.has_oidc_validator(),
+            !flight_service.has_bearer_admission(),
             "precondition: create_flight_service builds the service without a validator"
         );
 
@@ -695,7 +695,7 @@ async fn with_flight_service_wires_the_oidc_validator_into_the_passed_service() 
             server
                 .flight_service
                 .as_ref()
-                .is_some_and(FraiseQLFlightService::has_oidc_validator),
+                .is_some_and(FraiseQLFlightService::has_bearer_admission),
             "#783: with_flight_service must install the OIDC validator into the Flight service; \
              without it every Flight handshake fails closed with 'Authentication not configured'"
         );

@@ -44,7 +44,7 @@ use std::{pin::Pin, sync::Arc};
 
 use arrow_flight::{ActionType, FlightData, FlightInfo, HandshakeResponse, PutResult};
 use async_trait::async_trait;
-use fraiseql_core::security::OidcValidator;
+use fraiseql_core::security::BearerAdmission;
 use futures::Stream; // Stream required for type aliases
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -324,7 +324,7 @@ pub struct FraiseQLFlightService {
     /// Stores session information from successful handshake.
     pub(crate) security_context: Option<SecurityContext>,
     /// OIDC validator for JWT authentication during handshake
-    pub(crate) oidc_validator: Option<Arc<OidcValidator>>,
+    pub(crate) bearer_admission: Option<Arc<dyn BearerAdmission>>,
     /// Optional event storage for historical observer event queries
     pub(crate) event_storage: Option<Arc<dyn ArrowEventStorage>>,
     /// Subscription manager for real-time event streaming

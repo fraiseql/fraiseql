@@ -27,6 +27,11 @@ async fn claims_of(state: &AppState, jti: &str, sub: &str) -> bool {
     revocation::check_claims(state.revocation(), Some(jti), sub, None).await.is_ok()
 }
 
+/// A bearer token validated by hand, outside admission's bearer step.
+async fn validated(state: &AppState, token: &str) -> bool {
+    state.validator().validate_token(token).await.is_ok()
+}
+
 /// A tenant's cost meter taken by hand: the function passed as a value.
 fn metered(state: &AppState, keys: &[Option<&str>]) {
     keys.iter().for_each(|key| drop(key.map(|k| dispatch::tenant_cost_meter(state, k, None))));

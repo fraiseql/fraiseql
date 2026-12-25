@@ -990,6 +990,7 @@ mod revocation {
         DynamicGrpcService::validate_bearer(
             &idp.validator(true),
             &crate::admission::Admitter::default().with_revocation(Some(manager)),
+            "tenant_id",
             &idp.token("alice", jti),
             &crate::admission::Origin::new("198.51.100.9".to_string(), None),
         )

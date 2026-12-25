@@ -18,6 +18,17 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Arrow Flight's handshake admits a bearer token through a `BearerAdmission`; embedders
+  only.** `FraiseQLFlightService::new_with_auth` takes an
+  `Arc<dyn fraiseql_core::security::BearerAdmission>` in place of an `OidcValidator`,
+  `set_bearer_admission` replaces `set_oidc_validator`, and `has_bearer_admission` replaces
+  `has_oidc_validator`. `fraiseql-server` passes admission's bearer step, the one its other
+  transports validate a token through. A deployment that runs the server binary changes
+  nothing.
+  **Migration:** an embedder that builds the Flight service itself implements
+  `BearerAdmission` over its validator (one `validate` method answering the
+  `AuthenticatedUser` or the `SecurityError`) and passes it.
+
 - **`fraiseql_db::WhereClause` is exhaustive; embedders only.** A `match` over it outside
   `fraiseql-db` lists every variant and needs no catch-all arm. A variant added to it later
   is a breaking change, and is announced here as one. A deployment that runs the server
@@ -3135,6 +3146,14 @@ disagreed, and the promise was the part that was wrong.
   names that table. Every object of the schema is closed.
 
 ### Changed
+
+- **An ended session's refusal names its principal in the audit trail.** A valid bearer
+  token whose session was ended, or whose session the revocation store cannot answer for,
+  is recorded with the subject its token names and that subject's tenant, on every
+  transport that admits a bearer token. A token that does not validate is recorded naming
+  the client address alone. Every transport validates a bearer token through one step,
+  and a request is validated once: the rate limiter's per-user key and the auth layer
+  read the same answer.
 
 - **A session variable never takes its value from a header a credential is read from.** A
   `[[session_variables.variables]]` entry with `source = "header"` whose header is

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::array::RecordBatch;
 use arrow_flight::{FlightData, flight_service_server::FlightServiceServer};
-use fraiseql_core::security::OidcValidator;
+use fraiseql_core::security::BearerAdmission;
 use futures::Stream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -145,7 +145,7 @@ impl FraiseQLFlightService {
             refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
-            oidc_validator: None,
+            bearer_admission: None,
             event_storage: None,
             subscription_manager: Arc::new(SubscriptionManager::new()),
             allow_raw_sql: false,
@@ -200,7 +200,7 @@ impl FraiseQLFlightService {
             refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
-            oidc_validator: None,
+            bearer_admission: None,
             event_storage: None,
             subscription_manager: Arc::new(SubscriptionManager::new()),
             allow_raw_sql: false,
@@ -253,7 +253,7 @@ impl FraiseQLFlightService {
             refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
-            oidc_validator: None,
+            bearer_admission: None,
             event_storage: None,
             subscription_manager: Arc::new(SubscriptionManager::new()),
             allow_raw_sql: false,
@@ -264,13 +264,13 @@ impl FraiseQLFlightService {
         }
     }
 
-    /// Create a new Flight service with OIDC authentication.
+    /// Create a new Flight service that authenticates its handshake by `bearer_admission`.
     ///
     /// # Arguments
     ///
     /// * `db_adapter` - Database adapter for executing real queries
     /// * `cache_ttl_secs` - Query result cache TTL in seconds (optional)
-    /// * `oidc_validator` - OIDC validator for JWT authentication
+    /// * `bearer_admission` - the validation the handshake admits a bearer token by
     ///
     /// # Panics
     ///
@@ -282,33 +282,29 @@ impl FraiseQLFlightService {
     /// // Requires: running PostgreSQL database and OIDC provider for JWT validation.
     /// use fraiseql_arrow::flight_server::FraiseQLFlightService;
     /// use fraiseql_arrow::ArrowDatabaseAdapter;
-    /// use fraiseql_core::security::OidcValidator;
-    /// use fraiseql_core::security::oidc::OidcConfig;
+    /// use fraiseql_core::security::BearerAdmission;
     /// use std::sync::Arc;
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn example(bearer_admission: Arc<dyn BearerAdmission>) {
     /// # struct MyAdapter;
     /// # #[async_trait::async_trait]
     /// # impl ArrowDatabaseAdapter for MyAdapter {
     /// #     async fn execute_described_query(&self, _sql: &str) -> fraiseql_arrow::db::DatabaseResult<fraiseql_arrow::db::DescribedRows> { panic!("example stub") }
     /// # }
-    /// // Create your adapter and OIDC validator for JWT authentication
+    /// // Create your adapter, and pass the validation the handshake admits a token by
     /// let db_adapter: Arc<dyn ArrowDatabaseAdapter> = Arc::new(MyAdapter);
-    /// # let config: OidcConfig = panic!("example stub");
-    /// let validator: Arc<OidcValidator> = Arc::new(OidcValidator::new(config).await?);
     /// let service = FraiseQLFlightService::new_with_auth(
     ///     db_adapter,
     ///     Some(60),
-    ///     validator
+    ///     bearer_admission,
     /// );
-    /// # Ok(())
     /// # }
     /// ```
     #[must_use]
     pub fn new_with_auth(
         db_adapter: Arc<dyn ArrowDatabaseAdapter>,
         cache_ttl_secs: Option<u64>,
-        oidc_validator: Arc<OidcValidator>,
+        bearer_admission: Arc<dyn BearerAdmission>,
     ) -> Self {
         let schema_registry = Arc::new(SchemaRegistry::new());
         schema_registry.register_defaults();
@@ -342,7 +338,7 @@ impl FraiseQLFlightService {
             refusal_recorder: None,
             tenant_claim: None,
             security_context: None,
-            oidc_validator: Some(oidc_validator),
+            bearer_admission: Some(bearer_admission),
             event_storage: None,
             subscription_manager: Arc::new(SubscriptionManager::new()),
             allow_raw_sql: false,
@@ -678,23 +674,24 @@ impl FraiseQLFlightService {
         self.security_context = Some(context);
     }
 
-    /// Set OIDC validator for JWT authentication.
+    /// Set the validation the handshake admits a bearer token by.
     ///
-    /// Enables JWT validation during the Flight handshake.
-    pub fn set_oidc_validator(&mut self, validator: Arc<OidcValidator>) {
-        self.oidc_validator = Some(validator);
+    /// Enables JWT validation during the Flight handshake. `fraiseql-server` passes
+    /// admission's bearer step, which every one of its transports validates a token through.
+    pub fn set_bearer_admission(&mut self, bearer_admission: Arc<dyn BearerAdmission>) {
+        self.bearer_admission = Some(bearer_admission);
     }
 
-    /// Whether a validator is installed, i.e. whether the handshake can succeed.
+    /// Whether a bearer validation is installed, i.e. whether the handshake can succeed.
     ///
-    /// The Flight handshake is fail-closed: without a validator every handshake
-    /// returns `Authentication not configured`, and no data-plane call can mint
-    /// the session token it requires. Exposed so the server's construction path
-    /// can assert it wired the validator it built rather than mounting a Flight
-    /// surface that is permanently unreachable (#783).
+    /// The Flight handshake is fail-closed: without one every handshake returns
+    /// `Authentication not configured`, and no data-plane call can mint the session token it
+    /// requires. Exposed so the server's construction path can assert it wired the
+    /// validation it built rather than mounting a Flight surface that is permanently
+    /// unreachable (#783).
     #[must_use]
-    pub const fn has_oidc_validator(&self) -> bool {
-        self.oidc_validator.is_some()
+    pub const fn has_bearer_admission(&self) -> bool {
+        self.bearer_admission.is_some()
     }
 
     /// Convert this service into a gRPC server.

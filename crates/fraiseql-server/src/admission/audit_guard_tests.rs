@@ -1,7 +1,8 @@
 //! Every refusal admission returns is recorded: a guard on the source.
 //!
-//! Each function of `admission/mod.rs` and of the [`Admitter`](super::Admitter) that
-//! returns a [`Refusal`](super::Refusal) is
+//! Each function of `admission/mod.rs`, of the bearer step and of the
+//! [`Admitter`](super::Admitter) that returns a [`Refusal`](super::Refusal) or a
+//! [`BearerRefusal`](super::bearer::BearerRefusal) is
 //! classified below, and the classification is checked against what its body calls. A new
 //! step that returns a refusal fails [`every_step_that_refuses_is_classified`] until it is
 //! classified, and a step classified as recording fails
@@ -27,12 +28,11 @@ enum Routed {
 
 use Routed::{Delegates, DelegatesEach, Inner, Records};
 
-/// The functions of `admission/mod.rs` and `admission/admitter.rs` that return a refusal,
+/// The functions of `admission/mod.rs`, `bearer.rs` and `admitter.rs` that return a refusal,
 /// and how each is recorded.
 const STEPS: &[(&str, Routed)] = &[
     ("service_account", Records),
     // The body records once, as `TokenRevoked` at the step this one names.
-    ("check_revocation", Delegates("revocation::check_revocation")),
     ("identify", Delegates("identify_from")),
     ("identify_from", Records),
     ("authenticate_api_key", Inner("identify_from")),
@@ -44,8 +44,11 @@ const STEPS: &[(&str, Routed)] = &[
     ("charge", Records),
     ("refused", Records),
     ("admit", DelegatesEach(&["identify", ".tenant", ".dispatch"])),
+    // The bearer step: the token validated and its session checked, each refusal recorded.
+    ("authenticate", Delegates("admit_validated")),
+    ("admit_validated", Records),
     // The admitter a transport mounted beside the server holds: each step is one above.
-    ("check_session", Delegates("revocation::check_revocation")),
+    ("authenticate_bearer", Delegates("bearer::authenticate")),
     ("identify_call", Delegates("identify_from")),
     // `/ws` mounted without the application identifies a subscription's principal.
     ("enrich_for_policy", Delegates("identify_from")),
@@ -93,7 +96,9 @@ impl Functions {
             sig.ident.to_string(),
             Function {
                 public:  !matches!(vis, syn::Visibility::Inherited),
-                refuses: output.split(|c: char| !c.is_alphanumeric()).any(|t| t == "Refusal"),
+                refuses: output
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|t| t == "Refusal" || t == "BearerRefusal"),
                 calls:   calls.0,
             },
         ));
@@ -144,6 +149,7 @@ fn admission() -> Functions {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/admission");
     let mut functions = functions_of(&dir.join("mod.rs"));
     functions.0.extend(functions_of(&dir.join("admitter.rs")).0);
+    functions.0.extend(functions_of(&dir.join("bearer.rs")).0);
     let repeated = functions.repeated();
     assert!(repeated.is_empty(), "defined twice, so not classifiable by name: {repeated:?}");
     functions
@@ -234,10 +240,11 @@ fn a_step_that_stops_recording_is_reported() {
     assert_eq!(why.unwrap(), r#"does not call [".tenant"]"#);
 }
 
-/// A bearer token a transport validates itself is refused as an admission token refusal,
-/// and recorded where it is refused.
+/// No transport makes a bearer token's refusal itself: each validates the token through
+/// admission's bearer step, which records the refusal where it makes it. The scan is not
+/// vacuous: it finds that step's refusal, recorded, inside admission.
 #[test]
-fn a_token_refusal_outside_admission_is_recorded_where_it_is_made() {
+fn a_token_refusal_is_made_in_admission_alone() {
     fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -253,29 +260,36 @@ fn a_token_refusal_outside_admission_is_recorded_where_it_is_made() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     walk(&src, &mut files);
-    let mut makers = 0;
-    let mut unrecorded = Vec::new();
-    for file in files.iter().filter(|f| !f.starts_with(src.join("admission"))) {
-        let src = std::fs::read_to_string(file).unwrap();
-        if !src.contains("Refusal::from_token_error") {
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        if !text.contains("Refusal::from_token_error") {
             continue;
         }
         let mut functions = Functions::default();
-        functions.visit_file(&syn::parse_file(&src).unwrap());
+        functions.visit_file(&syn::parse_file(&text).unwrap());
         for (name, function) in &functions.0 {
             if function.calls.iter().any(|call| call == "Refusal::from_token_error") {
-                makers += 1;
-                if !function.calls.iter().any(|call| call.ends_with("audit::refused")) {
-                    unrecorded.push(format!("{}: `{name}`", file.display()));
+                let recorded = function.calls.iter().any(|call| call.ends_with("audit::refused"));
+                let site = format!("{}: `{name}` recorded={recorded}", file.display());
+                if file.starts_with(src.join("admission")) {
+                    inside.push(site);
+                } else {
+                    outside.push(site);
                 }
             }
         }
     }
-    assert!(makers >= 2, "MCP and storage validate their own tokens: {makers}");
     assert!(
-        unrecorded.is_empty(),
-        "token refusals made unrecorded:\n{}",
-        unrecorded.join("\n")
+        inside
+            .iter()
+            .any(|site| site.contains("bearer.rs: `admit_validated` recorded=true")),
+        "the bearer step makes and records the refusal: {inside:?}"
+    );
+    assert!(
+        outside.is_empty(),
+        "token refusals made outside admission:\n{}",
+        outside.join("\n")
     );
 }
 

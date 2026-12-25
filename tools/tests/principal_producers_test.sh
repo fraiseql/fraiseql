@@ -31,7 +31,7 @@ tree() {
   put "${srv}/routes/graphql/handler/stages.rs" $'pub fn admit() {\n    admission::identify();\n}'
   put "${srv}/routes/api/schema.rs" $'pub(crate) async fn resolved_caller() {\n    admission::identify();\n}'
   for deferred in extractors.rs api_key/mod.rs service_account.rs routes/api/admin_sql.rs \
-    routes/api/tenant_admin.rs observers/handlers.rs observers/scope.rs; do
+    routes/api/tenant_admin.rs observers/handlers.rs observers/scope.rs admission/audit.rs; do
     put "${srv}/${deferred}" 'fn f(c: OptionalSecurityContext) {}'
   done
 }

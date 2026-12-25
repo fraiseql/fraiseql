@@ -18,5 +18,6 @@ crates/fraiseql-server/src/routes/injected.rs | secret | get:header_name
 crates/fraiseql-server/src/routes/injected.rs | serve_all | dispatch_to_tenant
 crates/fraiseql-server/src/routes/injected.rs | tenant_of | resolve_tenant_key
 crates/fraiseql-server/src/routes/injected.rs | token | get:authorization
+crates/fraiseql-server/src/routes/injected.rs | validated | validate_token
 crates/fraiseql-server/src/routes/injected.rs | withdraw | check_token
 stale | crates/fraiseql-server/src/routes/listed.rs | gone | get:cookie

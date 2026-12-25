@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use axum::http::HeaderMap;
 use fraiseql_core::{
-    security::{Provenance, SecurityContext},
+    security::{AuthenticatedUser, Provenance, SecurityContext},
     utils::text::truncate_at_char_boundary,
 };
 
@@ -129,6 +129,15 @@ impl Origin {
     #[must_use]
     pub fn as_principal(&self, principal: Option<&SecurityContext>) -> Self {
         Self::from_address(self.address.clone(), principal)
+    }
+
+    /// The same client, named as the principal a validated bearer token names: its subject,
+    /// and the tenant `tenant_claim` reads. For the record of a refused session, which
+    /// serves nothing.
+    #[must_use]
+    pub fn naming_bearer(&self, user: &AuthenticatedUser, tenant_claim: &str) -> Self {
+        let principal = SecurityContext::from_token_claims(user, String::new(), Some(tenant_claim));
+        self.as_principal(Some(&principal))
     }
 
     /// The same client, its principal bound to `tenant`: a principal that carries no

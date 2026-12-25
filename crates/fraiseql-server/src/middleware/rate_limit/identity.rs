@@ -18,18 +18,19 @@
 //! yields `None` and the request falls back to the IP bucket, so a forged JWT cannot
 //! mint anything — the property #1143 established, kept as a test.
 //!
-//! The verification is a second one: the transport's auth layer runs later and does its
-//! own, plus revocation and the service-account seam. Sharing a result across the two
-//! would mean this layer deciding what counts as authenticated, which is not its job. The
-//! check is a signature verify against an already-cached JWKS, not a network call on the
-//! hot path.
+//! The verification is admission's ([`bearer::validate`]), and the only one a request gets:
+//! its answer is left in the request, and the auth layer, which runs later, admits it
+//! rather than validating the token again, then checks the session and records any
+//! refusal. This layer only reads the subject; what counts as authenticated stays the auth
+//! layer's to decide. The check is a signature verify against an already-cached JWKS, not
+//! a network call on the hot path.
 
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use fraiseql_core::security::OidcValidator;
 
-use crate::admission::credential::Authorization;
+use crate::admission::{bearer, credential::Authorization};
 
 /// The validator a per-user rate-limit decision verifies its subject with.
 ///
@@ -43,20 +44,22 @@ pub enum VerifiedSubject {
 }
 
 impl VerifiedSubject {
-    /// The verified `sub`, or `None`.
+    /// The validator's answer for the request's bearer token, or `None` without one.
     ///
-    /// `None` is the answer for every request that is not provably from a known caller:
-    /// no credential, a malformed one, a bad signature, an expired token. Those bucket on
-    /// the client address, which is what keeps #1143's fix intact.
-    pub async fn subject(&self, headers: &HeaderMap) -> Option<String> {
+    /// Its subject is the verified `sub`. Every request that is not provably from a known
+    /// caller has none: no credential, a malformed one, a bad signature, an expired token.
+    /// Those bucket on the client address, which is what keeps #1143's fix intact. The auth
+    /// layer admits this answer rather than validating the token again.
+    pub async fn validated(&self, headers: &HeaderMap) -> Option<bearer::Validated> {
         let token = bearer_token(headers)?;
         match self {
-            Self::Oidc(validator) => validator
-                .validate_token(&token)
-                .await
-                .ok()
-                .map(|user| user.user_id.as_str().to_owned()),
+            Self::Oidc(validator) => Some(bearer::Validated::ask(validator, &token).await),
         }
+    }
+
+    /// The verified `sub`, or `None`: [`Self::validated`]'s subject.
+    pub async fn subject(&self, headers: &HeaderMap) -> Option<String> {
+        self.validated(headers).await?.subject().map(str::to_owned)
     }
 }
 

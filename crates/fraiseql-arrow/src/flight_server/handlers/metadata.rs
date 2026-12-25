@@ -128,8 +128,8 @@ pub(super) async fn handshake(
         },
     };
 
-    // CRITICAL: OIDC validator MUST be configured - authentication is mandatory
-    let validator = svc.oidc_validator.as_ref().ok_or_else(|| {
+    // A bearer validation MUST be configured - authentication is mandatory
+    let validator = svc.bearer_admission.as_ref().ok_or_else(|| {
         error!(
             "OIDC validator not configured - authentication is mandatory. \
              Configure the server's `[auth]` section."
@@ -138,7 +138,7 @@ pub(super) async fn handshake(
     })?;
 
     // Validate JWT
-    let authenticated_user = match validator.validate_token(&token).await {
+    let authenticated_user = match validator.validate(&token).await {
         Ok(user) => {
             info!(user_id = %user.user_id, "JWT validation successful");
             user
@@ -160,7 +160,7 @@ pub(super) async fn handshake(
     // The token must still be admitted by the revocation store before a session is
     // opened with it: a session outlives no check its source token would fail.
     let source = SessionSource::of(&token);
-    gate.revocation_refusal(&source, &authenticated_user.user_id.0, Credential::Bearer)
+    gate.revocation_refusal(&source, &authenticated_user, Credential::Bearer)
         .await?;
 
     // Create session token using the secret cached at service startup

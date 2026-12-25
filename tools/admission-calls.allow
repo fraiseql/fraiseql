@@ -5,17 +5,17 @@
 # `admission::admission_calls_guard_tests` (`syn`); both apply the rules in the gate's
 # docstring. A site is a reference to `check_token`, `check_revocation`, `check_claims`,
 # `resolve_request_identity`, `resolve_tenant_key`, `dispatch_to_tenant`,
-# `bearer_credential`, `extract_real_ip`, `registry_cost_meter` or `tenant_cost_meter`; a
-# `get`, `get_all` or `contains_key` of the `Authorization`, `Cookie` or service-account
-# header or of a `header_name` field or call; or
-# any other reference to the `AUTHORIZATION` or `COOKIE` header name that is not a write.
+# `bearer_credential`, `extract_real_ip`, `registry_cost_meter`, `tenant_cost_meter` or
+# `validate_token`; a `get`, `get_all` or `contains_key` of the `Authorization`, `Cookie`
+# or service-account header or of a `header_name` field or call; or any other reference
+# to the `AUTHORIZATION` or `COOKIE` header name that is not a write.
 #
 #   owner | <directory>/ or <file> | <site>,<site> | why every function there may
 #   site  | <file> | <function> | <site> | why this one may
 #
 # A listed site that no longer exists fails, as does a site that is not listed.
 
-owner | crates/fraiseql-server/src/admission/ | check_token,check_revocation,check_claims,resolve_request_identity,resolve_tenant_key,dispatch_to_tenant,registry_cost_meter,get:authorization,get:cookie,get_all:cookie,contains_key:authorization,contains_key:cookie,get:header_name,name:authorization,name:cookie | admission is where a request's credential and identity are read
+owner | crates/fraiseql-server/src/admission/ | check_token,check_revocation,check_claims,validate_token,resolve_request_identity,resolve_tenant_key,dispatch_to_tenant,registry_cost_meter,get:authorization,get:cookie,get_all:cookie,contains_key:authorization,contains_key:cookie,get:header_name,name:authorization,name:cookie | admission is where a request's credential and identity are read
 owner | crates/fraiseql-core/src/security/authorization.rs | bearer_credential | core's classifier of an `Authorization` value, shared by the server and Flight
 owner | crates/fraiseql-server/src/tenancy/dispatch.rs | tenant_cost_meter | the cost meter's own module: the registry's meter and the admitted read meters are built on it
 
@@ -23,11 +23,7 @@ site | crates/fraiseql-arrow/src/flight_server/auth.rs | extract_session_token |
 site | crates/fraiseql-auth/src/login_binding.rs | matches | get_all:cookie | the login-binding cookie of the auth crate's own PKCE flow, which the server's admission does not read
 site | crates/fraiseql-auth/src/session_cookies.rs | refresh_token_cookie | get_all:cookie | the refresh cookie of the auth crate's own session flow, scoped to its refresh path; not a credential admission reads
 site | crates/fraiseql-server/src/mcp/handler.rs | call_tool_from | tenant_cost_meter | MCP takes the tenant's meter for its `before:mutation` reads; the call's document is charged through admission
-site | crates/fraiseql-server/src/mcp/handler.rs | caller_principal | check_revocation | MCP validates its own bearer token, then asks admission's revocation rule of it
 site | crates/fraiseql-server/src/middleware/cors.rs | cors_layer_restricted_with | name:authorization | the request headers a CORS preflight may name; nothing is read
-site | crates/fraiseql-server/src/middleware/oidc_auth.rs | authenticate_required | check_revocation | the auth layer validates the bearer token of the admin and required planes, then asks admission's revocation rule of it
-site | crates/fraiseql-server/src/middleware/oidc_auth.rs | oidc_auth_middleware | check_revocation | the auth layer validates the data plane's bearer token, then asks admission's revocation rule of it
 site | crates/fraiseql-server/src/middleware/rate_limit/middleware_fn.rs | of | extract_real_ip | the client-address rule itself, `ClientAddress::of`, which admission calls
 site | crates/fraiseql-server/src/middleware/stream_auth.rs | reidentify | check_claims | a held stream asks admission's revocation rule again of the token it was admitted with
-site | crates/fraiseql-server/src/server/routing/extensions.rs | identify_storage_caller | check_revocation | storage validates its own bearer token, then asks admission's revocation rule of it
 site | crates/fraiseql-server/src/stored_caller.rs | replay_caller | check_claims | a recorded caller, replayed later, is asked admission's revocation rule of its token again

@@ -1,8 +1,8 @@
 //! The revocation check every transport runs on a bearer token it has validated.
 //!
-//! [`check_revocation`] is its one definition: the HTTP auth layer, gRPC and
-//! [`super::check_revocation`] call it, each naming the step its refusal is recorded at. It
-//! asks the store through [`check_claims`], which a stored caller's replay calls too.
+//! [`check_revocation`] is its one definition: admission's bearer step
+//! ([`super::bearer::authenticate`]) calls it, naming the step its refusal is recorded at.
+//! It asks the store through [`check_claims`], which a stored caller's replay calls too.
 
 use std::sync::Arc;
 

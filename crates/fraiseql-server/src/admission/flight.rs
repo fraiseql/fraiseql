@@ -1,16 +1,25 @@
 //! What the Arrow Flight service admits a call through.
 //!
-//! `fraiseql-arrow` cannot depend on this crate, so it holds two seams from
-//! `fraiseql-core` and the server hands it these: admission's revocation check and
-//! admission's identity resolution, the ones every other transport's caller passes. Flight
-//! records its own refusals, at the same steps and in the same words, so neither adapter
-//! records one.
+//! `fraiseql-arrow` cannot depend on this crate, so it holds three seams from
+//! `fraiseql-core` and the server hands it these: admission's bearer validation, its
+//! revocation check and its identity resolution, the ones every other transport's caller
+//! passes. Flight records its own refusals, at the same steps and in the same words, so no
+//! adapter records one.
 
 use std::sync::Arc;
 
-use fraiseql_core::security::{BoxFuture, TokenRevocationCheck};
+use fraiseql_core::security::{
+    AuthenticatedUser, BearerAdmission, BoxFuture, OidcValidator, SecurityError,
+    TokenRevocationCheck,
+};
 
 use crate::token_revocation::TokenRevocationManager;
+
+/// The validation Flight's handshake admits a bearer token by: admission's bearer step,
+/// with `validator`.
+pub fn bearer_admission(validator: Arc<OidcValidator>) -> Arc<dyn BearerAdmission> {
+    Arc::new(Bearer(validator))
+}
 
 /// The revocation check Flight consults for a token it has validated.
 pub fn revocation_check(manager: Arc<TokenRevocationManager>) -> Arc<dyn TokenRevocationCheck> {
@@ -23,6 +32,18 @@ pub fn identity_enricher(
     identity: crate::identity::RequestIdentity,
 ) -> Arc<dyn fraiseql_core::security::IdentityEnricher> {
     Arc::new(Identity(identity))
+}
+
+/// A token's validation through [`super::bearer::validate`].
+struct Bearer(Arc<OidcValidator>);
+
+impl BearerAdmission for Bearer {
+    fn validate<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<AuthenticatedUser, SecurityError>> {
+        Box::pin(super::bearer::validate(&self.0, token))
+    }
 }
 
 /// The store's verdict through [`super::revocation::check_claims`], worded as the HTTP

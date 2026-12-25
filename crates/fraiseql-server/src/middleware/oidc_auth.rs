@@ -18,8 +18,8 @@ use crate::{
     admission::{
         Refusal,
         audit::{self, Origin},
+        bearer,
         credential::Authorization,
-        revocation,
     },
     middleware::{ClientAddress, admin_scope::ADMIN_SCOPE},
     token_revocation::{TokenRejection, TokenRevocationManager},
@@ -353,66 +353,84 @@ pub async fn oidc_auth_middleware(
                 auth_state.record(&request, REFUSED_IN_COOKIE);
                 return cookie_refusal(&auth_state);
             }
-            // Validate token
-            match auth_state.validator.validate_token(&token).await {
-                Ok(user) => {
-                    tracing::debug!(
-                        user_id = %user.user_id,
-                        scopes = ?user.scopes,
-                        "User authenticated successfully"
-                    );
-                    // Enforce token revocation (single-`jti` + `revoke-all` epoch) and
-                    // surface the `jti` claim for downstream handlers that need to revoke
-                    // the caller's current session.
-                    let (headers, peer) = (request.headers(), peer(&request));
-                    let claims = match revocation::check_revocation(
-                        auth_state.revocation.as_ref(),
-                        &user,
-                        &token,
-                        || auth_state.origin_of(headers, peer),
-                        STEP,
-                    )
-                    .await
-                    {
-                        Ok(claims) => claims,
-                        Err(rejection) => return revocation_rejected_response(&rejection),
-                    };
-                    request.extensions_mut().insert(AuthUser(user));
-                    request.extensions_mut().insert(auth_state.tenant_claim.clone());
-                    request.extensions_mut().insert(SessionJti(claims.jti.clone()));
-                    // #771: long-lived streams re-run the revocation check mid-stream.
-                    request.extensions_mut().insert(claims);
-                    next.run(request).await
-                },
-                Err(e) => {
-                    tracing::debug!(error = %e, "Token validation failed");
-                    audit::refused(
-                        &Refusal::from_token_error(&e),
-                        &auth_state.origin(&request),
-                        STEP,
-                        None,
-                    );
-                    let (www_authenticate, body) = match &e {
-                        fraiseql_core::security::SecurityError::TokenExpired { .. } => (
-                            "Bearer error=\"invalid_token\", error_description=\"Token has expired\"",
-                            "Token has expired",
-                        ),
-                        fraiseql_core::security::SecurityError::InvalidToken => (
-                            "Bearer error=\"invalid_token\", error_description=\"Token is invalid\"",
-                            "Token is invalid",
-                        ),
-                        _ => ("Bearer error=\"invalid_token\"", "Invalid or expired token"),
-                    };
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        [(header::WWW_AUTHENTICATE, www_authenticate.to_string())],
-                        body,
-                    )
-                        .into_response()
-                },
+            match admit_bearer(&auth_state, &mut request, &token).await {
+                Ok(_) => next.run(request).await,
+                Err(response) => response,
             }
         },
     }
+}
+
+/// Admit `token` for `request` through admission's bearer step, as `auth_state` checks it,
+/// and hand its principal to the handlers: the user, the tenant claim, the session's `jti`
+/// and the claims a long-lived stream re-checks (#771).
+///
+/// # Errors
+///
+/// The 401 for the refusal, which the bearer step has recorded.
+// Reason: the `Err` variant is the response itself, returned to the client as is.
+#[allow(clippy::result_large_err)]
+async fn admit_bearer(
+    auth_state: &OidcAuthState,
+    request: &mut Request<Body>,
+    token: &str,
+) -> Result<AuthenticatedUser, Response> {
+    let check = bearer::BearerCheck {
+        validator:    &auth_state.validator,
+        revocation:   auth_state.revocation.as_ref(),
+        tenant_claim: &auth_state.tenant_claim.0,
+    };
+    // The rate limiter, which runs first, may have validated this token already.
+    let validated = match request.extensions_mut().remove::<bearer::Validated>() {
+        Some(validated) => validated.for_token(&auth_state.validator, token).cloned(),
+        None => None,
+    };
+    let validated = match validated {
+        Some(validated) => validated,
+        None => bearer::validate(&auth_state.validator, token).await,
+    };
+    let origin = auth_state.origin(request);
+    let admitted =
+        bearer::admit_validated(check, validated, token, &origin, bearer::BearerSteps::at(STEP))
+            .await
+            .map_err(|refused| bearer_refused_response(&refused))?;
+    tracing::debug!(
+        user_id = %admitted.user.user_id,
+        scopes = ?admitted.user.scopes,
+        "User authenticated successfully"
+    );
+    request.extensions_mut().insert(AuthUser(admitted.user.clone()));
+    request.extensions_mut().insert(auth_state.tenant_claim.clone());
+    request.extensions_mut().insert(SessionJti(admitted.claims.jti.clone()));
+    request.extensions_mut().insert(admitted.claims);
+    Ok(admitted.user)
+}
+
+/// The 401 for a bearer token admission's bearer step refused.
+fn bearer_refused_response(refused: &bearer::BearerRefusal) -> Response {
+    let error = match refused {
+        bearer::BearerRefusal::SessionEnded(rejection) => {
+            return revocation_rejected_response(rejection);
+        },
+        bearer::BearerRefusal::Token(error) => error,
+    };
+    let (www_authenticate, body) = match error {
+        fraiseql_core::security::SecurityError::TokenExpired { .. } => (
+            "Bearer error=\"invalid_token\", error_description=\"Token has expired\"",
+            "Token has expired",
+        ),
+        fraiseql_core::security::SecurityError::InvalidToken => (
+            "Bearer error=\"invalid_token\", error_description=\"Token is invalid\"",
+            "Token is invalid",
+        ),
+        _ => ("Bearer error=\"invalid_token\"", "Invalid or expired token"),
+    };
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, www_authenticate.to_string())],
+        body,
+    )
+        .into_response()
 }
 
 /// Outcome of pulling a bearer token from a request (header first, cookie fallback).
@@ -439,7 +457,7 @@ enum TokenSource {
 /// Whether `token`, read from the cookie, is one this mount refuses there.
 async fn refused_in_cookie(auth_state: &OidcAuthState, token: &str) -> bool {
     match auth_state.cookie_refuses {
-        Some(ref refused) => refused.validate_token(token).await.is_ok(),
+        Some(ref refused) => bearer::admitted_by(refused, token).await,
         None => false,
     }
 }
@@ -527,52 +545,7 @@ async fn authenticate_required(
         auth_state.record(request, REFUSED_IN_COOKIE);
         return Err(cookie_refusal(auth_state));
     }
-    match auth_state.validator.validate_token(&token).await {
-        Ok(user) => {
-            // Enforce token revocation on the admin/required planes too — a revoked token
-            // must be rejected everywhere, not only on the data plane.
-            let (headers, peer) = (request.headers(), peer(request));
-            let claims = match revocation::check_revocation(
-                auth_state.revocation.as_ref(),
-                &user,
-                &token,
-                || auth_state.origin_of(headers, peer),
-                STEP,
-            )
-            .await
-            {
-                Ok(claims) => claims,
-                Err(rejection) => return Err(revocation_rejected_response(&rejection)),
-            };
-            request.extensions_mut().insert(AuthUser(user.clone()));
-            request.extensions_mut().insert(auth_state.tenant_claim.clone());
-            request.extensions_mut().insert(SessionJti(claims.jti.clone()));
-            // #771: long-lived streams re-run the revocation check mid-stream.
-            request.extensions_mut().insert(claims);
-            Ok(user)
-        },
-        Err(e) => {
-            tracing::debug!(error = %e, "Admin/required auth: token validation failed");
-            audit::refused(&Refusal::from_token_error(&e), &auth_state.origin(request), STEP, None);
-            let (www_authenticate, body) = match &e {
-                fraiseql_core::security::SecurityError::TokenExpired { .. } => (
-                    "Bearer error=\"invalid_token\", error_description=\"Token has expired\"",
-                    "Token has expired",
-                ),
-                fraiseql_core::security::SecurityError::InvalidToken => (
-                    "Bearer error=\"invalid_token\", error_description=\"Token is invalid\"",
-                    "Token is invalid",
-                ),
-                _ => ("Bearer error=\"invalid_token\"", "Invalid or expired token"),
-            };
-            Err((
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, www_authenticate.to_string())],
-                body,
-            )
-                .into_response())
-        },
-    }
+    admit_bearer(auth_state, request, &token).await
 }
 
 /// Admin-plane authentication **and** authorization middleware (Phase 03 C3).

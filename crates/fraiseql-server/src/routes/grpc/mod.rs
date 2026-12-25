@@ -520,13 +520,15 @@ impl DynamicGrpcService {
             },
         };
 
-        let user = Self::validate_bearer(validator, &self.admitter, token, &origin).await?;
+        let tenant_claim = self.executor.public_schema().tenant_claim();
+        let user =
+            Self::validate_bearer(validator, &self.admitter, tenant_claim, token, &origin).await?;
         debug!(user_id = %user.user_id, "gRPC user authenticated");
         Self::principal_from_user(
             &self.admitter,
             &user,
             request_id,
-            self.executor.public_schema().tenant_claim(),
+            tenant_claim,
             client_ip,
             headers,
         )
@@ -535,8 +537,8 @@ impl DynamicGrpcService {
         .map_err(|refused| *refused)
     }
 
-    /// Validate a bearer token, then ask the revocation store about it, as both HTTP
-    /// auth middlewares do. Both refusals answer the same `UNAUTHENTICATED`, so the
+    /// Admit a bearer token through admission's bearer step, as every transport does: its
+    /// signature, then its session. Both refusals answer the same `UNAUTHENTICATED`, so the
     /// response does not say which one fired.
     ///
     /// An associated function for the reason [`principal_from_user`](Self::principal_from_user)
@@ -545,27 +547,25 @@ impl DynamicGrpcService {
     /// # Errors
     ///
     /// `UNAUTHENTICATED` when the token is invalid, expired or revoked, each refusal
-    /// recorded as `origin`'s.
+    /// recorded as `origin`'s, one whose session ended naming the principal the token names.
     // Reason: the `Err` variant is the gRPC response itself, as on `authenticate`.
     #[allow(clippy::result_large_err)]
     async fn validate_bearer(
         validator: &OidcValidator,
         admitter: &Admitter,
+        tenant_claim: &str,
         token: &str,
         origin: &Origin,
     ) -> std::result::Result<fraiseql_core::security::AuthenticatedUser, http::Response<TonicBody>>
     {
-        let refused =
-            || grpc_error_response(tonic::Code::Unauthenticated, "Invalid or expired token");
-        let user = validator.validate_token(token).await.map_err(|e| {
-            warn!(error = %e, "gRPC token validation failed");
-            audit::refused(&Refusal::from_token_error(&e), origin, AUTHENTICATE, None);
-            refused()
-        })?;
-        if admitter.check_session(&user, token, origin, AUTHENTICATE).await.is_err() {
-            return Err(refused());
-        }
-        Ok(user)
+        admitter
+            .authenticate_bearer(validator, tenant_claim, token, origin, AUTHENTICATE)
+            .await
+            .map(|admitted| admitted.user)
+            .map_err(|refused| {
+                warn!(?refused, "gRPC bearer token refused");
+                grpc_error_response(tonic::Code::Unauthenticated, "Invalid or expired token")
+            })
     }
 
     /// Turn a **validated** token's user into the principal this request dispatches

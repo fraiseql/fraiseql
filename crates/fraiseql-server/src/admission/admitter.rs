@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use fraiseql_core::security::{AuthenticatedUser, CostMeter, SecurityContext};
+use fraiseql_core::security::{CostMeter, OidcValidator, SecurityContext};
 
-use super::{AdmissionPolicy, Identified, Origin, Refusal, revocation};
+use super::{AdmissionPolicy, Identified, Origin, Refusal, bearer};
 use crate::{
     middleware::ClientAddress, tenancy::registry::TenantExecutorRegistry,
     token_revocation::TokenRevocationManager,
@@ -82,23 +82,27 @@ impl Admitter {
         self.cost_budgets.as_ref().is_some_and(|registry| registry.serves_tenants())
     }
 
-    /// Refuse a validated bearer token whose session has been revoked, recorded as
-    /// `origin`'s at `step`.
+    /// Admit a call's bearer `token` from `origin` through admission's bearer step: `validator`
+    /// checks it, the revocation store this admitter holds checks its session, and a
+    /// refusal is recorded at `step`, naming the principal the token names once it is valid.
     ///
     /// # Errors
     ///
-    /// [`Refusal::TokenRevoked`], also when the revocation store cannot answer.
-    pub async fn check_session(
+    /// The [`BearerRefusal`](bearer::BearerRefusal), recorded.
+    pub async fn authenticate_bearer(
         &self,
-        user: &AuthenticatedUser,
+        validator: &OidcValidator,
+        tenant_claim: &str,
         token: &str,
         origin: &Origin,
         step: &'static str,
-    ) -> Result<(), Refusal> {
-        revocation::check_revocation(self.revocation.as_ref(), user, token, || origin.clone(), step)
-            .await
-            .map(|_| ())
-            .map_err(|_| Refusal::TokenRevoked)
+    ) -> Result<bearer::Bearer, bearer::BearerRefusal> {
+        let check = bearer::BearerCheck {
+            validator,
+            revocation: self.revocation.as_ref(),
+            tenant_claim,
+        };
+        bearer::authenticate(check, token, origin, bearer::BearerSteps::at(step)).await
     }
 
     /// Identify a call whose principal the transport authenticated, from the client at

@@ -2042,7 +2042,16 @@ async fn cases_1_2_3_and_5a_refuse_on_every_transport() {
                 cell if driven(cell) => {
                     let answer = answer(&rig, row.door, caller, target).await;
                     assert_cell(row, case, cell, &answer);
-                    let naming: &[&str] = if case == 4 { &[ACTIVE, OTHER] } else { &[] };
+                    // A door that answers a valid token's ended session names the
+                    // principal it names: its tenant is `ACTIVE`'s. A door that never
+                    // reads the access cookie admits no token from it, and names none.
+                    let ended =
+                        matches!(cell, Status(_, SESSION_ENDED) | FlightRefused(_, SESSION_ENDED));
+                    let naming: &[&str] = match case {
+                        _ if ended => &[ACTIVE],
+                        4 => &[ACTIVE, OTHER],
+                        _ => &[],
+                    };
                     check_audit(row, case, naming, &mut failures);
                 },
                 other => {

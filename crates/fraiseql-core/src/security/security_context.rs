@@ -115,6 +115,21 @@ pub trait IdentityEnricher: Send + Sync {
     fn enrich<'a>(&'a self, ctx: &'a mut SecurityContext) -> BoxFuture<'a, EnrichmentOutcome>;
 }
 
+/// The validation of a bearer token, for a crate that cannot depend on the server: its
+/// signature, issuer, audience and expiry.
+///
+/// The implementation lives in `fraiseql-server`, as admission's bearer step, which every
+/// transport validates a bearer token through; this is the seam Arrow Flight's handshake
+/// calls, as it calls [`TokenRevocationCheck`] for the token's session. It records nothing:
+/// the transport that answers the call records its refusal.
+pub trait BearerAdmission: Send + Sync {
+    /// The user `token` names, or why it does not validate.
+    fn validate<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<AuthenticatedUser, crate::security::SecurityError>>;
+}
+
 /// Whether a token the caller has already validated is still admissible: the revocation
 /// store's verdict on its `jti`, and on its subject's revoke-all epoch.
 ///

@@ -770,7 +770,9 @@ impl Server {
             if service.has_session_secret() {
                 if let Some(ref validator) = oidc_validator {
                     info!("Enabling OIDC authentication for Arrow Flight");
-                    service.set_oidc_validator(validator.clone());
+                    service.set_bearer_admission(crate::admission::flight::bearer_admission(
+                        Arc::clone(validator),
+                    ));
                 } else {
                     info!("Arrow Flight initialized without authentication (dev mode)");
                 }

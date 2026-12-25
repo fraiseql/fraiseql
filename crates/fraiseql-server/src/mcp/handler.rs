@@ -8,10 +8,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use fraiseql_core::{
-    schema::CompiledSchema,
-    security::{AuthenticatedUser, OidcValidator, SecurityError},
-};
+use fraiseql_core::{schema::CompiledSchema, security::OidcValidator};
 use rmcp::{
     ServerHandler,
     model::{
@@ -82,28 +79,20 @@ async fn caller_principal(
     let principal = match (principal, validator, token) {
         (Some(principal), _, _) => Some(principal),
         (None, Some(validator), Some(token)) => {
-            let user = validator.validate(&token).await.map_err(|e| {
-                tracing::warn!(error = %e, "MCP token validation failed");
-                let refusal = Refusal::from_token_error(&e);
-                admission::audit::refused(&refusal, &origin, "validate", None);
-                refusal
-            })?;
-            // A valid signature is not a live session.
-            let session = admission::Origin::new(
-                origin.address().to_string(),
-                Some(&fraiseql_core::security::SecurityContext::from_token_claims(
-                    &user,
-                    request_id.clone(),
-                    Some(tenant_claim),
-                )),
-            );
-            admission::check_revocation(state, &user, &token, &session).await.inspect_err(
-                |_| {
-                    tracing::debug!(user_id = %user.user_id, "MCP Bearer token is revoked");
-                },
-            )?;
+            let check = admission::bearer::BearerCheck {
+                validator: validator.oidc(),
+                revocation: state.revocation_manager.as_ref(),
+                tenant_claim,
+            };
+            let steps = admission::bearer::BearerSteps {
+                validate:   "validate",
+                revocation: "check_revocation",
+            };
+            let admitted = admission::bearer::authenticate(check, &token, &origin, steps)
+                .await
+                .map_err(|refused| Refusal::from(&refused))?;
             Some(fraiseql_core::security::SecurityContext::from_token_claims(
-                &user,
+                &admitted.user,
                 request_id,
                 Some(tenant_claim),
             ))
@@ -174,15 +163,10 @@ impl std::fmt::Debug for McpTokenValidator {
 }
 
 impl McpTokenValidator {
-    /// Validate a bare Bearer credential into an [`AuthenticatedUser`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the validator's error rendered as a string (logged, never sent
-    /// to the client verbatim).
-    async fn validate(&self, token: &str) -> Result<AuthenticatedUser, SecurityError> {
+    /// The validator admission's bearer step checks a Bearer credential with.
+    fn oidc(&self) -> &OidcValidator {
         match self {
-            Self::Oidc(v) => v.validate_token(token).await,
+            Self::Oidc(validator) => validator,
         }
     }
 }

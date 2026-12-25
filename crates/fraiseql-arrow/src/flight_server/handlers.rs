@@ -300,7 +300,7 @@ impl SessionGate {
     }
 
     /// Refuse a token the revocation store no longer admits, recorded as a revoked
-    /// `credential`.
+    /// `credential`. The record names the principal the token names, and its tenant.
     ///
     /// The one place Flight consults the store: the handshake asks about the bearer token
     /// it is about to open a session for, and [`admit_session`](Self::admit_session) asks about the
@@ -312,16 +312,22 @@ impl SessionGate {
     pub(super) async fn revocation_refusal(
         &self,
         source: &super::SessionSource,
-        sub: &str,
+        user: &fraiseql_core::security::AuthenticatedUser,
         credential: super::Credential,
     ) -> Result<(), Status> {
         let Some(check) = self.revocation_check.as_ref() else {
             return Ok(());
         };
-        check.check(source.jti.as_deref(), sub, source.iat).await.map_err(|refusal| {
-            self.record(super::CallRefusal::Revoked(credential), None);
-            Status::unauthenticated(refusal)
-        })
+        check
+            .check(source.jti.as_deref(), &user.user_id.0, source.iat)
+            .await
+            .map_err(|refusal| {
+                self.record(
+                    super::CallRefusal::Revoked(credential),
+                    Some(&self.session_principal(user)),
+                );
+                Status::unauthenticated(refusal)
+            })
     }
 
     /// The principal of a session token, admitted: a valid session whose source token the
@@ -356,8 +362,7 @@ impl SessionGate {
                 );
             }
         })?;
-        self.revocation_refusal(&source, &user.user_id.0, super::Credential::Session)
-            .await?;
+        self.revocation_refusal(&source, &user, super::Credential::Session).await?;
         // Charged to the user once the session is admitted, as HTTP and gRPC charge a
         // verified caller: to the user, not also to the address it shares.
         if let Some(limit) = self.call_limit.as_ref() {

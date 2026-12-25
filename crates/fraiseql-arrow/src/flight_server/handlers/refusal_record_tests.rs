@@ -151,7 +151,7 @@ async fn a_session_past_its_validity_is_recorded_as_expired() {
 }
 
 #[tokio::test]
-async fn a_session_whose_source_is_revoked_is_recorded() {
+async fn a_session_whose_source_has_ended_is_recorded_as_its_principal() {
     let mut svc = service();
     svc.set_revocation_check(Arc::new(EveryTokenRevoked));
     let (svc, recorded) = recording(svc);
@@ -160,7 +160,11 @@ async fn a_session_whose_source_is_revoked_is_recorded() {
     assert!(gate.admit_call(&request).await.is_err());
     assert_eq!(
         taken(&recorded),
-        [(CallRefusal::Revoked(Credential::Session), "192.0.2.65".to_string(), None)]
+        [(
+            CallRefusal::Revoked(Credential::Session),
+            "192.0.2.65".to_string(),
+            Some("flight-test".to_string())
+        )]
     );
 }
 

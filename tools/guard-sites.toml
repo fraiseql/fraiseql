@@ -628,63 +628,44 @@ reason = "writes are the trusted source scheduler's, which stamps the tenant; no
 # ── Sites ────────────────────────────────────────────────────────────────────────────
 
 [[site]]
-id = "session.http.optional"
+id = "session.http"
 file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
-function = "oidc_auth_middleware"
-anchor = "revocation::check_revocation(\n                        auth_state.revocation.as_ref(),"
-mutant = "revocation::check_revocation(\n                        None,"
-killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
-shard = "matrix"
-
-[[site]]
-id = "session.http.required"
-file = "crates/fraiseql-server/src/middleware/oidc_auth.rs"
-function = "authenticate_required"
-anchor = "match revocation::check_revocation(\n                auth_state.revocation.as_ref(),"
-mutant = "match revocation::check_revocation(\n                None,"
+function = "admit_bearer"
+anchor = "revocation:   auth_state.revocation.as_ref(),"
+mutant = "revocation:   None,"
 killers = [
+  "cases_1_2_3_and_5a_refuse_on_every_transport",
   "a_revoked_token_is_refused_on_the_required_plane",
   "a_revoke_all_is_honoured_on_the_required_plane",
   "a_revoked_token_is_refused_on_the_admin_plane",
 ]
-shard = "server-lib-auth"
+shard = "matrix"
 
 [[site]]
 id = "session.mcp"
 file = "crates/fraiseql-server/src/mcp/handler.rs"
 function = "caller_principal"
-anchor = "admission::check_revocation(state, &user, &token, &session).await.inspect_err"
-mutant = "{ let _ = &session; Ok::<(), crate::admission::Refusal>(()) }.inspect_err"
+anchor = "revocation: state.revocation_manager.as_ref(),"
+mutant = "revocation: None,"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
-
 [[site]]
 id = "session.storage"
 file = "crates/fraiseql-server/src/server/routing/extensions.rs"
 function = "identify_storage_caller"
-anchor = "admission::check_revocation(\n                state,\n                &user,\n                &token,\n                &origin.as_principal(Some(&principal)),\n            )\n            .await"
-mutant = "async { Ok::<(), crate::admission::Refusal>(()) }\n            .await"
+anchor = "revocation: state.revocation_manager.as_ref(),"
+mutant = "revocation: None,"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
 [[site]]
-id = "session.grpc"
-file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
-function = "validate_bearer"
-anchor = "if admitter.check_session(&user, token, origin, AUTHENTICATE).await.is_err() {"
-mutant = "if false && admitter.check_session(&user, token, origin, AUTHENTICATE).await.is_err() {"
-killers = ["refusal_cells::a_token_whose_session_was_ended_is_unauthenticated"]
-shard = "grpc"
-
-[[site]]
 id = "session.admitter"
 file = "crates/fraiseql-server/src/admission/admitter.rs"
-function = "check_session"
-anchor = "revocation::check_revocation(self.revocation.as_ref(), user, token, || origin.clone(), step)"
-mutant = "revocation::check_revocation(None, user, token, || origin.clone(), step)"
+function = "authenticate_bearer"
+anchor = "revocation: self.revocation.as_ref(),"
+mutant = "revocation: None,"
 killers = ["refusal_cells::a_token_whose_session_was_ended_is_unauthenticated"]
 shard = "grpc"
-
 [[site]]
 id = "cost-meter.admitter"
 file = "crates/fraiseql-server/src/admission/admitter.rs"
@@ -704,14 +685,22 @@ killers = ["a_tenants_rest_reads_are_charged_to_its_cost_window"]
 shard = "tenant-rest"
 
 [[site]]
-id = "session.admission"
-file = "crates/fraiseql-server/src/admission/mod.rs"
-function = "check_revocation"
-anchor = "revocation::check_revocation(\n        state.revocation_manager.as_ref(),"
-mutant = "revocation::check_revocation(\n        None,"
+id = "session.bearer"
+file = "crates/fraiseql-server/src/admission/bearer.rs"
+function = "admit_validated"
+anchor = "revocation::check_revocation(check.revocation, &user, token, session, steps.revocation)"
+mutant = "revocation::check_revocation(None, &user, token, session, steps.revocation)"
 killers = ["cases_1_2_3_and_5a_refuse_on_every_transport"]
 shard = "matrix"
 
+[[site]]
+id = "audit.bearer.principal"
+file = "crates/fraiseql-server/src/admission/audit.rs"
+function = "naming_bearer"
+anchor = "self.as_principal(Some(&principal))"
+mutant = "{ let _ = &principal; self.clone() }"
+killers = ["a_token_whose_session_was_ended_is_recorded"]
+shard = "server-lib-credential"
 [[site]]
 id = "dispatch.graphql"
 file = "crates/fraiseql-server/src/routes/graphql/handler.rs"
@@ -5556,17 +5545,13 @@ killers = ["a_call_with_no_credential_is_recorded"]
 shard = "grpc"
 
 [[site]]
-id = "audit.grpc.token"
-file = "crates/fraiseql-server/src/routes/grpc/mod.rs"
-function = "validate_bearer"
-anchor = "audit::refused(&Refusal::from_token_error(&e), origin, AUTHENTICATE, None);"
-mutant = "let _ = (&e, origin);"
-killers = [
-  "a_credential_that_is_not_a_token_is_recorded",
-  "an_expired_token_is_recorded",
-]
-shard = "grpc"
-
+id = "audit.bearer.token"
+file = "crates/fraiseql-server/src/admission/bearer.rs"
+function = "admit_validated"
+anchor = "audit::refused(&Refusal::from_token_error(&error), origin, steps.validate, None);"
+mutant = "let _ = (&error, origin);"
+killers = ["a_token_that_does_not_validate_is_recorded"]
+shard = "server-lib-credential"
 [[site]]
 id = "audit.revocation"
 file = "crates/fraiseql-server/src/admission/revocation.rs"
@@ -5652,11 +5637,22 @@ shard = "arrow-lib-refusal-records"
 id = "audit.flight.revoked"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
 function = "revocation_refusal"
-anchor = 'self.record(super::CallRefusal::Revoked(credential), None);'
-mutant = 'let _ = credential;'
-killers = ["a_session_whose_source_is_revoked_is_recorded"]
+anchor = """self.record(
+                    super::CallRefusal::Revoked(credential),
+                    Some(&self.session_principal(user)),
+                );"""
+mutant = "let _ = (credential, user);"
+killers = ["a_session_whose_source_has_ended_is_recorded_as_its_principal"]
 shard = "arrow-lib-refusal-records"
 
+[[site]]
+id = "audit.flight.ended_principal"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "revocation_refusal"
+anchor = "Some(&self.session_principal(user)),"
+mutant = "{ let _ = user; None },"
+killers = ["a_session_whose_source_has_ended_is_recorded_as_its_principal"]
+shard = "arrow-lib-refusal-records"
 [[site]]
 id = "audit.flight.identity_denied"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
@@ -5688,11 +5684,10 @@ shard = "flight-audit"
 id = "audit.flight.handshake_revoked"
 file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
 function = "handshake"
-anchor = 'gate.revocation_refusal(&source, &authenticated_user.user_id.0, Credential::Bearer)'
-mutant = 'gate.revocation_refusal(&source, &authenticated_user.user_id.0, Credential::Session)'
+anchor = 'gate.revocation_refusal(&source, &authenticated_user, Credential::Bearer)'
+mutant = 'gate.revocation_refusal(&source, &authenticated_user, Credential::Session)'
 killers = ["each_handshake_refusal_is_recorded_once_naming_its_client"]
 shard = "flight-audit"
-
 [[site]]
 id = "credential.flight.handshake-classified"
 file = "crates/fraiseql-arrow/src/flight_server/handlers/metadata.rs"
@@ -5796,7 +5791,6 @@ killers = [
   "the_secret_headers_are_the_service_account_and_the_configured_api_key_header",
 ]
 shard = "server-lib-http-cache-secrets"
-
 
 [[site]]
 id = "http-cache.rest-router-secret-headers"

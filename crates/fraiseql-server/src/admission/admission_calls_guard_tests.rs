@@ -23,6 +23,7 @@ const NAMES: &[&str] = &[
     "registry_cost_meter",
     "tenant_cost_meter",
     "check_claims",
+    "validate_token",
 ];
 
 /// The methods that read a header by name, and the ones that write one.

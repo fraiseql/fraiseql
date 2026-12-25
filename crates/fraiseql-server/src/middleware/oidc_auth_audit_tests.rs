@@ -1,6 +1,8 @@
 //! Each credential refusal the OIDC layer makes writes one `auth_failure` record, naming
-//! the client address and no principal: on the data plane ([`oidc_auth_middleware`]) and on
-//! the required plane ([`required_auth_middleware`]), one cell per place it refuses.
+//! the client address: on the data plane ([`oidc_auth_middleware`]) and on the required
+//! plane ([`required_auth_middleware`]), one cell per place it refuses. A refusal before a
+//! token validates names no principal; a valid token whose session ended names the
+//! principal it names.
 #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
 
 use std::{net::SocketAddr, sync::Arc};
@@ -62,16 +64,21 @@ struct Answer {
     records:  Vec<String>,
     /// Each record's context.
     contexts: Vec<String>,
+    /// Each record's subject.
+    subjects: Vec<Option<String>>,
     /// Each record, whole, as its `Debug` form prints it.
     printed:  Vec<String>,
 }
 
-/// Send a request carrying `headers` through `plane` from [`PEER`]. Every record it writes
-/// names the client address and nothing else.
+/// Send a request carrying `headers` through `plane` from [`PEER`], refused before a token
+/// validates. Every record it writes names the client address and no principal.
 async fn send(idp: &TestIdp, plane: Plane, headers: &[(&str, String)]) -> Answer {
     let answer = send_from(idp, plane, PEER, headers).await;
     for context in &answer.contexts {
         assert_eq!(context, &format!("peer_ip=\"{PEER}\""), "{plane:?}");
+    }
+    for subject in &answer.subjects {
+        assert_eq!(subject, &None, "{plane:?}: no principal authenticated");
     }
     answer
 }
@@ -94,9 +101,6 @@ async fn send_from(idp: &TestIdp, plane: Plane, peer: &str, headers: &[(&str, St
     captured::take_entries();
     let status = app.oneshot(request).await.unwrap().status();
     let entries = captured::take_entries();
-    for entry in &entries {
-        assert_eq!(entry.subject, None, "{plane:?}: no principal authenticated");
-    }
     Answer {
         status,
         records: entries
@@ -106,6 +110,7 @@ async fn send_from(idp: &TestIdp, plane: Plane, peer: &str, headers: &[(&str, St
             })
             .collect(),
         contexts: entries.iter().filter_map(|e| e.context.clone()).collect(),
+        subjects: entries.iter().map(|e| e.subject.clone()).collect(),
         printed: entries.iter().map(|e| format!("{e:?}")).collect(),
     }
 }
@@ -137,15 +142,23 @@ async fn a_token_that_does_not_validate_is_recorded() {
     refused_with(&PLANES, &invalid, "auth_failure@authenticate/jwt_token").await;
 }
 
-/// The ended session is recorded; the same subject's live one is served, with no record.
+/// The ended session is recorded, naming the principal its valid token names and that
+/// principal's tenant; the same subject's live one is served, with no record.
 #[tokio::test]
 async fn a_token_whose_session_was_ended_is_recorded() {
     let idp = TestIdp::start().await;
+    let token = idp.mint(&idp.claims("alice").set("jti", "j-ended").set("tenant_id", "t-ended"));
     for plane in PLANES {
-        let ended = [("authorization", format!("Bearer {}", idp.token("alice", "j-ended")))];
-        let answer = send(&idp, plane, &ended).await;
+        let ended = [("authorization", format!("Bearer {token}"))];
+        let answer = send_from(&idp, plane, PEER, &ended).await;
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?}");
         assert_eq!(answer.records, ["auth_failure@authenticate/jwt_token"], "{plane:?}");
+        assert_eq!(answer.subjects, [Some("alice".to_string())], "{plane:?}");
+        assert_eq!(
+            answer.contexts,
+            [format!("peer_ip=\"{PEER}\"; tenant=\"t-ended\"")],
+            "{plane:?}"
+        );
 
         let live = [("authorization", format!("Bearer {}", idp.token("alice", "j-live")))];
         let answer = send(&idp, plane, &live).await;
@@ -231,14 +244,15 @@ async fn the_record_names_the_client_as_the_rate_limiter_resolves_it() {
 
 /// No record carries a byte of the credential presented: an unsigned bearer, a signed one
 /// whose session was ended, the same token in the access cookie, and a service-account
-/// secret beside a bearer, each holding a unique marker.
+/// secret beside a bearer, each holding a unique marker. The ended session's record names
+/// the principal its token names, so its marker is in a claim no record reads.
 #[tokio::test]
 async fn no_record_carries_the_credential_presented() {
     const MARKER: &str = "qz7Marker4vX";
     let idp = TestIdp::start().await;
     let signed = idp.token("alice", "j-ended");
     let signature = signed.rsplit('.').next().unwrap().to_string();
-    let ended = idp.mint(&idp.claims(MARKER).set("jti", "j-ended"));
+    let ended = idp.mint(&idp.claims("alice").set("jti", "j-ended").set("note", MARKER));
     let cases: [(&[Plane], Vec<(&str, String)>, &str); 5] = [
         (&PLANES, vec![("authorization", format!("Bearer {MARKER}"))], MARKER),
         (&PLANES, vec![("authorization", format!("Bearer {signed}"))], &signature),
@@ -255,7 +269,7 @@ async fn no_record_carries_the_credential_presented() {
     ];
     for (planes, headers, secret) in &cases {
         for &plane in *planes {
-            let answer = send(&idp, plane, headers).await;
+            let answer = send_from(&idp, plane, PEER, headers).await;
             assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{plane:?} {headers:?}");
             assert!(!answer.printed.is_empty(), "{plane:?}: the refusal is recorded");
             for printed in &answer.printed {
@@ -333,4 +347,101 @@ async fn an_optional_plane_refuses_a_header_that_is_not_visible_ascii() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].error_message.as_deref(), Some(super::MALFORMED), "{records:?}");
+}
+
+/// What the rate limiter validated is admitted, not validated again: an answer left in the
+/// request for this token by this layer's validator is the one the request is admitted by.
+/// Here it says the token does not validate, so the live token is refused and recorded;
+/// left for another token, or by another validator, it is not read and the token is served.
+#[tokio::test]
+async fn the_auth_layer_admits_the_answer_the_limiter_left() {
+    use fraiseql_core::security::SecurityError;
+
+    use crate::admission::bearer::Validated;
+
+    let idp = TestIdp::start().await;
+    let token = idp.token("alice", "j-live");
+    let state = auth_state(&idp).await;
+    let other_validator = idp.validator(true);
+    let refused = Err(SecurityError::InvalidToken);
+    for (left, status, records) in [
+        (
+            Validated::answered(&state.validator, &token, refused.clone()),
+            StatusCode::UNAUTHORIZED,
+            1,
+        ),
+        (
+            Validated::answered(&state.validator, "another", refused.clone()),
+            StatusCode::OK,
+            0,
+        ),
+        (
+            Validated::answered(&other_validator, &token, refused.clone()),
+            StatusCode::OK,
+            0,
+        ),
+    ] {
+        let app = Router::new()
+            .route("/", get(|| async { "served" }))
+            .layer(from_fn_with_state(state.clone(), oidc_auth_middleware));
+        let mut request = Request::builder()
+            .uri("/")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(format!("{PEER}:443").parse::<SocketAddr>().unwrap()));
+        request.extensions_mut().insert(left);
+        captured::take_entries();
+        assert_eq!(app.oneshot(request).await.unwrap().status(), status);
+        assert_eq!(captured::take_entries().len(), records);
+    }
+}
+
+/// Behind the rate limiter, a token that does not validate is refused and recorded once;
+/// the same token over the address's limit is refused `429` by the limiter and recorded by
+/// nothing, so a stream of such requests over the limit writes no record each.
+#[tokio::test]
+async fn a_token_refused_by_the_rate_limit_writes_no_auth_record() {
+    use axum::Extension;
+
+    use crate::middleware::rate_limit::{
+        RateLimitConfig, RateLimiter, VerifiedSubject, rate_limit_middleware,
+    };
+
+    let idp = TestIdp::start().await;
+    let state = auth_state(&idp).await;
+    let limiter = Arc::new(RateLimiter::new(RateLimitConfig {
+        enabled: true,
+        rps_per_ip: 1,
+        rps_per_user: 1,
+        burst_size: 1,
+        ..RateLimitConfig::default()
+    }));
+    let subject = Arc::new(VerifiedSubject::Oidc(Arc::clone(&state.validator)));
+    let app = Router::new()
+        .route("/", get(|| async { "served" }))
+        .layer(from_fn_with_state(state, oidc_auth_middleware))
+        .layer(axum::middleware::from_fn(rate_limit_middleware))
+        .layer(Extension(limiter))
+        .layer(Extension(subject));
+    let send = || {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .uri("/")
+                .header("authorization", "Bearer not-a-token")
+                .body(Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(format!("{PEER}:443").parse::<SocketAddr>().unwrap()));
+            captured::take_entries();
+            let status = app.oneshot(request).await.unwrap().status();
+            (status, captured::take_entries().len())
+        }
+    };
+    assert_eq!(send().await, (StatusCode::UNAUTHORIZED, 1), "under the limit");
+    assert_eq!(send().await, (StatusCode::TOO_MANY_REQUESTS, 0), "over the limit");
 }

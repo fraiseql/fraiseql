@@ -273,7 +273,7 @@ fn forwarded_client<'h>(
 /// Returns `RateLimitExceeded` if the per-path, per-user, or per-IP rate limit is exceeded.
 #[allow(clippy::cognitive_complexity)] // Reason: multi-dimension rate limiting (per-path, per-user, per-IP) with config lookups
 pub async fn rate_limit_middleware(
-    req: Request<Body>,
+    mut req: Request<Body>,
     next: Next,
 ) -> Result<Response, RateLimitExceeded> {
     // Get or create rate limiter from state
@@ -318,10 +318,15 @@ pub async fn rate_limit_middleware(
     // `None` buckets on the IP — infrastructure-derived, and not inflatable by the
     // caller. gRPC has kept its per-user limit throughout, because it authenticates
     // first.
-    let verified_subject = match req.extensions().get::<Arc<VerifiedSubject>>() {
-        Some(identity) => identity.subject(req.headers()).await,
+    let validated = match req.extensions().get::<Arc<VerifiedSubject>>().cloned() {
+        Some(identity) => identity.validated(req.headers()).await,
         None => None,
     };
+    let verified_subject = validated.as_ref().and_then(|v| v.subject().map(str::to_owned));
+    // The auth layer admits this answer rather than asking the validator again.
+    if let Some(validated) = validated {
+        req.extensions_mut().insert(validated);
+    }
 
     // ── Per-user limit, or per-IP ─────────────────────────────────────────
     //

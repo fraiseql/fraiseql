@@ -31,15 +31,14 @@ mod admitted;
 #[cfg(feature = "grpc")]
 mod admitter;
 pub mod audit;
+pub mod bearer;
 pub mod credential;
 #[cfg(feature = "arrow")]
 pub(crate) mod flight;
 pub(crate) mod revocation;
 
 use axum::http::HeaderMap;
-use fraiseql_core::security::{
-    AuthenticatedUser, EnrichmentOutcome, SecurityContext, SecurityError,
-};
+use fraiseql_core::security::{EnrichmentOutcome, SecurityContext, SecurityError};
 use fraiseql_error::FraiseQLError;
 
 #[cfg(feature = "grpc")]
@@ -292,31 +291,6 @@ pub fn service_account(
         },
         SaAuth::NoSecret | SaAuth::Unmatched => Ok(None),
     }
-}
-
-/// Refuse a validated bearer token whose session has been revoked: by its `jti`, or by a
-/// "revoke all sessions" that postdates its `iat`.
-///
-/// # Errors
-///
-/// [`Refusal::TokenRevoked`], also when the revocation store cannot answer, recorded as
-/// from `origin`.
-pub async fn check_revocation(
-    state: &AppState,
-    user: &AuthenticatedUser,
-    token: &str,
-    origin: &Origin,
-) -> Result<(), Refusal> {
-    revocation::check_revocation(
-        state.revocation_manager.as_ref(),
-        user,
-        token,
-        || origin.clone(),
-        "check_revocation",
-    )
-    .await
-    .map(|_| ())
-    .map_err(|_| Refusal::TokenRevoked)
 }
 
 /// A request whose principal is known: authenticated, stamped and enriched.
