@@ -1,0 +1,10 @@
+# Transcribed from graphql-js v17.1.0 src/execution/__tests__/directives-test.ts
+# (`schema`, built there in code). MIT, (c) GraphQL Contributors: see ../NOTICE.md.
+schema {
+  query: TestType
+}
+
+type TestType {
+  a: String
+  b: String
+}

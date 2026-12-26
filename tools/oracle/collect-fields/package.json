@@ -1,0 +1,14 @@
+{
+  "name": "fraiseql-oracle-collect-fields",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Oracle for FraiseQL's selection normaliser: graphql-js (the GraphQL reference implementation) answers each case, and FraiseQL's normaliser must answer it the same.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "graphql": "17.1.0"
+  }
+}

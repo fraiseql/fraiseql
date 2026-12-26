@@ -8,6 +8,22 @@ import (
 	"dagger/fraiseql-ci/internal/dagger"
 )
 
+// collectFieldsNodeVersion / collectFieldsNodeSHA256 pin the Node the selection-tree oracle's
+// stale check runs on (tools/oracle/collect-fields). Node 22.24.0: graphql 17.1 needs
+// Node >=22; the distro has 18. The checksum is a literal, never fetched at run time: it is
+// the sha256 of node-v22.24.0-linux-x64.tar.xz, cross-checked when pinned against the line of
+// the GPG-signed SHASUMS256.txt.asc (Good signature, release key 5BE8A3F6…B168D356 from
+// nodejs/release-keys). A bump re-does that check.
+const (
+	collectFieldsNodeVersion = "22.24.0"
+	collectFieldsNodeSHA256  = "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+)
+
+// collectFieldsCheck is the stale check itself, run in tools/oracle/collect-fields. The
+// Makefile's oracle-collect-fields-check runs the same command from COLLECT_FIELDS_CHECK.
+// SYNC: COLLECT_FIELDS_CHECK in the Makefile.
+const collectFieldsCheck = "npm ci --no-audit --no-fund --ignore-scripts >/dev/null && node generate.mjs --check"
+
 // GraphqlJsOracle runs the graphql-js differential oracle (tools/oracle/graphql-js):
 // FraiseQL and graphql-js, the GraphQL reference implementation, answer the same
 // targeted and seeded-random documents over the same schema and rows, and every
@@ -18,6 +34,11 @@ import (
 // `selftest` runs the oracle's own RED proof instead: each gate site must fail when the
 // baseline is changed by one entry, and a proxy that makes the server execute one class
 // of invalid document, or return one wrong value, must be reported as exactly that.
+//
+// Before the differential, the selection-tree oracle's answers are checked: graphql-js,
+// at the version tools/oracle/collect-fields pins, must answer its cases exactly as
+// expected.json records, which crates/fraiseql-core/tests/selection_tree_oracle.rs holds
+// the normaliser to (`generate.mjs --check`). It runs on collectFieldsNodeVersion.
 //
 // The binaries come from smokeBinaries: debug, at rustMsrv. The baseline is blessed
 // with that build shape, and the Makefile's oracle-graphql-js targets build it the same
@@ -46,6 +67,12 @@ func (m *FraiseqlCi) GraphqlJsOracle(
 	}
 	script := strings.Join([]string{
 		"set -e",
+		"echo '### oracle: selection tree (expected.json is what graphql-js answers)'",
+		"node22=node-v" + collectFieldsNodeVersion + "-linux-x64",
+		"curl -fsSL -o /tmp/node22.tar.xz https://nodejs.org/dist/v" + collectFieldsNodeVersion + "/${node22}.tar.xz",
+		"echo \"" + collectFieldsNodeSHA256 + "  /tmp/node22.tar.xz\" | sha256sum -c -",
+		"mkdir -p /opt/node22 && tar xJf /tmp/node22.tar.xz -C /opt/node22 --strip-components=1",
+		"(cd tools/oracle/collect-fields && export PATH=/opt/node22/bin:$PATH && node --version && " + collectFieldsCheck + ")",
 		"echo \"### node: $(node --version) / npm: $(npm --version)\"",
 		"echo '### oracle: graphql-js differential'",
 		"bash tools/oracle/graphql-js/run.sh" + args,

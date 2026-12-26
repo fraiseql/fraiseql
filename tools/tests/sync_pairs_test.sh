@@ -3,7 +3,8 @@
 #
 # Each case copies the Makefile and .dagger/*.go into a scratch tree, changes one thing,
 # and runs the gate there. One mutation per pair, on either side: a build profile, a
-# feature, a binary. Then a SYNC: line no pair covers, and a pair whose Makefile target
+# feature, a binary. For the command pair, a changed value on either side and either side
+# back to its own copy. Then a SYNC: line no pair covers, and a pair whose Makefile target
 # runs no build. The unchanged copy must pass, so a RED is the mutation's.
 set -uo pipefail
 
@@ -72,6 +73,22 @@ expect 1 "concurrency oracle: .dagger/oracle_concurrency.go concurrencyOracleBin
 new_case cc-nobuild
 mutate Makefile 's.replace("oracle-concurrency-server:\n\t@cargo build -p fraiseql-cli --bin fraiseql-cli\n\t@cargo build -p fraiseql-server --bin fraiseql-server --features $(ORACLE_CONCURRENCY_FEATURES)\n", "oracle-concurrency-server:\n", 1)'
 expect 1 "concurrency oracle: no cargo build in the Makefile target" "concurrency: a Makefile target that builds nothing"
+
+new_case st-go-const
+mutate .dagger/oracle.go 's.replace("const collectFieldsCheck = \"npm ci --no-audit --no-fund --ignore-scripts", "const collectFieldsCheck = \"npm ci --no-audit --no-fund", 1)'
+expect 1 "selection-tree oracle: .dagger/oracle.go collectFieldsCheck and Makefile COLLECT_FIELDS_CHECK hold different commands" "selection tree: the Dagger constant drops a flag"
+
+new_case st-make-var
+mutate Makefile 's.replace("COLLECT_FIELDS_CHECK := npm ci", "COLLECT_FIELDS_CHECK := npm install", 1)'
+expect 1 "selection-tree oracle: .dagger/oracle.go collectFieldsCheck and Makefile COLLECT_FIELDS_CHECK hold different commands" "selection tree: the Makefile variable runs another command"
+
+new_case st-make-inline
+mutate Makefile 's.replace("\t@cd tools/oracle/collect-fields && $(COLLECT_FIELDS_CHECK)\n", "\t@cd tools/oracle/collect-fields && node generate.mjs --check\n", 1)'
+expect 1 "selection-tree oracle: Makefile oracle-collect-fields-check does not run \$(COLLECT_FIELDS_CHECK)" "selection tree: the Makefile target goes back to its own copy"
+
+new_case st-go-inline
+mutate .dagger/oracle.go 's.replace("node --version && \" + collectFieldsCheck + \")\",", "node --version && node generate.mjs --check)\",", 1)'
+expect 1 "selection-tree oracle: .dagger/oracle.go GraphqlJsOracle does not run collectFieldsCheck" "selection tree: the Dagger step goes back to its own copy"
 
 new_case uncovered
 mutate Makefile 's + "\n# SYNC: somethingElse in .dagger/main.go.\n"'

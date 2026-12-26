@@ -52,6 +52,7 @@ help:
 	@echo "Oracles:"
 	@echo "  make oracle-graphql-js  - FraiseQL vs graphql-js on the same documents, gated by its baseline (Docker)"
 	@echo "  make oracle-graphql-js-selftest - Prove that oracle's gate goes red on each kind of change"
+	@echo "  make oracle-collect-fields-check - The selection-tree oracle's expected.json is what graphql-js answers (Node 22+)"
 	@echo "  make oracle-graphql-js-bless - Re-record that oracle's baseline, with the same build"
 	@echo "  make oracle-transports  - Every transport vs POST /graphql on the same requests, gated by its baseline (Docker, uv)"
 	@echo "  make oracle-transports-selftest - Prove that oracle's gate goes red on each kind of change"
@@ -2882,12 +2883,19 @@ federation-compose-check:
 # change: `make oracle-graphql-js-bless` and commit the baseline. The baseline is only
 # valid for this build shape, so bless with it.
 # SYNC: smokeBinaries in .dagger/main.go.
-.PHONY: oracle-graphql-js oracle-graphql-js-selftest oracle-graphql-js-bless oracle-graphql-js-bins oracle-transports oracle-transports-selftest oracle-transports-server
+.PHONY: oracle-graphql-js oracle-graphql-js-selftest oracle-graphql-js-bless oracle-graphql-js-bins oracle-collect-fields-check oracle-transports oracle-transports-selftest oracle-transports-server
 oracle-graphql-js-bins:
 	@cargo build -p fraiseql-cli --bin fraiseql-cli
 	@cargo build -p fraiseql-server --bin fraiseql-server
 
-oracle-graphql-js: oracle-graphql-js-bins
+# The selection-tree oracle's answers are what graphql-js answers (Node 22 or later).
+# GraphqlJsOracle in .dagger/oracle.go runs the same command before the differential.
+# SYNC: collectFieldsCheck in .dagger/oracle.go.
+COLLECT_FIELDS_CHECK := npm ci --no-audit --no-fund --ignore-scripts >/dev/null && node generate.mjs --check
+oracle-collect-fields-check:
+	@cd tools/oracle/collect-fields && $(COLLECT_FIELDS_CHECK)
+
+oracle-graphql-js: oracle-graphql-js-bins oracle-collect-fields-check
 	@bash tools/oracle/graphql-js/run.sh
 
 oracle-graphql-js-selftest: oracle-graphql-js-bins

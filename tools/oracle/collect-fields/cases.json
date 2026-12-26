@@ -1,0 +1,53 @@
+{
+  "note": "FraiseQL's own cases, run beside the vendored graphql-js documents. Each is answered by graphql-js in generate.mjs; the expected results are never written by hand.",
+  "cases": [
+    {
+      "id": "fraiseql#defer-per-member",
+      "title": "@defer at an abstract position applies to the members its fragment applies to (#2543)",
+      "schema": "fraiseql",
+      "document": "{ party { ... on Person @defer { name } ... on Org { name } } }"
+    },
+    {
+      "id": "fraiseql#defer-per-member-list",
+      "title": "@defer per member, over a list of every member",
+      "schema": "fraiseql",
+      "document": "{ parties { __typename ... on Person @defer(label: \"person\") { name email } ... on Org { name } } }"
+    },
+    {
+      "id": "fraiseql#interface-fragment-on-union",
+      "title": "a fragment on an interface the members implement, inside a union",
+      "schema": "fraiseql",
+      "document": "{ parties { ... on Node { id } ... on Org { members { id name } } } }"
+    },
+    {
+      "id": "fraiseql#node-members",
+      "title": "node: each member's own fragment, a shared key selected in both",
+      "schema": "fraiseql",
+      "document": "{ node { id ... on Person { name email } ... on Org { name members { email } } } }"
+    },
+    {
+      "id": "fraiseql#skip-include-variables",
+      "title": "@skip and @include from variables on fields, inline fragments and spreads",
+      "schema": "fraiseql",
+      "document": "query Q($a: Boolean!, $b: Boolean!) { people { id name @include(if: $a) ...Contact @skip(if: $b) ... on Person @include(if: $b) { email } } } fragment Contact on Person { email name }"
+    },
+    {
+      "id": "fraiseql#aliases-merge",
+      "title": "one field under two aliases, and one alias selected twice with merged subfields",
+      "schema": "fraiseql",
+      "document": "{ a: people { id } b: people { name } a: people { email } }"
+    },
+    {
+      "id": "fraiseql#nested-defer-labels",
+      "title": "a labelled @defer inside another, and a disabled one",
+      "schema": "fraiseql",
+      "document": "query Q($d: Boolean!) { party { ... on Org @defer(label: \"outer\") { name members { id ... @defer(label: \"inner\") { email } } } ... on Person @defer(if: $d, label: \"off\") { email } } }"
+    },
+    {
+      "id": "fraiseql#defer-and-not",
+      "title": "a key both deferred and not is delivered at once",
+      "schema": "fraiseql",
+      "document": "{ people { id ... @defer { id name } name } }"
+    }
+  ]
+}

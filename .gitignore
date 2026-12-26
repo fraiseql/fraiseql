@@ -154,6 +154,7 @@ tools/federation/node_modules/
 tools/tus-interop/node_modules/
 # graphql-js differential oracle deps (restored via `npm ci` from the committed lockfile)
 tools/oracle/graphql-js/node_modules/
+tools/oracle/collect-fields/node_modules/
 # cross-transport oracle venv (restored via `uv sync --frozen` from the committed lockfile)
 tools/oracle/transports/.venv/
 

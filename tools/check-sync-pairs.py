@@ -22,6 +22,11 @@ Each side must have at least one build command, and the two lists must be equal.
 side does after the build (copying the binaries out, starting the oracle) is not
 compared.
 
+A step that runs a command rather than a build is a COMMAND_PAIRS entry: a Go string
+constant and a Makefile `:=` variable hold the command. Their values must be equal, the
+Dagger function's script must use the constant, and the Makefile target's recipe must use
+`$(VAR)`, so neither side can go back to a copy of its own.
+
 Every `SYNC: ` line (a colon then a space; the `SYNC:*` feature-list tags are another
 mechanism) in `.dagger/*.go` and the Makefile must name something a pair in PAIRS
 covers. So a new `SYNC:` comment fails here until its pair is added.
@@ -64,6 +69,18 @@ PAIRS = [
     ),
 ]
 
+# (name, go file, go constant, go function that runs it, Makefile variable, Makefile target)
+COMMAND_PAIRS = [
+    (
+        "selection-tree oracle",
+        ".dagger/oracle.go",
+        "collectFieldsCheck",
+        "GraphqlJsOracle",
+        "COLLECT_FIELDS_CHECK",
+        "oracle-collect-fields-check",
+    ),
+]
+
 CANARY = "bash tools/ci-target-canary.sh -- build"
 
 
@@ -81,17 +98,21 @@ def go_consts(src: str) -> dict[str, str]:
     return dict(re.findall(r'^const (\w+) = "([^"]*)"', src, re.M))
 
 
-def go_builds(path: Path, func: str, consts: dict[str, str]) -> list[list[str]]:
+def go_script(path: Path, func: str) -> str:
+    """The body of `func`'s `strings.Join([]string{...})` script literal."""
     src = path.read_text()
     m = re.search(r"^func \(m \*FraiseqlCi\) " + re.escape(func) + r"\(.*?^}", src, re.M | re.S)
     if not m:
         raise SystemExit(f"✗ {path}: no function {func}")
-    body = m.group(0)
-    j = re.search(r"strings\.Join\(\[\]string\{(.*?)\n\t\}", body, re.S)
+    j = re.search(r"strings\.Join\(\[\]string\{(.*?)\n\t\}", m.group(0), re.S)
     if not j:
         raise SystemExit(f"✗ {path}: {func} has no strings.Join script")
+    return j.group(1)
+
+
+def go_builds(path: Path, func: str, consts: dict[str, str]) -> list[list[str]]:
     out = []
-    for raw in j.group(1).splitlines():
+    for raw in go_script(path, func).splitlines():
         raw = re.sub(r"\s*//.*$", "", raw).strip().rstrip(",")
         if not raw:
             continue
@@ -111,13 +132,21 @@ def go_builds(path: Path, func: str, consts: dict[str, str]) -> list[list[str]]:
     return out
 
 
-def make_builds(src: str, target: str) -> list[list[str]]:
-    variables = dict(re.findall(r"^([A-Z_][A-Z0-9_]*) :?= *(.*)$", src, re.M))
+def make_variables(src: str) -> dict[str, str]:
+    return dict(re.findall(r"^([A-Z_][A-Z0-9_]*) :?= *(.*)$", src, re.M))
+
+
+def make_recipe(src: str, target: str) -> str:
     m = re.search(r"^" + re.escape(target) + r":[^\n=]*\n((?:\t[^\n]*\n)*)", src, re.M)
     if not m:
         raise SystemExit(f"✗ Makefile: no target {target}")
+    return m.group(1)
+
+
+def make_builds(src: str, target: str) -> list[list[str]]:
+    variables = make_variables(src)
     out = []
-    for raw in m.group(1).splitlines():
+    for raw in make_recipe(src, target).splitlines():
         line = raw.strip().lstrip("@")
         line = re.sub(r"\$\(([A-Z_][A-Z0-9_]*)\)", lambda v: variables.get(v.group(1), v.group(0)), line)
         argv = build_argv(line)
@@ -144,7 +173,33 @@ def main() -> int:
         else:
             print(f"✓ {name}: {len(go)} build command(s) match")
 
+    variables = make_variables(makefile)
+    for name, go_file, const, func, var, target in COMMAND_PAIRS:
+        path = ROOT / go_file
+        consts = go_consts(path.read_text())
+        problems = []
+        if const not in consts:
+            problems.append(f"{go_file} has no string constant {const}")
+        if var not in variables:
+            problems.append(f"the Makefile has no variable {var}")
+        if not problems and consts[const] != variables[var].strip():
+            problems.append(f"{go_file} {const} and Makefile {var} hold different commands")
+        if not re.search(r"\b" + re.escape(const) + r"\b", go_script(path, func)):
+            problems.append(f"{go_file} {func} does not run {const}")
+        if "$(" + var + ")" not in make_recipe(makefile, target):
+            problems.append(f"Makefile {target} does not run $({var})")
+        if problems:
+            for p in problems:
+                print(f"✗ {name}: {p}")
+            if const in consts and var in variables:
+                print("    Dagger:   " + consts[const])
+                print("    Makefile: " + variables[var].strip())
+            failed += len(problems)
+        else:
+            print(f"✓ {name}: {func} and {target} run the same command")
+
     names = {n for p in PAIRS for n in (p[2], p[3], *p[4])}
+    names |= {n for p in COMMAND_PAIRS for n in (p[2], p[4])}
     for f in [*sorted((ROOT / ".dagger").glob("*.go")), ROOT / "Makefile"]:
         for i, line in enumerate(f.read_text().splitlines(), 1):
             if "SYNC: " in line and not any(n in line for n in names):

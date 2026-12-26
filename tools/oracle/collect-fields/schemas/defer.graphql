@@ -1,0 +1,62 @@
+# Transcribed from graphql-js v17.1.0 src/execution/incremental/__tests__/defer-test.ts
+# (`schema`, built there in code). MIT, (c) GraphQL Contributors: see ../NOTICE.md.
+type Friend {
+  id: ID
+  name: String
+  nonNullName: String!
+}
+
+type DeeperObject {
+  foo: String
+  bar: String
+  baz: String
+  bak: String
+}
+
+type NestedObject {
+  deeperObject: DeeperObject
+  name: String
+}
+
+type AnotherNestedObject {
+  deeperObject: DeeperObject
+}
+
+type c {
+  d: String
+  nonNullErrorField: String!
+}
+
+type e {
+  f: String
+}
+
+type b {
+  c: c
+  e: e
+}
+
+type a {
+  b: b
+  someField: String
+  nonNullErrorField: String!
+}
+
+type g {
+  h: String
+}
+
+type Hero {
+  id: ID
+  name: String
+  nonNullName: String!
+  friends: [Friend]
+  nestedObject: NestedObject
+  anotherNestedObject: AnotherNestedObject
+}
+
+type Query {
+  hero: Hero
+  a: a
+  g: g
+}

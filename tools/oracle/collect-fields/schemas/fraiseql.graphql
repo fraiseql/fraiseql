@@ -1,0 +1,25 @@
+# FraiseQL's own cases (cases.json): abstract positions as FraiseQL serves them.
+interface Node {
+  id: ID!
+}
+
+type Person implements Node {
+  id: ID!
+  name: String
+  email: String
+}
+
+type Org implements Node {
+  id: ID!
+  name: String
+  members: [Person]
+}
+
+union Party = Person | Org
+
+type Query {
+  party: Party
+  parties: [Party]
+  node: Node
+  people: [Person]
+}
