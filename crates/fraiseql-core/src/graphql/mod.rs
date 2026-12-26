@@ -122,6 +122,9 @@ pub mod entities_argument;
 /// Nested `@stream`: splitting an already-resolved list into delivery chunks.
 pub mod stream_split;
 
+/// An operation's selection, collected once into a typed tree.
+pub mod selection_tree;
+
 // ============================================================================
 // Re-exports for convenient access
 // ============================================================================

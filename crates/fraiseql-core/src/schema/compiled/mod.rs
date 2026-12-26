@@ -23,6 +23,7 @@ pub mod schema;
 mod schema_domain;
 mod schema_lookup;
 mod schema_serde;
+mod selection_types;
 mod sort_direction_rule;
 mod type_inject;
 mod type_relationships;
