@@ -212,6 +212,10 @@ pub use uuid;
 /// The `zeroize` this crate's public API is built against (#1198).
 pub use zeroize;
 
+#[cfg(test)]
+#[path = "engine_boundary_tests.rs"]
+mod engine_boundary_tests;
+
 /// Version of the FraiseQL core library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
