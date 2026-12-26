@@ -133,10 +133,6 @@ fn declared_by_hand(run_as: &RunAs) -> DeclaredCaller {
     DeclaredCaller::from_run_as(run_as, "job", "firing")
 }
 
-fn served_unidentified(principal: SecurityContext) -> AdmittedCaller {
-    crate::admission::not_identified(principal)
-}
-
 #[cfg(test)]
 mod tests {
     fn reads(headers: &HeaderMap, store: &Store) {

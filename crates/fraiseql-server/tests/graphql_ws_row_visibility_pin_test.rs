@@ -132,7 +132,7 @@ fn policy_state() -> (Arc<SubscriptionManager>, SubscriptionState) {
         schema,
         Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
     ));
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_subscription_policies(policies)
         .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))));
     (manager, state)
@@ -324,4 +324,15 @@ mod manager_mechanism {
         );
         assert!(a_is_delivered_a_row_owned_by("A").await, "and delivers A's own");
     }
+}
+
+/// An application serving no data: what the upgrade and each subscription are admitted
+/// through, as `/graphql` admits a request, where a test exercises the subscription path.
+fn application() -> fraiseql_server::routes::graphql::AppState {
+    fraiseql_server::routes::graphql::AppState::new(Arc::new(
+        fraiseql_core::runtime::Executor::new(
+            fraiseql_core::schema::CompiledSchema::default(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        ),
+    ))
 }

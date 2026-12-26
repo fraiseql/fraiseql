@@ -628,13 +628,6 @@ pub(crate) const fn admitted(principal: SecurityContext) -> AdmittedCaller {
     AdmittedCaller::from_admission(principal)
 }
 
-/// `principal`, run as by a door that does not identify it through admission: a
-/// subscription served with no application state, and stored work replayed without the
-/// `auth` feature. Listed in `tools/admission-calls.allow` at each caller.
-pub(crate) const fn not_identified(principal: SecurityContext) -> AdmittedCaller {
-    admitted(principal)
-}
-
 /// The principal a static API key on `headers` names, or `None` when none is presented.
 async fn authenticate_api_key(
     api_keys: Option<&std::sync::Arc<crate::api_key::ApiKeyAuthenticator>>,
@@ -689,58 +682,25 @@ async fn enrich_identity(
     }
 }
 
-/// `principal` identified against `identity` for a subscription's row policy (#596), on a
-/// `/ws` mounted without the application: the server-resolved `fraiseql.enriched.*` field
-/// its owner is derived from, and the roles matched against those the policy lets see every
-/// row. `None` when there is no principal, or nothing to identify it against. A `/ws`
-/// mounted with the application identifies each subscription's principal through
-/// [`identify`] instead, from the principal the auth layer produced.
-///
-/// # Errors
-///
-/// [`Refusal::IdentityDenied`] or [`Refusal::IdentityUnavailable`] when the resolver denies
-/// the subject or cannot answer, recorded at the `identify` step: the subscription is
-/// refused, as `/graphql` refuses a request, whatever roles the principal carries.
-#[cfg(feature = "auth")]
-pub(crate) async fn enrich_for_policy(
-    identity: &crate::identity::RequestIdentity,
-    principal: Option<&SecurityContext>,
-) -> Result<Option<SecurityContext>, Refusal> {
-    if identity.is_empty() || principal.is_none() {
-        return Ok(None);
-    }
-    identify_from(
-        Sources {
-            identity,
-            api_keys: None,
-        },
-        Origin::new(String::new(), None),
-        &HeaderMap::new(),
-        principal.cloned(),
-        &AdmissionPolicy::SUBSCRIPTION,
-        None,
-    )
-    .await
-    .map(|identified| identified.into_caller().map(AdmittedCaller::into_context))
-}
-
 /// Identify `principal`, a caller stored with deferred work whose credential has just been
 /// re-verified, against `identity` when the work runs: from `address`, the work's own (the
 /// async worker or the function ledger's replay), in tenant `requested`, the one the work
 /// was recorded for. A refusal is recorded once, at the `identify` step, as a request's is.
+/// Without the `auth` feature there is no identity to resolve it against, and it is
+/// identified by the stored-caller policy's other steps alone.
 ///
 /// # Errors
 ///
 /// [`Refusal::IdentityDenied`] or [`Refusal::IdentityUnavailable`], recorded.
-#[cfg(feature = "auth")]
 pub(crate) async fn identify_stored(
-    identity: &crate::identity::RequestIdentity,
+    #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
     address: &str,
     requested: &str,
     principal: SecurityContext,
 ) -> Result<Identified, Refusal> {
     identify_from(
         Sources {
+            #[cfg(feature = "auth")]
             identity,
             api_keys: None,
         },

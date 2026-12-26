@@ -518,6 +518,11 @@ crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- routes::subscriptions::tests::unauthenticated_upgrades --test-threads=1"
 
 [[shard]]
+name = "server-lib-ws-upgrade-identity"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth --lib -- routes::subscriptions::tests::identified_upgrades --test-threads=1"
+
+[[shard]]
 name = "server-lib-stream-records"
 crate = "crates/fraiseql-server"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features auth,rest,observers --lib -- stream_closes close_records middleware::stream_auth:: --test-threads=1"
@@ -4980,6 +4985,18 @@ mutant = "warn!(\"Subscription upgrade rejected: no principal\");\n        retur
 killers = ["an_anonymous_upgrade_where_one_is_required_is_recorded"]
 shard = "server-lib-ws-upgrade-records"
 
+
+[[site]]
+id = "identity.ws.upgrade"
+file = "crates/fraiseql-server/src/routes/subscriptions.rs"
+function = "subscription_handler"
+anchor = "Err(refusal) => {\n            warn!(?refusal, \"Subscription upgrade refused by admission\");\n            return crate::error::ErrorResponse::from_error(\n                crate::routes::graphql::admission_error(&refusal),\n            )\n            .into_response();\n        },\n    };\n\n    let tenant"
+mutant = "Err(_refusal) => (\n            authenticated.clone().map(crate::admission::admitted),\n            crate::admission::Origin::default(),\n        ),\n    };\n\n    let tenant"
+killers = [
+  "a_subject_the_resolver_denies_is_refused_the_upgrade",
+  "a_subject_the_resolver_cannot_answer_for_is_refused_the_upgrade",
+]
+shard = "server-lib-ws-upgrade-identity"
 [[site]]
 id = "audit.stream.expired-at-recheck"
 file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
@@ -5040,7 +5057,6 @@ function = "StreamPrincipal::recheck"
 anchor = "self.guard\n                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_deref());"
 mutant = "let _ = &self.guard;"
 killers = [
-  "a_subject_identified_as_no_one_is_recorded_at_the_recheck_that_closes",
   "a_reader_identified_as_no_one_is_recorded_at_the_recheck_that_ends_the_stream",
 ]
 shard = "server-lib-stream-records"

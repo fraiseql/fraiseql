@@ -246,56 +246,45 @@ impl Server {
         let live_executor: crate::routes::subscriptions::LiveExecutor =
             Arc::new(move || planner_swap.load_full());
 
-        #[allow(unused_mut)]
-        // Reason: `mut` is needed when the auth feature is enabled
-        let mut subscription_state = SubscriptionState::new(self.subscription_manager.clone())
-            .with_lifecycle(self.subscription_lifecycle.clone())
-            .with_max_subscriptions(self.max_subscriptions_per_connection)
-            .with_open_connections(Arc::clone(&self.subscription_connections))
-            .with_client_address(self.client_address.clone())
-            // The upgrade and each subscription are admitted as a `/graphql` request is.
-            .with_app(state.clone())
-            // #422: enforce the operation-level authorizer (if any) at subscribe-time.
-            .with_authorizer(self.executor.config().authorizer.clone())
-            // #596: server-owned row-visibility policies (fail-closed at subscribe time).
-            .with_subscription_policies(subscription_policies)
-            // #611: read live policies per new subscription so a hot-reload applies promptly.
-            .with_live_subscription_policies(Some(live_subscription_policies))
-            // The authorizer is asked about the type the serving schema delivers.
-            .with_live_schema(Some(live_schema))
-            // Ruling AA 4: every local subscription is planned as a read of its type, and
-            // its variables' types resolve against the schema the subscriber may see,
-            // following a hot-reload as the policies above do (#1154).
-            .with_live_executor(Some(live_executor))
-            // #611 (layer 2): notify already-connected subscriptions on hot-reload so
-            // they re-derive against the new policies or are terminated fail-closed.
-            .with_policy_reload(Some(state.subscribe_policy_reload()))
-            // #571: complete + close live streams gracefully when shutdown begins.
-            .with_drain_signal(Some(self.subscription_drain.subscribe()))
-            // ADR-0018: an upgrade presenting a secret no account matched is refused.
-            .with_service_account_authenticator(state.service_account_authenticator.clone())
-            // #771: authorization for the life of the stream — periodic expiry +
-            // revocation re-check, driven by the same revocation manager the HTTP
-            // middleware consults.
-            .with_revocation_manager(state.revocation_manager.clone())
-            .with_auth_recheck_interval(std::time::Duration::from_secs(
-                self.config.subscription_auth_recheck_secs,
-            ))
-            // M-tenant-ws-suspended: reject subscribes / pause delivery for a
-            // suspended tenant, mirroring the GraphQL data plane's 503.
-            .with_tenant_status_source(
-                state
-                    .tenant_registry()
-                    .map(|r| Arc::clone(r) as Arc<dyn crate::tenancy::TenantStatusSource>),
-            );
-
-        // #596/#539: hand the subscription path what the GraphQL handler resolves a
-        // principal against (`AppState.identity`), so a policy-declaring subscription
-        // derives its owner boundary server-side.
-        #[cfg(feature = "auth")]
-        {
-            subscription_state = subscription_state.with_identity(state.identity.clone());
-        }
+        let subscription_state =
+            SubscriptionState::new(self.subscription_manager.clone(), state.clone())
+                .with_lifecycle(self.subscription_lifecycle.clone())
+                .with_max_subscriptions(self.max_subscriptions_per_connection)
+                .with_open_connections(Arc::clone(&self.subscription_connections))
+                .with_client_address(self.client_address.clone())
+                // #422: enforce the operation-level authorizer (if any) at subscribe-time.
+                .with_authorizer(self.executor.config().authorizer.clone())
+                // #596: server-owned row-visibility policies (fail-closed at subscribe time).
+                .with_subscription_policies(subscription_policies)
+                // #611: read live policies per new subscription so a hot-reload applies promptly.
+                .with_live_subscription_policies(Some(live_subscription_policies))
+                // The authorizer is asked about the type the serving schema delivers.
+                .with_live_schema(Some(live_schema))
+                // Ruling AA 4: every local subscription is planned as a read of its type, and
+                // its variables' types resolve against the schema the subscriber may see,
+                // following a hot-reload as the policies above do (#1154).
+                .with_live_executor(Some(live_executor))
+                // #611 (layer 2): notify already-connected subscriptions on hot-reload so
+                // they re-derive against the new policies or are terminated fail-closed.
+                .with_policy_reload(Some(state.subscribe_policy_reload()))
+                // #571: complete + close live streams gracefully when shutdown begins.
+                .with_drain_signal(Some(self.subscription_drain.subscribe()))
+                // ADR-0018: an upgrade presenting a secret no account matched is refused.
+                .with_service_account_authenticator(state.service_account_authenticator.clone())
+                // #771: authorization for the life of the stream — periodic expiry +
+                // revocation re-check, driven by the same revocation manager the HTTP
+                // middleware consults.
+                .with_revocation_manager(state.revocation_manager.clone())
+                .with_auth_recheck_interval(std::time::Duration::from_secs(
+                    self.config.subscription_auth_recheck_secs,
+                ))
+                // M-tenant-ws-suspended: reject subscribes / pause delivery for a
+                // suspended tenant, mirroring the GraphQL data plane's 503.
+                .with_tenant_status_source(
+                    state
+                        .tenant_registry()
+                        .map(|r| Arc::clone(r) as Arc<dyn crate::tenancy::TenantStatusSource>),
+                );
 
         let subscription_require_auth =
             self.config.subscription_requires_auth(self.graphql_requires_auth());

@@ -75,9 +75,8 @@ async fn serve(mode: Option<TrustedDocumentMode>) -> (Arc<SubscriptionManager>, 
         app =
             app.with_trusted_docs(Arc::new(TrustedDocumentStore::from_documents(documents, mode)));
     }
-    let state = SubscriptionState::new(Arc::clone(&manager))
-        .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))))
-        .with_app(app);
+    let state = SubscriptionState::new(Arc::clone(&manager), app)
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))));
     let router = axum::Router::new()
         .route("/ws", axum::routing::get(subscription_handler))
         .with_state(state);

@@ -45,6 +45,15 @@ disagreed, and the promise was the part that was wrong.
   **Migration:** an embedder that builds the Flight service itself implements
   `CallerAdmission` and passes it.
 
+- **`SubscriptionState::new` takes the `AppState`; embedders only.** The `/ws` state is
+  always built over the application it admits through, as `/graphql` admits a request:
+  `SubscriptionState::new(manager, app)`. `with_app` and `with_identity` are removed, and
+  the `app` field is an `AppState`, not an `Option`. An upgrade's principal is identified
+  through the application's identity resolver, and each subscription's row policy reads
+  that identified principal. A deployment that runs the server binary changes nothing.
+  **Migration:** pass the `AppState` to `SubscriptionState::new`, and install the identity
+  resolver on it (`AppState::with_identity_resolver`) rather than on the subscription state.
+
 - **Arrow Flight's handshake admits a bearer token through a `BearerAdmission`; embedders
   only.** `FraiseQLFlightService::new_with_auth` takes an
   `Arc<dyn fraiseql_core::security::BearerAdmission>` in place of an `OidcValidator`,
