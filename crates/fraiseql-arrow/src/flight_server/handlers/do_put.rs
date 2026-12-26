@@ -50,8 +50,7 @@ pub(super) async fn handle(
     // resolves; this one did not, so the one verb that had never resolved was also the
     // one whose rows the Change Spine could not attribute — the outbox row's tenant comes
     // from this context and nowhere else.
-    let mut security_context = gate.session_principal(&authenticated_user);
-    gate.resolve_identity(&mut security_context).await?;
+    let security_context = gate.admit_user(&authenticated_user).await?;
 
     // Check if database adapter is available
     let db_adapter = svc
@@ -68,7 +67,7 @@ pub(super) async fn handle(
     // Clone database adapter for spawned task
     let db_adapter = Arc::clone(db_adapter);
     let upload_allowed_tables = svc.upload_allowed_tables.clone();
-    let tenant_id = security_context.tenant_id.map(|t| t.0);
+    let tenant_id = security_context.into_context().tenant_id.map(|t| t.0);
     let user_id = authenticated_user.user_id;
 
     // Spawn handler task to process incoming data

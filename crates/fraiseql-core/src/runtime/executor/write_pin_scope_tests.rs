@@ -52,7 +52,13 @@ async fn principals(callers: &[Option<SecurityContext>]) -> Vec<Option<u64>> {
     for caller in callers {
         match caller {
             Some(context) => {
-                executor.execute_with_security("{ orders { id } }", None, context).await
+                executor
+                    .execute_with_security(
+                        "{ orders { id } }",
+                        None,
+                        &crate::security::AdmittedCaller::for_test(context.clone()),
+                    )
+                    .await
             },
             None => executor.execute("{ orders { id } }", None).await,
         }

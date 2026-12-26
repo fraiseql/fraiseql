@@ -584,7 +584,13 @@ async fn a_cron_function_under_a_global_identity_writes_through_a_function_only_
     };
     let identity = run_as.identity("nightly_close", "nightly_close");
     let mutation = "mutation { closeDay { id } }";
-    let refused = executor.execute_with_security(mutation, None, &identity).await;
+    let refused = executor
+        .execute_with_security(
+            mutation,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(identity.clone()),
+        )
+        .await;
 
     let function = format!("nightly_close_{}", std::process::id());
     let host = cron_host_over(&pool, &function, executor, |definition| {

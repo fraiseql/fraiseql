@@ -46,7 +46,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use arc_swap::ArcSwap;
 use fraiseql_core::{
     runtime::Executor,
-    security::{RequestReadMeter, SecurityContext, with_request_read_meter},
+    security::{DeclaredCaller, RequestReadMeter, with_request_read_meter},
 };
 use fraiseql_error::Result;
 use fraiseql_functions::host::live::QueryExecutor;
@@ -181,9 +181,12 @@ pub struct RunAsQueryExecutor {
     /// tenant's (#1550). Resolved per call, so a schema swap or a tenant's registration
     /// is reflected on the next firing.
     source:             ExecutorSource,
-    /// The base `run_as` identity (a `SystemJob` context). A per-message tenant may
-    /// re-scope it, but never widen its roles/scopes.
-    identity:           SecurityContext,
+    /// The declared `run_as` identity (a `SystemJob` context). A tenant may scope it when
+    /// the declaration pins none, but never widen its roles/scopes.
+    identity:           DeclaredCaller,
+    /// The tenant each query runs in when the declaration pins none and no message names
+    /// one: a dispatched function's triggering write's. `None`: the declaration's own.
+    tenant:             Option<String>,
     /// Whether [`SOURCE_TENANT_VAR`] re-scopes a write: a scheduled source's only, where the
     /// connector knows each record's tenant. An event-dispatched function's variable is
     /// stripped and ignored, so it cannot steer its writes to another tenant (#1550 review).
@@ -202,26 +205,49 @@ pub struct RunAsQueryExecutor {
 /// the triggering one.
 #[derive(Debug, Clone)]
 pub struct BridgeScope {
-    /// The `run_as` identity the bridge's queries run under.
-    pub identity:       SecurityContext,
-    /// The tenant charged for them; `None`: the identity's own.
+    /// The declared `run_as` identity the bridge's queries run under.
+    pub identity:       DeclaredCaller,
+    /// The tenant they run in when the declaration pins none: the triggering write's.
+    pub tenant:         Option<fraiseql_core::types::TenantId>,
+    /// The tenant charged for them; `None`: the tenant they run in.
     pub charged_tenant: Option<fraiseql_core::types::TenantId>,
 }
 
+/// The identity `run_as` declares for the background job `job_id`, for the firing
+/// `request_id` correlates: what each of the job's queries runs as, through
+/// [`RunAsQueryExecutor`].
+///
+/// The one place a declared identity is built: from the declaration itself, never from a
+/// context another step produced.
+#[allow(clippy::disallowed_methods)] // Reason: the bridge is the one producer of a declared identity
+#[must_use]
+pub fn declared(
+    run_as: &fraiseql_core::schema::RunAs,
+    job_id: impl Into<String>,
+    request_id: impl Into<String>,
+) -> DeclaredCaller {
+    DeclaredCaller::from_run_as(run_as, job_id, request_id)
+}
+
 impl RunAsQueryExecutor {
-    /// Bridge `executor` to a background job running under `identity` (its `run_as`
-    /// ceiling — a source's
-    /// [`SourceDefinition::identity`](fraiseql_core::schema::SourceDefinition::identity)
-    /// or a function's
-    /// [`FunctionDefinition::identity`](fraiseql_functions::FunctionDefinition::identity)).
+    /// Bridge `executor` to a background job running under `identity`, the identity its
+    /// `run_as` declares ([`declared`]).
     #[must_use]
-    pub const fn new(source: ExecutorSource, identity: SecurityContext) -> Self {
+    pub const fn new(source: ExecutorSource, identity: DeclaredCaller) -> Self {
         Self {
             source,
             identity,
+            tenant: None,
             per_message_tenant: false,
             charged_tenant: None,
         }
+    }
+
+    /// Run each query in `tenant` when the declaration pins no tenant.
+    #[must_use]
+    pub fn in_tenant(mut self, tenant: Option<fraiseql_core::types::TenantId>) -> Self {
+        self.tenant = tenant.map(|t| t.0);
+        self
     }
 
     /// Charge each query to `tenant`'s cost budgets instead of the tenant it runs in.
@@ -234,27 +260,14 @@ impl RunAsQueryExecutor {
     /// [`new`](Self::new) for a scheduled source: its connector scopes each write to a
     /// record's tenant through [`SOURCE_TENANT_VAR`].
     #[must_use]
-    pub const fn for_source(source: ExecutorSource, identity: SecurityContext) -> Self {
+    pub const fn for_source(source: ExecutorSource, identity: DeclaredCaller) -> Self {
         Self {
             source,
             identity,
+            tenant: None,
             per_message_tenant: true,
             charged_tenant: None,
         }
-    }
-}
-
-/// The effective identity for one query: the base `run_as` ceiling, re-scoped to
-/// `tenant` **only** when the base is not already pinned to a tenant.
-///
-/// A multi-tenant source (base tenant unset) scopes each write to the message's
-/// tenant; a single-tenant/global source (base tenant set, or no override) runs
-/// under its base identity — a pinned source cannot forge writes for a tenant it
-/// was not granted. Either way the roles/scopes ceiling is untouched.
-fn resolve_identity(base: &SecurityContext, tenant: Option<&str>) -> SecurityContext {
-    match (base.tenant_id.is_none(), tenant) {
-        (true, Some(tenant)) => base.clone().with_tenant(tenant),
-        _ => base.clone(),
     }
 }
 
@@ -302,8 +315,8 @@ impl QueryExecutor for RunAsQueryExecutor {
         // Snapshot the current executor (hot-reload-safe) and resolve the identity
         // for this call, then own everything so the future borrows nothing.
         let (variables, tenant) = split_tenant_override(variables);
-        let tenant = tenant.filter(|_| self.per_message_tenant);
-        let identity = resolve_identity(&self.identity, tenant.as_deref());
+        let tenant = tenant.filter(|_| self.per_message_tenant).or_else(|| self.tenant.clone());
+        let identity = self.identity.for_message(tenant.as_deref());
         // A refusal is recorded as admission records a request's, from the function.
         let origin = Origin::new(audit::FUNCTION.to_string(), Some(&identity));
         let runs_in = identity.tenant_id.as_ref().map(|t| t.0.as_str());

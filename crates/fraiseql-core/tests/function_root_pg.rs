@@ -234,7 +234,11 @@ async fn executor() -> Executor {
 
 async fn run(executor: &Executor, document: &str, tenant: &str) -> Value {
     executor
-        .execute_with_security(document, None, &principal(tenant))
+        .execute_with_security(
+            document,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((principal(tenant)).clone()),
+        )
         .await
         .unwrap_or_else(|e| panic!("{document}: {e}"))
 }

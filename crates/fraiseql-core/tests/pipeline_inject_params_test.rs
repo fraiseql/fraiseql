@@ -266,7 +266,13 @@ async fn executor_resolves_inject_params_with_security_context() {
 
     let ctx = tenant_security_context();
 
-    let result = executor.execute_with_security(r"{ orders { id } }", None, &ctx).await;
+    let result = executor
+        .execute_with_security(
+            r"{ orders { id } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
+        )
+        .await;
 
     assert!(
         result.is_ok(),

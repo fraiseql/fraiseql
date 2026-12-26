@@ -13,7 +13,7 @@
 use bytes::Bytes;
 use fraiseql_core::{
     runtime::{JsonRowStream, QueryMatch},
-    security::SecurityContext,
+    security::AdmittedCaller,
 };
 use futures::StreamExt as _;
 
@@ -60,7 +60,7 @@ pub(super) async fn export_rows(
     handler: &RestHandler<'_>,
     mut query_match: QueryMatch,
     variables: serde_json::Value,
-    security_ctx: Option<SecurityContext>,
+    security_ctx: Option<AdmittedCaller>,
     total_limit: Option<u64>,
 ) -> Result<JsonRowStream, RestError> {
     let executor = handler.executor();

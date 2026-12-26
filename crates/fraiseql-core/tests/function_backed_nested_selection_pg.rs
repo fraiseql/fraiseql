@@ -185,7 +185,13 @@ macro_rules! executor_or_skip {
 
 async fn lookup(executor: &Executor, selection: &str) -> Result<Value> {
     let query = format!(r#"{{ lookup(key: "x") {selection} }}"#);
-    executor.execute_with_security(&query, None, &reader()).await
+    executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader().clone()),
+        )
+        .await
 }
 
 /// A nested object serves only the keys selected on it.

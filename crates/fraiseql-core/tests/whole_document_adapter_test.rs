@@ -166,7 +166,12 @@ fn scopeless() -> SecurityContext {
 
 async fn first_user(query: &str) -> Value {
     let response = executor()
-        .execute_operation_with_security(query, None, &scopeless(), None)
+        .execute_operation_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(scopeless().clone()),
+            None,
+        )
         .await
         .unwrap_or_else(|e| panic!("{query}: {e}"));
     assert!(response.get("errors").is_none(), "{query}: {response}");
@@ -214,7 +219,12 @@ async fn a_direct_read_is_shaped_by_its_selection_as_the_graphql_read_is() {
     ] {
         let query_match = matcher.match_query(query, None).unwrap();
         let direct = exec
-            .execute_query_direct(&query_match, None, Some(&scopeless()), None)
+            .execute_query_direct(
+                &query_match,
+                None,
+                Some(&fraiseql_core::security::AdmittedCaller::for_test(scopeless().clone())),
+                None,
+            )
             .await
             .unwrap_or_else(|e| panic!("{query}: {e}"));
         let user = &direct["data"]["users"][0];

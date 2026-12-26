@@ -23,7 +23,7 @@
 
 use axum::http::{HeaderMap, HeaderValue};
 use bytes::Bytes;
-use fraiseql_core::security::SecurityContext;
+use fraiseql_core::security::AdmittedCaller;
 use futures::{StreamExt as _, stream};
 
 use super::{
@@ -69,7 +69,7 @@ pub async fn handle_csv_get(
     relative_path: &str,
     query_pairs: &[(&str, &str)],
     headers: &HeaderMap,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
     sanitizer: &std::sync::Arc<crate::config::error_sanitization::ErrorSanitizer>,
 ) -> Result<CsvResponse, RestError> {
     // Count, pagination and the `?select=` embeds and counts of #1268 are all refused by

@@ -86,7 +86,7 @@ fn call_ctx<'a>(
     schema: &'a CompiledSchema,
     executor: &'a Executor,
     config: &'a McpConfig,
-    security_context: Option<&'a SecurityContext>,
+    security_context: Option<&'a fraiseql_core::security::AdmittedCaller>,
 ) -> executor::McpCallContext<'a> {
     executor::McpCallContext {
         schema,
@@ -442,7 +442,7 @@ async fn mcp_call_tool_refuses_without_context_when_rls_configured() {
 #[tokio::test]
 async fn mcp_call_tool_allows_with_security_context() {
     let (_, schema, executor) = make_mcp_service();
-    let ctx = test_security_context();
+    let ctx = fraiseql_core::security::AdmittedCaller::for_test(test_security_context());
 
     let result = executor::call_tool(
         "users",

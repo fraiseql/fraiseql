@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use fraiseql_core::{
-    db::types::ColumnSpec, error::FraiseQLError, schema::TypeDefinition, security::SecurityContext,
+    db::types::ColumnSpec, error::FraiseQLError, schema::TypeDefinition, security::AdmittedCaller,
 };
 use futures::{StreamExt as _, stream};
 use http_body::Frame;
@@ -128,7 +128,7 @@ pub async fn build_streaming_body(
     row_descriptor: MessageDescriptor,
     type_def: &TypeDefinition,
     request_msg: &prost_reflect::DynamicMessage,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
     budget: Arc<fraiseql_core::security::RequestBudget>,
     batch_size: u32,
     error_sanitizer: Arc<crate::config::ErrorSanitizer>,

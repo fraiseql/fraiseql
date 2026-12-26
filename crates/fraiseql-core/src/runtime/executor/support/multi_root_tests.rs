@@ -151,7 +151,11 @@ async fn a_root_refused_while_planned_refuses_the_document_before_any_read() {
 async fn a_refused_field_on_any_root_refuses_the_document_as_it_does_alone() {
     let alone = executor_with(adapter(), RuntimeConfig::default())
         .0
-        .execute_with_security("{ account { id salary } }", None, &unscoped())
+        .execute_with_security(
+            "{ account { id salary } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
         .await
         .unwrap_err();
     assert!(matches!(alone, FraiseQLError::Authorization { .. }), "{alone:?}");
@@ -161,8 +165,14 @@ async fn a_refused_field_on_any_root_refuses_the_document_as_it_does_alone() {
         "{ users { id } a: account { id } b: account { id salary } }",
     ] {
         let (executor, adapter) = executor_with(adapter(), RuntimeConfig::default());
-        let refused =
-            executor.execute_with_security(document, None, &unscoped()).await.unwrap_err();
+        let refused = executor
+            .execute_with_security(
+                document,
+                None,
+                &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(refused.to_string(), alone.to_string(), "{document}");
         assert!(
             adapter.served_name_buffers.lock().unwrap().is_empty(),
@@ -176,12 +186,20 @@ async fn a_refused_field_on_any_root_refuses_the_document_as_it_does_alone() {
 async fn a_masked_field_on_any_root_is_masked_as_it_is_alone() {
     let (executor, _) = executor_with(adapter(), RuntimeConfig::default());
     let alone = executor
-        .execute_with_security("{ account { id email } }", None, &unscoped())
+        .execute_with_security(
+            "{ account { id email } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
         .await;
     let alone = alone.unwrap();
     assert_eq!(alone["data"]["account"]["email"], serde_json::Value::Null, "{alone}");
     let both = executor
-        .execute_with_security("{ users { id } account { id email } }", None, &unscoped())
+        .execute_with_security(
+            "{ users { id } account { id email } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
         .await
         .unwrap();
     assert_eq!(both["data"]["account"], alone["data"]["account"], "{both}");
@@ -410,7 +428,11 @@ mod fact_table_roots {
         ] {
             let alone = executor_on(schema.clone(), sales_adapter(), RuntimeConfig::default())
                 .0
-                .execute_with_security(&format!("{{ {root} }}"), None, &unscoped())
+                .execute_with_security(
+                    &format!("{{ {root} }}"),
+                    None,
+                    &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+                )
                 .await
                 .unwrap_err();
             let expected = match kind {
@@ -424,8 +446,14 @@ mod fact_table_roots {
             ] {
                 let (executor, adapter) =
                     executor_on(schema.clone(), sales_adapter(), RuntimeConfig::default());
-                let refused =
-                    executor.execute_with_security(&document, None, &unscoped()).await.unwrap_err();
+                let refused = executor
+                    .execute_with_security(
+                        &document,
+                        None,
+                        &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+                    )
+                    .await
+                    .unwrap_err();
                 assert_eq!(refused.to_string(), alone.to_string(), "{document}");
                 assert!(nothing_read(&adapter), "{document}: a root was read");
             }

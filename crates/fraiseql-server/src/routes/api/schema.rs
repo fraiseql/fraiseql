@@ -27,7 +27,7 @@ use fraiseql_core::{
         InterfaceDefinition, MutationDefinition, QueryDefinition, SubscriptionDefinition,
         TypeDefinition, UnionDefinition,
     },
-    security::{EnrichmentOutcome, SecurityContext},
+    security::{AdmittedCaller, EnrichmentOutcome, SecurityContext},
 };
 use serde::Serialize;
 
@@ -169,7 +169,7 @@ pub(crate) async fn resolved_caller(
     // The tenant is resolved as `/graphql` resolves it, and refused here as there. Reading
     // its executor charges none of its quotas.
     let executor = identified.tenant(state, headers)?.executor(state)?;
-    Ok((identified.into_security_context(), executor))
+    Ok((identified.into_caller().map(AdmittedCaller::into_context), executor))
 }
 
 /// Export compiled schema as GraphQL SDL.

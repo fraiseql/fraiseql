@@ -187,6 +187,20 @@ pub struct RunAs {
     pub static_enriched: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
+/// The same declaration, as the engine's type: the one a declared identity is built from.
+#[cfg(feature = "host-live")]
+impl From<&RunAs> for fraiseql_core::schema::RunAs {
+    fn from(run_as: &RunAs) -> Self {
+        Self {
+            roles:           run_as.roles.clone(),
+            scopes:          run_as.scopes.clone(),
+            tenant:          run_as.tenant.clone(),
+            user_id:         run_as.user_id.clone(),
+            static_enriched: run_as.static_enriched.clone(),
+        }
+    }
+}
+
 #[cfg(feature = "host-live")]
 impl RunAs {
     /// Build the background [`SecurityContext`](fraiseql_core::security::SecurityContext)

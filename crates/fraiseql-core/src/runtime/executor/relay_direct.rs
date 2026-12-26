@@ -5,7 +5,7 @@ use super::Executor;
 use crate::{
     error::Result,
     runtime::{CountSelection, EmbedSelection, matcher::QueryMatch},
-    security::{RequestBudget, SecurityContext},
+    security::RequestBudget,
 };
 
 impl Executor {
@@ -25,9 +25,10 @@ impl Executor {
     pub async fn execute_relay_direct(
         &self,
         query_match: &QueryMatch,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         request_budget: Option<&RequestBudget>,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // The enrichment backstop, as on every read entry.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
             &self.ctx.schema,
@@ -60,9 +61,10 @@ impl Executor {
         query_match: &QueryMatch,
         embeds: &[EmbedSelection],
         counts: &[CountSelection],
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         request_budget: Option<&RequestBudget>,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // The enrichment backstop, as on every composed-read entry.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
             &self.ctx.schema,

@@ -779,6 +779,7 @@ pub fn make_query_executor_factory(
     std::sync::Arc::new(move |scope: crate::query_bridge::BridgeScope| {
         std::sync::Arc::new(
             crate::query_bridge::RunAsQueryExecutor::new(source.clone(), scope.identity)
+                .in_tenant(scope.tenant)
                 .charging(scope.charged_tenant),
         ) as std::sync::Arc<dyn fraiseql_functions::host::live::QueryExecutor>
     })
@@ -978,12 +979,14 @@ impl DurableDispatcher {
             // pinned; when nothing triggering carried one, to the tenant they run in, the
             // ceiling's own.
             let charged_tenant = write_tenant.clone();
-            let identity = match (run_as_identity.tenant_id.is_none(), write_tenant) {
-                (true, Some(tenant)) => run_as_identity.with_tenant(tenant),
-                _ => run_as_identity,
-            };
+            let run_as = self.run_as.as_ref().map(fraiseql_core::schema::RunAs::from);
             live = live.with_executor(factory(crate::query_bridge::BridgeScope {
-                identity,
+                identity: crate::query_bridge::declared(
+                    &run_as.unwrap_or_default(),
+                    function_name,
+                    idempotency_token,
+                ),
+                tenant: write_tenant,
                 charged_tenant,
             }));
         }

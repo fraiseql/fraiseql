@@ -286,8 +286,13 @@ pub async fn build_cron_pollers(
         let run_as = hooks.run_as.get(&trigger.function_name).cloned().unwrap_or_default();
         let operations = hooks.declared_operations(&trigger.function_name);
         let identity = run_as.identity(&trigger.function_name, &trigger.function_name);
+        let declared = crate::query_bridge::declared(
+            &fraiseql_core::schema::RunAs::from(&run_as),
+            &trigger.function_name,
+            &trigger.function_name,
+        );
         let query_executor: Arc<dyn QueryExecutor> =
-            Arc::new(RunAsQueryExecutor::new(executor.clone(), identity.clone()));
+            Arc::new(RunAsQueryExecutor::new(executor.clone(), declared));
 
         // The cross-restart guard: resume this function's window state from the
         // durable record before the first tick.

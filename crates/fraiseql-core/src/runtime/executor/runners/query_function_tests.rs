@@ -356,7 +356,14 @@ async fn the_callers_principal_reaches_the_function() {
     let executor = executor_with(quote_schema(), Some(Arc::clone(&resolver)));
     let principal = principal("alice");
 
-    executor.execute_with_security(DOCUMENT, None, &principal).await.unwrap();
+    executor
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(resolver.calls()[0].principal.as_deref(), Some("alice"));
 }
 
@@ -584,12 +591,23 @@ async fn the_functions_read_runs_as_the_caller_and_differs_per_caller() {
     );
 
     executor
-        .execute_with_security(DOCUMENT, None, &principal("alice"))
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test((principal("alice")).clone()),
+        )
         .await
         .unwrap();
     let alice = adapter.captured_where().expect("the function's read must reach the adapter");
 
-    executor.execute_with_security(DOCUMENT, None, &principal("bob")).await.unwrap();
+    executor
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test((principal("bob")).clone()),
+        )
+        .await
+        .unwrap();
     let bob = adapter.captured_where().expect("the function's read must reach the adapter");
 
     assert!(
@@ -753,7 +771,11 @@ async fn a_gated_field_with_no_authorizer_configured_is_refused() {
     let executor = executor_with(gated_quote_schema(), Some(Arc::clone(&resolver)));
 
     let error = executor
-        .execute_with_security(DOCUMENT, None, &principal("alice"))
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test((principal("alice")).clone()),
+        )
         .await
         .expect_err("a gated field with no authorizer must fail closed")
         .to_string();
@@ -829,7 +851,7 @@ async fn a_masked_field_nested_in_a_function_result_is_null() {
         .execute_with_security(
             r#"{ quotePreview(sku: "ABC-1") { id lines { sku cost } } }"#,
             None,
-            &principal("alice"),
+            &crate::security::AdmittedCaller::for_test((principal("alice")).clone()),
         )
         .await
         .unwrap();
@@ -847,7 +869,7 @@ async fn a_rejected_field_nested_in_a_function_result_refuses_before_the_invocat
         .execute_with_security(
             r#"{ quotePreview(sku: "ABC-1") { id lines { margin } } }"#,
             None,
-            &principal("alice"),
+            &crate::security::AdmittedCaller::for_test((principal("alice")).clone()),
         )
         .await;
     assert!(matches!(result, Err(FraiseQLError::Authorization { .. })), "{result:?}");
@@ -895,7 +917,11 @@ async fn read_metered(meter: &Arc<RecordingMeter>) -> Result<serde_json::Value> 
     let meter: Arc<dyn crate::security::CostMeter> = Arc::clone(meter) as _;
     crate::security::with_request_read_meter(
         crate::security::RequestReadMeter::Metered(meter),
-        executor.execute_with_security(DOCUMENT, None, &principal("alice")),
+        executor.execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test((principal("alice")).clone()),
+        ),
     )
     .await
 }

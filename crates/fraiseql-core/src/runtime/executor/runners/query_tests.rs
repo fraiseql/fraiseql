@@ -503,7 +503,7 @@ mod rls_composition {
                     &vars,
                 ),
                 Some(&vars),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .expect("`createdAt` is the declared spelling and must execute");
@@ -535,7 +535,7 @@ mod rls_composition {
                     &bad,
                 ),
                 Some(&bad),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .expect_err("the storage spelling is not part of the published filter input");
@@ -581,7 +581,11 @@ mod rls_composition {
 
         let ctx = tenant_security_context();
         let _result = executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -599,7 +603,11 @@ mod rls_composition {
 
         let ctx = tenant_security_context();
         let _result = executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -620,7 +628,11 @@ mod rls_composition {
 
         let ctx = tenant_security_context();
         let _result = executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -656,7 +668,11 @@ mod rls_composition {
             "where": {"name": {"eq": "Alice"}}
         });
         let _result = executor
-            .execute_with_security("{ users { id name } }", Some(&vars), &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -735,7 +751,11 @@ mod rls_composition {
 
         let ctx = tenant_security_context();
         let _result = executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -960,7 +980,11 @@ mod session_variables {
 
         let ctx = security_ctx_with_tenant();
         executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -998,7 +1022,11 @@ mod session_variables {
         let executor = Executor::read_only(schema, adapter.clone());
 
         executor
-            .execute_with_security("{ users { id name } }", None, &security_ctx_with_tenant())
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(security_ctx_with_tenant().clone()),
+            )
             .await
             .unwrap();
 
@@ -1022,7 +1050,11 @@ mod session_variables {
 
         let ctx = security_ctx_with_tenant();
         executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -1065,7 +1097,14 @@ mod session_variables {
         let query = format!("{{ node(id: \"{node_id}\") {{ id ... on User {{ name }} }} }}");
 
         let ctx = security_ctx_with_tenant(); // tenant-abc
-        executor.execute_with_security(&query, None, &ctx).await.unwrap();
+        executor
+            .execute_with_security(
+                &query,
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await
+            .unwrap();
 
         let pairs = adapter.captured_pairs();
         let tenant = pairs.iter().find(|(k, _)| k == "app.tenant_id").map(|(_, v)| v.as_str());
@@ -1518,7 +1557,14 @@ mod node_authz {
         let executor = Executor::new(schema, adapter.clone());
 
         let ctx = ctx_with_roles(&["viewer"]);
-        let result = executor.execute_with_security(&node_query(), None, &ctx).await.unwrap();
+        let result = executor
+            .execute_with_security(
+                &node_query(),
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await
+            .unwrap();
         assert_eq!(result, serde_json::json!({"data": {"node": null}}));
         assert!(adapter.captured_where().is_none());
     }
@@ -1530,7 +1576,14 @@ mod node_authz {
         let executor = Executor::new(schema, adapter.clone());
 
         let ctx = ctx_with_roles(&["admin"]);
-        let result = executor.execute_with_security(&node_query(), None, &ctx).await.unwrap();
+        let result = executor
+            .execute_with_security(
+                &node_query(),
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await
+            .unwrap();
         assert!(result["data"].get("node").is_some());
         assert!(adapter.captured_where().is_some(), "role holder reaches the DB");
     }
@@ -1561,7 +1614,14 @@ mod node_authz {
         let executor = Executor::with_config(schema, adapter.clone(), config);
 
         let ctx = ctx_with_roles(&["viewer"]);
-        let _ = executor.execute_with_security(&node_query(), None, &ctx).await.unwrap();
+        let _ = executor
+            .execute_with_security(
+                &node_query(),
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await
+            .unwrap();
         match adapter.captured_where().expect("authenticated node reaches the DB") {
             WhereClause::And(clauses) => {
                 assert!(clauses.len() >= 2, "expected AND(rls, id), got {clauses:?}");
@@ -1592,7 +1652,14 @@ mod node_authz {
         let executor = Executor::new(schema, adapter.clone());
 
         let ctx = ctx_with_roles(&["viewer"]);
-        let _ = executor.execute_with_security(&node_query(), None, &ctx).await.unwrap();
+        let _ = executor
+            .execute_with_security(
+                &node_query(),
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await
+            .unwrap();
         match adapter.captured_where().expect("authenticated node reaches the DB") {
             WhereClause::And(clauses) => {
                 assert!(clauses.len() >= 2, "expected AND(inject, id), got {clauses:?}");
@@ -1970,7 +2037,11 @@ mod pagination_order {
         };
 
         executor
-            .execute_with_security("{ users(limit: 2) { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users(limit: 2) { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -2490,7 +2561,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -2540,7 +2611,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -2625,7 +2696,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
                 &cols(&["id", "name"]),
                 &executor.request_budget(),
             )
@@ -2666,7 +2737,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name"]),
                 &executor.request_budget(),
             )
@@ -2774,7 +2845,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -2817,7 +2888,13 @@ mod row_read {
 
         let ctx = principal_named("stranger");
         let result = executor
-            .execute_row_read(&qm, None, Some(&ctx), &cols(&["id"]), &executor.request_budget())
+            .execute_row_read(
+                &qm,
+                None,
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                &cols(&["id"]),
+                &executor.request_budget(),
+            )
             .await;
         let err = result.expect_err("a nested gated field is refused");
         assert!(
@@ -2841,7 +2918,11 @@ mod row_read {
 
         let ctx = principal_named("stranger");
         let result = executor
-            .execute_with_security("{ users { id manager { salary } } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id manager { salary } } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await;
         let err = result.expect_err("a nested gated field is refused");
         assert!(matches!(err, crate::FraiseQLError::Authorization { .. }), "{err:?}");
@@ -2867,7 +2948,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -2922,7 +3003,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 Some(&variables),
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -2952,7 +3033,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -3035,7 +3116,7 @@ mod row_read {
             .stream_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -3065,7 +3146,7 @@ mod row_read {
             .stream_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -3097,7 +3178,7 @@ mod row_read {
             .stream_row_read(
                 &qm,
                 None,
-                Some(&ctx),
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
                 &cols(&["id", "name", "salary"]),
                 &executor.request_budget(),
             )
@@ -3620,7 +3701,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
                 &json_cols(&["id", "meta"]),
                 &executor.request_budget(),
             )
@@ -3648,7 +3729,7 @@ mod row_read {
             .execute_row_read(
                 &qm,
                 None,
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
                 &json_cols(&["id", "team"]),
                 &executor.request_budget(),
             )
@@ -3673,7 +3754,7 @@ mod row_read {
             .stream_row_read(
                 &qm,
                 None,
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
                 &json_cols(&["id", "team"]),
                 &executor.request_budget(),
             )

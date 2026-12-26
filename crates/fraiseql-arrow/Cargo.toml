@@ -45,8 +45,8 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
-# Integration test dependencies
-fraiseql-core = { workspace = true, features = ["postgres"] }
+# Integration test dependencies; `test-utils` lets a test stand in for the server's admission.
+fraiseql-core = { workspace = true, features = ["postgres", "test-utils"] }
 # Timestamp columns decoded by sqlx.
 fraiseql-time = { workspace = true, features = ["sqlx"] }
 # Canonical DATABASE_URL resolution: `database_url()` panics with an actionable

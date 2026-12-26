@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use fraiseql_core::{
     runtime::{Executor, QueryMatch},
     schema::{CompiledSchema, MutationOperation, RestConfig},
-    security::SecurityContext,
+    security::AdmittedCaller,
 };
 use helpers::{extract_entity_from_result, extract_ids, set_rows_affected};
 use serde_json::json;
@@ -101,7 +101,7 @@ impl<'a> BulkHandler<'a> {
         mutation_name: &str,
         prefer: &PreferHeader,
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         // Validate array is non-empty
         if items.is_empty() {
@@ -212,7 +212,7 @@ impl<'a> BulkHandler<'a> {
         body: &serde_json::Value,
         query_params: &[(&str, &str)],
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         self.handle_bulk_filter_operation(
             relative_path,
@@ -241,7 +241,7 @@ impl<'a> BulkHandler<'a> {
         relative_path: &str,
         query_params: &[(&str, &str)],
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         let empty_body = json!({});
         self.handle_bulk_filter_operation(
@@ -268,7 +268,7 @@ impl<'a> BulkHandler<'a> {
         body: &serde_json::Value,
         query_params: &[(&str, &str)],
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
         op: BulkFilterOp<'_>,
     ) -> Result<RestResponse, RestError> {
         let prefer = PreferHeader::from_headers(headers);

@@ -25,7 +25,6 @@ put() { mkdir -p "$(dirname "${ws}/$1")"; printf '%s\n' "$2" > "${ws}/$1"; }
 tree() {
   rm -rf "$ws"
   put "${srv}/identity/mod.rs" 'pub async fn resolve_request_identity() {}'
-  put "crates/fraiseql-arrow/src/service.rs" 'fn resolve_identity() {}'
   put "${srv}/admission/mod.rs" $'pub fn identify() {\n    identify_from();\n}\nfn identify_from() {\n    enrich_identity();\n}\nfn enrich_identity() {\n    resolve_request_identity();\n}'
   put "${srv}/admission/admitter.rs" $'impl Admitter {\n    pub fn identify_call() {\n        super::identify_from();\n    }\n\n    pub fn other() {\n        identify_from();\n    }\n}'
   put "${srv}/routes/graphql/handler/stages.rs" $'pub fn admit() {\n    admission::identify();\n}'
@@ -56,6 +55,10 @@ expect 0 "OK: every principal producer resolves" "1. a tree whose producers all 
 
 tree; put "${srv}/routes/api/metadata.rs" 'pub async fn h(OptionalSecurityContext(c): OptionalSecurityContext) {}'
 expect 1 "${srv}/routes/api/metadata.rs" "2. a producer that never resolves fails, by file"
+
+tree; put "crates/fraiseql-arrow/src/flight_server/handlers.rs" $'fn session(u: U) {\n    let ctx = SecurityContext::from_token_claims(u);\n}'
+expect 1 "crates/fraiseql-arrow/src/flight_server/handlers.rs" \
+  "2b. a principal Flight builds for itself fails: the server's admission builds it"
 
 tree; put "${srv}/routes/api/metadata.rs" $'pub async fn h(OptionalSecurityContext(c): OptionalSecurityContext) {\n    resolved_caller(c).await;\n}'
 expect 0 "OK: every principal producer resolves" "3. a producer resolving through resolved_caller passes"

@@ -1914,7 +1914,7 @@ mod mutation {
             .execute_mutation_with_security(
                 "create_user",
                 &serde_json::json!({"input": {"name": "Alice", "email": "a@example.com"}}),
-                Some(&direct),
+                Some(&crate::security::AdmittedCaller::for_test(direct.clone())),
             )
             .await
             .expect("a direct token, with no `act` claim, must still call the function");
@@ -2803,7 +2803,14 @@ mod mutation {
         };
 
         let doc = r#"mutation { createOrder(input: { shippingAddress: "1 Main St" }) { id } }"#;
-        executor.execute_with_security(doc, None, &sec_ctx).await.unwrap();
+        executor
+            .execute_with_security(
+                doc,
+                None,
+                &crate::security::AdmittedCaller::for_test(sec_ctx.clone()),
+            )
+            .await
+            .unwrap();
 
         let captured = adapter_ref.args();
         assert_eq!(captured.len(), 1, "jsonb path passes one JSONB arg, got {captured:?}");
@@ -4063,7 +4070,7 @@ mod mutation_rbac {
             .execute_with_security(
                 r#"mutation { upsert_transport_checkpoint(transport_name: "s1", last_pk: 1) { last_pk } }"#,
                 None,
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap_err()
@@ -4104,7 +4111,7 @@ mod mutation_rbac {
             .execute_with_security(
                 r#"mutation { upsert_transport_checkpoint(transport_name: "s1", last_pk: 1) { last_pk } }"#,
                 None,
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap_err()
@@ -4382,7 +4389,11 @@ mod field_authz {
             Arc::clone(adapter),
             RuntimeConfig::default().with_field_authorizer(authorizer),
         )
-        .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+        .execute_with_security(
+            "mutation { createUser { id email } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
+        )
         .await
         .expect_err("adjudication failed, so the mutation must fail")
     }
@@ -4415,7 +4426,7 @@ mod field_authz {
             "mutation($f: String, $s: Boolean!) { createUser { id email(format: $f) name \
              @skip(if: $s) } }",
             Some(&serde_json::json!({"f": "full", "s": true})),
-            &ctx(),
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
         )
         .await
         .expect("an allowed write is served");
@@ -4471,7 +4482,7 @@ mod field_authz {
         .execute_with_security(
             "mutation($s: Boolean!) { createUser { id name @include(if: $s) profile { id } } }",
             Some(&serde_json::json!({"s": true})),
-            &ctx(),
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
         )
         .await
         .expect("an allowed write is served");
@@ -4679,7 +4690,11 @@ mod field_authz {
     async fn a_gated_field_without_an_authorizer_is_refused_before_the_write() {
         let adapter = Arc::new(GatedEntityAdapter::default());
         let err = Executor::with_config(schema(), Arc::clone(&adapter), RuntimeConfig::default())
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .expect_err("a gated field needs an authorizer");
 
@@ -4695,7 +4710,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default().with_field_authorizer(Arc::new(PanicIfCalled)),
         )
-        .execute_with_security("mutation { createUser { id profile { secret } } }", None, &ctx())
+        .execute_with_security(
+            "mutation { createUser { id profile { secret } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
+        )
         .await
         .expect_err("a nested gated field is not supported on a payload");
 
@@ -4801,7 +4820,11 @@ mod field_authz {
         let adapter = Arc::new(GatedEntityAdapter::returning(vec![]));
         let err =
             Executor::with_config(ungated_schema(), Arc::clone(&adapter), RuntimeConfig::default())
-                .execute_with_security("mutation { createUser { id } }", None, &ctx())
+                .execute_with_security(
+                    "mutation { createUser { id } }",
+                    None,
+                    &crate::security::AdmittedCaller::for_test(ctx().clone()),
+                )
                 .await
                 .expect_err("no rows cannot be adjudicated");
 
@@ -4816,7 +4839,11 @@ mod field_authz {
         let adapter = Arc::new(GatedEntityAdapter::returning(vec![row]));
         let err =
             Executor::with_config(ungated_schema(), Arc::clone(&adapter), RuntimeConfig::default())
-                .execute_with_security("mutation { createUser { id } }", None, &ctx())
+                .execute_with_security(
+                    "mutation { createUser { id } }",
+                    None,
+                    &crate::security::AdmittedCaller::for_test(ctx().clone()),
+                )
                 .await
                 .expect_err("an unparseable mutation_response cannot be adjudicated");
 
@@ -4833,7 +4860,11 @@ mod field_authz {
         let adapter = Arc::new(GatedEntityAdapter::default());
         let out =
             Executor::with_config(ungated_schema(), Arc::clone(&adapter), RuntimeConfig::default())
-                .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+                .execute_with_security(
+                    "mutation { createUser { id email } }",
+                    None,
+                    &crate::security::AdmittedCaller::for_test(ctx().clone()),
+                )
                 .await
                 .unwrap();
 
@@ -4881,7 +4912,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default(),
         )
-        .execute_with_security("mutation { createUser { ... on User { id name } } }", None, &ctx())
+        .execute_with_security(
+            "mutation { createUser { ... on User { id name } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
+        )
         .await;
 
         let err = res.expect_err("`User` requires `admin`, which the caller does not hold");
@@ -4928,7 +4963,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default(),
         )
-        .execute_with_security("mutation { createUser { ... on User { id name } } }", None, &viewer)
+        .execute_with_security(
+            "mutation { createUser { ... on User { id name } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(viewer.clone()),
+        )
         .await
         .expect_err("`viewer` is not `admin`");
 
@@ -4952,7 +4991,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default(),
         )
-        .execute_with_security("mutation { createUser { ... on User { id name } } }", None, &admin)
+        .execute_with_security(
+            "mutation { createUser { ... on User { id name } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(admin.clone()),
+        )
         .await
         .unwrap();
 
@@ -4985,7 +5028,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default(),
         )
-        .execute_with_security("mutation { createUser { ... on User { id name } } }", None, &ctx())
+        .execute_with_security(
+            "mutation { createUser { ... on User { id name } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
+        )
         .await
         .expect_err("`users` requires `admin`, which the caller does not hold");
         assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err:?}");
@@ -4999,7 +5046,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default(),
         )
-        .execute_with_security("mutation { createUser { ... on User { id name } } }", None, &admin)
+        .execute_with_security(
+            "mutation { createUser { ... on User { id name } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(admin.clone()),
+        )
         .await
         .unwrap();
         assert_eq!(out["data"]["createUser"]["name"], "Alice", "{out}");
@@ -5053,7 +5104,11 @@ mod field_authz {
     ) -> (Arc<GatedEntityAdapter>, Result<serde_json::Value>) {
         let adapter = Arc::new(GatedEntityAdapter::returning(stamped(stamp)));
         let res = Executor::with_config(schema, Arc::clone(&adapter), RuntimeConfig::default())
-            .execute_with_security(query, None, &ctx())
+            .execute_with_security(
+                query,
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await;
         (adapter, res)
     }
@@ -5190,7 +5245,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default(),
         )
-        .execute_with_security("mutation { createNode { ... on User { id email } } }", None, &ctx())
+        .execute_with_security(
+            "mutation { createNode { ... on User { id email } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
+        )
         .await
         .expect_err("`User.email` rejects a caller without `read:email`");
 
@@ -5269,7 +5328,11 @@ mod field_authz {
     ) -> (Arc<GatedEntityAdapter>, Result<serde_json::Value>) {
         let adapter = Arc::new(GatedEntityAdapter::returning(failure(stamp)));
         let res = Executor::with_config(schema, Arc::clone(&adapter), RuntimeConfig::default())
-            .execute_with_security(query, None, &ctx())
+            .execute_with_security(
+                query,
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await;
         (adapter, res)
     }
@@ -5379,7 +5442,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(DenyMask)),
         );
         let res = executor
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .expect("a masked field is a success, not a refusal");
 
@@ -5405,7 +5472,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(AllowAll)),
         );
         let res = executor
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .expect("an allowed field is returned");
 
@@ -5434,7 +5505,11 @@ mod field_authz {
                 .with_field_authorizer(Arc::clone(&authorizer) as Arc<dyn FieldAuthorizer>),
         );
         executor
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .expect("allowed");
 
@@ -5502,7 +5577,11 @@ mod field_authz {
             Arc::clone(&adapter),
             RuntimeConfig::default().with_field_authorizer(Arc::new(PanicIfCalled)),
         )
-        .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+        .execute_with_security(
+            "mutation { createUser { id email } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(ctx().clone()),
+        )
         .await
         .unwrap();
         assert_eq!(out["data"]["createUser"]["id"], "123", "{out}");
@@ -5519,7 +5598,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(Raising)),
         );
         let res = executor
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await;
         let err = res.expect_err("raising policy must fail closed on the mutation path");
         assert!(matches!(err, FraiseQLError::ServiceUnavailable { .. }), "{err:?}");
@@ -5535,7 +5618,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(DenyMask)),
         );
         let res = executor
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .unwrap();
         let payload = &res["data"]["createUser"];
@@ -5564,7 +5651,11 @@ mod field_authz {
             RuntimeConfig::default(),
         );
         let res = executor
-            .execute_with_security("mutation { createUser { id email } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await;
         assert!(res.is_err(), "gated field with no authorizer configured must fail closed");
     }
@@ -5578,7 +5669,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(PanicIfCalled)),
         );
         let res = executor
-            .execute_with_security("mutation { createUser { id name } }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .unwrap();
         let payload = &res["data"]["createUser"];
@@ -5608,7 +5703,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(PanicIfCalled)),
         );
         let err = executor
-            .execute_with_security("mutation { createUser }", None, &ctx())
+            .execute_with_security(
+                "mutation { createUser }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .expect_err("a composite return type named with no selection set is invalid");
 
@@ -5652,7 +5751,11 @@ mod field_authz {
         );
 
         let err = executor
-            .execute_with_security("mutation { act }", None, &ctx())
+            .execute_with_security(
+                "mutation { act }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx().clone()),
+            )
             .await
             .expect_err("a write with no selection set must fail closed");
 
@@ -6156,7 +6259,14 @@ mod cascade {
         let q = r"mutation { createPost {
             cascade { updated { entity { ... on Post { id email } } } }
         } }";
-        let res = executor.execute_with_security(q, None, &auth_ctx()).await.unwrap();
+        let res = executor
+            .execute_with_security(
+                q,
+                None,
+                &crate::security::AdmittedCaller::for_test(auth_ctx().clone()),
+            )
+            .await
+            .unwrap();
         let entity = &res["data"]["createPost"]["cascade"]["updated"][0]["entity"];
         assert_eq!(entity["id"], "p2");
         assert!(
@@ -6386,7 +6496,7 @@ mod cascade {
             .execute_with_security(
                 "mutation { createPost { cascade { updated { entity { ... on Account { id } } } } } }",
                 None,
-                &auth_ctx(),
+                &crate::security::AdmittedCaller::for_test(auth_ctx().clone()),
             )
             .await;
 
@@ -6416,7 +6526,7 @@ mod cascade {
             .execute_with_security(
                 "mutation { createPost { entity { id title } } }",
                 None,
-                &auth_ctx(),
+                &crate::security::AdmittedCaller::for_test(auth_ctx().clone()),
             )
             .await
             .unwrap();
@@ -6440,7 +6550,11 @@ mod cascade {
         let mut adapter = CannedMutationAdapter::new(standard_cascade());
         adapter.row.insert("entity_type".to_string(), json!("Plain"));
         let err = Executor::new(cascade_schema_with_plain(), Arc::new(adapter))
-            .execute_with_security("mutation { createPost { entity { id } } }", None, &auth_ctx())
+            .execute_with_security(
+                "mutation { createPost { entity { id } } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(auth_ctx().clone()),
+            )
             .await
             .expect_err("`Plain` is not a CascadeNode");
         assert!(matches!(err, FraiseQLError::Validation { .. }), "{err:?}");
@@ -6461,7 +6575,7 @@ mod cascade {
         .execute_with_security(
             "mutation { createPost { cascade { updated { entity { ... on Plain { id } } } } } }",
             None,
-            &auth_ctx(),
+            &crate::security::AdmittedCaller::for_test(auth_ctx().clone()),
         )
         .await
         .expect_err("`Plain` is not a CascadeNode");
@@ -6986,7 +7100,11 @@ mod before_mutation_enforcement {
 
         let arguments = serde_json::json!({ "name": "G" });
         let err = executor
-            .execute_mutation_with_security("guarded", &arguments, Some(&principal()))
+            .execute_mutation_with_security(
+                "guarded",
+                &arguments,
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            )
             .await
             .expect_err("the authenticated REST write must run the chain too");
 
@@ -7010,7 +7128,7 @@ mod before_mutation_enforcement {
             .execute_with_security(
                 r#"mutation { guarded(input: { name: "G", email: "g@x.tld" }) { id } }"#,
                 None,
-                &principal(),
+                &crate::security::AdmittedCaller::for_test(principal().clone()),
             )
             .await
             .expect_err("the authenticated GraphQL write must run the chain");
@@ -7547,7 +7665,11 @@ mod before_mutation_read_bridge {
             executor_reading(r#"mutation { guarded(input: { name: "SNEAK" }) { id } }"#);
 
         let err = executor
-            .execute_with_security(WRITE, None, &principal("u1"))
+            .execute_with_security(
+                WRITE,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("u1")).clone()),
+            )
             .await
             .expect_err("a hook that writes through the read bridge must be refused");
 
@@ -7579,7 +7701,11 @@ mod before_mutation_read_bridge {
         let (executor, _adapter) = executor_reading("{ users { id } }");
 
         let err = executor
-            .execute_with_security(WRITE, None, &principal("u1"))
+            .execute_with_security(
+                WRITE,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("u1")).clone()),
+            )
             .await
             .expect_err("the fixture's gate always aborts, carrying what it read");
 
@@ -7604,12 +7730,20 @@ mod before_mutation_read_bridge {
         let (executor, _adapter) = executor_reading("{ users { id } }");
 
         let first = executor
-            .execute_with_security(WRITE, None, &principal("alice"))
+            .execute_with_security(
+                WRITE,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("alice")).clone()),
+            )
             .await
             .expect_err("the gate aborts with what it read")
             .to_string();
         let second = executor
-            .execute_with_security(WRITE, None, &principal("bob"))
+            .execute_with_security(
+                WRITE,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("bob")).clone()),
+            )
             .await
             .expect_err("the gate aborts with what it read")
             .to_string();
@@ -7695,7 +7829,11 @@ mod before_mutation_read_bridge {
         let meter: Arc<dyn crate::security::CostMeter> = Arc::clone(meter) as _;
         crate::security::with_request_read_meter(
             crate::security::RequestReadMeter::Metered(meter),
-            executor.execute_with_security(WRITE, None, &principal("u1")),
+            executor.execute_with_security(
+                WRITE,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("u1")).clone()),
+            ),
         )
         .await
     }
@@ -7767,7 +7905,11 @@ mod before_mutation_read_bridge {
 
         crate::security::with_request_read_meter(
             crate::security::RequestReadMeter::Metered(dyn_meter),
-            executor.execute_with_security("{ users { id } }", None, &principal("u1")),
+            executor.execute_with_security(
+                "{ users { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("u1")).clone()),
+            ),
         )
         .await
         .expect("the read answers");
@@ -7781,7 +7923,11 @@ mod before_mutation_read_bridge {
         let (executor, _adapter) = executor_reading("{ users { id } }");
 
         let err = executor
-            .execute_with_security(WRITE, None, &principal("u1"))
+            .execute_with_security(
+                WRITE,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal("u1")).clone()),
+            )
             .await
             .expect_err("the gate aborts");
 
@@ -8170,9 +8316,13 @@ mod rest_write_body {
     async fn a_nested_body_reaches_the_function_through_the_authenticated_write() {
         let (ex, adapter) = executor(false);
 
-        ex.execute_mutation_with_security("createUser", &nested_body(), Some(&principal()))
-            .await
-            .expect("an authenticated REST write must carry a nested body to the engine");
+        ex.execute_mutation_with_security(
+            "createUser",
+            &nested_body(),
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
+        .await
+        .expect("an authenticated REST write must carry a nested body to the engine");
 
         assert_eq!(
             adapter.args_for("fn_create_user"),
@@ -8193,7 +8343,7 @@ mod rest_write_body {
             .execute_mutation_batch(
                 "createUser",
                 &[nested_body(), nested_body()],
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
             )
             .await
             .expect("a bulk REST write must carry a nested body to the engine");
@@ -8222,7 +8372,7 @@ mod rest_write_body {
                 "id",
                 &[serde_json::json!("row-1")],
                 Some(&body),
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
             )
             .await
             .expect("a by-ids REST write must carry a nested body to the engine");
@@ -8255,7 +8405,7 @@ mod rest_write_body {
         ex.execute_mutation_with_security(
             "renameUser",
             &serde_json::json!({ "name": "G" }),
-            Some(&principal()),
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
         )
         .await
         .expect("a flat body must keep working");
@@ -8300,7 +8450,11 @@ mod rest_write_body {
         let ex = gated_executor(Arc::new(MaskAll));
 
         let res = ex
-            .execute_mutation_with_security("createUser", &nested_body(), Some(&principal()))
+            .execute_mutation_with_security(
+                "createUser",
+                &nested_body(),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            )
             .await
             .expect("a masked field is a success, not a refusal");
 
@@ -8317,7 +8471,11 @@ mod rest_write_body {
         let ex = gated_executor(Arc::new(AllowAll));
 
         let res = ex
-            .execute_mutation_with_security("createUser", &nested_body(), Some(&principal()))
+            .execute_mutation_with_security(
+                "createUser",
+                &nested_body(),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            )
             .await
             .expect("an allowed field is returned");
 
@@ -8365,7 +8523,11 @@ mod rest_write_body {
     #[tokio::test]
     async fn the_anonymous_arm_is_never_served_more_than_the_authenticated_one() {
         let authenticated = gated_executor(Arc::new(MaskAll))
-            .execute_mutation_with_security("createUser", &nested_body(), Some(&principal()))
+            .execute_mutation_with_security(
+                "createUser",
+                &nested_body(),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            )
             .await
             .expect("authenticated write succeeds with the field masked");
         let anonymous = gated_executor(Arc::new(MaskAll))
@@ -8399,7 +8561,7 @@ mod rest_write_body {
             .execute_mutation_with_security(
                 "envelopeWrite",
                 &serde_json::json!({ "name": "G" }),
-                Some(&principal()),
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
             )
             .await
             .expect("a schema that genuinely returns the envelope keeps working");
@@ -8458,7 +8620,7 @@ mod rest_write_body {
         ex.execute_mutation_batch(
             "renameUser",
             &[serde_json::json!({ "name": "G" })],
-            Some(&principal()),
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
         )
         .await
         .expect("a flat body must keep working on the batch path");

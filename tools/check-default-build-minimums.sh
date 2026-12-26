@@ -188,6 +188,89 @@ for entry in "${DEFAULT_MINIMUMS[@]}"; do
   esac
 done
 
+# What a shipped build contains, over normal edges: no test-only code. Core's
+# `test-utils` feature holds the constructors a test stands in for admission with
+# (`AdmittedCaller::for_test`); fraiseql-test-utils turns it on, and both test crates
+# are dev-dependencies only. Each build below is one that ships, or the widest one the
+# server can be built as.
+#
+# Overrides, for testing:
+#   SHIPPED_BUILDS="pkg:features[;pkg:features…]"   check these instead (`*` = --all-features)
+SHIPPED=("fraiseql-server:cli" "fraiseql-server:*" "fraiseql:release-full")
+if [ -n "${SHIPPED_BUILDS:-}" ]; then
+  IFS=';' read -r -a SHIPPED <<<"${SHIPPED_BUILDS}"
+fi
+
+shipped_checked=0
+for build in "${SHIPPED[@]}"; do
+  pkg="${build%%:*}"
+  features="${build#*:}"
+  if [ "$features" = "*" ]; then
+    flags=(--all-features)
+  else
+    flags=(--features "$features")
+  fi
+  set +e
+  graph="$(cargo tree -p "$pkg" "${flags[@]}" -e normal --prefix none --color never \
+    --format '{p}|{f}' 2>&1)"
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    echo "ERROR: cargo tree exited $rc for $pkg (${flags[*]}): ${graph##*$'\n'}" >&2
+    status=1
+    continue
+  fi
+  shipped_checked=$((shipped_checked + 1))
+  found=0
+  while IFS= read -r line; do
+    package="${line%%|*}"
+    enabled="${line#*|}"
+    case "$package" in
+      "fraiseql-test-utils v"* | "fraiseql-test-support v"*)
+        echo "ERROR: $pkg (${flags[*]}) ships ${package%% (*}, a test crate." >&2
+        set +e
+        echo "       The normal edge that brings it in:" >&2
+        cargo tree -p "$pkg" "${flags[@]}" -e normal --color never \
+          -i "${package%% v*}" 2>/dev/null | sed 's/^/         /' >&2
+        set -e
+        found=1
+        ;;
+      "fraiseql-core v"*)
+        if [[ ",${enabled}," == *",test-utils,"* ]]; then
+          echo "ERROR: $pkg (${flags[*]}) builds fraiseql-core with \`test-utils\`: test-only" >&2
+          echo "       constructors such as AdmittedCaller::for_test would ship. What enables it:" >&2
+          # The inverted feature tree, from `fraiseql-core feature "test-utils"` down to
+          # the package that asks for it.
+          set +e
+          cargo tree -p "$pkg" "${flags[@]}" -e normal,features --color never \
+            --prefix depth -i fraiseql-core 2>/dev/null | awk '
+              function show(d) { printf "%*s%s\n", 2 * (d - depth), "", substr($0, length(d) + 1) }
+              /feature "test-utils"/ { depth = $0 + 0; on = 1; show(depth); next }
+              on && ($0 + 0) <= depth { on = 0 }
+              on { show($0 + 0) }' | sed 's/^/         /' >&2
+          set -e
+          found=1
+        fi
+        ;;
+    esac
+  done <<<"$graph"
+  if [ "$found" -eq 0 ]; then
+    if [[ "$graph" != *"fraiseql-core v"* ]]; then
+      echo "ERROR: $pkg (${flags[*]}) resolves no fraiseql-core: this check reads nothing." >&2
+      status=1
+    else
+      echo "OK: $pkg (${flags[*]}) ships no test crate and no fraiseql-core test-utils."
+    fi
+  else
+    status=1
+  fi
+done
+
+if [ "$shipped_checked" -eq 0 ] && [ "$status" -eq 0 ]; then
+  echo "ERROR: no shipped build checked." >&2
+  exit 1
+fi
+
 if [ "$checked" -eq 0 ] && [ "$status" -eq 0 ]; then
   echo "ERROR: no minimums checked — DEFAULT_MINIMUMS is empty or every entry was malformed." >&2
   exit 1

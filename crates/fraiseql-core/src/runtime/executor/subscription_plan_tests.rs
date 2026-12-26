@@ -102,7 +102,11 @@ fn plan(
     who: Option<&SecurityContext>,
 ) -> Result<super::SubscriptionPlan> {
     let document = crate::graphql::parse_query(query).unwrap();
-    exec.plan_subscription(&document, Some(variables), who)
+    exec.plan_subscription(
+        &document,
+        Some(variables),
+        who.cloned().map(crate::security::AdmittedCaller::for_test).as_ref(),
+    )
 }
 
 /// `document` as a subscriber's read returned it: what the plan serves.
@@ -531,7 +535,9 @@ fn a_type_stream_reads_every_declared_field_masking_what_the_reader_may_not_read
     // otherwise be refused for this reader, as its `GET` is.
     schema.types[0].fields.retain(|f| f.name == "id" || f.name == "note");
     let exec = executor(schema, RuntimeConfig::default());
-    let planned = exec.plan_type_stream("Order", Some(&principal(&[]))).unwrap();
+    let planned = exec
+        .plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(principal(&[]))))
+        .unwrap();
     assert_eq!(
         planned.deliver(&row(&event()), false).map(|s| s.data),
         Some(json!({"id": "o1", "note": null}))
@@ -541,16 +547,23 @@ fn a_type_stream_reads_every_declared_field_masking_what_the_reader_may_not_read
 #[test]
 fn a_type_stream_is_refused_what_its_get_is_refused() {
     let exec = executor(schema(), RuntimeConfig::default());
-    let err = exec.plan_type_stream("Order", Some(&principal(&[]))).unwrap_err();
+    let err = exec
+        .plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(principal(&[]))))
+        .unwrap_err();
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "a Reject field: {err:?}");
     let mut role_gated = schema();
     role_gated.types[0].fields.retain(|f| f.name == "id");
     role_gated.types[0].requires_role = Some("finance".to_string());
     let exec = executor(role_gated, RuntimeConfig::default());
-    let err = exec.plan_type_stream("Order", Some(&principal(&[]))).unwrap_err();
+    let err = exec
+        .plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(principal(&[]))))
+        .unwrap_err();
     assert!(err.to_string().contains("requires a role"), "{err}");
-    exec.plan_type_stream("Order", Some(&principal(&["finance"])))
-        .expect("the role's holder may stream it");
+    exec.plan_type_stream(
+        "Order",
+        Some(&crate::security::AdmittedCaller::for_test(principal(&["finance"]))),
+    )
+    .expect("the role's holder may stream it");
 }
 
 // ── AA 5: a subscriber sees its own delivery position, never a server-wide one ──
@@ -746,13 +759,15 @@ fn a_subscription_and_a_stream_are_refused_their_types_own_reads_role() {
         plan(&exec, "subscription { orderCreated { id } }", &json!({}), Some(&principal(&[])))
             .unwrap_err();
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err:?}");
-    let err = exec.plan_type_stream("Order", Some(&principal(&[]))).unwrap_err();
+    let err = exec
+        .plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(principal(&[]))))
+        .unwrap_err();
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err:?}");
 
     let clerk = principal(&["clerk"]);
     plan(&exec, "subscription { orderCreated { id } }", &json!({}), Some(&clerk))
         .expect("the role's holder may subscribe");
-    exec.plan_type_stream("Order", Some(&clerk))
+    exec.plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(clerk)))
         .expect("the role's holder may stream");
 }
 
@@ -768,13 +783,15 @@ fn a_subscription_and_a_stream_are_refused_their_types_own_reads_actor_restricti
     let err =
         plan(&exec, "subscription { orderCreated { id } }", &json!({}), Some(&human)).unwrap_err();
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err:?}");
-    let err = exec.plan_type_stream("Order", Some(&human)).unwrap_err();
+    let err = exec
+        .plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(human)))
+        .unwrap_err();
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err:?}");
 
     let service = principal(&[]).with_actor_type(ActorType::ServiceAccount);
     plan(&exec, "subscription { orderCreated { id } }", &json!({}), Some(&service))
         .expect("a service account may subscribe");
-    exec.plan_type_stream("Order", Some(&service))
+    exec.plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(service)))
         .expect("a service account may stream");
 }
 
@@ -802,13 +819,18 @@ impl crate::security::Authorizer for DenyOrderReads {
 fn a_type_stream_asks_the_authorizer_as_its_get_does() {
     let config = RuntimeConfig::default().with_authorizer(Arc::new(DenyOrderReads));
     let exec = executor(schema_with_own_read(None, &[]), config);
-    let err = exec.plan_type_stream("Order", Some(&principal(&[]))).unwrap_err();
+    let err = exec
+        .plan_type_stream("Order", Some(&crate::security::AdmittedCaller::for_test(principal(&[]))))
+        .unwrap_err();
     assert!(err.to_string().contains("no order reads"), "{err}");
 
     // Control: without the authorizer the same stream is planned.
     let exec = executor(schema_with_own_read(None, &[]), RuntimeConfig::default());
-    exec.plan_type_stream("Order", Some(&principal(&[])))
-        .expect("nothing refuses it");
+    exec.plan_type_stream(
+        "Order",
+        Some(&crate::security::AdmittedCaller::for_test(principal(&[]))),
+    )
+    .expect("nothing refuses it");
 }
 
 /// #1522: an event whose served document misses a field published non-null is `null`, with

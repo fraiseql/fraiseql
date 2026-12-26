@@ -83,7 +83,11 @@ async fn the_graphql_document_entry_refuses_an_unresolved_principal() {
     // `execute_with_security` is how `fraiseql-arrow`'s Flight server reaches the
     // engine, from a crate that cannot see the resolver at all.
     let err = executor()
-        .execute_with_security("{ orders { id } }", None, &unresolved())
+        .execute_with_security(
+            "{ orders { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(unresolved().clone()),
+        )
         .await
         .expect_err("an unresolved principal must not execute");
 
@@ -125,7 +129,11 @@ async fn the_graphql_document_entry_refuses_for_every_reader_kind() {
     });
 
     let control = Executor::new(reader_free(), Arc::new(MockAdapter::new(vec![])))
-        .execute_with_security("{ orders { id } }", None, &unresolved())
+        .execute_with_security(
+            "{ orders { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(unresolved().clone()),
+        )
         .await;
     assert!(
         control.as_ref().err().is_none_or(|e| !is_refusal(e)),
@@ -137,7 +145,11 @@ async fn the_graphql_document_entry_refuses_for_every_reader_kind() {
         ("policy", policy),
     ] {
         let err = Executor::new(schema, Arc::new(MockAdapter::new(vec![])))
-            .execute_with_security("{ orders { id } }", None, &unresolved())
+            .execute_with_security(
+                "{ orders { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(unresolved().clone()),
+            )
             .await
             .expect_err("an unresolved principal must not execute");
         assert!(
@@ -151,7 +163,13 @@ async fn the_graphql_document_entry_refuses_for_every_reader_kind() {
 async fn the_graphql_document_entry_admits_a_resolved_principal() {
     // The twin that keeps the case above honest: this query fails for its own
     // reasons against a mock adapter, but it must not fail as a *refusal*.
-    let outcome = executor().execute_with_security("{ orders { id } }", None, &resolved()).await;
+    let outcome = executor()
+        .execute_with_security(
+            "{ orders { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(resolved().clone()),
+        )
+        .await;
 
     assert!(
         outcome.as_ref().err().is_none_or(|e| !is_refusal(e)),
@@ -171,14 +189,25 @@ async fn the_direct_read_entries_refuse_an_unresolved_principal() {
         .expect("the fixture query matches");
 
     let read = executor
-        .execute_query_direct(&query_match, None, Some(&unresolved()), None)
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(unresolved().clone())),
+            None,
+        )
         .await;
     assert!(
         read.as_ref().err().is_some_and(is_refusal),
         "execute_query_direct must refuse; got: {read:?}"
     );
 
-    let count = executor.count_rows(&query_match, None, Some(&unresolved())).await;
+    let count = executor
+        .count_rows(
+            &query_match,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(unresolved().clone())),
+        )
+        .await;
     assert!(
         count.as_ref().err().is_some_and(is_refusal),
         "count_rows must refuse too — it is the second chokepoint every REST read \
@@ -198,7 +227,13 @@ async fn the_streaming_read_entry_refuses_an_unresolved_principal() {
         .match_query("{ orders { id } }", None)
         .expect("the fixture query matches");
 
-    let stream = executor.stream_query_direct(query_match, None, Some(unresolved())).await;
+    let stream = executor
+        .stream_query_direct(
+            query_match,
+            None,
+            Some(crate::security::AdmittedCaller::for_test(unresolved())),
+        )
+        .await;
 
     assert!(
         stream.as_ref().err().is_some_and(is_refusal),
@@ -210,7 +245,12 @@ async fn the_streaming_read_entry_refuses_an_unresolved_principal() {
 #[tokio::test]
 async fn the_mutation_chokepoint_refuses_an_unresolved_principal() {
     let err = executor()
-        .execute_mutation_as("createOrder", None, Some(&unresolved()), any_write_selections())
+        .execute_mutation_as(
+            "createOrder",
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(unresolved().clone())),
+            any_write_selections(),
+        )
         .await
         .expect_err("an unresolved principal must not write");
 
@@ -227,14 +267,27 @@ async fn the_bounded_composed_and_row_read_entries_refuse_an_unresolved_principa
         .expect("the fixture query matches");
     let principal = unresolved();
 
-    let bounded = executor.execute_query_direct_bounded(&query_match, Some(&principal), 10).await;
+    let bounded = executor
+        .execute_query_direct_bounded(
+            &query_match,
+            Some(&crate::security::AdmittedCaller::for_test(principal.clone())),
+            10,
+        )
+        .await;
     assert!(
         bounded.as_ref().err().is_some_and(is_refusal),
         "execute_query_direct_bounded must refuse; got: {bounded:?}"
     );
 
     let composed = executor
-        .execute_query_composed(&query_match, &[], &[], None, Some(&principal), None)
+        .execute_query_composed(
+            &query_match,
+            &[],
+            &[],
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal.clone())),
+            None,
+        )
         .await;
     assert!(
         composed.as_ref().err().is_some_and(is_refusal),
@@ -242,7 +295,13 @@ async fn the_bounded_composed_and_row_read_entries_refuse_an_unresolved_principa
     );
 
     let row = executor
-        .execute_row_read(&query_match, None, Some(&principal), &[], &executor.request_budget())
+        .execute_row_read(
+            &query_match,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal.clone())),
+            &[],
+            &executor.request_budget(),
+        )
         .await;
     assert!(
         matches!(row, Err(ref e) if is_refusal(e)),
@@ -250,7 +309,13 @@ async fn the_bounded_composed_and_row_read_entries_refuse_an_unresolved_principa
     );
 
     let streamed = executor
-        .stream_row_read(&query_match, None, Some(&principal), &[], &executor.request_budget())
+        .stream_row_read(
+            &query_match,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal.clone())),
+            &[],
+            &executor.request_budget(),
+        )
         .await;
     assert!(
         matches!(streamed, Err(ref e) if is_refusal(e)),

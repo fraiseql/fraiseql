@@ -115,6 +115,8 @@ serial_test = "3"
 temp-env = { workspace = true }
 tempfile = { workspace = true }
 tokio-test = "0.4"
+# Compile-fail cases with a checked stderr (`tests/admitted_caller_compile.rs`).
+trybuild = "=1.0.126"
 wiremock = "0.6"
 
 [features]

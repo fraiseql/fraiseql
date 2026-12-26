@@ -1,5 +1,5 @@
-//! Unit tests for the shared query-bridge's pure logic: identity resolution (the
-//! per-message tenant seam) and reserved-variable splitting.
+//! Unit tests for the shared query-bridge's pure logic: the tenant a message runs in and
+//! reserved-variable splitting.
 //!
 //! The live `execute_query` round-trip (a guest actually mutating through the
 //! server `Executor`) is exercised end-to-end by the scheduler integration test
@@ -7,46 +7,23 @@
 //! bridge write carries, over a mock writer.
 #![allow(clippy::unwrap_used)] // Reason: test module
 
-use fraiseql_core::{security::SecurityContext, types::TenantId};
+use fraiseql_core::{schema::RunAs, security::DeclaredCaller};
 use serde_json::json;
 
-use super::{SOURCE_TENANT_VAR, resolve_identity, split_tenant_override};
+use super::{SOURCE_TENANT_VAR, split_tenant_override};
 
-/// The base `run_as` identity: a `SystemJob` context with a role ceiling and,
-/// optionally, a pinned tenant.
-fn base(tenant: Option<&str>) -> SecurityContext {
-    SecurityContext::system_job(
+/// The declared `run_as` identity: a role ceiling and, optionally, a pinned tenant.
+fn base(tenant: Option<&str>) -> DeclaredCaller {
+    super::declared(
+        &RunAs {
+            roles: vec!["ingest_writer".to_string()],
+            scopes: vec!["write:order".to_string()],
+            tenant: tenant.map(str::to_string),
+            ..RunAs::default()
+        },
         "orders",
         "fire-1",
-        vec!["ingest_writer".to_string()],
-        vec!["write:order".to_string()],
-        tenant.map(TenantId::from),
     )
-}
-
-#[test]
-fn multi_tenant_source_scopes_to_the_per_message_tenant() {
-    // Base has no pinned tenant (multi-tenant source) → a per-message tenant scopes
-    // this write, and the role/scope ceiling is preserved.
-    let ctx = resolve_identity(&base(None), Some("acme"));
-    assert_eq!(ctx.tenant_id.as_ref().map(TenantId::as_str), Some("acme"));
-    assert!(ctx.has_role("ingest_writer"));
-    assert!(ctx.has_scope("write:order"));
-}
-
-#[test]
-fn pinned_source_ignores_a_tenant_override() {
-    // Base is pinned to "corp" (single-tenant source) → an override cannot forge a
-    // write for another tenant; the identity stays scoped to "corp".
-    let ctx = resolve_identity(&base(Some("corp")), Some("acme"));
-    assert_eq!(ctx.tenant_id.as_ref().map(TenantId::as_str), Some("corp"));
-}
-
-#[test]
-fn global_source_without_override_stays_global() {
-    let ctx = resolve_identity(&base(None), None);
-    assert!(ctx.tenant_id.is_none());
-    assert!(ctx.has_role("ingest_writer"));
 }
 
 #[test]
@@ -216,7 +193,11 @@ mod gates_on_a_function_only_operation {
     use std::sync::Arc;
 
     use arc_swap::ArcSwap;
-    use fraiseql_core::{runtime::Executor, schema::CompiledSchema, security::SecurityContext};
+    use fraiseql_core::{
+        runtime::Executor,
+        schema::{CompiledSchema, RunAs},
+        security::DeclaredCaller,
+    };
     use fraiseql_functions::host::live::QueryExecutor as _;
     use fraiseql_test_utils::failing_adapter::FailingAdapter;
     use serde_json::{Value, json};
@@ -260,13 +241,15 @@ mod gates_on_a_function_only_operation {
     }
 
     /// A function's identity: global (no tenant), with `roles` and `scopes`.
-    fn identity(roles: &[&str], scopes: &[&str]) -> SecurityContext {
-        SecurityContext::system_job(
+    fn identity(roles: &[&str], scopes: &[&str]) -> DeclaredCaller {
+        super::super::declared(
+            &RunAs {
+                roles: roles.iter().map(ToString::to_string).collect(),
+                scopes: scopes.iter().map(ToString::to_string).collect(),
+                ..RunAs::default()
+            },
             "closer",
             "fire-1",
-            roles.iter().map(ToString::to_string).collect(),
-            scopes.iter().map(ToString::to_string).collect(),
-            None,
         )
     }
 
@@ -274,7 +257,7 @@ mod gates_on_a_function_only_operation {
     /// the same identity is answered for the public one; an error as its message.
     async fn answers(
         document: &str,
-        identity: &SecurityContext,
+        identity: &DeclaredCaller,
         with: &(dyn Fn(&mut Value) + Sync),
     ) -> (Result<Value, String>, Result<Value, String>) {
         let hidden = executor("functions", with);
@@ -283,8 +266,9 @@ mod gates_on_a_function_only_operation {
             identity.clone(),
         );
         let through_the_bridge = bridge.execute_query(document, None).await;
-        let as_a_request =
-            executor("public", with).execute_with_security(document, None, identity).await;
+        let as_a_request = executor("public", with)
+            .execute_with_security(document, None, &identity.for_message(None))
+            .await;
         (
             through_the_bridge.map_err(|e| e.to_string()),
             as_a_request.map_err(|e| e.to_string()),

@@ -413,12 +413,12 @@ impl FraiseQLMcpService {
                 tool_name,
                 arguments,
                 &super::executor::McpCallContext {
-                    schema: &self.schema,
-                    executor: &dispatch.executor,
-                    config: &self.config,
-                    security_context,
-                    error_sanitizer: sanitizer,
-                    charge_cost: Some(&charge_cost),
+                    schema:           &self.schema,
+                    executor:         &dispatch.executor,
+                    config:           &self.config,
+                    security_context: admitted.caller(),
+                    error_sanitizer:  sanitizer,
+                    charge_cost:      Some(&charge_cost),
                 },
             )),
         )

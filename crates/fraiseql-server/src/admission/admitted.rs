@@ -3,7 +3,7 @@
 //! Its own file because the steps' audit guard classifies `mod.rs`'s functions by name,
 //! and these accessors share names with the steps they read.
 
-use fraiseql_core::security::SecurityContext;
+use fraiseql_core::security::{AdmittedCaller, SecurityContext};
 
 use super::{Identified, Tenant};
 use crate::tenancy::dispatch::TenantDispatch;
@@ -46,8 +46,14 @@ impl Admitted {
 
     /// The principal, or `None` for an anonymous request.
     #[must_use]
-    pub const fn security_context(&self) -> Option<&SecurityContext> {
+    pub fn security_context(&self) -> Option<&SecurityContext> {
         self.identified.security_context()
+    }
+
+    /// The principal, as the executor runs as it, or `None` for an anonymous request.
+    #[must_use]
+    pub const fn caller(&self) -> Option<&AdmittedCaller> {
+        self.identified.caller()
     }
 
     /// The tenant the request runs as, which charges its cost budget.

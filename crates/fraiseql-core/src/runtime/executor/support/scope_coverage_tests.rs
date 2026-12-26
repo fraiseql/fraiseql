@@ -171,8 +171,13 @@ fn executor(adapter: &Arc<MockAdapter>) -> Executor {
 async fn a_field_the_caller_may_not_read_refuses_every_shape_before_any_read() {
     for (shape, document) in documents() {
         let adapter = Arc::new(adapter());
-        let refused =
-            executor(&adapter).execute_with_security(&document, None, &principal(&[])).await;
+        let refused = executor(&adapter)
+            .execute_with_security(
+                &document,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal(&[])).clone()),
+            )
+            .await;
         assert!(
             matches!(refused, Err(FraiseQLError::Authorization { .. })),
             "{shape}: {refused:?}"
@@ -186,7 +191,11 @@ async fn a_caller_holding_the_scope_is_served_every_shape() {
     for (shape, document) in documents() {
         let adapter = Arc::new(adapter());
         let served = executor(&adapter)
-            .execute_with_security(&document, None, &principal(&["reader"]))
+            .execute_with_security(
+                &document,
+                None,
+                &crate::security::AdmittedCaller::for_test((principal(&["reader"])).clone()),
+            )
             .await;
         assert!(served.is_ok(), "{shape}: {served:?}");
         let served = served.unwrap();

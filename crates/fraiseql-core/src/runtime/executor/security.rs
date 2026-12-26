@@ -175,8 +175,9 @@ impl Executor {
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
-        security_context: &SecurityContext,
+        security_context: &crate::security::AdmittedCaller,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.context();
         // Authenticated entry: delegate to the shared dispatch with the principal.
         // GATE-1, the parse cache, the multi-root fan-out, and every per-operation
         // runner are threaded with `Some(security_context)` in `execute_dispatch`,
@@ -202,9 +203,10 @@ impl Executor {
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
-        security_context: &SecurityContext,
+        security_context: &crate::security::AdmittedCaller,
         operation_name: Option<&str>,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.context();
         self.execute_with_timeout(
             query,
             variables,
@@ -228,9 +230,10 @@ impl Executor {
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
-        security_context: &SecurityContext,
+        security_context: &crate::security::AdmittedCaller,
         operation_name: Option<&str>,
     ) -> Result<super::ResponseBody> {
+        let security_context = security_context.context();
         self.execute_with_timeout_body(
             query,
             variables,

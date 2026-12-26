@@ -75,7 +75,14 @@ fn caller() -> SecurityContext {
 
 /// What `executor` answers `document` with: the response, or the error's message.
 async fn answer(executor: &Executor, document: &str) -> Value {
-    match executor.execute_with_security(document, None, &caller()).await {
+    match executor
+        .execute_with_security(
+            document,
+            None,
+            &crate::security::AdmittedCaller::for_test(caller().clone()),
+        )
+        .await
+    {
         Ok(response) => response,
         Err(error) => json!({"error": error.to_string()}),
     }
@@ -246,10 +253,18 @@ async fn the_functions_view_runs_a_typed_function_only_write() {
     let executor = Executor::new(full(true), Arc::new(adapter));
     let written = executor
         .for_functions()
-        .execute_mutation_with_security("hideItem", &json!({}), Some(&caller()))
+        .execute_mutation_with_security(
+            "hideItem",
+            &json!({}),
+            Some(&crate::security::AdmittedCaller::for_test(caller().clone())),
+        )
         .await;
     let refused_publicly = executor
-        .execute_mutation_with_security("hideItem", &json!({}), Some(&caller()))
+        .execute_mutation_with_security(
+            "hideItem",
+            &json!({}),
+            Some(&crate::security::AdmittedCaller::for_test(caller().clone())),
+        )
         .await;
     let refused = refused_publicly.unwrap_err().to_string();
     assert!(refused.contains("hideItem"), "{refused}");
@@ -303,7 +318,11 @@ async fn a_function_only_write_evicts_a_clients_cached_read() {
     );
     executor
         .for_functions()
-        .execute_mutation_with_security("restockItem", &json!({}), Some(&caller()))
+        .execute_mutation_with_security(
+            "restockItem",
+            &json!({}),
+            Some(&crate::security::AdmittedCaller::for_test(caller().clone())),
+        )
         .await
         .unwrap();
     assert_eq!(read().await, json!({"data": {"items": [{"id": "1"}, {"id": "2"}]}}));
@@ -325,7 +344,11 @@ async fn the_functions_view_runs_a_batch_of_a_function_only_write() {
     let executor = Executor::new(full(true), Arc::new(adapter));
     let written = executor
         .for_functions()
-        .execute_mutation_batch("hideItem", &[json!({})], Some(&caller()))
+        .execute_mutation_batch(
+            "hideItem",
+            &[json!({})],
+            Some(&crate::security::AdmittedCaller::for_test(caller().clone())),
+        )
         .await
         .unwrap();
     assert_eq!(written.affected_rows, 1);

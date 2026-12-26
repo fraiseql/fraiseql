@@ -4,7 +4,7 @@
 //! ledger's sweep, an async operation run by its worker) acts for the caller recorded
 //! with it, re-verified when the work runs by the rule of the authenticator it came from.
 
-use fraiseql_core::security::{Provenance, SecurityContext};
+use fraiseql_core::security::{AdmittedCaller, Provenance, SecurityContext};
 
 /// The caller stored with deferred work: the principal, and for a service account a
 /// fingerprint of the secret it was configured with.
@@ -246,7 +246,7 @@ pub(crate) async fn readmit_stored_caller(
     now: fraiseql_time::Timestamp,
     address: &str,
     requested: Option<&str>,
-) -> Result<SecurityContext, CallerRefusal> {
+) -> Result<AdmittedCaller, CallerRefusal> {
     let requested = requested.unwrap_or(crate::admission::audit::DEFAULT_TENANT_NAME);
     let uncheckable =
         || CallerRefusal::credential(NOT_REVERIFIABLE, UNCHECKABLE_CALLER.to_string());
@@ -265,20 +265,22 @@ pub(crate) async fn readmit_stored_caller(
     #[cfg(feature = "auth")]
     {
         use crate::admission::Refusal;
-        principal = crate::admission::identify_stored(identity, address, requested, principal)
+        crate::admission::identify_stored(identity, address, requested, principal)
             .await
             .map_err(|refusal| match refusal {
                 Refusal::IdentityUnavailable => CallerRefusal::IdentityUnavailable,
                 _ => CallerRefusal::IdentityDenied,
             })?
-            .into_security_context()
+            .into_caller()
             // A principal went in, so one comes out; were none to, it is not acted for.
             .ok_or_else(uncheckable)
-            .inspect_err(|refusal| refusal.record(caller, address, requested))?;
+            .inspect_err(|refusal| refusal.record(caller, address, requested))
     }
     #[cfg(not(feature = "auth"))]
-    let _ = address;
-    Ok(principal)
+    {
+        let _ = address;
+        Ok(crate::admission::not_identified(principal))
+    }
 }
 
 /// Remove what enrichment added to `principal`: the roles it recorded adding, the reserved

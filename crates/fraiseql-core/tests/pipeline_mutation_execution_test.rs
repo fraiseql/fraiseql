@@ -376,7 +376,7 @@ async fn mutation_executor_appends_inject_params_from_jwt() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await;
 

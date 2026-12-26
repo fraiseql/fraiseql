@@ -7,7 +7,7 @@
 use fraiseql_core::{
     runtime::{Executor, published_argument_type},
     schema::{CompiledSchema, FieldDefinition, FieldType, McpConfig},
-    security::SecurityContext,
+    security::AdmittedCaller,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 
@@ -27,7 +27,7 @@ pub struct McpCallContext<'a> {
     /// The `[mcp]` configuration, including the tool allowlist.
     pub config:           &'a McpConfig,
     /// The validated caller, when the transport supplied one.
-    pub security_context: Option<&'a SecurityContext>,
+    pub security_context: Option<&'a AdmittedCaller>,
     /// Applied to every execution error before it reaches the MCP client.
     pub error_sanitizer:  &'a ErrorSanitizer,
     /// Charges the tenant's cost budgets with the estimated cost of the document the call
@@ -56,8 +56,10 @@ pub async fn call_tool(
     arguments: Option<&serde_json::Map<String, serde_json::Value>>,
     ctx: &McpCallContext<'_>,
 ) -> CallToolResult {
-    let may_select =
-        |field: &FieldDefinition| ctx.executor.may_select_field(field, ctx.security_context);
+    let may_select = |field: &FieldDefinition| {
+        ctx.executor
+            .may_select_field(field, ctx.security_context.map(AdmittedCaller::context))
+    };
     let operation = match build_operation(tool_name, arguments, ctx.schema, ctx.config, &may_select)
     {
         Ok(op) => op,

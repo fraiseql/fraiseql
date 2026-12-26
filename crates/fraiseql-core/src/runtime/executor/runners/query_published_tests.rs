@@ -141,10 +141,36 @@ async fn read(entry: Entry, fields: &[&str], row: Value) -> Result<Value> {
     let executor = Executor::read_only_with_config(schema, adapter, RuntimeConfig::default());
     let ctx = principal();
     match entry {
-        Entry::Page => executor.execute_query_direct(&qm, None, Some(&ctx), None).await,
-        Entry::Bounded => executor.execute_query_direct_bounded(&qm, Some(&ctx), 100).await,
+        Entry::Page => {
+            executor
+                .execute_query_direct(
+                    &qm,
+                    None,
+                    Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                    None,
+                )
+                .await
+        },
+        Entry::Bounded => {
+            executor
+                .execute_query_direct_bounded(
+                    &qm,
+                    Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                    100,
+                )
+                .await
+        },
         Entry::Composed => {
-            executor.execute_query_composed(&qm, &[], &[], None, Some(&ctx), None).await
+            executor
+                .execute_query_composed(
+                    &qm,
+                    &[],
+                    &[],
+                    None,
+                    Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                    None,
+                )
+                .await
         },
     }
 }
@@ -156,7 +182,14 @@ async fn composed(embeds: &[EmbedSelection], row: Value) -> Result<Value> {
     let adapter = Arc::new(CapturingMockAdapter::new(vec![JsonbValue::new(row)]));
     let executor = Executor::read_only_with_config(schema, adapter, RuntimeConfig::default());
     executor
-        .execute_query_composed(&qm, embeds, &[], None, Some(&principal()), None)
+        .execute_query_composed(
+            &qm,
+            embeds,
+            &[],
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
 }
 

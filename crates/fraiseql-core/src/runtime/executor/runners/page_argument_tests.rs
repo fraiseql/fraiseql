@@ -62,7 +62,7 @@ async fn relay_page(arguments: &str, variables: Option<serde_json::Value>) -> (u
         .execute_with_security(
             &format!("{declared}{{ users({arguments}) {CONNECTION} }}"),
             variables.as_ref(),
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("the connection reads");
@@ -97,7 +97,11 @@ async fn a_connection_is_scored_by_the_page_a_variable_gives() {
 async fn a_list_is_scored_by_the_limit_it_reads() {
     let (executor, adapter) = executor(plain_schema(), RuntimeConfig::default());
     executor
-        .execute_with_security(&format!("{{ users(limit: 6) {LIST} }}"), None, &principal())
+        .execute_with_security(
+            &format!("{{ users(limit: 6) {LIST} }}"),
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("the list reads");
     assert_eq!(adapter.captured_limit(), Some(6));
@@ -121,7 +125,7 @@ async fn a_name_the_root_does_not_page_by_is_refused_and_not_scored() {
             .execute_with_security(
                 &format!("{{ users({arguments}) {selection} }}"),
                 None,
-                &principal(),
+                &crate::security::AdmittedCaller::for_test(principal().clone()),
             )
             .await;
         assert!(refused.is_err_and(|e| is_refusal(&e)), "{arguments} on {selection}");
@@ -140,7 +144,11 @@ async fn a_direct_relay_page_is_charged_for_the_page_it_reads() {
     // One field over a page of 2 costs 3; over a page of 50 it would cost 51.
     let budget = RequestBudget::new(None, Some(3));
     executor
-        .execute_relay_direct(&qm, Some(&principal()), Some(&budget))
+        .execute_relay_direct(
+            &qm,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            Some(&budget),
+        )
         .await
         .expect("a page of two is within the budget");
     assert_eq!(adapter.captured_limit(), Some(3));

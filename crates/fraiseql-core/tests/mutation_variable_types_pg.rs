@@ -143,7 +143,13 @@ async fn answers(
     [
         executor.execute(document, variables).await,
         body,
-        executor.execute_with_security(document, variables, &principal()).await,
+        executor
+            .execute_with_security(
+                document,
+                variables,
+                &fraiseql_core::security::AdmittedCaller::for_test(principal().clone()),
+            )
+            .await,
     ]
     .into_iter()
     .map(|answer| answer.map_err(|e| e.to_string()))

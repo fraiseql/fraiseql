@@ -28,6 +28,30 @@ use tonic::Request;
 
 const TEST_SECRET: &str = "flight-cache-isolation-secret-32";
 
+/// The server's admission, standing in: each session's user runs as the principal its
+/// claims build.
+struct Claims;
+
+impl fraiseql_core::security::CallerAdmission for Claims {
+    fn admit<'a>(
+        &'a self,
+        user: &'a fraiseql_core::security::AuthenticatedUser,
+        tenant_claim: Option<&'a str>,
+    ) -> fraiseql_core::security::BoxFuture<
+        'a,
+        Result<fraiseql_core::security::AdmittedCaller, fraiseql_core::security::Unresolved>,
+    > {
+        let caller = fraiseql_core::security::AdmittedCaller::for_test(
+            fraiseql_core::security::SecurityContext::from_token_claims(
+                user,
+                "flight-cache".to_string(),
+                tenant_claim,
+            ),
+        );
+        Box::pin(async move { Ok(caller) })
+    }
+}
+
 /// Counts how many reads actually reach the database.
 struct CountingAdapter {
     calls: AtomicUsize,
@@ -107,11 +131,12 @@ async fn two_principals_do_not_share_one_flight_cache_entry() {
     let adapter = Arc::new(CountingAdapter {
         calls: AtomicUsize::new(0),
     });
-    let service = FraiseQLFlightService::new_with_cache(
+    let mut service = FraiseQLFlightService::new_with_cache(
         Arc::clone(&adapter) as Arc<dyn ArrowDatabaseAdapter>,
         60,
     )
     .with_session_secret(TEST_SECRET.to_string());
+    service.set_caller_admission(Arc::new(Claims));
 
     read_as(&service, "alice").await;
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1, "alice's read hits the database");

@@ -18,6 +18,33 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **The executor runs as an `AdmittedCaller`; embedders only.** Every `Executor` entry
+  point that runs a document, a row read, a mutation, a stream or a subscription plan
+  under a principal (`execute_with_security`, `execute_operation_with_security`,
+  `execute_mutation_as`, `execute_query_direct`, `stream_query_direct`, `plan_subscription`
+  and the others) takes a `fraiseql_core::security::AdmittedCaller` in place of a
+  `SecurityContext`. Only the server's admission step produces one, and a background job's
+  `run_as` identity is a `DeclaredCaller`, built by `query_bridge::declared`, which yields
+  the caller each of its queries runs as. A test stands in for admission with
+  `AdmittedCaller::for_test`, under the `test-utils` feature. `PipelineResult` has no
+  `parallel` field, and `execute_parallel` is no longer public. A deployment that runs the
+  server binary changes nothing.
+  **Migration:** an embedder that calls the executor directly passes the caller the
+  server's admission answered, or, in a test, wraps its context in
+  `AdmittedCaller::for_test`.
+
+- **Arrow Flight runs a session's call as the caller a `CallerAdmission` answers;
+  embedders only.** `set_caller_admission` replaces `set_identity_enricher`, and the
+  `CallerAdmission` trait (one `admit` method, from the session's `AuthenticatedUser` and
+  the schema's tenant claim to the `AdmittedCaller` or an `Unresolved`) replaces
+  `IdentityEnricher`. A Flight service given no admission refuses every
+  session-authenticated call as an identity that cannot be resolved.
+  `QueryExecutor::execute_with_security` takes the `AdmittedCaller`, and
+  `RefusalRecorder::refused` the refused call's `AuthenticatedUser`. `fraiseql-server` always passes its admission. A
+  deployment that runs the server binary changes nothing.
+  **Migration:** an embedder that builds the Flight service itself implements
+  `CallerAdmission` and passes it.
+
 - **Arrow Flight's handshake admits a bearer token through a `BearerAdmission`; embedders
   only.** `FraiseQLFlightService::new_with_auth` takes an
   `Arc<dyn fraiseql_core::security::BearerAdmission>` in place of an `OidcValidator`,

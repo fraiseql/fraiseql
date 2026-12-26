@@ -789,7 +789,11 @@ export default async (event) => {
         assert!(direct.is_err(), "the read rule let her read it directly");
 
         let answer = executor
-            .execute_with_security(r#"{ reportLink(team: "team-x") { url } }"#, None, &ada)
+            .execute_with_security(
+                r#"{ reportLink(team: "team-x") { url } }"#,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(ada.clone()),
+            )
             .await
             .unwrap();
         let link = url(&answer, "reportLink");
@@ -814,7 +818,9 @@ export default async (event) => {
             .execute_with_security(
                 r#"{ reportLink(team: "team-x") { url } }"#,
                 None,
-                &admin("ada", "acme", "team-y"),
+                &fraiseql_core::security::AdmittedCaller::for_test(
+                    (admin("ada", "acme", "team-y")).clone(),
+                ),
             )
             .await
             .unwrap();
@@ -836,7 +842,9 @@ export default async (event) => {
             .execute_with_security(
                 r#"{ reportLink(team: "team-x") { url } }"#,
                 None,
-                &admin("gil", "globex", "team-x"),
+                &fraiseql_core::security::AdmittedCaller::for_test(
+                    (admin("gil", "globex", "team-x")).clone(),
+                ),
             )
             .await
             .unwrap();
@@ -872,7 +880,9 @@ export default async (event) => {
             .execute_with_security(
                 "{ rogueLink(secs: 60) { url } }",
                 None,
-                &admin("ada", "acme", "team-x"),
+                &fraiseql_core::security::AdmittedCaller::for_test(
+                    (admin("ada", "acme", "team-x")).clone(),
+                ),
             )
             .await;
 
@@ -891,7 +901,9 @@ export default async (event) => {
             .execute_with_security(
                 r#"{ openLink(secs: 60, tenant: "globex") { url } }"#,
                 None,
-                &admin("ada", "acme", "team-x"),
+                &fraiseql_core::security::AdmittedCaller::for_test(
+                    (admin("ada", "acme", "team-x")).clone(),
+                ),
             )
             .await;
 
@@ -910,10 +922,18 @@ export default async (event) => {
         let ada = admin("ada", "acme", "team-x");
 
         let past_the_cap = executor
-            .execute_with_security("{ openLink(secs: 301) { url } }", None, &ada)
+            .execute_with_security(
+                "{ openLink(secs: 301) { url } }",
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(ada.clone()),
+            )
             .await;
         let answer = executor
-            .execute_with_security("{ openLink(secs: 1) { url } }", None, &ada)
+            .execute_with_security(
+                "{ openLink(secs: 1) { url } }",
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(ada.clone()),
+            )
             .await
             .unwrap();
         let link = url(&answer, "openLink");

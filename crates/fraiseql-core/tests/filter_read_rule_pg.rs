@@ -130,7 +130,15 @@ async fn run(
 ) -> fraiseql_core::error::Result<Value> {
     match caller {
         None => executor.execute(document, None).await,
-        Some(caller) => executor.execute_with_security(document, None, caller).await,
+        Some(caller) => {
+            executor
+                .execute_with_security(
+                    document,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                )
+                .await
+        },
     }
 }
 

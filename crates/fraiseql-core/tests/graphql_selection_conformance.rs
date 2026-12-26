@@ -836,7 +836,13 @@ async fn typename_is_valid_at_every_level() {
 async fn a_masked_field_is_not_reported_as_undeclared() {
     let (exec, _) = masking_executor();
     let response = exec
-        .execute_with_security("{ users { id secret } }", None, &scopeless_security_context())
+        .execute_with_security(
+            "{ users { id secret } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(
+                scopeless_security_context().clone(),
+            ),
+        )
         .await
         .expect("a masked field is declared — the document is valid");
     assert_eq!(user_keys(&response), vec!["id", "secret"], "{response}");
@@ -2435,7 +2441,11 @@ async fn a_masked_field_keeps_its_position_for_an_authenticated_caller_too() {
     let (exec, _) = masking_executor();
     let ctx = scopeless_security_context();
     let response = exec
-        .execute_with_security("{ users { name secret email } }", None, &ctx)
+        .execute_with_security(
+            "{ users { name secret email } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
+        )
         .await
         .expect("query must run");
     assert_eq!(user_keys(&response), vec!["name", "secret", "email"], "response: {response}");

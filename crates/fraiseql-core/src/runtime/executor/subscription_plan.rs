@@ -211,8 +211,9 @@ impl Executor {
         &self,
         document: &ParsedQuery,
         variables: Option<&serde_json::Value>,
-        principal: Option<&SecurityContext>,
+        principal: Option<&crate::security::AdmittedCaller>,
     ) -> Result<SubscriptionPlan> {
+        let principal = principal.map(crate::security::AdmittedCaller::context);
         let ctx = &self.ctx;
         let schema = &ctx.schema;
         // A subscriber is admitted as a request is: when the schema consumes the enriched
@@ -303,8 +304,9 @@ impl Executor {
     pub fn plan_type_stream(
         &self,
         type_name: &str,
-        principal: Option<&SecurityContext>,
+        principal: Option<&crate::security::AdmittedCaller>,
     ) -> Result<SubscriptionPlan> {
+        let principal = principal.map(crate::security::AdmittedCaller::context);
         let selections = whole_object(&self.ctx.schema, type_name, 0)?;
         // #422, as the resource's `GET` asks it: a root read of the type's own read.
         if let Some(authorizer) = self.ctx.config.authorizer.as_ref() {

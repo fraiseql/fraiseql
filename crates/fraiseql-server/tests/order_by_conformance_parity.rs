@@ -135,7 +135,13 @@ async fn accepts(executor: &Executor, query: &str, key: &str) -> bool {
     let by_document = verdict(
         "document",
         &probe,
-        executor.execute_with_security(&document, None, &caller).await,
+        executor
+            .execute_with_security(
+                &document,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+            )
+            .await,
         &["not one of its members", "Cannot sort by"],
     );
     let mut arguments = std::collections::HashMap::new();
@@ -161,7 +167,14 @@ async fn accepts(executor: &Executor, query: &str, key: &str) -> bool {
     let by_engine = verdict(
         "engine",
         &probe,
-        executor.execute_query_direct(&direct, None, Some(&caller), None).await,
+        executor
+            .execute_query_direct(
+                &direct,
+                None,
+                Some(&fraiseql_core::security::AdmittedCaller::for_test(caller.clone())),
+                None,
+            )
+            .await,
         &["Cannot sort by"],
     );
     assert_eq!(by_document, by_engine, "{query}.{key}: the document and the engine disagree");

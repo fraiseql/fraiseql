@@ -349,7 +349,7 @@ mod flight {
             .execute_with_security(
                 WRITE,
                 None,
-                &principal(),
+                &fraiseql_core::security::AdmittedCaller::for_test(principal().clone()),
                 &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
             )
             .await;
@@ -367,11 +367,23 @@ mod functions_bridge {
     use super::*;
     use crate::query_bridge::{ExecutorSource, RunAsQueryExecutor};
 
+    /// The bridge's declared identity: a job pinned to the tenant the principal is in.
+    fn declared() -> fraiseql_core::security::DeclaredCaller {
+        crate::query_bridge::declared(
+            &fraiseql_core::schema::RunAs {
+                tenant: principal().tenant_id.map(|t| t.0),
+                ..fraiseql_core::schema::RunAs::default()
+            },
+            "hook-reads",
+            "hook-reads-req",
+        )
+    }
+
     fn bridge(witness: &Arc<Witness>, window: usize) -> RunAsQueryExecutor {
         let state = state(&executor(schema(), witness), window);
         RunAsQueryExecutor::new(
             ExecutorSource::tenants(Arc::clone(state.tenant_registry().unwrap())),
-            principal(),
+            declared(),
         )
     }
 
@@ -391,7 +403,7 @@ mod functions_bridge {
         let state = per_request_state(&executor(schema(), &witness));
         let bridge = RunAsQueryExecutor::new(
             ExecutorSource::tenants(Arc::clone(state.tenant_registry().unwrap())),
-            principal(),
+            declared(),
         );
 
         let error = bridge.execute_query(WRITE, None).await.unwrap_err();

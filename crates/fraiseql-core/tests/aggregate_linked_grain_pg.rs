@@ -219,7 +219,13 @@ async fn answer(
     );
     let response = match principal {
         Some(principal) => {
-            executor.execute_with_security(&document, Some(request), principal).await
+            executor
+                .execute_with_security(
+                    &document,
+                    Some(request),
+                    &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
+                )
+                .await
         },
         None => executor.execute(&document, Some(request)).await,
     }

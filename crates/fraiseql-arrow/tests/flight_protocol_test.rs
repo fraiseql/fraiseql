@@ -72,6 +72,30 @@ where
 
 const TEST_SECRET: &str = "flight-protocol-test-secret-32-x";
 
+/// The server's admission, standing in: each session's user runs as the principal its
+/// claims build.
+struct Claims;
+
+impl fraiseql_core::security::CallerAdmission for Claims {
+    fn admit<'a>(
+        &'a self,
+        user: &'a fraiseql_core::security::AuthenticatedUser,
+        tenant_claim: Option<&'a str>,
+    ) -> fraiseql_core::security::BoxFuture<
+        'a,
+        Result<fraiseql_core::security::AdmittedCaller, fraiseql_core::security::Unresolved>,
+    > {
+        let caller = fraiseql_core::security::AdmittedCaller::for_test(
+            fraiseql_core::security::SecurityContext::from_token_claims(
+                user,
+                "flight-protocol".to_string(),
+                tenant_claim,
+            ),
+        );
+        Box::pin(async move { Ok(caller) })
+    }
+}
+
 /// JWT claims matching the shape expected by `validate_session`.
 #[derive(Serialize)]
 struct TestClaims {
@@ -431,8 +455,9 @@ async fn test_list_actions_includes_all_admin_actions() {
 /// Targets `ta_users` (all-Utf8 schema) to avoid unsupported timestamp conversion.
 #[tokio::test]
 async fn test_do_get_optimized_view_streams_arrow_data() {
-    let service =
+    let mut service =
         FraiseQLFlightService::new_with_db(Arc::new(MockAdapter)).with_session_secret(TEST_SECRET);
+    service.set_caller_admission(Arc::new(Claims));
     let ticket = FlightTicket::OptimizedView {
         view:     "ta_users".to_string(),
         filter:   None,
@@ -458,7 +483,8 @@ async fn test_do_get_optimized_view_streams_arrow_data() {
 /// `do_get` with an unknown view name must return `Status::not_found`.
 #[tokio::test]
 async fn test_do_get_unknown_view_returns_not_found() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let mut service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    service.set_caller_admission(Arc::new(Claims));
     let ticket = FlightTicket::OptimizedView {
         view:     "does_not_exist".to_string(),
         filter:   None,

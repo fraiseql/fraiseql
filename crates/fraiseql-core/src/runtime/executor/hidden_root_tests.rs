@@ -113,7 +113,14 @@ fn caller(roles: &[&str]) -> SecurityContext {
 async fn answer(document: &str, variables: &Value, roles: &[&str]) -> Option<String> {
     let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
     let executor = Executor::new_with_relay(schema(), adapter);
-    match executor.execute_with_security(document, Some(variables), &caller(roles)).await {
+    match executor
+        .execute_with_security(
+            document,
+            Some(variables),
+            &crate::security::AdmittedCaller::for_test((caller(roles)).clone()),
+        )
+        .await
+    {
         Err(error) => Some(error.to_string()),
         Ok(response) => response["errors"][0]["message"].as_str().map(str::to_string),
     }

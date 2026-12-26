@@ -192,7 +192,10 @@ async fn submit(
         return error_response(StatusCode::BAD_REQUEST, &refusal.message);
     }
     drop(scored_by);
-    let Some(ctx) = identified.into_security_context() else {
+    let Some(ctx) = identified
+        .into_caller()
+        .map(fraiseql_core::security::AdmittedCaller::into_context)
+    else {
         return error_response(StatusCode::UNAUTHORIZED, UNAUTHENTICATED_SUBMISSION);
     };
 
@@ -452,7 +455,10 @@ async fn lookup_tenant(
     let tenant = identified
         .tenant(&state.app, headers)
         .map_err(|refusal| Box::new(refusal_response(&refusal)))?;
-    let Some(ctx) = identified.into_security_context() else {
+    let Some(ctx) = identified
+        .into_caller()
+        .map(fraiseql_core::security::AdmittedCaller::into_context)
+    else {
         return Err(Box::new(error_response(StatusCode::UNAUTHORIZED, UNAUTHENTICATED_LOOKUP)));
     };
     Ok((ctx, tenant))

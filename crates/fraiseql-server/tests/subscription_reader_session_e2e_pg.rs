@@ -373,7 +373,11 @@ impl Fixture {
     async fn read_as(&self, sub: &str, root: &str, id: &str) -> Option<serde_json::Value> {
         let answer = self
             .executor
-            .execute_with_security(&format!("{{ {root} {{ id label }} }}"), None, &principal(sub))
+            .execute_with_security(
+                &format!("{{ {root} {{ id label }} }}"),
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test((principal(sub)).clone()),
+            )
             .await
             .expect("the query runs");
         answer["data"][root]

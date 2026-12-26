@@ -27,7 +27,7 @@ use crate::exchange_protocol::{ExchangeMessage, RequestType};
 async fn handle_query(
     tx: &Sender<Result<FlightData, Status>>,
     executor: &Option<Arc<dyn QueryExecutor>>,
-    security_context: &fraiseql_core::security::SecurityContext,
+    security_context: &fraiseql_core::security::AdmittedCaller,
     caller: &super::super::CallerAddress,
     correlation_id: &str,
     query: String,

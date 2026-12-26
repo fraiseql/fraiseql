@@ -198,7 +198,13 @@ async fn row_read(
         .match_query(query, None)
         .unwrap_or_else(|e| panic!("{query}: {e}"));
     executor
-        .execute_row_read(&matched, None, caller, &name_and_score(), &executor.request_budget())
+        .execute_row_read(
+            &matched,
+            None,
+            caller.cloned().map(fraiseql_core::security::AdmittedCaller::for_test).as_ref(),
+            &name_and_score(),
+            &executor.request_budget(),
+        )
         .await
         .map(|read| read.rows)
 }

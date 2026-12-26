@@ -43,7 +43,7 @@ mod export_cost_tests;
 
 use axum::http::{HeaderMap, HeaderValue};
 use bytes::Bytes;
-use fraiseql_core::security::SecurityContext;
+use fraiseql_core::security::AdmittedCaller;
 use futures::{StreamExt as _, stream};
 
 use super::handler::{ResolvedGetQuery, RestError, RestHandler, set_request_id};
@@ -82,7 +82,7 @@ pub async fn handle_ndjson_get(
     relative_path: &str,
     query_pairs: &[(&str, &str)],
     headers: &HeaderMap,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
     sanitizer: &std::sync::Arc<crate::config::error_sanitization::ErrorSanitizer>,
 ) -> Result<NdjsonResponse, RestError> {
     // Every request rule the export representations do not share with the JSON envelope

@@ -179,10 +179,22 @@ async fn run(
     let executor = Executor::with_config_and_relay(schema, adapter.clone(), config);
     let ctx = principal();
     let result = if embeds.is_empty() {
-        executor.execute_relay_direct(query_match, Some(&ctx), None).await
+        executor
+            .execute_relay_direct(
+                query_match,
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                None,
+            )
+            .await
     } else {
         executor
-            .execute_relay_composed(query_match, embeds, &[], Some(&ctx), None)
+            .execute_relay_composed(
+                query_match,
+                embeds,
+                &[],
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                None,
+            )
             .await
     };
     Run { adapter, result }
@@ -580,7 +592,13 @@ mod enrichment_entry_point_tests {
         let executor = Executor::with_config_and_relay(schema, adapter.clone(), config);
 
         let err = executor
-            .execute_relay_composed(&qm, &[orders(&["id"])], &[], Some(&principal()), None)
+            .execute_relay_composed(
+                &qm,
+                &[orders(&["id"])],
+                &[],
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+                None,
+            )
             .await
             .expect_err("an unresolved principal must not read");
         assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err}");
@@ -589,7 +607,13 @@ mod enrichment_entry_point_tests {
         let mut resolved = principal();
         resolved.mark_enrichment(EnrichmentMark::Resolved);
         let served = executor
-            .execute_relay_composed(&qm, &[orders(&["id"])], &[], Some(&resolved), None)
+            .execute_relay_composed(
+                &qm,
+                &[orders(&["id"])],
+                &[],
+                Some(&crate::security::AdmittedCaller::for_test(resolved.clone())),
+                None,
+            )
             .await;
         // Past the backstop, a resolved principal is read on: here the identity it was
         // resolved to lacks the enriched field, which the session variable refuses.
@@ -617,7 +641,11 @@ mod enrichment_entry_point_tests {
         let executor = Executor::with_config_and_relay(schema, adapter.clone(), config);
 
         let err = executor
-            .execute_relay_direct(&qm, Some(&principal()), None)
+            .execute_relay_direct(
+                &qm,
+                Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+                None,
+            )
             .await
             .expect_err("an unresolved principal must not read");
         assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err}");
@@ -626,7 +654,11 @@ mod enrichment_entry_point_tests {
         let mut resolved = principal();
         resolved.mark_enrichment(EnrichmentMark::Resolved);
         executor
-            .execute_relay_direct(&qm, Some(&resolved), None)
+            .execute_relay_direct(
+                &qm,
+                Some(&crate::security::AdmittedCaller::for_test(resolved.clone())),
+                None,
+            )
             .await
             .expect("a resolved principal is served");
         assert!(adapter.captured_where().is_some(), "the page is read");

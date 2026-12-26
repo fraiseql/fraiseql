@@ -77,6 +77,14 @@ disallowed-methods = [
   { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::evaluate_skip", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
   { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::evaluate_include", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
   { path = "fraiseql_core::graphql::directive_evaluator::evaluator::DirectiveEvaluator::filter_selections", reason = "decide @skip/@include through fraiseql_core::graphql::selection_set (filter for a selection set; the executor's RootFields for an operation's roots): one CollectFields, which every runner reads" },
+  # The executor runs as an `AdmittedCaller`, which only admission produces: the server's
+  # `admission::admitted` (a request's principal) and its query bridge's `declared` (a
+  # background job's `run_as`) carry the two `#[allow]`s, and
+  # tools/check-admission-calls.py names the file each may be called from. A test stands
+  # in for admission with `AdmittedCaller::for_test`, which no shipped build compiles.
+  # `fraiseql-core`'s `security/admitted_caller_ban_tests.rs` keeps these paths resolving.
+  { path = "fraiseql_core::security::admitted_caller::AdmittedCaller::from_admission", reason = "a principal is admitted by the server's admission step (admission::identify and the steps it composes); the executor runs as what it produced" },
+  { path = "fraiseql_core::security::admitted_caller::DeclaredCaller::from_run_as", reason = "a background job's identity is built by the server's query bridge (query_bridge::declared) from its run_as declaration" },
 ]
 
 # A client controls the GraphQL document, so the parser is attack surface: graphql-parser

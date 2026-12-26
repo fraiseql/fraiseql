@@ -221,7 +221,11 @@ async fn a_sibling_refused_while_planned_refuses_before_a_node_root_is_probed() 
         ] {
             let adapter = adapter(false);
             let refused = executor(&adapter)
-                .execute_with_security(&document, None, &principal())
+                .execute_with_security(
+                    &document,
+                    None,
+                    &crate::security::AdmittedCaller::for_test(principal().clone()),
+                )
                 .await
                 .unwrap_err();
             assert!(refused.to_string().contains("audits"), "{document}: {refused}");

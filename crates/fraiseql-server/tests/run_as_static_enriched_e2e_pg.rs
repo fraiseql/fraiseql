@@ -23,11 +23,11 @@ use fraiseql_core::{
     prelude::DatabaseAdapter as _,
     runtime::Executor,
     schema::{CompiledSchema, SourceDefinition},
-    security::SecurityContext,
+    security::DeclaredCaller,
 };
 use fraiseql_functions::{FunctionDefinition, host::live::QueryExecutor as _};
 use fraiseql_server::{
-    query_bridge::{ExecutorSource, RunAsQueryExecutor},
+    query_bridge::{self, ExecutorSource, RunAsQueryExecutor},
     routes::graphql::AppState,
 };
 use fraiseql_test_support::try_database_url;
@@ -196,9 +196,10 @@ async fn assert_runs_under_the_declared_fields(
     assert_eq!(labels, ["BRIDGED", "MANAGERS"], "the view scoped the read to the declared role");
 }
 
-fn function_identity(run_as: &Value) -> SecurityContext {
+fn function_identity(run_as: &Value) -> DeclaredCaller {
     let definition = function(run_as);
-    definition.run_as.unwrap_or_default().identity(&definition.name, "p1989_req")
+    let run_as = definition.run_as.as_ref().map(fraiseql_core::schema::RunAs::from);
+    query_bridge::declared(&run_as.unwrap_or_default(), &definition.name, "p1989_req")
 }
 
 #[tokio::test]
@@ -223,8 +224,12 @@ async fn a_source_run_as_presents_its_static_enriched_fields() {
     };
     let source =
         source(&json!({ "roles": ["ingest_writer"], "static_enriched": static_enriched() }));
-    let bridge =
-        RunAsQueryExecutor::for_source(ExecutorSource::of(&state), source.identity("p1989_req"));
+    let identity = query_bridge::declared(
+        &source.run_as.clone().unwrap_or_default(),
+        source.name.as_str(),
+        "p1989_req",
+    );
+    let bridge = RunAsQueryExecutor::for_source(ExecutorSource::of(&state), identity);
 
     assert_runs_under_the_declared_fields(&admin, &bridge).await;
 }

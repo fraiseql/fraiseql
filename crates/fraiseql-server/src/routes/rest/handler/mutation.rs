@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use fraiseql_core::{
     runtime::Executor,
     schema::{DeleteResponse, TypeDefinition},
-    security::SecurityContext,
+    security::AdmittedCaller,
 };
 use serde_json::json;
 
@@ -55,7 +55,7 @@ impl RestHandler<'_> {
         relative_path: &str,
         body: &serde_json::Value,
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         let resolved = self
             .route_table
@@ -256,7 +256,7 @@ impl RestHandler<'_> {
         relative_path: &str,
         body: &serde_json::Value,
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         let resolved = self
             .route_table
@@ -328,7 +328,7 @@ impl RestHandler<'_> {
         body: &serde_json::Value,
         query_params: &[(&str, &str)],
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         // Validate Content-Type if present
         if let Some(ct) = headers.get("content-type") {
@@ -420,7 +420,7 @@ impl RestHandler<'_> {
         relative_path: &str,
         query_params: &[(&str, &str)],
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         let resolved = self.route_table.resolve(relative_path, HttpMethod::Delete);
 
@@ -545,7 +545,7 @@ pub(super) async fn execute_mutation(
     executor: &Executor,
     mutation_name: &str,
     variables: Option<&serde_json::Value>,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
     budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<serde_json::Value, RestError> {
     budget.charge_cost(super::super::cost::write_cost(executor, mutation_name))?;

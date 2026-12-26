@@ -130,7 +130,11 @@ async fn projection_for(
     caller: &SecurityContext,
 ) -> String {
     executor
-        .execute_with_security(document, None, caller)
+        .execute_with_security(
+            document,
+            None,
+            &crate::security::AdmittedCaller::for_test(caller.clone()),
+        )
         .await
         .unwrap_or_else(|e| panic!("{document}: {e}"));
     adapter

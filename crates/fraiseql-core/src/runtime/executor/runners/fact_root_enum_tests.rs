@@ -19,7 +19,13 @@ fn published() -> crate::schema::CompiledSchema {
 async fn refused(document: &str) -> (String, Option<String>) {
     let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
     let err = Executor::new(published(), adapter.clone())
-        .execute_with_security(document, None, &tenant_security_context("tenant-abc"))
+        .execute_with_security(
+            document,
+            None,
+            &crate::security::AdmittedCaller::for_test(
+                (tenant_security_context("tenant-abc")).clone(),
+            ),
+        )
         .await
         .expect_err(document);
     (err.to_string(), adapter.captured_aggregate_sql())
@@ -114,7 +120,13 @@ async fn the_same_documents_with_members_are_served() {
         ),
     ] {
         executor
-            .execute_with_security(&document, None, &tenant_security_context("tenant-abc"))
+            .execute_with_security(
+                &document,
+                None,
+                &crate::security::AdmittedCaller::for_test(
+                    (tenant_security_context("tenant-abc")).clone(),
+                ),
+            )
             .await
             .map_err(|e| format!("{document}: {e}"))
             .unwrap();

@@ -661,13 +661,15 @@ mod query_bridge_wiring {
         }
     }
 
-    /// Build a factory that records the identity each dispatched host runs under.
+    /// Build a factory that records the identity each dispatched host's queries run under:
+    /// the declared one, in the tenant the scope names when the declaration pins none.
     fn recording_factory() -> (QueryExecutorFactory, Arc<Mutex<Option<SecurityContext>>>) {
         let captured: Arc<Mutex<Option<SecurityContext>>> = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&captured);
         let factory: QueryExecutorFactory =
             Arc::new(move |scope: crate::query_bridge::BridgeScope| {
-                *sink.lock().unwrap() = Some(scope.identity);
+                let tenant = scope.tenant.as_ref().map(fraiseql_core::types::TenantId::as_str);
+                *sink.lock().unwrap() = Some(scope.identity.for_message(tenant).into_context());
                 Arc::new(RecordingExecutor) as Arc<dyn QueryExecutor>
             });
         (factory, captured)

@@ -131,7 +131,14 @@ fn caller(roles: &[&str]) -> SecurityContext {
 async fn answer(document: &str, variables: &Value, roles: &[&str]) -> Option<String> {
     let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
     let executor = Executor::new_with_relay(schema(), adapter);
-    match executor.execute_with_security(document, Some(variables), &caller(roles)).await {
+    match executor
+        .execute_with_security(
+            document,
+            Some(variables),
+            &crate::security::AdmittedCaller::for_test((caller(roles)).clone()),
+        )
+        .await
+    {
         Err(error) => Some(error.to_string()),
         Ok(response) => response["errors"][0]["message"].as_str().map(str::to_string),
     }
@@ -403,7 +410,11 @@ async fn a_payload_write_keeps_its_argument_value_check() {
     let executor = Executor::new(schema(), Arc::new(CapturingMockAdapter::new(vec![])));
     let caller = caller(&["user"]);
     let rest = executor
-        .execute_mutation_with_security("recordPage", &json!({"page": "1"}), Some(&caller))
+        .execute_mutation_with_security(
+            "recordPage",
+            &json!({"page": "1"}),
+            Some(&crate::security::AdmittedCaller::for_test(caller.clone())),
+        )
         .await
         .unwrap_err()
         .to_string();
@@ -415,7 +426,7 @@ async fn a_payload_write_keeps_its_argument_value_check() {
         .execute_mutation_as(
             "recordPage",
             Some(&json!({"page": "1"})),
-            Some(&caller),
+            Some(&crate::security::AdmittedCaller::for_test(caller.clone())),
             crate::runtime::WriteSelections::new(&selections).unwrap(),
         )
         .await

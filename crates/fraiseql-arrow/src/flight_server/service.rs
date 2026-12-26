@@ -139,7 +139,7 @@ impl FraiseQLFlightService {
             db_adapter: None,
             executor: None,
             cache: None,
-            identity_enricher: None,
+            caller_admission: None,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -194,7 +194,7 @@ impl FraiseQLFlightService {
             db_adapter: Some(db_adapter),
             executor: None,
             cache: None,
-            identity_enricher: None,
+            caller_admission: None,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -247,7 +247,7 @@ impl FraiseQLFlightService {
             db_adapter: Some(db_adapter),
             executor: None,
             cache: Some(Arc::new(QueryCache::new(cache_ttl_secs))),
-            identity_enricher: None,
+            caller_admission: None,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -332,7 +332,7 @@ impl FraiseQLFlightService {
             db_adapter: Some(db_adapter),
             executor: None,
             cache,
-            identity_enricher: None,
+            caller_admission: None,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -523,14 +523,14 @@ impl FraiseQLFlightService {
     /// ```no_run
     /// // Requires: a type implementing `fraiseql_arrow::flight_server::QueryExecutor`.
     /// use fraiseql_arrow::flight_server::QueryExecutor;
-    /// use fraiseql_core::security::SecurityContext;
+    /// use fraiseql_core::security::AdmittedCaller;
     /// use std::sync::Arc;
     ///
     /// # fn example(service: &mut fraiseql_arrow::flight_server::FraiseQLFlightService) {
     /// # struct MyExecutor;
     /// # #[async_trait::async_trait]
     /// # impl QueryExecutor for MyExecutor {
-    /// #     async fn execute_with_security(&self, _query: &str, _variables: Option<&serde_json::Value>, _ctx: &SecurityContext, _caller: &fraiseql_arrow::CallerAddress) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> { panic!("example stub") }
+    /// #     async fn execute_with_security(&self, _query: &str, _variables: Option<&serde_json::Value>, _ctx: &AdmittedCaller, _caller: &fraiseql_arrow::CallerAddress) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> { panic!("example stub") }
     /// # }
     /// let executor: Arc<dyn QueryExecutor> = Arc::new(MyExecutor);
     /// service.set_executor(executor);
@@ -552,21 +552,21 @@ impl FraiseQLFlightService {
         self.tenant_claim.as_deref()
     }
 
-    /// Install the identity enricher (#1349).
+    /// Install the admission a session's user is admitted through.
     ///
     /// Set at serve time, beside [`set_executor`](Self::set_executor) and for the same
     /// reason: `create_flight_service` builds the service before there is any server
     /// state to read a resolver from, so anything captured in the constructor would be
     /// whatever existed then rather than what the server ends up with.
-    pub fn set_identity_enricher(
+    pub fn set_caller_admission(
         &mut self,
-        enricher: Arc<dyn fraiseql_core::security::IdentityEnricher>,
+        admission: Arc<dyn fraiseql_core::security::CallerAdmission>,
     ) {
-        self.identity_enricher = Some(enricher);
+        self.caller_admission = Some(admission);
     }
 
     /// Install the token revocation check, for the same reason and at the same point as
-    /// [`set_identity_enricher`](Self::set_identity_enricher): the server's store exists
+    /// [`set_caller_admission`](Self::set_caller_admission): the server's store exists
     /// only at serve time.
     pub fn set_revocation_check(
         &mut self,
@@ -729,7 +729,7 @@ impl FraiseQLFlightService {
         &self,
         query: &str,
         variables: Option<serde_json::Value>,
-        security_context: &fraiseql_core::security::SecurityContext,
+        security_context: &fraiseql_core::security::AdmittedCaller,
         caller: &super::CallerAddress,
     ) -> std::result::Result<impl Stream<Item = std::result::Result<FlightData, Status>>, Status>
     {

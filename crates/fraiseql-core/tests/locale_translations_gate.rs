@@ -175,7 +175,15 @@ async fn run(
     query: &str,
     who: &SecurityContext,
 ) -> fraiseql_core::error::Result<Value> {
-    with_request_locale("fr-FR", executor.execute_with_security(query, None, who)).await
+    with_request_locale(
+        "fr-FR",
+        executor.execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(who.clone()),
+        ),
+    )
+    .await
 }
 
 #[tokio::test]
@@ -314,7 +322,11 @@ async fn an_entitys_masked_translations_are_empty() {
     let variables = json!({ "representations": [{ "__typename": "Product", "id": "1" }] });
     let denied = with_request_locale(
         "fr-FR",
-        executor.execute_with_security(query, Some(&variables), &caller(&[])),
+        executor.execute_with_security(
+            query,
+            Some(&variables),
+            &fraiseql_core::security::AdmittedCaller::for_test((caller(&[])).clone()),
+        ),
     )
     .await
     .unwrap();

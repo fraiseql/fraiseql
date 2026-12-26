@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
-use fraiseql_core::security::SecurityContext;
+use fraiseql_core::security::{AdmittedCaller, SecurityContext};
 
 use crate::{
     admission::{
@@ -284,9 +284,7 @@ impl StreamAuthGuard {
         )
         .await
         {
-            Ok(identified) => {
-                Ok(Reidentified::As(identified.into_security_context().map(Box::new)))
-            },
+            Ok(identified) => Ok(Reidentified::As(identified.into_caller().map(Box::new))),
             Err(Refusal::IdentityUnavailable) => {
                 Err(StreamRefusal::Unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
             },
@@ -308,7 +306,7 @@ enum Reidentified {
     /// The subject's key is not due to be looked up again yet.
     NotDue,
     /// The subject, identified again as the policy admitted it.
-    As(Option<Box<SecurityContext>>),
+    As(Option<Box<AdmittedCaller>>),
 }
 
 /// The one principal a long-lived response is served as, and the guard that re-checks it.
@@ -324,7 +322,7 @@ enum Reidentified {
 #[derive(Clone)]
 pub struct StreamPrincipal {
     guard:     StreamAuthGuard,
-    principal: Option<SecurityContext>,
+    principal: Option<AdmittedCaller>,
     /// The refusal that closed the response: answered again to every later check, which
     /// records nothing, so a close is recorded once.
     closed:    Option<StreamRefusal>,
@@ -333,7 +331,7 @@ pub struct StreamPrincipal {
 impl StreamPrincipal {
     /// Serve `principal`, re-checked by `guard`.
     #[must_use]
-    pub const fn new(guard: StreamAuthGuard, principal: Option<SecurityContext>) -> Self {
+    pub const fn new(guard: StreamAuthGuard, principal: Option<AdmittedCaller>) -> Self {
         Self {
             guard,
             principal,
@@ -343,7 +341,7 @@ impl StreamPrincipal {
 
     /// The principal the response is served as now.
     #[must_use]
-    pub const fn current(&self) -> Option<&SecurityContext> {
+    pub const fn current(&self) -> Option<&AdmittedCaller> {
         self.principal.as_ref()
     }
 
@@ -373,7 +371,7 @@ impl StreamPrincipal {
     /// as no one.
     pub async fn identified_now(
         &mut self,
-    ) -> Result<Option<&SecurityContext>, crate::admission::Refusal> {
+    ) -> Result<Option<&AdmittedCaller>, crate::admission::Refusal> {
         let Some(identity) = self.guard.identity.as_mut() else {
             return Ok(self.principal.as_ref());
         };
@@ -390,7 +388,7 @@ impl StreamPrincipal {
         }
         let identified = identified?;
         let origin = identified.origin().clone();
-        match identified.into_security_context() {
+        match identified.into_caller() {
             None if self.principal.is_some() => {
                 let refusal = crate::admission::Refusal::IdentityDenied;
                 audit::refused(&refusal, &origin, audit::IDENTIFY, None);
@@ -414,7 +412,7 @@ impl StreamPrincipal {
             return Err(refusal);
         }
         if self.guard.expired() {
-            let refusal = self.guard.refuse_expired(self.principal.as_ref());
+            let refusal = self.guard.refuse_expired(self.principal.as_deref());
             self.closed = Some(refusal);
             return Err(refusal);
         }
@@ -433,11 +431,11 @@ impl StreamPrincipal {
     ///
     /// A close is recorded once: the refusal that closed the response is answered again to
     /// every later re-check, which records nothing.
-    pub async fn recheck(&mut self) -> Result<Option<&SecurityContext>, StreamRefusal> {
+    pub async fn recheck(&mut self) -> Result<Option<&AdmittedCaller>, StreamRefusal> {
         if let Some(refusal) = self.closed {
             return Err(refusal);
         }
-        let found = match self.guard.reidentify(self.principal.as_ref()).await {
+        let found = match self.guard.reidentify(self.principal.as_deref()).await {
             Ok(found) => found,
             Err(refusal) => {
                 self.closed = Some(refusal);
@@ -446,7 +444,7 @@ impl StreamPrincipal {
         };
         if let Err(refusal) = settle(&mut self.principal, found) {
             self.guard
-                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_ref());
+                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_deref());
             self.closed = Some(refusal);
             return Err(refusal);
         }
@@ -455,7 +453,7 @@ impl StreamPrincipal {
 }
 
 /// Apply what a re-check `found` to the `held` principal.
-fn settle(held: &mut Option<SecurityContext>, found: Reidentified) -> Result<(), StreamRefusal> {
+fn settle(held: &mut Option<AdmittedCaller>, found: Reidentified) -> Result<(), StreamRefusal> {
     match found {
         Reidentified::As(Some(now)) => {
             *held = Some(*now);

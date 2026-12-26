@@ -48,8 +48,6 @@ pub struct PipelineResult {
     /// Results for each root field, in the order they were requested. A root that failed
     /// is `null` here.
     pub fields:          Vec<RootFieldResult>,
-    /// `true` when results were produced by the parallel path.
-    pub parallel:        bool,
     /// The field errors of the roots that failed while read, and those their runners
     /// reported, each at its path.
     pub errors:          Vec<serde_json::Value>,
@@ -216,7 +214,7 @@ impl Executor {
     /// # Errors
     ///
     /// The first root refused while planned.
-    pub async fn execute_parallel(
+    pub(crate) async fn execute_parallel(
         &self,
         parsed: &ParsedQuery,
         variables: Option<&serde_json::Value>,
@@ -404,7 +402,6 @@ impl Executor {
 
         Ok(PipelineResult {
             fields,
-            parallel: true,
             errors,
             data_nulled,
             resolved: node_types,

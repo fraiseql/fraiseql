@@ -95,7 +95,7 @@ async fn an_adhoc_document_is_refused_by_the_persisted_only_policy() {
         .execute_with_security(
             ADHOC_DOC,
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -139,7 +139,7 @@ async fn under_persisted_only_even_the_allow_listed_text_is_refused_over_flight(
         .execute_with_security(
             PERSISTED_DOC,
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -181,7 +181,7 @@ async fn without_a_trusted_document_store_the_query_reaches_execution() {
         .execute_with_security(
             PERSISTED_DOC,
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await;
@@ -279,7 +279,7 @@ async fn a_database_error_over_flight_is_sanitised_as_graphql_sanitises_it() {
         .execute_with_security(
             "{ users { id } }",
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -303,7 +303,7 @@ async fn an_unsanitised_database_error_over_flight_keeps_its_text() {
         .execute_with_security(
             "{ users { id } }",
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -327,7 +327,7 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
         .execute_with_security(
             "{ users { id } }",
             None,
-            &bound,
+            &fraiseql_core::security::AdmittedCaller::for_test(bound.clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -341,7 +341,7 @@ async fn a_session_bound_to_an_unregistered_tenant_is_refused_not_served_by_defa
         .execute_with_security(
             "{ users { id } }",
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -367,7 +367,7 @@ async fn a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor() {
         .execute_with_security(
             "{ users { id } }",
             None,
-            &bound,
+            &fraiseql_core::security::AdmittedCaller::for_test(bound.clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -385,7 +385,7 @@ async fn a_flight_session_bound_to_a_tenant_runs_on_that_tenants_executor() {
         .execute_with_security(
             "{ users { id } }",
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -411,7 +411,7 @@ async fn a_flight_refusal_of_adhoc_text_is_the_one_graphql_gives() {
         .execute_with_security(
             ADHOC_DOC,
             None,
-            &flight_session_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_session_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -467,7 +467,7 @@ mod tenant_records {
         seam.execute_with_security(
             "{ users { id } }",
             None,
-            &bound,
+            &fraiseql_core::security::AdmittedCaller::for_test(bound.clone()),
             &CallerAddress(address.to_string()),
         )
         .await

@@ -886,7 +886,11 @@ async fn a_distance_survives_the_full_row_path_a_gated_field_forces() {
 
     let q = r"{ docs(nearest: {vector: [1, 0, 0], k: 2}) { id title gated similarity } }";
     let resp = executor
-        .execute_with_security(q, None, &security)
+        .execute_with_security(
+            q,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(security.clone()),
+        )
         .await
         .expect("the gated-field read must succeed");
 

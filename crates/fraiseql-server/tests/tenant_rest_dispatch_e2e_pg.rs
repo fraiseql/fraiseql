@@ -731,21 +731,22 @@ async fn a_tenants_header_session_variable_reaches_its_query() {
 /// whatever tenant its `run_as` identity carried.
 #[cfg(feature = "functions-runtime")]
 mod function_writes {
-    use fraiseql_core::security::SecurityContext;
+    use fraiseql_core::{schema::RunAs, security::DeclaredCaller};
     use fraiseql_functions::host::live::QueryExecutor as _;
-    use fraiseql_server::query_bridge::{ExecutorSource, RunAsQueryExecutor};
+    use fraiseql_server::query_bridge::{self, ExecutorSource, RunAsQueryExecutor};
 
     use super::*;
 
     const WRITE: &str = r#"mutation { createProbe(label: "BRIDGED") { id } }"#;
 
-    fn run_as(tenant: Option<&str>) -> SecurityContext {
-        SecurityContext::system_job(
+    fn run_as(tenant: Option<&str>) -> DeclaredCaller {
+        query_bridge::declared(
+            &RunAs {
+                tenant: tenant.map(str::to_string),
+                ..RunAs::default()
+            },
             "p1550_fn",
             "p1550_req",
-            Vec::new(),
-            Vec::new(),
-            tenant.map(Into::into),
         )
     }
 

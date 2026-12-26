@@ -206,23 +206,23 @@ impl FlightService for FraiseQLFlightService {
 }
 
 /// What admits a call: its session token, read and admitted the one way every call is,
-/// with the revocation check, the identity resolver and the per-user limit the service
-/// was built with, and the schema's tenant claim. Each refusal is recorded as from the
-/// call's client.
+/// with the revocation check, the server's admission of the session's user and the
+/// per-user limit the service was built with, and the schema's tenant claim. Each refusal is
+/// recorded as from the call's client.
 ///
 /// Owned, so a call that outlives its request (an exchange, which carries many requests)
 /// can ask again for each of them through the same path its opening took, as from the
 /// client that opened it.
 #[derive(Clone)]
 pub(super) struct SessionGate {
-    revocation_check:  Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
-    identity_enricher: Option<Arc<dyn fraiseql_core::security::IdentityEnricher>>,
-    tenant_claim:      Option<String>,
-    call_limit:        Option<Arc<dyn super::SessionCallLimit>>,
-    recorder:          Option<Arc<dyn super::RefusalRecorder>>,
-    secret:            Option<String>,
+    revocation_check: Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
+    caller_admission: Option<Arc<dyn fraiseql_core::security::CallerAdmission>>,
+    tenant_claim:     Option<String>,
+    call_limit:       Option<Arc<dyn super::SessionCallLimit>>,
+    recorder:         Option<Arc<dyn super::RefusalRecorder>>,
+    secret:           Option<String>,
     /// The client the call came from, read once when it opened.
-    address:           String,
+    address:          String,
 }
 
 impl SessionGate {
@@ -240,7 +240,7 @@ impl SessionGate {
         );
         Self {
             revocation_check: svc.revocation_check.clone(),
-            identity_enricher: svc.identity_enricher.clone(),
+            caller_admission: svc.caller_admission.clone(),
             tenant_claim: svc.tenant_claim.clone(),
             call_limit: svc.session_call_limit.clone(),
             recorder: svc.refusal_recorder.clone(),
@@ -254,14 +254,14 @@ impl SessionGate {
         super::CallerAddress(self.address.clone())
     }
 
-    /// Record `refusal` of this call, by `principal` once it is known.
+    /// Record `refusal` of this call, by the user its credential names once it is known.
     pub(super) fn record(
         &self,
         refusal: super::CallRefusal,
-        principal: Option<&fraiseql_core::security::SecurityContext>,
+        user: Option<&fraiseql_core::security::AuthenticatedUser>,
     ) {
         if let Some(recorder) = self.recorder.as_ref() {
-            recorder.refused(refusal, &self.address, principal);
+            recorder.refused(refusal, &self.address, user);
         }
     }
 
@@ -322,10 +322,7 @@ impl SessionGate {
             .check(source.jti.as_deref(), &user.user_id.0, source.iat)
             .await
             .map_err(|refusal| {
-                self.record(
-                    super::CallRefusal::Revoked(credential),
-                    Some(&self.session_principal(user)),
-                );
+                self.record(super::CallRefusal::Revoked(credential), Some(user));
                 Status::unauthenticated(refusal)
             })
     }
@@ -371,81 +368,65 @@ impl SessionGate {
         Ok(user)
     }
 
-    /// The principal a validated session token names, built as every transport builds one
-    /// from a token: its claims become attributes and roles, and its tenant comes from the
-    /// schema's tenant claim.
-    pub(super) fn session_principal(
-        &self,
-        user: &fraiseql_core::security::AuthenticatedUser,
-    ) -> fraiseql_core::security::SecurityContext {
-        fraiseql_core::security::SecurityContext::from_token_claims(
-            user,
-            uuid::Uuid::new_v4().to_string(),
-            self.tenant_claim.as_deref(),
-        )
-    }
-
-    /// Resolve the request subject's database identity before dispatch.
+    /// What `user`, the user of an admitted session, runs as: the principal the server's
+    /// admission builds from its claims, with the schema's tenant claim, and resolves.
     ///
     /// `[identity.enrichment]`'s contract is that when enrichment is enabled, **every**
     /// authenticated request resolves and fail-closes — whether or not the operation reads
-    /// an enriched field.
-    ///
-    /// No resolver means the deployment configured none, which leaves the context unmarked
-    /// — correct, and what the engine's backstop expects: it refuses an unmarked principal
-    /// only when the schema declares an enrichment consumer, and such a schema cannot boot
-    /// without enrichment enabled.
+    /// an enriched field. The server's admission runs it; without that admission the
+    /// service runs no session-authenticated call.
     ///
     /// The two refusals use the shared bodies, so a Flight client cannot learn from the
     /// wording anything a GraphQL client could not.
     ///
     /// # Errors
     ///
-    /// `PERMISSION_DENIED` on a denial, `UNAVAILABLE` on a transient resolver failure, each
-    /// recorded as the principal's.
-    pub(super) async fn resolve_identity(
+    /// `PERMISSION_DENIED` on a denial, `UNAVAILABLE` on a transient resolver failure or
+    /// with no admission configured, each recorded as the user's.
+    pub(super) async fn admit_user(
         &self,
-        ctx: &mut fraiseql_core::security::SecurityContext,
-    ) -> std::result::Result<(), Status> {
-        use fraiseql_core::security::EnrichmentOutcome;
+        user: &fraiseql_core::security::AuthenticatedUser,
+    ) -> std::result::Result<fraiseql_core::security::AdmittedCaller, Status> {
+        use fraiseql_core::security::{EnrichmentOutcome, Unresolved};
 
-        let Some(enricher) = self.identity_enricher.as_ref() else {
-            return Ok(());
+        let Some(admission) = self.caller_admission.as_ref() else {
+            self.record(super::CallRefusal::IdentityUnavailable, Some(user));
+            return Err(Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE));
         };
-        match enricher.enrich(ctx).await {
-            EnrichmentOutcome::Proceed => Ok(()),
-            EnrichmentOutcome::Denied => {
-                self.record(super::CallRefusal::IdentityDenied, Some(ctx));
-                Err(Status::permission_denied(EnrichmentOutcome::DENIED_MESSAGE))
-            },
-            EnrichmentOutcome::Unavailable => {
-                self.record(super::CallRefusal::IdentityUnavailable, Some(ctx));
-                Err(Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE))
-            },
-        }
+        admission.admit(user, self.tenant_claim.as_deref()).await.map_err(|unresolved| {
+            match unresolved {
+                Unresolved::Denied => {
+                    self.record(super::CallRefusal::IdentityDenied, Some(user));
+                    Status::permission_denied(EnrichmentOutcome::DENIED_MESSAGE)
+                },
+                Unresolved::Unavailable => {
+                    self.record(super::CallRefusal::IdentityUnavailable, Some(user));
+                    Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE)
+                },
+            }
+        })
     }
 
     /// The session's principal, admitted ([`admit_session`](Self::admit_session)) and
-    /// resolved ([`resolve_identity`](Self::resolve_identity)): what a
-    /// session-authenticated call runs as.
+    /// resolved ([`admit_user`](Self::admit_user)): what a session-authenticated call
+    /// runs as.
     ///
     /// # Errors
     ///
     /// The refusals of [`admit_session`](Self::admit_session) and
-    /// [`resolve_identity`](Self::resolve_identity).
+    /// [`admit_user`](Self::admit_user).
     pub(super) async fn admit_principal(
         &self,
         token: &str,
     ) -> Result<
         (
             fraiseql_core::security::AuthenticatedUser,
-            fraiseql_core::security::SecurityContext,
+            fraiseql_core::security::AdmittedCaller,
         ),
         Status,
     > {
         let user = self.admit_session(token).await?;
-        let mut ctx = self.session_principal(&user);
-        self.resolve_identity(&mut ctx).await?;
-        Ok((user, ctx))
+        let caller = self.admit_user(&user).await?;
+        Ok((user, caller))
     }
 }

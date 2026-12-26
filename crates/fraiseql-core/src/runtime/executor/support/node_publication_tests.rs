@@ -154,14 +154,22 @@ async fn a_node_hidden_by_its_querys_role_is_null() {
         RuntimeConfig::default(),
     );
     let response = executor
-        .execute_with_security(&typed("Kind"), None, &principal(&[]))
+        .execute_with_security(
+            &typed("Kind"),
+            None,
+            &crate::security::AdmittedCaller::for_test((principal(&[])).clone()),
+        )
         .await
         .unwrap();
     assert_eq!(response, json!({"data": {"node": null}}));
     assert_eq!(reads(&adapter), 0, "a lookup was read");
 
     let admin = Executor::with_config_and_relay(gated, adapter, RuntimeConfig::default())
-        .execute_with_security(&typed("Kind"), None, &principal(&["admin"]))
+        .execute_with_security(
+            &typed("Kind"),
+            None,
+            &crate::security::AdmittedCaller::for_test((principal(&["admin"])).clone()),
+        )
         .await
         .unwrap();
     assert_eq!(admin, json!({"data": {"node": {"id": ID, "name": "one"}}}));
@@ -181,7 +189,11 @@ async fn an_expired_token_is_refused_where_the_role_would_hide_the_node() {
     let executor =
         Executor::with_config_and_relay(gated, Arc::clone(&adapter), RuntimeConfig::default());
     let refused = executor
-        .execute_with_security(&typed("Kind"), None, &expired)
+        .execute_with_security(
+            &typed("Kind"),
+            None,
+            &crate::security::AdmittedCaller::for_test(expired.clone()),
+        )
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("expired"), "{refused:?}");

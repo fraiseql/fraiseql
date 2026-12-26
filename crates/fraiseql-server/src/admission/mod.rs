@@ -38,7 +38,7 @@ pub(crate) mod flight;
 pub(crate) mod revocation;
 
 use axum::http::HeaderMap;
-use fraiseql_core::security::{EnrichmentOutcome, SecurityContext, SecurityError};
+use fraiseql_core::security::{AdmittedCaller, EnrichmentOutcome, SecurityContext, SecurityError};
 use fraiseql_error::FraiseQLError;
 
 #[cfg(feature = "grpc")]
@@ -296,21 +296,27 @@ pub fn service_account(
 /// A request whose principal is known: authenticated, stamped and enriched.
 #[derive(Debug)]
 pub struct Identified {
-    security_context: Option<SecurityContext>,
-    origin:           Origin,
+    caller: Option<AdmittedCaller>,
+    origin: Origin,
 }
 
 impl Identified {
     /// The principal, or `None` for an anonymous request.
     #[must_use]
-    pub const fn security_context(&self) -> Option<&SecurityContext> {
-        self.security_context.as_ref()
+    pub fn security_context(&self) -> Option<&SecurityContext> {
+        self.caller.as_deref()
+    }
+
+    /// The principal, as the executor runs as it, or `None` for an anonymous request.
+    #[must_use]
+    pub const fn caller(&self) -> Option<&AdmittedCaller> {
+        self.caller.as_ref()
     }
 
     /// The principal, for the execution that runs as it.
     #[must_use]
-    pub fn into_security_context(self) -> Option<SecurityContext> {
-        self.security_context
+    pub fn into_caller(self) -> Option<AdmittedCaller> {
+        self.caller
     }
 
     /// Who sent the request, as a refusal's record names them.
@@ -609,8 +615,24 @@ async fn identify_from(
     }
     Ok(Identified {
         origin: client.as_principal(security_context.as_ref()),
-        security_context,
+        caller: security_context.map(admitted),
     })
+}
+
+/// `principal`, as admission produced it: what the executor runs as.
+///
+/// The one place a request's principal becomes an [`AdmittedCaller`]: [`identify_from`]
+/// for every transport inside this crate, and Flight's admission of a session's user.
+#[allow(clippy::disallowed_methods)] // Reason: admission is the one producer of an admitted caller
+pub(crate) const fn admitted(principal: SecurityContext) -> AdmittedCaller {
+    AdmittedCaller::from_admission(principal)
+}
+
+/// `principal`, run as by a door that does not identify it through admission: a
+/// subscription served with no application state, and stored work replayed without the
+/// `auth` feature. Listed in `tools/admission-calls.allow` at each caller.
+pub(crate) const fn not_identified(principal: SecurityContext) -> AdmittedCaller {
+    admitted(principal)
 }
 
 /// The principal a static API key on `headers` names, or `None` when none is presented.
@@ -699,7 +721,7 @@ pub(crate) async fn enrich_for_policy(
         None,
     )
     .await
-    .map(Identified::into_security_context)
+    .map(|identified| identified.into_caller().map(AdmittedCaller::into_context))
 }
 
 /// Identify `principal`, a caller stored with deferred work whose credential has just been

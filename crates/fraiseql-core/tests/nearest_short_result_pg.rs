@@ -226,7 +226,11 @@ async fn signal_serves_a_truncated_search_with_an_unverified_notice() {
 
     // The authenticated entry is a separate runner arm.
     let response = executor
-        .execute_with_security(&search(10, Some(SELECTIVE)), None, &alice())
+        .execute_with_security(
+            &search(10, Some(SELECTIVE)),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(alice().clone()),
+        )
         .await
         .unwrap();
     let n = assert_truncated(&response, 10);
@@ -270,7 +274,11 @@ async fn verify_confirms_a_truncation_by_counting_the_matches() {
     assert_eq!(notices(&response), &short_notice(10, n, true), "{response}");
 
     let response = executor
-        .execute_with_security(&search(10, Some(SELECTIVE)), None, &alice())
+        .execute_with_security(
+            &search(10, Some(SELECTIVE)),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(alice().clone()),
+        )
         .await
         .unwrap();
     let n = assert_truncated(&response, 10);
@@ -307,7 +315,11 @@ async fn refuse_refuses_a_verified_truncation() {
     for refusal in [
         executor.execute(&search(10, Some(SELECTIVE)), None).await,
         executor
-            .execute_with_security(&search(10, Some(SELECTIVE)), None, &alice())
+            .execute_with_security(
+                &search(10, Some(SELECTIVE)),
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(alice().clone()),
+            )
             .await,
     ] {
         let Err(FraiseQLError::Unsupported { message }) = refusal else {

@@ -70,7 +70,14 @@ fn reader(
     } else {
         guard
     };
-    StreamReader::new(StreamPrincipal::new(guard, Some(principal)), executor, "Order".to_string())
+    StreamReader::new(
+        StreamPrincipal::new(
+            guard,
+            Some(fraiseql_core::security::AdmittedCaller::for_test(principal)),
+        ),
+        executor,
+        "Order".to_string(),
+    )
 }
 
 /// Every frame `reader` serves on a feed that sends nothing but keeps the stream open,

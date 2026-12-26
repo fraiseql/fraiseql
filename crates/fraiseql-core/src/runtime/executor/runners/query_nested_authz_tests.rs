@@ -163,7 +163,11 @@ fn composed_rows() -> Vec<JsonbValue> {
 
 async fn graphql(authorizer: &Arc<Recording>, query: &str) -> Result<Value> {
     executor(authorizer.clone())
-        .execute_with_security(query, None, &principal())
+        .execute_with_security(
+            query,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
 }
 
@@ -186,7 +190,14 @@ async fn rest_embed(authorizer: &Arc<Recording>) -> Result<Value> {
         ..EmbedSelection::default()
     };
     executor
-        .execute_query_composed(&query_match, &[embed], &[], None, Some(&principal()), None)
+        .execute_query_composed(
+            &query_match,
+            &[embed],
+            &[],
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
 }
 

@@ -23,7 +23,7 @@
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use bytes::Bytes;
-use fraiseql_core::{runtime::JsonRowStream, security::SecurityContext};
+use fraiseql_core::{runtime::JsonRowStream, security::AdmittedCaller};
 use futures::StreamExt as _;
 use rust_xlsxwriter::Workbook;
 use tempfile::NamedTempFile;
@@ -84,7 +84,7 @@ pub async fn handle_xlsx_get(
     relative_path: &str,
     query_pairs: &[(&str, &str)],
     headers: &HeaderMap,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
 ) -> Result<XlsxResponse, RestError> {
     // Count, pagination and the `?select=` embeds and counts of #1268 are all refused by
     // `resolve_streaming_get_query`, the one function every export representation

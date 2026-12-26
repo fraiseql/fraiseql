@@ -107,7 +107,7 @@ async fn flight_refuses_an_argument_given_twice() {
             .execute_with_security(
                 query,
                 None,
-                &context,
+                &fraiseql_core::security::AdmittedCaller::for_test(context.clone()),
                 &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
             )
             .await

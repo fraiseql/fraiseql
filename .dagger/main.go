@@ -819,6 +819,12 @@ func (m *FraiseqlCi) Test(
 		// over: a wide `--features` list cannot see a feature-OFF arm (#1179).
 		"echo '### cargo test -p fraiseql-core --lib (default features: the feature-OFF arms)'",
 		"cargo test -p fraiseql-core --lib",
+		// The executor's entry points refuse a principal admission did not produce at
+		// compile time: each case must fail to compile with the error its `.stderr` holds.
+		// Docker-free, so it runs here; the compiler's wording is the pinned toolchain's,
+		// which the driver checks first.
+		"echo '### cargo test -p fraiseql-core --test admitted_caller_compile (compile-fail cases)'",
+		"cargo test -p fraiseql-core --test admitted_caller_compile",
 		"echo '### cargo test -p fraiseql-db --lib (SYNC:DB_FEATURES; tests/* = testcontainer integration → Phase 04)'",
 		"cargo test -p fraiseql-db --lib --features '" + dbTestFeatures + "'",
 		// #974: server::routing::storage_policy_admin_tests drives the bucket

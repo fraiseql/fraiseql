@@ -78,6 +78,7 @@ async fn readmit(
         None,
     )
     .await
+    .map(fraiseql_core::security::AdmittedCaller::into_context)
     .map_err(|refusal| refusal.to_string())
 }
 

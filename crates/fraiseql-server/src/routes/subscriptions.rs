@@ -51,7 +51,8 @@ use fraiseql_core::{
     },
     schema::{CompiledSchema, OwnerCondition, SubscriptionPolicy},
     security::{
-        Authorizer, AuthzOperation, OperationKind, SecurityContext, authorizer::enforce_authz,
+        AdmittedCaller, Authorizer, AuthzOperation, OperationKind, SecurityContext,
+        authorizer::enforce_authz,
     },
 };
 use futures::{SinkExt, StreamExt};
@@ -626,7 +627,7 @@ pub async fn subscription_handler(
         {
             Ok(identified) => {
                 origin = identified.origin().clone();
-                identified.into_security_context()
+                identified.into_caller()
             },
             Err(refusal) => {
                 warn!(?refusal, "Subscription upgrade refused by admission");
@@ -636,10 +637,10 @@ pub async fn subscription_handler(
                 .into_response();
             },
         },
-        None => security_context,
+        None => security_context.map(crate::admission::not_identified),
     };
 
-    let tenant = match admit_upgrade(&state, security_context.as_ref(), &headers, origin) {
+    let tenant = match admit_upgrade(&state, security_context.as_deref(), &headers, origin) {
         Ok(tenant) => tenant,
         Err(refusal) => {
             warn!(?refusal, "Subscription upgrade refused by admission");
@@ -654,7 +655,7 @@ pub async fn subscription_handler(
     // the upgrade never completes and the closure is dropped unrun.
     let slot = match take_connection_slot(
         &state,
-        security_context.as_ref(),
+        security_context.as_deref(),
         tenant.as_ref(),
         &headers,
         peer,
@@ -677,7 +678,7 @@ pub async fn subscription_handler(
     // every event delivery. The identity re-check starts from the principal as
     // authenticated, before enrichment.
     let auth_guard = StreamAuthGuard::new(
-        security_context.as_ref(),
+        security_context.as_deref(),
         token_claims.map(|axum::Extension(claims)| claims),
         state.revocation_manager.clone(),
     )
@@ -1302,7 +1303,7 @@ async fn rederive_operations_after_policy_reload(
     active_operations: &mut HashMap<String, ActiveOperation>,
     connection_id: &str,
     tenant: Option<&Tenant>,
-    principal: Result<Option<&SecurityContext>, GraphQLError>,
+    principal: Result<Option<&AdmittedCaller>, GraphQLError>,
 ) {
     let principal = match principal {
         Ok(principal) => principal,
@@ -1351,12 +1352,22 @@ async fn rederive_operations_after_policy_reload(
         let scoped_by = tenant_executor.as_ref().ok().and_then(Option::as_deref);
         let derived = match replanned {
             Some(Err(error)) => Err(error),
-            Some(Ok(plan)) => resolve_subscription_rls(state, scoped_by, &name, principal)
-                .await
-                .map(|conditions| (conditions, Some(plan))),
-            None => resolve_subscription_rls(state, scoped_by, &name, principal)
-                .await
-                .map(|conditions| (conditions, None)),
+            Some(Ok(plan)) => resolve_subscription_rls(
+                state,
+                scoped_by,
+                &name,
+                principal.map(AdmittedCaller::context),
+            )
+            .await
+            .map(|conditions| (conditions, Some(plan))),
+            None => resolve_subscription_rls(
+                state,
+                scoped_by,
+                &name,
+                principal.map(AdmittedCaller::context),
+            )
+            .await
+            .map(|conditions| (conditions, None)),
         };
         match derived.and_then(|(conditions, plan)| {
             if let Some(plan) = plan {
@@ -1556,6 +1567,10 @@ async fn handle_client_message(
                     return Ok(());
                 },
             };
+            // The admitted caller plans the subscription; every check before the plan reads
+            // the principal it holds.
+            let caller = principal;
+            let principal = caller.map(AdmittedCaller::context);
 
             // The tenant's own executor, when the connection runs as a tenant: its schema
             // validates, authorizes, plans and scopes this subscription.
@@ -1824,7 +1839,7 @@ async fn handle_client_message(
             );
             let plan = match fraiseql_core::runtime::with_request_locale_sync(
                 request_locale,
-                || executor.plan_subscription(&parsed, Some(&variables_value), principal),
+                || executor.plan_subscription(&parsed, Some(&variables_value), caller),
             ) {
                 Ok(plan) => Arc::new(plan),
                 Err(err) => {
