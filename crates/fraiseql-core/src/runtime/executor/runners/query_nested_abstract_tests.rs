@@ -127,7 +127,12 @@ fn unscoped() -> SecurityContext {
 async fn both_callers(exec: &Executor, document: &str) -> [Result<serde_json::Value>; 2] {
     [
         exec.execute(document, None).await,
-        exec.execute_with_security(document, None, &unscoped()).await,
+        exec.execute_with_security(
+            document,
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
+        .await,
     ]
 }
 
@@ -347,7 +352,11 @@ async fn a_member_is_put_to_the_authorizer_as_a_read_of_its_own_type() {
     ] {
         let (exec, adapter) = executor_with(schema(FieldDenyPolicy::Mask), config.clone());
         let err = exec
-            .execute_with_security(document, None, &unscoped())
+            .execute_with_security(
+                document,
+                None,
+                &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+            )
             .await
             .expect_err(document);
         assert!(matches!(err, FraiseQLError::Authorization { .. }), "{document}: {err}");
@@ -414,7 +423,11 @@ async fn a_member_whose_rows_are_scoped_refuses_its_level() {
     ] {
         let (exec, adapter) = executor(scoped_rows.clone());
         let err = exec
-            .execute_with_security(document, None, &unscoped())
+            .execute_with_security(
+                document,
+                None,
+                &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+            )
             .await
             .expect_err(document);
         assert!(matches!(err, FraiseQLError::Authorization { .. }), "{document}: {err}");
@@ -426,7 +439,11 @@ async fn a_member_whose_rows_are_scoped_refuses_its_level() {
 async fn a_scoped_level_below_a_member_is_refused() {
     let (exec, adapter) = executor(scoped_below_a_member());
     let err = exec
-        .execute_with_security(BELOW_A_MEMBER, None, &unscoped())
+        .execute_with_security(
+            BELOW_A_MEMBER,
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
         .await
         .expect_err("a Branch below a Bank is read by tenant");
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err}");
@@ -545,7 +562,13 @@ async fn a_root_of_a_union_is_refused_when_a_type_it_can_be_requires_a_role() {
     let mut admin = unscoped();
     admin.roles.push("admin".to_string());
     let (exec, _) = party_executor(gated);
-    exec.execute_with_security(PERSONS_ONLY, None, &admin).await.unwrap();
+    exec.execute_with_security(
+        PERSONS_ONLY,
+        None,
+        &crate::security::AdmittedCaller::for_test(admin.clone()),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -558,7 +581,11 @@ async fn a_root_of_a_union_is_refused_when_a_type_it_can_be_is_read_by_another_a
     });
     let (exec, adapter) = party_executor(gated);
     let err = exec
-        .execute_with_security(PERSONS_ONLY, None, &unscoped())
+        .execute_with_security(
+            PERSONS_ONLY,
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
         .await
         .expect_err("a person is not a service account");
     assert!(is_refusal(&err), "{err}");
@@ -644,7 +671,13 @@ async fn a_gated_field_of_a_member_is_refused_to_a_principal_with_an_authorizer(
         adapter.clone(),
         RuntimeConfig::default().with_field_authorizer(Arc::new(MaskAll)),
     );
-    let result = exec.execute_with_security(PERSONS_ONLY, None, &unscoped()).await;
+    let result = exec
+        .execute_with_security(
+            PERSONS_ONLY,
+            None,
+            &crate::security::AdmittedCaller::for_test(unscoped().clone()),
+        )
+        .await;
     let err = result.expect_err("a gated field of a member is refused");
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err}");
     assert!(err.to_string().contains("field of 'Person'"), "{err}");

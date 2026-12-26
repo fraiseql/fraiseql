@@ -99,7 +99,7 @@ async fn flight_refuses_a_repeated_fragment_name() {
         .execute_with_security(
             REPEATED,
             None,
-            &context,
+            &fraiseql_core::security::AdmittedCaller::for_test(context.clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await

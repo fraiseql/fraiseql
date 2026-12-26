@@ -754,7 +754,11 @@ async fn a_scoped_nested_level_computes_the_flags_of_its_rows() {
         let Some(response) =
             stable_of("period_scoped_level", &ROWS, scoped_schema, async |executor| {
                 executor
-                    .execute_with_security(&query, None, &caller)
+                    .execute_with_security(
+                        &query,
+                        None,
+                        &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                    )
                     .await
                     .unwrap_or_else(|e| panic!("{query}: {e}"))
             })

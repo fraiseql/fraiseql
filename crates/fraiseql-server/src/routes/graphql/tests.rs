@@ -761,7 +761,15 @@ mod app_state_tests {
         );
         let document = "query Q($f: SaleFilter) { sales(filter: $f) { id } }";
 
-        let before = state.executor.load().execute_with_security(document, None, &viewer).await;
+        let before = state
+            .executor
+            .load()
+            .execute_with_security(
+                document,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(viewer.clone()),
+            )
+            .await;
         let refused = before.expect_err("the viewer is not shown SaleFilter");
         assert!(refused.to_string().contains("declares unknown type 'SaleFilter'"), "{refused}");
 
@@ -771,7 +779,11 @@ mod app_state_tests {
         state
             .executor
             .load()
-            .execute_with_security(document, None, &viewer)
+            .execute_with_security(
+                document,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(viewer.clone()),
+            )
             .await
             .unwrap_or_else(|e| panic!("the reload shows the viewer SaleFilter: {e}"));
     }

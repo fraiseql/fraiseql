@@ -617,7 +617,7 @@ async fn execute_admitted(
         request.variables.as_ref(),
     )?;
 
-    let security_context = identified.into_security_context();
+    let security_context = identified.into_caller();
 
     // ── Idempotency (#747) ───────────────────────────────────────────────────
     // A mutation carrying an `Idempotency-Key` header executes at most once per
@@ -690,7 +690,7 @@ async fn execute_admitted(
     let estimated_cost =
         crate::tenancy::dispatch::estimate_request_cost(&query, variables.as_ref(), executor);
     tenant
-        .charge(&state, security_context.as_ref(), estimated_cost)
+        .charge(&state, security_context.as_deref(), estimated_cost)
         .map_err(|refusal| ErrorResponse::from_error(admission_error(&refusal)))?;
 
     // A `before:mutation` hook's reads are the request's: charged to its tenant's budgets,
@@ -698,7 +698,7 @@ async fn execute_admitted(
     let request_reads = crate::tenancy::dispatch::admitted_request_read_meter(
         &state,
         tenant.key(),
-        security_context.as_ref(),
+        security_context.as_deref(),
         estimated_cost,
     );
     // #1564: whether the response was produced for a principal, read before
@@ -716,7 +716,7 @@ async fn execute_admitted(
         executor.public_schema(),
         Some(headers),
         Some(&crate::request_scope::json_argument(request.extensions.as_ref())),
-        security_context.as_ref(),
+        security_context.as_deref(),
     )
     .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?;
     // A response may be sent as the bytes the executor serialized only when no stage below

@@ -9,7 +9,7 @@ use fraiseql_core::{
     db::{RelevanceOrder, to_snake_case},
     runtime::can_reference_field,
     schema::{SecurityConfig, TypeDefinition},
-    security::SecurityContext,
+    security::AdmittedCaller,
 };
 use serde_json::json;
 
@@ -47,13 +47,13 @@ pub(super) fn plan_search(
     query: &str,
     type_def: Option<&TypeDefinition>,
     security: Option<&SecurityConfig>,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
 ) -> Option<SearchPlan> {
     let td = type_def?;
     let fields: Vec<_> = td
         .searchable_fields()
         .into_iter()
-        .filter(|f| can_reference_field(security, f, security_context))
+        .filter(|f| can_reference_field(security, f, security_context.map(AdmittedCaller::context)))
         .collect();
     if fields.is_empty() {
         return None;

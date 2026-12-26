@@ -140,7 +140,7 @@ async fn reject_gated_field_is_refused_over_real_postgres() {
         .execute_with_security(
             &entities_query("id salary"),
             Some(&representations()),
-            &ctx("viewer"),
+            &fraiseql_core::security::AdmittedCaller::for_test((ctx("viewer")).clone()),
         )
         .await
         .expect_err("a requires_scope Reject field must refuse through _entities");
@@ -162,7 +162,7 @@ async fn masked_gated_field_returns_null_while_the_row_holds_a_value() {
         .execute_with_security(
             &entities_query("id name email"),
             Some(&representations()),
-            &ctx("viewer"),
+            &fraiseql_core::security::AdmittedCaller::for_test((ctx("viewer")).clone()),
         )
         .await
         .unwrap();
@@ -189,7 +189,7 @@ async fn a_scoped_caller_reads_the_real_values() {
         .execute_with_security(
             &entities_query("id salary email"),
             Some(&representations()),
-            &ctx("auditor"),
+            &fraiseql_core::security::AdmittedCaller::for_test((ctx("auditor")).clone()),
         )
         .await
         .unwrap();

@@ -1090,8 +1090,9 @@ impl Executor {
         &self,
         query_match: &QueryMatch,
         variables: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
     ) -> Result<u64> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // #1336 backstop: REST reads enter here rather than through the GraphQL
         // document path, so the guard cannot live in `execute_with_timeout` alone.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
@@ -1116,9 +1117,10 @@ impl Executor {
         &self,
         query_match: &QueryMatch,
         variables: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         request_budget: Option<&crate::security::RequestBudget>,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // #1336 backstop: REST reads enter here rather than through the GraphQL
         // document path, so the guard cannot live in `execute_with_timeout` alone.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
@@ -1153,9 +1155,10 @@ impl Executor {
     pub async fn execute_query_direct_bounded(
         &self,
         query_match: &QueryMatch,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         row_bound: u32,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
             &self.ctx.schema,
             security_context,
@@ -1283,9 +1286,10 @@ impl Executor {
         embeds: &[crate::runtime::EmbedSelection],
         counts: &[crate::runtime::CountSelection],
         variables: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         request_budget: Option<&crate::security::RequestBudget>,
     ) -> Result<serde_json::Value> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // #1336 backstop, as on every direct-read entry.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
             &self.ctx.schema,
@@ -1371,8 +1375,9 @@ impl Executor {
         &self,
         query_match: QueryMatch,
         variables: Option<serde_json::Value>,
-        security_context: Option<SecurityContext>,
+        security_context: Option<crate::security::AdmittedCaller>,
     ) -> Result<crate::runtime::JsonRowStream> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::into_context);
         // #1336 backstop — the streaming twin of `execute_query_direct`.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
             &self.ctx.schema,
@@ -1415,10 +1420,11 @@ impl Executor {
         &self,
         query_match: &QueryMatch,
         variables: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         columns: &[fraiseql_db::types::ColumnSpec],
         budget: &crate::security::RequestBudget,
     ) -> Result<super::RowRead> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // #1336 backstop: a gRPC read enters here rather than through the GraphQL
         // document path, so the guard cannot live in `execute_with_timeout` alone.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
@@ -1449,10 +1455,11 @@ impl Executor {
         &self,
         query_match: &QueryMatch,
         variables: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         columns: &[fraiseql_db::types::ColumnSpec],
         budget: &crate::security::RequestBudget,
     ) -> Result<super::StreamedRowRead> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         // #1336 backstop — the streaming twin of `execute_row_read`.
         crate::runtime::executor::support::security::enforce_enrichment_resolved(
             &self.ctx.schema,

@@ -37,7 +37,7 @@ use fraiseql_core::{
         stream_split, types::FieldSelection, value_json,
     },
     runtime::coerce_pagination_arg,
-    security::SecurityContext,
+    security::{AdmittedCaller, SecurityContext},
 };
 use futures::{StreamExt as _, stream};
 use serde_json::{Value, json};
@@ -196,7 +196,7 @@ pub(in super::super) async fn handle_sse(
     // The structural limits score the document against the tenant's schema.
     stages::validate_request(&state, &planner, &query, &request, &peer_ip)?;
     drop(planner);
-    let security_context = identified.into_security_context();
+    let security_context = identified.into_caller();
 
     state.metrics.queries_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
@@ -216,12 +216,12 @@ pub(in super::super) async fn handle_sse(
         let estimated_cost =
             dispatch::estimate_request_cost(&query, request.variables.as_ref(), &dispatch.executor);
         tenant
-            .charge(&state, security_context.as_ref(), estimated_cost)
+            .charge(&state, security_context.as_deref(), estimated_cost)
             .map_err(|refusal| ErrorResponse::from_error(super::admission_error(&refusal)))?;
         let reads = dispatch::admitted_request_read_meter(
             &state,
             tenant.key(),
-            security_context.as_ref(),
+            security_context.as_deref(),
             estimated_cost,
         );
         let delivery = admitted_delivery_budget(&dispatch.executor, &reads, estimated_cost)
@@ -231,7 +231,7 @@ pub(in super::super) async fn handle_sse(
                 dispatch.executor.public_schema(),
                 Some(&headers),
                 Some(&crate::request_scope::json_argument(request.extensions.as_ref())),
-                security_context.as_ref(),
+                security_context.as_deref(),
             )
             .map_err(|e| ErrorResponse::from_error(GraphQLError::from_fraiseql_error(&e)))?,
             reads,
@@ -300,7 +300,7 @@ pub(in super::super) async fn handle_sse(
     // leaves a "log out everywhere" and a stolen-token revocation unenforced for the
     // whole life of the delivery, which on a large result set is unbounded.
     let auth_guard = StreamAuthGuard::new(
-        security_context.as_ref(),
+        security_context.as_deref(),
         token_claims,
         state.revocation_manager.clone(),
     )
@@ -753,7 +753,7 @@ async fn run_batch(
     tenant: &admission::Tenant,
     query: &str,
     variables: &Value,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
     operation_name: Option<&str>,
     batch: Batch<'_>,
 ) -> Result<Value, GraphQLError> {

@@ -100,7 +100,7 @@ async fn assert_parity_with(
         .execute_with_security(
             query,
             variables,
-            &flight_context(),
+            &fraiseql_core::security::AdmittedCaller::for_test(flight_context().clone()),
             &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
         )
         .await
@@ -228,7 +228,7 @@ mod tenant_scoring {
             .execute_with_security(
                 DOCUMENT,
                 None,
-                &principal(),
+                &fraiseql_core::security::AdmittedCaller::for_test(principal().clone()),
                 &fraiseql_arrow::CallerAddress("192.0.2.1".to_string()),
             )
             .await

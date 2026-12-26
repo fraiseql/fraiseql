@@ -174,8 +174,13 @@ pub fn build_source_pollers(
                 // The source's mutations run under its run_as ceiling; the
                 // request-id correlates the source in the audit envelope.
                 let identity = source.identity(source.name.as_str());
+                let declared = crate::query_bridge::declared(
+                    &source.run_as.clone().unwrap_or_default(),
+                    source.name.as_str(),
+                    source.name.as_str(),
+                );
                 let query_executor: Arc<dyn QueryExecutor> =
-                    Arc::new(SourceQueryExecutor::for_source(executor.clone(), identity.clone()));
+                    Arc::new(SourceQueryExecutor::for_source(executor.clone(), declared));
                 ScheduledPoller::source(
                     source.name.clone(),
                     // The declared `cursor` override, falling back to the source name. Keeps the

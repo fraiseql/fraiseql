@@ -104,7 +104,11 @@ async fn executor() -> Executor {
 /// The ids `document` answers for tenant `t1`, in the order it answers them.
 async fn ids(executor: &Executor, document: &str, variables: Option<&Value>) -> Vec<String> {
     let response = executor
-        .execute_with_security(document, variables, &principal("t1"))
+        .execute_with_security(
+            document,
+            variables,
+            &fraiseql_core::security::AdmittedCaller::for_test((principal("t1")).clone()),
+        )
         .await
         .unwrap_or_else(|e| panic!("{document}: {e}"));
     response["data"]["docs"]
@@ -161,7 +165,11 @@ async fn a_where_that_is_not_null_still_filters_or_is_refused() {
         r#"{ docs(where: "rank") { id } }"#,
     ] {
         let error = executor
-            .execute_with_security(refused, None, &principal("t1"))
+            .execute_with_security(
+                refused,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test((principal("t1")).clone()),
+            )
             .await
             .expect_err("a malformed filter is refused, never read as no filter");
         assert!(error.to_string().contains("where"), "{refused}: {error}");

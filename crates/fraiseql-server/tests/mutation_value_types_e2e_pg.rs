@@ -463,7 +463,11 @@ async fn a_declared_input_rule_refuses_a_function_bridge_write_before_sql() {
     let _server = serve(&url).await;
     let adapter = Arc::new(PostgresAdapter::new(&url).await.unwrap());
     let state = AppState::new(Arc::new(Executor::new(schema(), adapter)));
-    let identity = fraiseql_functions::RunAs::default().identity("rules-probe", "rules-probe-req");
+    let identity = fraiseql_server::query_bridge::declared(
+        &fraiseql_core::schema::RunAs::default(),
+        "rules-probe",
+        "rules-probe-req",
+    );
     let bridge = RunAsQueryExecutor::new(ExecutorSource::of(&state), identity);
 
     let variables = json!({ "input": { "name": "o", "contact": "x" } });

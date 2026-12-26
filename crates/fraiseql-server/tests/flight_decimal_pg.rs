@@ -84,6 +84,13 @@ fn session_token() -> String {
     .unwrap()
 }
 
+/// `service`, with the stand-in for the server's admission installed, as the server
+/// installs its own before it serves Flight.
+fn admitted(mut service: FraiseQLFlightService) -> FraiseQLFlightService {
+    service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
+    service
+}
+
 fn authorized<T>(message: T) -> tonic::Request<T> {
     let mut request = tonic::Request::new(message);
     request
@@ -172,7 +179,7 @@ fn view_ticket(view: &str) -> FlightTicket {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn an_optimized_view_serves_each_numeric_with_its_digits() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[], session_secret());
+    let service = admitted(create_flight_service(Arc::clone(&pg), &[], session_secret()));
     let served = register_flight_views(&service, &["p_flight_dec_v".to_string()]).await;
     assert_eq!(served, ["p_flight_dec_v"]);
 
@@ -210,8 +217,10 @@ async fn an_optimized_view_serves_each_numeric_with_its_digits() {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn a_bulk_export_writes_each_numeric_with_its_digits() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[], session_secret())
-        .with_bulk_export_tables(["p_flight_dec_t"]);
+    let service = admitted(
+        create_flight_service(Arc::clone(&pg), &[], session_secret())
+            .with_bulk_export_tables(["p_flight_dec_t"]),
+    );
     let ticket = FlightTicket::BulkExport {
         table:  "p_flight_dec_t".to_string(),
         filter: None,
@@ -233,8 +242,10 @@ async fn a_bulk_export_writes_each_numeric_with_its_digits() {
         "BulkExport: one row must hold each of {exact:?} as a cell, got: {csv}"
     );
 
-    let service = create_flight_service(Arc::clone(&pg), &[], session_secret())
-        .with_bulk_export_tables(["p_flight_dec_nan_t"]);
+    let service = admitted(
+        create_flight_service(Arc::clone(&pg), &[], session_secret())
+            .with_bulk_export_tables(["p_flight_dec_nan_t"]),
+    );
     let ticket = FlightTicket::BulkExport {
         table:  "p_flight_dec_nan_t".to_string(),
         filter: None,
@@ -259,14 +270,18 @@ async fn batched_queries_serve_each_numeric_with_its_digits() {
         queries: vec!["SELECT id, amount, ratio, wide FROM p_flight_dec_t ORDER BY id".into()],
     };
 
-    let plain = FraiseQLFlightService::new_with_db(flight_adapter())
-        .with_session_secret(SECRET)
-        .with_raw_sql_enabled();
+    let plain = admitted(
+        FraiseQLFlightService::new_with_db(flight_adapter())
+            .with_session_secret(SECRET)
+            .with_raw_sql_enabled(),
+    );
     assert_exact("BatchedQueries", &batches(&plain, &ticket).await.unwrap(), false);
 
-    let cached = FraiseQLFlightService::new_with_cache(flight_adapter(), 300)
-        .with_session_secret(SECRET)
-        .with_raw_sql_enabled();
+    let cached = admitted(
+        FraiseQLFlightService::new_with_cache(flight_adapter(), 300)
+            .with_session_secret(SECRET)
+            .with_raw_sql_enabled(),
+    );
     for read in ["cache miss", "cache hit"] {
         let batches = batches(&cached, &ticket).await.unwrap();
         assert_exact(&format!("BatchedQueries, {read}"), &batches, false);
@@ -280,8 +295,9 @@ async fn batched_queries_serve_each_numeric_with_its_digits() {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn a_numeric_decimal128_cannot_hold_is_refused_naming_it() {
     let pg = adapter().await;
-    let service =
-        create_flight_service(Arc::clone(&pg), &[], session_secret()).with_raw_sql_enabled();
+    let service = admitted(
+        create_flight_service(Arc::clone(&pg), &[], session_secret()).with_raw_sql_enabled(),
+    );
     let served = register_flight_views(&service, &["p_flight_dec_nan".to_string()]).await;
     assert_eq!(served, ["p_flight_dec_nan"]);
 
@@ -305,7 +321,7 @@ async fn a_numeric_decimal128_cannot_hold_is_refused_naming_it() {
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
 async fn a_registered_schema_that_narrows_a_numeric_is_refused() {
     let pg = adapter().await;
-    let service = create_flight_service(Arc::clone(&pg), &[], session_secret());
+    let service = admitted(create_flight_service(Arc::clone(&pg), &[], session_secret()));
     service.schema_registry().register(
         "p_flight_dec_v",
         Arc::new(Schema::new(vec![

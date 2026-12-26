@@ -226,7 +226,14 @@ impl Rig {
         .unwrap();
         let body = self
             .executor
-            .execute_query_composed(&query_match, embeds, counts, None, Some(principal), None)
+            .execute_query_composed(
+                &query_match,
+                embeds,
+                counts,
+                None,
+                Some(&fraiseql_core::security::AdmittedCaller::for_test(principal.clone())),
+                None,
+            )
             .await?;
         Ok(body["data"][query].as_array().cloned().unwrap_or_default())
     }

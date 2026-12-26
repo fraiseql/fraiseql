@@ -351,7 +351,6 @@ mod pipeline_tests {
         assert_eq!(result.fields.len(), 2);
         assert!(result.fields.iter().any(|f| f.field_name == "users"));
         assert!(result.fields.iter().any(|f| f.field_name == "posts"));
-        assert!(result.parallel);
     }
 
     #[tokio::test]
@@ -408,7 +407,11 @@ mod pipeline_tests {
         let exec = make_executor(&[("users", "v_users"), ("posts", "v_posts")]);
         let ctx = auth_ctx();
         let val = exec
-            .execute_with_security("{ users { id } posts { id } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id } posts { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
         assert!(val["data"].get("users").is_some(), "missing users root");
@@ -435,7 +438,13 @@ mod pipeline_tests {
         };
         let exec = Executor::read_only_with_config(schema, Arc::new(MockAdapter), config);
         let ctx = auth_ctx();
-        let result = exec.execute_with_security("{ users { id } }", None, &ctx).await;
+        let result = exec
+            .execute_with_security(
+                "{ users { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await;
         assert!(
             result.is_err(),
             "GATE-1 must reject an oversize query on the authenticated path (L-gate1-skip)"

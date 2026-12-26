@@ -2,15 +2,15 @@
 //!
 //! `fraiseql-arrow` cannot depend on this crate, so it holds three seams from
 //! `fraiseql-core` and the server hands it these: admission's bearer validation, its
-//! revocation check and its identity resolution, the ones every other transport's caller
-//! passes. Flight records its own refusals, at the same steps and in the same words, so no
-//! adapter records one.
+//! revocation check and its admission of a session's user, the ones every other
+//! transport's caller passes. Flight records its own refusals, at the same steps and in the
+//! same words, so no adapter records one.
 
 use std::sync::Arc;
 
 use fraiseql_core::security::{
-    AuthenticatedUser, BearerAdmission, BoxFuture, OidcValidator, SecurityError,
-    TokenRevocationCheck,
+    AdmittedCaller, AuthenticatedUser, BearerAdmission, BoxFuture, CallerAdmission, OidcValidator,
+    SecurityContext, SecurityError, TokenRevocationCheck, Unresolved,
 };
 
 use crate::token_revocation::TokenRevocationManager;
@@ -26,12 +26,16 @@ pub fn revocation_check(manager: Arc<TokenRevocationManager>) -> Arc<dyn TokenRe
     Arc::new(Revocation(manager))
 }
 
-/// The identity resolution Flight runs a session's principal through before dispatch.
-#[cfg(feature = "auth")]
-pub fn identity_enricher(
-    identity: crate::identity::RequestIdentity,
-) -> Arc<dyn fraiseql_core::security::IdentityEnricher> {
-    Arc::new(Identity(identity))
+/// The admission Flight runs a session's user through before dispatch: its principal,
+/// built from the session token's claims as every transport builds one from a token, and
+/// resolved through `identity` when the deployment resolves identities.
+pub fn caller_admission(
+    #[cfg(feature = "auth")] identity: crate::identity::RequestIdentity,
+) -> Arc<dyn CallerAdmission> {
+    Arc::new(Caller {
+        #[cfg(feature = "auth")]
+        identity,
+    })
 }
 
 /// A token's validation through [`super::bearer::validate`].
@@ -65,17 +69,45 @@ impl TokenRevocationCheck for Revocation {
     }
 }
 
-/// The resolver's answer for a principal, merged into it on success, as
-/// [`super::identify`]'s enrichment step resolves a request's.
-#[cfg(feature = "auth")]
-struct Identity(crate::identity::RequestIdentity);
+/// A session's user admitted as [`super::identify`] admits a request's principal: built
+/// from its claims, its identity resolved when `identity` resolves any.
+struct Caller {
+    #[cfg(feature = "auth")]
+    identity: crate::identity::RequestIdentity,
+}
 
-#[cfg(feature = "auth")]
-impl fraiseql_core::security::IdentityEnricher for Identity {
-    fn enrich<'a>(
+impl CallerAdmission for Caller {
+    fn admit<'a>(
         &'a self,
-        ctx: &'a mut fraiseql_core::security::SecurityContext,
-    ) -> BoxFuture<'a, fraiseql_core::security::EnrichmentOutcome> {
-        Box::pin(crate::identity::resolve_request_identity(&self.0, Some(ctx)))
+        user: &'a AuthenticatedUser,
+        tenant_claim: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<AdmittedCaller, Unresolved>> {
+        Box::pin(async move {
+            #[cfg_attr(not(feature = "auth"), allow(unused_mut))]
+            // Reason: enrichment needs the `auth` feature
+            let mut principal = SecurityContext::from_token_claims(
+                user,
+                uuid::Uuid::new_v4().to_string(),
+                tenant_claim,
+            );
+            #[cfg(feature = "auth")]
+            if !self.identity.is_empty() {
+                match crate::identity::resolve_request_identity(
+                    &self.identity,
+                    Some(&mut principal),
+                )
+                .await
+                {
+                    fraiseql_core::security::EnrichmentOutcome::Proceed => {},
+                    fraiseql_core::security::EnrichmentOutcome::Denied => {
+                        return Err(Unresolved::Denied);
+                    },
+                    fraiseql_core::security::EnrichmentOutcome::Unavailable => {
+                        return Err(Unresolved::Unavailable);
+                    },
+                }
+            }
+            Ok(super::admitted(principal))
+        })
     }
 }

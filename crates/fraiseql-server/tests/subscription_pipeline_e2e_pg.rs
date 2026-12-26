@@ -807,7 +807,11 @@ async fn a_captured_document_is_served_to_its_rows_tenant_only() {
     let mut served_to = std::collections::HashMap::new();
     for tenant in [&tenant_a, &tenant_b] {
         let plan = executor
-            .plan_subscription(&document, None, Some(&subscriber_of(tenant)))
+            .plan_subscription(
+                &document,
+                None,
+                Some(&fraiseql_core::security::AdmittedCaller::for_test(subscriber_of(tenant))),
+            )
             .expect("the subscription is planned");
         let mut served = Vec::new();
         for id in &changed {

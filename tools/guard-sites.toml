@@ -415,6 +415,11 @@ crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- enrichment_entry_point_tests"
 
 [[shard]]
+name = "core-lib-declared-caller"
+crate = "crates/fraiseql-core"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- security::admitted_caller::"
+
+[[shard]]
 name = "core-lib-authorization"
 crate = "crates/fraiseql-core"
 command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- security::authorization::"
@@ -834,14 +839,23 @@ shard = "server-lib-function-storage"
 
 [[site]]
 id = "tenancy.bridge.steering"
-file = "crates/fraiseql-server/src/query_bridge.rs"
-function = "resolve_identity"
-anchor = "(true, Some(tenant)) => base.clone().with_tenant(tenant),"
-mutant = "(_, Some(tenant)) => base.clone().with_tenant(tenant),"
-killers = [
-  "function_writes::a_tenant_bound_function_cannot_be_steered_to_another_tenant",
-]
-shard = "bridge"
+file = "crates/fraiseql-core/src/security/admitted_caller.rs"
+function = "DeclaredCaller::for_message"
+anchor = "(true, Some(tenant)) => AdmittedCaller(self.0.clone().with_tenant(tenant)),"
+mutant = "(_, Some(tenant)) => AdmittedCaller(self.0.clone().with_tenant(tenant)),"
+killers = ["a_pinned_declaration_keeps_its_tenant"]
+shard = "core-lib-declared-caller"
+
+
+# The other half: a declaration pinned to none runs a message in the tenant it names.
+[[site]]
+id = "with-tenant.declared.message"
+file = "crates/fraiseql-core/src/security/admitted_caller.rs"
+function = "DeclaredCaller::for_message"
+anchor = "(true, Some(tenant)) => AdmittedCaller(self.0.clone().with_tenant(tenant)),"
+mutant = "(true, Some(_tenant)) => AdmittedCaller(self.0.clone()),"
+killers = ["an_unpinned_declaration_runs_in_the_messages_tenant"]
+shard = "core-lib-declared-caller"
 
 [[site]]
 id = "tenancy.cache.view"
@@ -2400,8 +2414,8 @@ shard = "observers-source-cursor"
 id = "with-tenant.function.run-as"
 file = "crates/fraiseql-server/src/routes/after_mutation/mod.rs"
 function = "build_host"
-anchor = "(true, Some(tenant)) => run_as_identity.with_tenant(tenant),"
-mutant = "(true, Some(_)) => run_as_identity,"
+anchor = "tenant: write_tenant,"
+mutant = "tenant: { let _ = write_tenant; None },"
 killers = ["an_anonymous_tenant_writes_function_runs_within_that_tenant"]
 shard = "function-tenant"
 
@@ -2792,11 +2806,11 @@ shard = "flight-audit"
 [[site]]
 id = "identity.flight.adapter"
 file = "crates/fraiseql-server/src/admission/flight.rs"
-function = "enrich"
-anchor = "Box::pin(crate::identity::resolve_request_identity(&self.0, Some(ctx)))"
-mutant = "Box::pin(crate::identity::resolve_request_identity(&self.0, None))"
+function = "Caller::admit"
+anchor = "Some(&mut principal),"
+mutant = "None,"
 killers = [
-  "admission::flight_tests::the_identity_enricher_answers_as_the_resolver_does",
+  "admission::flight_tests::the_caller_admission_answers_as_the_resolver_does",
 ]
 shard = "server-lib-flight-admission"
 
@@ -2804,8 +2818,8 @@ shard = "server-lib-flight-admission"
 id = "identity.flight.wired"
 file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
 function = "wire_policy"
-anchor = "flight_service.set_identity_enricher(crate::admission::flight::identity_enricher(\n            app_state.identity.clone(),\n        ));"
-mutant = "let _ = &app_state.identity;"
+anchor = "        app_state.identity.clone(),\n    ));"
+mutant = "        { let _ = &app_state.identity; crate::identity::RequestIdentity::default() },\n    ));"
 killers = [
   "case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transport",
 ]
@@ -4984,7 +4998,7 @@ shard = "server-lib-stream-records"
 id = "audit.stream.expired-at-delivery"
 file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
 function = "StreamPrincipal::unexpired"
-anchor = "let refusal = self.guard.refuse_expired(self.principal.as_ref());"
+anchor = "let refusal = self.guard.refuse_expired(self.principal.as_deref());"
 mutant = "let refusal = StreamRefusal::Unauthenticated(crate::admission::TOKEN_EXPIRED);"
 killers = [
   "an_expiry_found_at_delivery_is_recorded_once",
@@ -5023,7 +5037,7 @@ shard = "server-lib-stream-records"
 id = "audit.stream.no-one"
 file = "crates/fraiseql-server/src/middleware/stream_auth.rs"
 function = "StreamPrincipal::recheck"
-anchor = "self.guard\n                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_ref());"
+anchor = "self.guard\n                .record(Kind::AdmissionRefused, refusal.reason(), self.principal.as_deref());"
 mutant = "let _ = &self.guard;"
 killers = [
   "a_subject_identified_as_no_one_is_recorded_at_the_recheck_that_closes",
@@ -5658,8 +5672,8 @@ shard = "arrow-lib-refusal-records"
 id = "audit.flight.record"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
 function = "record"
-anchor = 'recorder.refused(refusal, &self.address, principal);'
-mutant = 'let _ = (recorder, refusal, principal, &self.address);'
+anchor = 'recorder.refused(refusal, &self.address, user);'
+mutant = 'let _ = (recorder, refusal, user, &self.address);'
 killers = ["a_call_with_no_session_is_recorded_as_from_its_client"]
 shard = "arrow-lib-refusal-records"
 
@@ -5691,10 +5705,7 @@ shard = "arrow-lib-refusal-records"
 id = "audit.flight.revoked"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
 function = "revocation_refusal"
-anchor = """self.record(
-                    super::CallRefusal::Revoked(credential),
-                    Some(&self.session_principal(user)),
-                );"""
+anchor = "self.record(super::CallRefusal::Revoked(credential), Some(user));"
 mutant = "let _ = (credential, user);"
 killers = ["a_session_whose_source_has_ended_is_recorded_as_its_principal"]
 shard = "arrow-lib-refusal-records"
@@ -5703,26 +5714,40 @@ shard = "arrow-lib-refusal-records"
 id = "audit.flight.ended_principal"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
 function = "revocation_refusal"
-anchor = "Some(&self.session_principal(user)),"
-mutant = "{ let _ = user; None },"
+anchor = "Revoked(credential), Some(user));"
+mutant = "Revoked(credential), { let _ = user; None });"
 killers = ["a_session_whose_source_has_ended_is_recorded_as_its_principal"]
 shard = "arrow-lib-refusal-records"
 [[site]]
 id = "audit.flight.identity_denied"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
-function = "resolve_identity"
-anchor = 'self.record(super::CallRefusal::IdentityDenied, Some(ctx));'
-mutant = 'let _ = &ctx;'
+function = "admit_user"
+anchor = 'self.record(super::CallRefusal::IdentityDenied, Some(user));'
+mutant = 'let _ = user;'
 killers = ["a_denied_identity_is_recorded_as_its_principal"]
 shard = "arrow-lib-refusal-records"
 
 [[site]]
 id = "audit.flight.identity_unavailable"
 file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
-function = "resolve_identity"
-anchor = 'self.record(super::CallRefusal::IdentityUnavailable, Some(ctx));'
-mutant = 'let _ = &ctx;'
+function = "admit_user"
+anchor = """Unresolved::Unavailable => {
+                    self.record(super::CallRefusal::IdentityUnavailable, Some(user));"""
+mutant = """Unresolved::Unavailable => {
+                    let _ = user;"""
 killers = ["an_identity_that_cannot_be_resolved_is_recorded_as_its_principal"]
+shard = "arrow-lib-refusal-records"
+
+# A service the server gave no admission refuses a session's call, recorded.
+[[site]]
+id = "audit.flight.no_admission"
+file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
+function = "admit_user"
+anchor = """self.record(super::CallRefusal::IdentityUnavailable, Some(user));
+            return Err("""
+mutant = """let _ = user;
+            return Err("""
+killers = ["a_service_without_admission_refuses_the_call_as_its_user"]
 shard = "arrow-lib-refusal-records"
 
 [[site]]
@@ -6110,8 +6135,10 @@ shard = "core-lib-authorization"
 id = "audit.flight.installed"
 file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
 function = "wire_policy"
-anchor = 'flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail));'
-mutant = 'let _ = refusals::AuditTrail;'
+anchor = """flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail {
+        tenant_claim: tenant_claim.clone(),
+    }));"""
+mutant = "let _ = refusals::AuditTrail { tenant_claim: tenant_claim.clone() };"
 killers = ["each_session_refusal_is_recorded_once_naming_its_client"]
 shard = "flight-audit"
 

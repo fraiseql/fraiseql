@@ -13,7 +13,7 @@ pub mod streaming;
 
 use std::{convert::Infallible, sync::Arc};
 
-use fraiseql_core::security::{OidcValidator, SecurityContext};
+use fraiseql_core::security::{AdmittedCaller, OidcValidator};
 use fraiseql_error::FraiseQLError;
 use handler::{RpcDispatchTable, build_dispatch_table};
 use prost::Message as _;
@@ -161,7 +161,7 @@ impl DynamicGrpcService {
         // of a refusal name this one value.
         let client_ip = self.admitter.client_address(req.headers(), peer_ip(&req));
 
-        let security_context: Option<SecurityContext> =
+        let security_context: Option<AdmittedCaller> =
             match self.authenticate(request_id, &client_ip, req.headers()).await {
                 Ok(ctx) => ctx,
                 Err(resp) => return resp,
@@ -205,7 +205,7 @@ impl DynamicGrpcService {
             self.executor.public_schema(),
             Some(req.headers()),
             None,
-            security_context.as_ref(),
+            security_context.as_deref(),
         ) {
             Ok(scope) => scope,
             Err(e) => {
@@ -217,7 +217,7 @@ impl DynamicGrpcService {
         };
         // One meter per call: the call's budget charges it, and so do the reads its
         // `before:mutation` hooks make, so one per-request total bounds them all.
-        let meter = self.admitter.call_cost_meter(security_context.as_ref());
+        let meter = self.admitter.call_cost_meter(security_context.as_deref());
         crate::request_scope::scoped(
             scope,
             fraiseql_core::security::RequestReadMeter::from_meter(meter.clone()),
@@ -232,7 +232,7 @@ impl DynamicGrpcService {
         method: &str,
         op: &handler::RpcOperation,
         req: http::Request<TonicBody>,
-        security_context: Option<SecurityContext>,
+        security_context: Option<AdmittedCaller>,
         meter: Option<Arc<dyn fraiseql_core::security::CostMeter>>,
     ) -> http::Response<TonicBody> {
         use http_body_util::BodyExt as _;
@@ -490,7 +490,7 @@ impl DynamicGrpcService {
         request_id: String,
         client_ip: &str,
         headers: &http::HeaderMap,
-    ) -> std::result::Result<Option<SecurityContext>, http::Response<TonicBody>> {
+    ) -> std::result::Result<Option<AdmittedCaller>, http::Response<TonicBody>> {
         let Some(validator) = self.oidc_validator.as_ref() else {
             return Ok(None); // Auth not configured — allow anonymous access.
         };
@@ -600,7 +600,7 @@ impl DynamicGrpcService {
         tenant_claim: &str,
         client_ip: &str,
         headers: &http::HeaderMap,
-    ) -> std::result::Result<SecurityContext, Box<http::Response<TonicBody>>> {
+    ) -> std::result::Result<AdmittedCaller, Box<http::Response<TonicBody>>> {
         let ctx = fraiseql_core::security::SecurityContext::from_token_claims(
             user,
             request_id,
@@ -612,7 +612,7 @@ impl DynamicGrpcService {
             .await
             .map_err(|refusal| Box::new(identity_refusal_response(&refusal)))
             .and_then(|identified| {
-                identified.into_security_context().ok_or_else(|| {
+                identified.into_caller().ok_or_else(|| {
                     // Identification keeps the principal it is given: one went in.
                     Box::new(grpc_error_response(tonic::Code::Internal, "Internal error"))
                 })

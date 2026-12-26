@@ -248,7 +248,7 @@ async fn executor_stamps_tenant_id_from_the_security_context() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -290,7 +290,7 @@ async fn executor_stamps_actor_type_and_acting_for_from_the_security_context() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -336,7 +336,7 @@ async fn executor_stamps_trace_id_from_the_security_context() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -420,7 +420,7 @@ async fn executor_stamps_trace_context_from_the_security_context() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -457,7 +457,7 @@ async fn non_uuid_tenant_leaves_tenant_id_null_without_aborting() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .expect("mutation succeeds despite a non-UUID tenant id");
@@ -558,7 +558,7 @@ async fn executor_stamps_transport_into_extra_metadata() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -604,7 +604,7 @@ async fn transport_key_is_absent_when_no_transport_declared() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();

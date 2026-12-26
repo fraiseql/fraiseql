@@ -94,7 +94,15 @@ fn caller(roles: &[&str]) -> SecurityContext {
 async fn answer(document: &str, roles: &[&str]) -> Result<(), (String, String)> {
     let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
     let executor = Executor::new_with_relay(schema(), adapter);
-    refusal(executor.execute_with_security(document, Some(&json!({})), &caller(roles)).await)
+    refusal(
+        executor
+            .execute_with_security(
+                document,
+                Some(&json!({})),
+                &crate::security::AdmittedCaller::for_test((caller(roles)).clone()),
+            )
+            .await,
+    )
 }
 
 fn refusal(result: Result<serde_json::Value, FraiseQLError>) -> Result<(), (String, String)> {
@@ -210,8 +218,16 @@ async fn a_schema_without_node_refuses_it_as_an_undefined_root() {
         let document = format!("{{ {root}(id: \"{ID}\") {{ id }} }}");
         let executor = &executor;
         async move {
-            refusal(executor.execute_with_security(&document, None, &caller(&["user"])).await)
-                .map_err(|(code, message)| (code, message.replace(root, "R")))
+            refusal(
+                executor
+                    .execute_with_security(
+                        &document,
+                        None,
+                        &crate::security::AdmittedCaller::for_test((caller(&["user"])).clone()),
+                    )
+                    .await,
+            )
+            .map_err(|(code, message)| (code, message.replace(root, "R")))
         }
     };
     let node = ask("node").await;

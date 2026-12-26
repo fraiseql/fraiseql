@@ -1282,7 +1282,11 @@ mod runtime_config_drift {
 
         let denied = tenant_with_authorizer(&url, "p37deny", Arc::new(DenyAll))
             .await
-            .execute_with_security("{ widgets { id } }", None, &principal)
+            .execute_with_security(
+                "{ widgets { id } }",
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
+            )
             .await;
         assert!(
             matches!(denied, Err(fraiseql_core::error::FraiseQLError::Authorization { .. })),
@@ -1294,7 +1298,11 @@ mod runtime_config_drift {
         // missing view made every query fail — would satisfy the assertion above.
         let allowed = tenant_with_authorizer(&url, "p37allow", Arc::new(AllowAll))
             .await
-            .execute_with_security("{ widgets { id } }", None, &principal)
+            .execute_with_security(
+                "{ widgets { id } }",
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
+            )
             .await;
         assert!(
             !matches!(allowed, Err(fraiseql_core::error::FraiseQLError::Authorization { .. })),

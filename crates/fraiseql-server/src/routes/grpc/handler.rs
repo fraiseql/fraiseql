@@ -19,7 +19,7 @@ use fraiseql_core::{
         types::{ColumnSpec, ColumnValue},
     },
     schema::{CompiledSchema, FieldType, TypeDefinition},
-    security::SecurityContext,
+    security::AdmittedCaller,
 };
 use fraiseql_error::FraiseQLError;
 use prost_reflect::{
@@ -610,7 +610,7 @@ pub async fn execute_grpc_read(
     returns_list: bool,
     request_msg: &DynamicMessage,
     type_def: &TypeDefinition,
-    security_context: Option<&SecurityContext>,
+    security_context: Option<&AdmittedCaller>,
     budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<fraiseql_core::runtime::RowRead, FraiseQLError> {
     let query_match = grpc_query_match(
@@ -678,7 +678,7 @@ pub async fn execute_grpc_mutation(
     mutation_name: &str,
     request_msg: &DynamicMessage,
     recase_input_keys: bool,
-    security_context: Option<&fraiseql_core::security::SecurityContext>,
+    security_context: Option<&fraiseql_core::security::AdmittedCaller>,
     budget: &fraiseql_core::security::RequestBudget,
 ) -> Result<MutationResult, FraiseQLError> {
     // Charged before it runs, as the GraphQL mutation selecting what it returns is scored:

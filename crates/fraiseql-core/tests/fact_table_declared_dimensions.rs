@@ -130,7 +130,11 @@ async fn run(shape: Shape, query: &str) -> Result<Value, String> {
     let adapter = Arc::new(PostgresAdapter::new(&url().await).await.unwrap());
     let executor = Executor::new(schema(shape), adapter);
     executor
-        .execute_with_security(query, None, &principal())
+        .execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .map(|response| response["data"].clone())
         .map_err(|e| e.to_string())

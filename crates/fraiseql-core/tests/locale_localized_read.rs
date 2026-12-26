@@ -321,7 +321,11 @@ async fn a_gated_read_projected_in_rust_is_localized() {
     };
     let response = with_request_locale(
         "fr-CA",
-        executor.execute_with_security("{ products { id name secret } }", None, &principal),
+        executor.execute_with_security(
+            "{ products { id name secret } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
+        ),
     )
     .await
     .unwrap();
@@ -428,7 +432,7 @@ async fn a_locale_argument_reaches_relay_and_the_rust_projector() {
         executor.execute_with_security(
             r#"{ products { id name(locale: "de-DE") secret } }"#,
             None,
-            &principal,
+            &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
         ),
     )
     .await
@@ -601,7 +605,7 @@ async fn translations_through_the_rust_projector() {
         executor.execute_with_security(
             "{ products { id nameTranslations { locale value } secret } }",
             None,
-            &principal,
+            &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
         ),
     )
     .await

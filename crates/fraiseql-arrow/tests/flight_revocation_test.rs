@@ -24,7 +24,8 @@ use arrow_flight::{
 };
 use fraiseql_arrow::flight_server::FraiseQLFlightService;
 use fraiseql_core::security::{
-    BoxFuture, EnrichmentOutcome, IdentityEnricher, SecurityContext, TokenRevocationCheck,
+    AdmittedCaller, AuthenticatedUser, BoxFuture, CallerAdmission, SecurityContext,
+    TokenRevocationCheck, Unresolved,
 };
 use tonic::{
     Code,
@@ -32,6 +33,39 @@ use tonic::{
 };
 
 const SECRET: &str = "flight-revocation-session-secret!";
+
+/// The admission the server gives Flight, standing in: admits every session's user, until
+/// it is switched; then denies them.
+#[derive(Default)]
+struct Actors {
+    denying: AtomicBool,
+}
+
+impl CallerAdmission for Actors {
+    fn admit<'a>(
+        &'a self,
+        user: &'a AuthenticatedUser,
+        tenant_claim: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<AdmittedCaller, Unresolved>> {
+        let answer = if self.denying.load(Ordering::SeqCst) {
+            Err(Unresolved::Denied)
+        } else {
+            Ok(AdmittedCaller::for_test(SecurityContext::from_token_claims(
+                user,
+                "flight-revocation".to_string(),
+                tenant_claim,
+            )))
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+/// A service holding the test secret and an admission that admits every user.
+fn admitting_service() -> FraiseQLFlightService {
+    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    service.set_caller_admission(Arc::new(Actors::default()));
+    service
+}
 const SUBJECT: &str = "revocation-subject";
 const REVOKED: &str = "jti-revoked";
 const LIVE: &str = "jti-live";
@@ -82,7 +116,7 @@ fn session(source: &serde_json::Value) -> String {
 }
 
 async fn client(store: Arc<Store>) -> FlightServiceClient<Channel> {
-    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    let mut service = admitting_service();
     service.set_revocation_check(store);
     serve(service).await
 }
@@ -306,23 +340,6 @@ impl TokenRevocationCheck for Switch {
     }
 }
 
-/// Resolves every subject until it is switched; then denies them.
-#[derive(Default)]
-struct Actors {
-    denying: AtomicBool,
-}
-
-impl IdentityEnricher for Actors {
-    fn enrich<'a>(&'a self, _ctx: &'a mut SecurityContext) -> BoxFuture<'a, EnrichmentOutcome> {
-        let outcome = if self.denying.load(Ordering::SeqCst) {
-            EnrichmentOutcome::Denied
-        } else {
-            EnrichmentOutcome::Proceed
-        };
-        Box::pin(async move { outcome })
-    }
-}
-
 fn live_source() -> serde_json::Value {
     serde_json::json!({ "jti": LIVE, "iat": 1_700_000_000 })
 }
@@ -385,7 +402,7 @@ fn assert_refused(answer: Result<Option<FlightData>, tonic::Status>, code: Code,
 #[tokio::test]
 async fn an_open_exchange_refuses_its_next_request_once_its_token_is_revoked() {
     let store = Arc::new(Switch::default());
-    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    let mut service = admitting_service();
     service.set_revocation_check(store.clone());
     let answer = second_answer(service, || store.refusing.store(true, Ordering::SeqCst)).await;
     assert_refused(answer, Code::Unauthenticated, "the session's token revoked");
@@ -397,7 +414,7 @@ async fn an_open_exchange_refuses_its_next_request_once_its_subject_is_logged_ou
         subject_wide: true,
         ..Switch::default()
     });
-    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
+    let mut service = admitting_service();
     service.set_revocation_check(store.clone());
     let answer = second_answer(service, || store.refusing.store(true, Ordering::SeqCst)).await;
     assert_refused(answer, Code::Unauthenticated, "every session of the subject ended");
@@ -407,7 +424,7 @@ async fn an_open_exchange_refuses_its_next_request_once_its_subject_is_logged_ou
 async fn an_open_exchange_refuses_its_next_request_once_its_subject_no_longer_resolves() {
     let actors = Arc::new(Actors::default());
     let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
-    service.set_identity_enricher(actors.clone());
+    service.set_caller_admission(actors.clone());
     let answer = second_answer(service, || actors.denying.store(true, Ordering::SeqCst)).await;
     assert_refused(answer, Code::PermissionDenied, "the subject no longer resolves");
 }

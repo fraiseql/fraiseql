@@ -278,7 +278,7 @@ async fn mutation_invalidates_listed_views_in_cache() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .expect("mutation must succeed");
@@ -347,7 +347,7 @@ async fn failed_mutation_does_not_invalidate_cache() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await;
 
@@ -421,7 +421,7 @@ async fn mutation_bumps_fact_table_version_counter() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .expect("mutation must succeed");
@@ -481,7 +481,7 @@ async fn mutation_skips_bump_for_time_based_strategy() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .expect("mutation with TimeBased fact-table strategy must succeed");

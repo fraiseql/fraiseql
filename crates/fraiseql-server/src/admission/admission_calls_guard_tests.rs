@@ -24,6 +24,9 @@ const NAMES: &[&str] = &[
     "tenant_cost_meter",
     "check_claims",
     "validate_token",
+    "from_admission",
+    "from_run_as",
+    "not_identified",
 ];
 
 /// The methods that read a header by name, and the ones that write one.

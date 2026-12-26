@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use axum::http::{HeaderMap, HeaderValue};
-use fraiseql_core::{runtime::QueryMatch, security::SecurityContext};
+use fraiseql_core::{runtime::QueryMatch, security::AdmittedCaller};
 use serde_json::json;
 
 use super::{
@@ -449,7 +449,7 @@ impl RestHandler<'_> {
         relative_path: &str,
         query_pairs: &[(&str, &str)],
         headers: &http::HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<ResolvedGetQuery, RestError> {
         let resolved =
             self.resolve_get_query(relative_path, query_pairs, headers, security_context)?;
@@ -488,7 +488,7 @@ impl RestHandler<'_> {
         relative_path: &str,
         query_pairs: &[(&str, &str)],
         headers: &http::HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<ResolvedGetQuery, RestError> {
         let resolved = self
             .route_table
@@ -698,7 +698,7 @@ impl RestHandler<'_> {
         relative_path: &str,
         query_pairs: &[(&str, &str)],
         headers: &HeaderMap,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&AdmittedCaller>,
     ) -> Result<RestResponse, RestError> {
         let resolved_query =
             self.resolve_get_query(relative_path, query_pairs, headers, security_context)?;

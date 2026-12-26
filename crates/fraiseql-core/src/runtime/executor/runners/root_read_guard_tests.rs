@@ -172,7 +172,11 @@ async fn a_document_read_refuses_an_expired_principal() {
     expired.expires_at =
         fraiseql_time::Timestamp::now() - fraiseql_time::jiff::SignedDuration::from_mins(1);
     let err = executor
-        .execute_with_security("{ users { id } }", None, &expired)
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(expired.clone()),
+        )
         .await
         .expect_err("an expired token reads nothing");
     assert!(err.to_string().contains("expired"), "{err}");
@@ -183,7 +187,11 @@ async fn a_document_read_refuses_a_principal_of_the_wrong_actor_type() {
     let (executor, adapter) =
         executor(schema_with(service_accounts_only), RuntimeConfig::default());
     let err = executor
-        .execute_with_security("{ users { id } }", None, &principal())
+        .execute_with_security(
+            "{ users { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("a human user is not a service account");
     assert!(is_refusal(&err), "{err}");
@@ -198,7 +206,7 @@ async fn a_document_read_composes_the_clients_filter() {
         .execute_with_security(
             "query($where: UserWhereInput) { users(where: $where) { id } }",
             Some(&vars),
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a filtered read");
@@ -213,7 +221,11 @@ async fn a_document_read_holds_the_limit_to_the_page_ceiling() {
     };
     let (executor, _) = executor(plain_schema(), config);
     let err = executor
-        .execute_with_security("{ users(limit: 100) { id } }", None, &principal())
+        .execute_with_security(
+            "{ users(limit: 100) { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("a page over the ceiling");
     assert!(err.to_string().contains("limit"), "{err}");
@@ -227,7 +239,11 @@ async fn a_document_read_holds_the_offset_to_its_ceiling() {
     };
     let (executor, _) = executor(plain_schema(), config);
     let err = executor
-        .execute_with_security("{ users(offset: 100) { id } }", None, &principal())
+        .execute_with_security(
+            "{ users(offset: 100) { id } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("an offset over the ceiling");
     assert!(err.to_string().contains("offset"), "{err}");
@@ -237,7 +253,11 @@ async fn a_document_read_holds_the_offset_to_its_ceiling() {
 async fn a_document_read_masks_a_field_the_principal_lacks_the_scope_for() {
     let (executor, _) = executor(plain_schema(), RuntimeConfig::default());
     let response = executor
-        .execute_with_security("{ users { id secret } }", None, &principal())
+        .execute_with_security(
+            "{ users { id secret } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a masked field is served as null");
     assert_eq!(response["data"]["users"][0]["secret"], serde_json::Value::Null, "{response}");
@@ -251,7 +271,11 @@ async fn a_document_read_over_the_response_ceiling_is_refused() {
     };
     let (executor, _) = executor(plain_schema(), config);
     executor
-        .execute_with_security("{ users { id name } }", None, &principal())
+        .execute_with_security(
+            "{ users { id name } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("two rows weigh more than eight bytes");
 }
@@ -302,7 +326,12 @@ async fn a_direct_read_refuses_a_principal_of_the_wrong_actor_type() {
         executor(schema_with(service_accounts_only), RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id } }");
     let err = executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect_err("a human user is not a service account");
     assert!(is_refusal(&err), "{err}");
@@ -314,7 +343,12 @@ async fn a_direct_read_composes_the_tenant_filter() {
     let (executor, adapter) = executor(schema_with(tenant_scoped), RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id } }");
     executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect("a tenant-scoped read");
     assert!(where_text(&adapter).contains("tenant-abc"), "{}", where_text(&adapter));
@@ -337,7 +371,12 @@ async fn a_direct_read_composes_the_servers_parent_scoping() {
     let mut qm = direct_match(&executor, "{ users { id } }");
     qm.scope_where = Some(serde_json::json!({ "name": { "eq": "parent-scope" } }));
     executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect("a scoped read");
     assert!(where_text(&adapter).contains("parent-scope"), "{}", where_text(&adapter));
@@ -353,7 +392,12 @@ async fn a_direct_read_holds_the_offset_to_its_ceiling() {
     let mut qm = direct_match(&executor, "{ users { id } }");
     qm.arguments.insert("offset".to_string(), serde_json::json!(100));
     let err = executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect_err("an offset over the ceiling");
     assert!(err.to_string().contains("offset"), "{err}");
@@ -364,7 +408,12 @@ async fn a_direct_read_masks_a_field_the_principal_lacks_the_scope_for() {
     let (executor, _) = executor(plain_schema(), RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id secret } }");
     let response = executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect("a masked field is served as null");
     assert_eq!(response["data"]["users"][0]["secret"], serde_json::Value::Null, "{response}");
@@ -377,7 +426,12 @@ async fn a_direct_read_selecting_a_policy_gated_field_is_refused() {
     let (executor, adapter) = executor(schema, RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id name } }");
     executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect_err("the JSON direct read cannot adjudicate a gated field");
     assert!(adapter.captured_limit().is_none() && adapter.captured_where().is_none());
@@ -390,7 +444,11 @@ async fn a_count_is_hidden_from_a_principal_without_the_role() {
     let (executor, _) = executor(schema_with(admins_only), RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id } }");
     let err = executor
-        .count_rows(&qm, None, Some(&principal()))
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
         .await
         .expect_err("a viewer is not an admin");
     assert!(err.to_string().contains("not found"), "{err}");
@@ -401,7 +459,11 @@ async fn a_count_refuses_a_principal_of_the_wrong_actor_type() {
     let (executor, _) = executor(schema_with(service_accounts_only), RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id } }");
     let err = executor
-        .count_rows(&qm, None, Some(&principal()))
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
         .await
         .expect_err("a human user is not a service account");
     assert!(is_refusal(&err), "{err}");
@@ -412,7 +474,14 @@ async fn a_count_composes_the_row_policy() {
     let config = RuntimeConfig::default().with_rls_policy(Arc::new(OwnerPolicy));
     let (executor, adapter) = executor(plain_schema(), config);
     let qm = direct_match(&executor, "{ users { id } }");
-    executor.count_rows(&qm, None, Some(&principal())).await.expect("a count");
+    executor
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
+        .await
+        .expect("a count");
     assert!(where_text(&adapter).contains("owner"), "{}", where_text(&adapter));
 }
 
@@ -420,7 +489,14 @@ async fn a_count_composes_the_row_policy() {
 async fn a_count_composes_the_tenant_filter() {
     let (executor, adapter) = executor(schema_with(tenant_scoped), RuntimeConfig::default());
     let qm = direct_match(&executor, "{ users { id } }");
-    executor.count_rows(&qm, None, Some(&principal())).await.expect("a count");
+    executor
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
+        .await
+        .expect("a count");
     assert!(where_text(&adapter).contains("tenant-abc"), "{}", where_text(&adapter));
 }
 
@@ -440,7 +516,14 @@ async fn a_count_composes_the_servers_parent_scoping() {
     let (executor, adapter) = executor(plain_schema(), RuntimeConfig::default());
     let mut qm = direct_match(&executor, "{ users { id } }");
     qm.scope_where = Some(serde_json::json!({ "name": { "eq": "parent-scope" } }));
-    executor.count_rows(&qm, None, Some(&principal())).await.expect("a count");
+    executor
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
+        .await
+        .expect("a count");
     assert!(where_text(&adapter).contains("parent-scope"), "{}", where_text(&adapter));
 }
 
@@ -450,7 +533,14 @@ async fn a_count_composes_the_clients_filter() {
     let mut qm = direct_match(&executor, "{ users { id } }");
     qm.arguments
         .insert("where".to_string(), serde_json::json!({ "name": { "eq": "Alice" } }));
-    executor.count_rows(&qm, None, Some(&principal())).await.expect("a count");
+    executor
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
+        .await
+        .expect("a count");
     assert!(where_text(&adapter).contains("Alice"), "{}", where_text(&adapter));
 }
 
@@ -464,7 +554,11 @@ async fn a_connection_over_a_type_with_a_gated_field_is_refused() {
     schema.types[0].fields[1].authorize = true;
     let (executor, adapter) = relay_executor(schema, RuntimeConfig::default());
     executor
-        .execute_with_security(CONNECTION, None, &principal())
+        .execute_with_security(
+            CONNECTION,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("the Relay path does not adjudicate gated fields");
     assert!(adapter.captured_where().is_none());
@@ -475,7 +569,11 @@ async fn a_connection_composes_the_row_policy() {
     let config = RuntimeConfig::default().with_rls_policy(Arc::new(OwnerPolicy));
     let (executor, adapter) = relay_executor(relay_schema(|_| {}), config);
     executor
-        .execute_with_security(CONNECTION, None, &principal())
+        .execute_with_security(
+            CONNECTION,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a policy-scoped page");
     assert!(where_text(&adapter).contains("owner"), "{}", where_text(&adapter));
@@ -496,7 +594,11 @@ async fn an_anonymous_connection_under_a_row_policy_is_refused() {
 async fn a_connection_composes_the_tenant_filter() {
     let (executor, adapter) = relay_executor(relay_schema(tenant_scoped), RuntimeConfig::default());
     executor
-        .execute_with_security(CONNECTION, None, &principal())
+        .execute_with_security(
+            CONNECTION,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a tenant-scoped page");
     assert!(where_text(&adapter).contains("tenant-abc"), "{}", where_text(&adapter));
@@ -531,7 +633,11 @@ async fn a_node_lookup_refuses_a_principal_of_the_wrong_actor_type() {
     let (executor, adapter) =
         relay_executor(relay_schema(service_accounts_only), RuntimeConfig::default());
     let err = executor
-        .execute_with_security(&node_document(), None, &principal())
+        .execute_with_security(
+            &node_document(),
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("a human user is not a service account");
     assert!(
@@ -558,7 +664,11 @@ async fn a_node_lookup_is_put_to_the_authorizer_as_a_read_of_its_type() {
     let config = RuntimeConfig::default().with_authorizer(Arc::new(DenyUsers));
     let (executor, adapter) = relay_executor(relay_schema(|_| {}), config);
     let err = executor
-        .execute_with_security(&node_document(), None, &principal())
+        .execute_with_security(
+            &node_document(),
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("a read of User is denied once the id names it");
     assert!(matches!(err, FraiseQLError::Authorization { .. }), "{err}");
@@ -581,7 +691,11 @@ async fn a_count_sibling_counts_only_the_rows_its_explicit_arguments_select() {
     schema.queries.push(count);
     let (executor, adapter) = executor(schema, RuntimeConfig::default());
     executor
-        .execute_with_security(r#"{ usersCount(name: "Alice") }"#, None, &principal())
+        .execute_with_security(
+            r#"{ usersCount(name: "Alice") }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a count");
     assert!(where_text(&adapter).contains("Alice"), "{}", where_text(&adapter));
@@ -596,9 +710,18 @@ async fn a_direct_read_and_a_count_refuse_an_expired_principal() {
     let mut expired = principal();
     expired.expires_at =
         fraiseql_time::Timestamp::now() - fraiseql_time::jiff::SignedDuration::from_mins(1);
-    let read = executor.execute_query_direct(&qm, None, Some(&expired), None).await;
+    let read = executor
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(expired.clone())),
+            None,
+        )
+        .await;
     assert!(read.is_err_and(|e| e.to_string().contains("expired")));
-    let count = executor.count_rows(&qm, None, Some(&expired)).await;
+    let count = executor
+        .count_rows(&qm, None, Some(&crate::security::AdmittedCaller::for_test(expired.clone())))
+        .await;
     assert!(count.is_err_and(|e| e.to_string().contains("expired")));
     assert!(adapter.captured_where().is_none() && adapter.captured_limit().is_none());
 }

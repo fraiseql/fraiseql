@@ -27,7 +27,7 @@ impl QueryExecutor for DummyExecutor {
         &self,
         _query: &str,
         _variables: Option<&serde_json::Value>,
-        _security_context: &fraiseql_core::security::SecurityContext,
+        _security_context: &fraiseql_core::security::AdmittedCaller,
         _caller: &super::CallerAddress,
     ) -> std::result::Result<serde_json::Value, fraiseql_core::error::FraiseQLError> {
         Ok(serde_json::json!({"data": {"test": "ok"}}))
@@ -588,107 +588,100 @@ mod grpc_error_classification {
     }
 }
 
-// ── #1349: Flight resolves the identity it dispatches with ──────────────────
+// ── Flight runs a call as the principal admission answers ───────────────────
 //
-// The last transport that built a principal and dispatched it unresolved. It is the
-// third time this one has been "the transport that skips X": #954 (tenant resolution,
-// quotas, trusted documents), the RLS the engine applies, and now enriched identity.
-//
-// `resolve_identity` is driven directly rather than through `do_get`: everything above
-// it is session-token machinery needing `FLIGHT_SESSION_SECRET` and a minted token,
-// while this is the whole of what changed. That the two handlers *call* it is pinned
-// structurally by `tools/check-principal-producers.sh`, which reddens when either stops.
-mod identity_enrichment {
+// Flight builds no principal for a call: the server's admission builds it from the
+// session's user, resolves it, and answers the caller the call runs as. These drive
+// `admit_user` directly with a canned admission; what the server's admission answers is
+// pinned beside it, in the server's `admission::flight_tests`.
+mod caller_admission {
     #![allow(clippy::unwrap_used)] // Reason: test code, panics acceptable
 
     use std::sync::Arc;
 
     use fraiseql_core::security::{
-        AuthenticatedUser, BoxFuture, EnrichmentMark, EnrichmentOutcome, IdentityEnricher,
-        SecurityContext,
+        AdmittedCaller, AuthenticatedUser, BoxFuture, CallerAdmission, EnrichmentMark,
+        EnrichmentOutcome, SecurityContext, Unresolved,
     };
 
     use super::super::{FraiseQLFlightService, handlers};
 
-    /// An enricher with a canned answer, standing in for the server's real resolver.
-    struct Canned {
-        outcome: EnrichmentOutcome,
-    }
+    /// An admission with a canned answer, standing in for the server's.
+    struct Canned(Option<Unresolved>);
 
-    impl IdentityEnricher for Canned {
-        fn enrich<'a>(&'a self, ctx: &'a mut SecurityContext) -> BoxFuture<'a, EnrichmentOutcome> {
-            let outcome = self.outcome;
-            Box::pin(async move {
-                if outcome == EnrichmentOutcome::Proceed {
-                    // What the real resolver does: merge the resolved fields under the
-                    // forge-proof namespace and mark the context, so the engine's
-                    // backstop does not refuse it downstream.
+    impl CallerAdmission for Canned {
+        fn admit<'a>(
+            &'a self,
+            user: &'a AuthenticatedUser,
+            tenant_claim: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<AdmittedCaller, Unresolved>> {
+            let answer = self.0.map_or_else(
+                || {
+                    // What the server's admission answers for a resolved subject: the
+                    // resolved fields merged and the context marked.
+                    let mut ctx = SecurityContext::from_token_claims(
+                        user,
+                        "req-1349".to_string(),
+                        tenant_claim,
+                    );
                     ctx.attributes
                         .insert("fraiseql.enriched.actor_id".to_string(), serde_json::json!("a-1"));
                     ctx.mark_enrichment(EnrichmentMark::Resolved);
-                }
-                outcome
-            })
+                    Ok(AdmittedCaller::for_test(ctx))
+                },
+                Err,
+            );
+            Box::pin(async move { answer })
         }
     }
 
-    fn service(outcome: Option<EnrichmentOutcome>) -> FraiseQLFlightService {
+    fn service(admission: Option<Canned>) -> FraiseQLFlightService {
         let mut svc = FraiseQLFlightService::new();
-        if let Some(outcome) = outcome {
-            svc.set_identity_enricher(Arc::new(Canned { outcome }));
+        if let Some(admission) = admission {
+            svc.set_caller_admission(Arc::new(admission));
         }
         svc
     }
 
-    fn principal() -> SecurityContext {
-        SecurityContext::from_user(
-            &AuthenticatedUser {
-                user_id:      fraiseql_core::types::UserId::new("flight-subject"),
-                email:        None,
-                display_name: None,
-                scopes:       Vec::new(),
-                expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
-                    + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
-                extra_claims: std::collections::HashMap::new(),
-                provenance:   fraiseql_core::security::Provenance::BearerToken,
-            },
-            "req-1349".to_string(),
-        )
+    fn user() -> AuthenticatedUser {
+        AuthenticatedUser {
+            user_id:      fraiseql_core::types::UserId::new("flight-subject"),
+            email:        None,
+            display_name: None,
+            scopes:       Vec::new(),
+            expires_at:   fraiseql_core::fraiseql_time::Timestamp::now()
+                + fraiseql_core::fraiseql_time::jiff::SignedDuration::from_hours(1),
+            extra_claims: std::collections::HashMap::new(),
+            provenance:   fraiseql_core::security::Provenance::FlightSession,
+        }
     }
 
     #[tokio::test]
-    async fn a_resolved_subject_proceeds_and_carries_its_enriched_fields() {
-        // The positive twin, and the one that matters most: without it, a helper that
+    async fn an_admitted_user_runs_as_the_caller_admission_answers() {
+        // The positive twin, and the one that matters most: without it, a gate that
         // refused unconditionally would satisfy both refusal cases below.
-        let svc = service(Some(EnrichmentOutcome::Proceed));
-        let mut ctx = principal();
+        let svc = service(Some(Canned(None)));
 
-        handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
-            .resolve_identity(&mut ctx)
+        let caller = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
+            .admit_user(&user())
             .await
-            .expect("a resolved subject proceeds");
+            .expect("an admitted user proceeds");
 
         assert_eq!(
-            ctx.attributes.get("fraiseql.enriched.actor_id"),
+            caller.attributes.get("fraiseql.enriched.actor_id"),
             Some(&serde_json::json!("a-1")),
-            "the resolved fields must land on the context the ticket then dispatches with \
-             — enriching a copy would leave the query unscoped"
+            "the call runs as the caller admission answered, resolved fields and all"
         );
-        assert_eq!(
-            ctx.enrichment_mark(),
-            Some(EnrichmentMark::Resolved),
-            "and the mark must be set, or the engine's #1336 backstop refuses this \
-             request downstream even though it resolved"
-        );
+        assert_eq!(caller.enrichment_mark(), Some(EnrichmentMark::Resolved));
+        assert_eq!(caller.user_id.0, "flight-subject");
     }
 
     #[tokio::test]
     async fn an_unknown_subject_is_permission_denied() {
-        let svc = service(Some(EnrichmentOutcome::Denied));
-        let mut ctx = principal();
+        let svc = service(Some(Canned(Some(Unresolved::Denied))));
 
         let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
-            .resolve_identity(&mut ctx)
+            .admit_user(&user())
             .await
             .expect_err("a subject the actor table does not know must be refused");
 
@@ -703,23 +696,16 @@ mod identity_enrichment {
             "the body is the shared one: a Flight client must not be able to learn from \
              the wording what an actor table holds when a GraphQL client cannot"
         );
-        assert_eq!(
-            ctx.enrichment_mark(),
-            None,
-            "a refused context must stay unmarked, so nothing downstream can mistake it \
-             for a resolved one"
-        );
     }
 
     #[tokio::test]
     async fn a_resolver_outage_is_unavailable_not_denied() {
         // The two must not collapse: a denial is final and must not be retried, an outage
         // is transient and should be.
-        let svc = service(Some(EnrichmentOutcome::Unavailable));
-        let mut ctx = principal();
+        let svc = service(Some(Canned(Some(Unresolved::Unavailable))));
 
         let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
-            .resolve_identity(&mut ctx)
+            .admit_user(&user())
             .await
             .expect_err("a resolver outage must never fall through to an unscoped query");
 
@@ -728,20 +714,17 @@ mod identity_enrichment {
     }
 
     #[tokio::test]
-    async fn no_resolver_configured_leaves_the_context_untouched() {
-        // A deployment without `[identity.enrichment]`. The context stays unmarked, which
-        // is correct: the engine's backstop refuses an unmarked principal only when the
-        // schema declares an enrichment consumer, and such a schema cannot boot without
-        // enrichment enabled.
+    async fn a_service_without_admission_runs_no_call() {
+        // A service the server did not wire: nothing produces the caller a call runs as,
+        // so the call is refused, never run as a principal this crate built itself.
         let svc = service(None);
-        let mut ctx = principal();
 
-        handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
-            .resolve_identity(&mut ctx)
+        let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
+            .admit_user(&user())
             .await
-            .expect("nothing to resolve, nothing to refuse");
+            .expect_err("no admission, no call");
 
-        assert_eq!(ctx.enrichment_mark(), None);
+        assert_eq!(status.code(), tonic::Code::Unavailable);
     }
 }
 
@@ -771,10 +754,10 @@ mod principal_parity {
             &self,
             _query: &str,
             _variables: Option<&serde_json::Value>,
-            ctx: &SecurityContext,
+            ctx: &fraiseql_core::security::AdmittedCaller,
             _caller: &crate::flight_server::CallerAddress,
         ) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> {
-            *self.0.lock().unwrap() = Some(ctx.clone());
+            *self.0.lock().unwrap() = Some(ctx.context().clone());
             Ok(serde_json::json!({ "data": { "orders": [] } }))
         }
     }
@@ -851,6 +834,7 @@ mod principal_parity {
         let executor = Arc::new(Capturing::default());
         let mut svc = FraiseQLFlightService::new().with_session_secret(SECRET);
         svc.set_tenant_claim("tenant_id");
+        svc.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
         svc.set_executor(Arc::clone(&executor) as Arc<dyn QueryExecutor>);
 
         let session =

@@ -67,22 +67,17 @@ PRODUCER='(SecurityContext::(from_user|from_token_claims|service_account)|build_
 #                             It calls `admission::identify`, and is accepted only while it
 #                             does (checked below). Matched qualified, because a bare
 #                             `admit(` is a word any future module could reuse.
-#   resolve_identity          `fraiseql-arrow`'s equivalent (#1349). That crate cannot
-#                             depend on fraiseql-server, so it calls the object-safe
-#                             `IdentityEnricher` seam through a helper of its own.
 #   resolved_caller           the schema read surfaces' helper (exports, metadata, REST
 #                             introspection): it identifies the caller through
 #                             `admission::identify` and maps its refusals to the read
 #                             API's 403 / 503. Accepted only while its body still calls
 #                             it (checked below).
 #
-# ⚠ The third name was added *because this gate did not demand its own pruning*. #1349
-# was fixed, both KNOWN entries started resolving, and the staleness check below stayed
-# quiet — it was matching function names, and the fix used a name it had never heard of.
-# A staleness check that cannot see the fix it is waiting for is the failure mode it
-# exists to prevent. The non-vacuity checks at the bottom assert each of these three is
-# a real seam, so a name here cannot become a second implementation of the rule.
-RESOLVER='(resolve_request_identity|admission::identify|\.identify_call|resolve_identity|stages::admit|resolved_caller)\s*\('
+# ⚠ A staleness check that cannot see the fix it is waiting for is the failure mode this
+# gate exists to prevent: it once matched function names while a fix used a name it had
+# never heard of. The non-vacuity checks at the bottom assert each name here is a real
+# seam, so a name here cannot become a second implementation of the rule.
+RESOLVER='(resolve_request_identity|admission::identify|\.identify_call|stages::admit|resolved_caller)\s*\('
 
 # Producers that legitimately do not resolve, each for a stated structural reason.
 # This is not a severity ladder — an entry here is a claim that the resolve happens
@@ -111,10 +106,20 @@ RESOLVER='(resolve_request_identity|admission::identify|\.identify_call|resolve_
 DEFERRED='crates/fraiseql-server/src/extractors.rs|crates/fraiseql-server/src/api_key/mod.rs|crates/fraiseql-server/src/service_account.rs|crates/fraiseql-server/src/routes/api/admin_sql.rs|crates/fraiseql-server/src/routes/api/tenant_admin.rs|crates/fraiseql-server/src/observers/handlers.rs|crates/fraiseql-server/src/observers/scope.rs|crates/fraiseql-server/src/admission/audit.rs'
 
 # Producers that do NOT resolve and are tracked as defects. Each needs an issue.
-# Empty since #1349: the Flight handlers resolve through the `IdentityEnricher` seam, so
-# every transport in the tree runs the same resolve. An entry here is a named defect with
+# Empty: Flight builds no principal of its own. The server's admission builds a session's
+# from its user and resolves it (`admission/flight.rs`), so every transport in the tree
+# runs the same resolve. An entry here is a named defect with
 # an issue, never a resting place.
 KNOWN=''
+
+# Test rigs in a crate's `src`: built only with `test-utils` (or the crate's own tests),
+# which no shipped build turns on (tools/check-default-build-minimums.sh). Each entry is a
+# file whose module its parent `mod.rs` declares under that gate alone, checked below, so
+# the exemption ends when the gate does.
+#   fraiseql-core security/claims_admission.rs  `ClaimsAdmission`, the stand-in for the
+#                         server's admission that a Flight test rig installs.
+TEST_ONLY='crates/fraiseql-core/src/security/claims_admission.rs'
+TEST_GATE='#[cfg(any(test, feature = "test-utils"))]'
 
 # Production code only: a test mints principals freely, and must. Excluding test FILES
 # is not enough — `fraiseql-arrow`'s Flight service carries three `#[cfg(test)]` modules
@@ -161,7 +166,7 @@ for file in $producer_files; do
   if [ "${hits:-0}" -eq 0 ]; then
     continue
   fi
-  if echo "$file" | grep -cE "^($DEFERRED|$KNOWN)$" >/dev/null; then
+  if echo "$file" | grep -cE "^($DEFERRED|$KNOWN|$TEST_ONLY)$" >/dev/null; then
     continue
   fi
   if grep -qE "$RESOLVER" "$file"; then
@@ -207,6 +212,35 @@ for entry in $(echo "${DEFERRED}" | tr '|' ' ') $(echo "${KNOWN}" | tr '|' ' ');
   fi
 done
 
+# A TEST_ONLY entry is exempt only while no shipped build compiles it: it must exist,
+# still produce, and be declared by its parent `mod.rs` once, on the line after the
+# test-only gate. Declared without the gate, it would ship as a way to admit anyone.
+for entry in $(echo "${TEST_ONLY}" | tr '|' ' '); do
+  if [ ! -f "$entry" ]; then
+    echo "ERROR: test-only entry $entry does not exist — remove it from this gate."
+    exit 1
+  fi
+  hits=$(strip_inline_tests "$entry" | grep -cE "$PRODUCER" || true)
+  if [ "${hits:-0}" -eq 0 ]; then
+    echo "ERROR: test-only entry $entry no longer produces a principal."
+    echo "Remove it so the file is gated again."
+    exit 1
+  fi
+  parent="$(dirname "$entry")/mod.rs"
+  module="$(basename "$entry" .rs)"
+  declared=$(grep -cE "^[[:space:]]*(pub(\([a-z]+\))? )?mod ${module};" "$parent" 2>/dev/null || true)
+  gated=$(awk -v gate="$TEST_GATE" -v module="$module" '
+    { line = $0; sub(/^[[:space:]]+/, "", line) }
+    line ~ ("^(pub(\\([a-z]+\\))? )?mod " module ";") && previous == gate { n++ }
+    { previous = line }
+    END { print n + 0 }' "$parent" 2>/dev/null)
+  if [ "${declared:-0}" -ne 1 ] || [ "${gated:-0}" -ne 1 ]; then
+    echo "ERROR: test-only entry $entry is not declared once, under $TEST_GATE, in $parent."
+    echo "A shipped build would compile it: gate its module, or remove it from TEST_ONLY."
+    exit 1
+  fi
+done
+
 # An entry that started resolving no longer needs its exemption. For KNOWN it is a fixed
 # gap; for DEFERRED its stated reason ("resolves elsewhere", "no identity to scope by")
 # has become false. Either way, leaving it listed would let the next unresolved producer
@@ -226,12 +260,6 @@ done
 if ! grep -rqE "fn resolve_request_identity" crates/fraiseql-server/src; then
   echo "ERROR: the enrichment seam resolve_request_identity no longer exists."
   echo "Either it was renamed (update RESOLVER) or this gate is now vacuous."
-  exit 1
-fi
-if ! grep -rqE "fn resolve_identity" crates/fraiseql-arrow/src; then
-  echo "ERROR: the Flight enrichment seam resolve_identity no longer exists (#1349)."
-  echo "RESOLVER accepts that name; if it is gone, either the transport stopped resolving"
-  echo "or the name moved, and this gate would excuse fraiseql-arrow either way."
   exit 1
 fi
 

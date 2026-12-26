@@ -729,7 +729,11 @@ mod entities_authz {
         let ctx = ctx_with_roles(&["viewer"]);
         let vars = representations();
         let err = executor
-            .execute_with_security(entities_query(), Some(&vars), &ctx)
+            .execute_with_security(
+                entities_query(),
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap_err();
         assert!(is_authz(&err));
@@ -760,7 +764,11 @@ mod entities_authz {
 
         let human = ctx_with_roles(&["viewer"]);
         let err = executor
-            .execute_with_security(entities_query(), Some(&vars), &human)
+            .execute_with_security(
+                entities_query(),
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(human.clone()),
+            )
             .await
             .unwrap_err();
         assert!(is_authz(&err), "a human caller is refused, got: {err}");
@@ -768,7 +776,13 @@ mod entities_authz {
 
         let service =
             ctx_with_roles(&["viewer"]).with_actor_type(crate::security::ActorType::ServiceAccount);
-        let served = executor.execute_with_security(entities_query(), Some(&vars), &service).await;
+        let served = executor
+            .execute_with_security(
+                entities_query(),
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(service.clone()),
+            )
+            .await;
         assert!(
             !served.as_ref().is_err_and(is_authz),
             "the listed actor class passes the gate, got: {served:?}"
@@ -820,7 +834,11 @@ mod entities_authz {
         let ctx = ctx_with_roles(&["viewer"]);
         let vars = representations();
         let result = executor
-            .execute_with_security(entities_query(), Some(&vars), &ctx)
+            .execute_with_security(
+                entities_query(),
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
         assert!(result["data"].get("_entities").is_some());
@@ -843,7 +861,11 @@ mod entities_authz {
         let ctx = ctx_with_roles(&["viewer"]); // tenant_id = "tenant-abc"
         let vars = representations();
         let result = executor
-            .execute_with_security(entities_query(), Some(&vars), &ctx)
+            .execute_with_security(
+                entities_query(),
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
         assert!(result["data"].get("_entities").is_some());
@@ -894,7 +916,7 @@ mod entities_authz {
             .execute_with_security(
                 entities_query(),
                 Some(&representations()),
-                &ctx_with_roles(&["viewer"]),
+                &crate::security::AdmittedCaller::for_test((ctx_with_roles(&["viewer"])).clone()),
             )
             .await
             .expect("the backing query admits a viewer");
@@ -915,7 +937,7 @@ mod entities_authz {
             .execute_with_security(
                 entities_query(),
                 Some(&representations()),
-                &ctx_with_roles(&["viewer"]),
+                &crate::security::AdmittedCaller::for_test((ctx_with_roles(&["viewer"])).clone()),
             )
             .await
             .expect("a tenant-scoped entity read");
@@ -943,7 +965,7 @@ mod entities_authz {
             .execute_with_security(
                 entities_query(),
                 Some(&representations()),
-                &ctx_with_roles(&["viewer"]),
+                &crate::security::AdmittedCaller::for_test((ctx_with_roles(&["viewer"])).clone()),
             )
             .await
             .expect("a tenant-scoped entity read");
@@ -1007,7 +1029,11 @@ mod entities_authz {
         let ctx = ctx_with_roles(&["viewer"]); // tenant_id = "tenant-abc"
         let vars = representations();
         let result = executor
-            .execute_with_security(entities_query(), Some(&vars), &ctx)
+            .execute_with_security(
+                entities_query(),
+                Some(&vars),
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
         assert!(result["data"].get("_entities").is_some());
@@ -1156,7 +1182,7 @@ mod entities_authz {
             .execute_with_security(
                 r#"{ _entities(representations: [{ __typename: "Employee", id: "e-1" }]) { ... on Employee { id salary } } }"#,
                 Some(&employee_representations()),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap_err();
@@ -1184,7 +1210,7 @@ mod entities_authz {
             .execute_with_security(
                 r#"{ _entities(representations: [{ __typename: "Employee", id: "e-1" }]) { ... on Employee { id name email } } }"#,
                 Some(&employee_representations()),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap();
@@ -1231,7 +1257,7 @@ mod entities_authz {
             .execute_with_security(
                 r#"{ _entities(representations: [{ __typename: "Employee", id: "e-1" }]) { ... on Employee { id salary email } } }"#,
                 Some(&employee_representations()),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap();
@@ -1257,7 +1283,7 @@ mod entities_authz {
             .execute_with_security(
                 r#"{ _entities(representations: [{ __typename: "Employee", id: "e-1" }]) { ... on Employee { id name } } }"#,
                 Some(&employee_representations()),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap_err();
@@ -1282,7 +1308,7 @@ mod entities_authz {
             .execute_with_security(
                 r#"{ _entities(representations: [{ __typename: "Employee", id: "e-1" }]) { ... on Employee { id name } } }"#,
                 Some(&employee_representations()),
-                &ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await
             .unwrap();
@@ -2412,7 +2438,13 @@ mod field_rbac {
         let executor = Executor::with_config(schema, adapter, config);
 
         let ctx = viewer_context();
-        let result = executor.execute_with_security("{ users { id salary } }", None, &ctx).await;
+        let result = executor
+            .execute_with_security(
+                "{ users { id salary } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await;
 
         assert!(result.is_err(), "querying rejected field should fail");
         let err = result.unwrap_err();
@@ -2436,7 +2468,13 @@ mod field_rbac {
         let executor = Executor::with_config(schema, adapter, config);
 
         let ctx = admin_context();
-        let result = executor.execute_with_security("{ users { id salary } }", None, &ctx).await;
+        let result = executor
+            .execute_with_security(
+                "{ users { id salary } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await;
 
         assert!(
             result.is_ok(),
@@ -2458,7 +2496,11 @@ mod field_rbac {
 
         let ctx = viewer_context();
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -2489,7 +2531,11 @@ mod field_rbac {
 
         let ctx = admin_context();
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
 
@@ -2622,7 +2668,13 @@ mod field_rbac {
         let executor = Executor::with_config(schema, adapter, config);
 
         let ctx = viewer_context();
-        let result = executor.execute_with_security("{ users { id name } }", None, &ctx).await;
+        let result = executor
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await;
 
         assert!(result.is_ok(), "public fields should always be accessible: {:?}", result.err());
     }
@@ -2679,7 +2731,13 @@ mod executor_paths {
             email:            None,
             display_name:     None,
         };
-        let result = executor.execute_with_security("{ users { id } }", None, &ctx).await;
+        let result = executor
+            .execute_with_security(
+                "{ users { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await;
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
@@ -2712,7 +2770,13 @@ mod executor_paths {
             email:            None,
             display_name:     None,
         };
-        let result = executor.execute_with_security("{ users { id } }", None, &ctx).await;
+        let result = executor
+            .execute_with_security(
+                "{ users { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
+            .await;
         assert!(result.is_ok(), "correct role should succeed: {:?}", result.err());
     }
 }
@@ -3173,7 +3237,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(Raising)),
         );
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await;
         let err = result.expect_err("raising policy must fail closed");
         assert!(
@@ -3210,7 +3278,7 @@ mod field_authz {
             .execute_with_security(
                 "query($level: String) { users { id email(mask: $level) } }",
                 Some(&serde_json::json!({"level": "full"})),
-                &ctx("user-1"),
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
             )
             .await
             .expect("an allowed read is served");
@@ -3230,7 +3298,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(DenyReject)),
         );
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await;
         assert!(result.is_err());
         let msg = format!("{}", result.unwrap_err());
@@ -3246,7 +3318,11 @@ mod field_authz {
             RuntimeConfig::default(), // no field_authorizer
         );
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await;
         assert!(result.is_err(), "gated field with no authorizer must fail closed");
     }
@@ -3261,7 +3337,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(OwnerOnly)),
         );
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await
             .unwrap();
         let users = result["data"]["users"].as_array().unwrap();
@@ -3278,7 +3358,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(PanicIfCalled)),
         );
         let result = executor
-            .execute_with_security("{ users { id name } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await
             .unwrap();
         let users = result["data"]["users"].as_array().unwrap();
@@ -3296,7 +3380,11 @@ mod field_authz {
         );
         // viewer lacks admin:* → static Reject → 403, even though the dynamic policy allows.
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await;
         assert!(result.is_err(), "static reject must win over a dynamic Allow");
     }
@@ -3311,7 +3399,11 @@ mod field_authz {
             RuntimeConfig::default().with_field_authorizer(Arc::new(PanicIfCalled)),
         );
         let result = executor
-            .execute_with_security("{ users { id email } }", None, &ctx("user-1"))
+            .execute_with_security(
+                "{ users { id email } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
             .await
             .unwrap();
         let users = result["data"]["users"].as_array().unwrap();
@@ -3337,8 +3429,22 @@ mod field_authz {
         );
 
         let q = "{ users { id email } }";
-        let first = executor.execute_with_security(q, None, &ctx("user-1")).await.unwrap();
-        let second = executor.execute_with_security(q, None, &ctx("user-1")).await.unwrap();
+        let first = executor
+            .execute_with_security(
+                q,
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
+            .await
+            .unwrap();
+        let second = executor
+            .execute_with_security(
+                q,
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("user-1")).clone()),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(
             adapter.cache().metrics().unwrap().hits,
@@ -3557,7 +3663,11 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(DenyAll)),
         );
         let err = executor
-            .execute_with_security("{ users { id name } }", None, &ctx("u1"))
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("u1")).clone()),
+            )
             .await
             .unwrap_err();
         assert!(is_authz(&err), "deny must map to Authorization/403: {err:?}");
@@ -3574,7 +3684,11 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(Raising)),
         );
         let err = executor
-            .execute_with_security("{ users { id name } }", None, &ctx("u1"))
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("u1")).clone()),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -3593,7 +3707,11 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(AllowAll)),
         );
         let result = executor
-            .execute_with_security("{ users { id name } }", None, &ctx("u1"))
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("u1")).clone()),
+            )
             .await
             .unwrap();
         assert_eq!(result["data"]["users"][0]["name"], "Alice");
@@ -3625,7 +3743,11 @@ mod operation_authz {
         // Authenticated → principal Some → allowed.
         assert!(
             executor
-                .execute_with_security("{ users { id name } }", None, &ctx("u1"))
+                .execute_with_security(
+                    "{ users { id name } }",
+                    None,
+                    &crate::security::AdmittedCaller::for_test((ctx("u1")).clone())
+                )
                 .await
                 .is_ok()
         );
@@ -3704,7 +3826,11 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(AllowAll)),
         );
         let err = executor
-            .execute_with_security("{ users { id name } }", None, &ctx("u1")) // no admin role
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("u1")).clone()),
+            ) // no admin role
             .await
             .unwrap_err();
         assert!(
@@ -3723,7 +3849,11 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(DenyAll)),
         );
         let err = executor
-            .execute_with_security("{ users { id name } }", None, &admin_ctx("admin-1"))
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((admin_ctx("admin-1")).clone()),
+            )
             .await
             .unwrap_err();
         assert!(is_authz(&err), "authorizer deny must win (403), got {err:?}");
@@ -3750,7 +3880,16 @@ mod operation_authz {
 
         let q = "{ users { id name } }";
         // First call → Allow → executes and warms the cache.
-        assert!(executor.execute_with_security(q, None, &ctx("u1")).await.is_ok());
+        assert!(
+            executor
+                .execute_with_security(
+                    q,
+                    None,
+                    &crate::security::AdmittedCaller::for_test((ctx("u1")).clone())
+                )
+                .await
+                .is_ok()
+        );
         adapter.cache().run_pending_tasks();
         assert_eq!(
             adapter.cache().metrics().unwrap().size,
@@ -3758,7 +3897,14 @@ mod operation_authz {
             "precondition: the first read must warm the cache"
         );
         // Second call → Deny → 403, even though the cache holds the first read's rows.
-        let err = executor.execute_with_security(q, None, &ctx("u1")).await.unwrap_err();
+        let err = executor
+            .execute_with_security(
+                q,
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("u1")).clone()),
+            )
+            .await
+            .unwrap_err();
         assert!(is_authz(&err), "a warm cache must not replay an Allow past a later Deny");
         assert_eq!(
             adapter.cache().metrics().unwrap().hits,
@@ -3807,7 +3953,11 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(DenyAll)),
         );
         let err = executor
-            .execute_with_security("mutation { createUser { id } }", None, &ctx("u1"))
+            .execute_with_security(
+                "mutation { createUser { id } }",
+                None,
+                &crate::security::AdmittedCaller::for_test((ctx("u1")).clone()),
+            )
             .await
             .unwrap_err();
         assert!(is_authz(&err), "authenticated mutation deny → 403: {err:?}");
@@ -3918,7 +4068,12 @@ mod operation_authz {
         let qm = users_match();
         // Authenticated REST read.
         let err = executor
-            .execute_query_direct(&qm, None, Some(&ctx("u1")), None)
+            .execute_query_direct(
+                &qm,
+                None,
+                Some(&crate::security::AdmittedCaller::for_test((ctx("u1")).clone())),
+                None,
+            )
             .await
             .unwrap_err();
         assert!(is_authz(&err), "REST direct read deny → 403: {err:?}");
@@ -3935,7 +4090,14 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(DenyAll)),
         );
         let qm = users_match();
-        let err = executor.count_rows(&qm, None, Some(&ctx("u1"))).await.unwrap_err();
+        let err = executor
+            .count_rows(
+                &qm,
+                None,
+                Some(&crate::security::AdmittedCaller::for_test((ctx("u1")).clone())),
+            )
+            .await
+            .unwrap_err();
         assert!(is_authz(&err), "REST count_rows deny → 403: {err:?}");
     }
 
@@ -3947,8 +4109,15 @@ mod operation_authz {
             RuntimeConfig::default().with_authorizer(Arc::new(AllowAll)),
         );
         let qm = users_match();
-        let result =
-            executor.execute_query_direct(&qm, None, Some(&ctx("u1")), None).await.unwrap();
+        let result = executor
+            .execute_query_direct(
+                &qm,
+                None,
+                Some(&crate::security::AdmittedCaller::for_test((ctx("u1")).clone())),
+                None,
+            )
+            .await
+            .unwrap();
         assert!(result["users"].is_array() || result.get("data").is_some(), "allowed: {result}");
     }
 
@@ -4038,7 +4207,14 @@ mod rls_fail_closed {
             display_name:     None,
         };
         let qm = users_match();
-        let result = rls_executor().execute_query_direct(&qm, None, Some(&ctx), None).await;
+        let result = rls_executor()
+            .execute_query_direct(
+                &qm,
+                None,
+                Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+                None,
+            )
+            .await;
         assert!(result.is_ok(), "authenticated REST read must still serve: {result:?}");
     }
 }
@@ -4524,7 +4700,7 @@ mod gated_filters {
             .execute_with_security(
                 r"{ users(where: { salary: { gt: 100000 } }) { id } }",
                 None,
-                &principal(),
+                &crate::security::AdmittedCaller::for_test(principal().clone()),
             )
             .await;
 
@@ -4546,7 +4722,7 @@ mod gated_filters {
             .execute_with_security(
                 r#"{ users(where: { note: { eq: "x" } }) { id } }"#,
                 None,
-                &principal(),
+                &crate::security::AdmittedCaller::for_test(principal().clone()),
             )
             .await;
 
@@ -4596,7 +4772,11 @@ mod projection_moves {
             display_name:     None,
         };
         let response = executor
-            .execute_with_security("{ users { id name } }", None, &ctx)
+            .execute_with_security(
+                "{ users { id name } }",
+                None,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await
             .unwrap();
         assert_name_moved(&adapter, &response);

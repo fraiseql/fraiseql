@@ -142,7 +142,16 @@ async fn as_outsider(executor: &Executor, document: &str) -> Vec<String> {
     vec![
         format!("{:?}", executor.execute(document, None).await),
         format!("{body:?}"),
-        format!("{:?}", executor.execute_with_security(document, None, &principal(&[])).await),
+        format!(
+            "{:?}",
+            executor
+                .execute_with_security(
+                    document,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test((principal(&[])).clone())
+                )
+                .await
+        ),
     ]
 }
 
@@ -191,7 +200,13 @@ async fn a_caller_who_may_see_the_type_is_answered_as_the_schema_is_written() {
     };
     let auditor = principal(&["auditor"]);
     for (position, document) in positions("Ledger") {
-        let answer = executor.execute_with_security(&document, None, &auditor).await;
+        let answer = executor
+            .execute_with_security(
+                &document,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(auditor.clone()),
+            )
+            .await;
         if position.starts_with("node") {
             assert_eq!(answer.unwrap(), json!({"data": {"node": {"id": ALICE}}}), "{position}");
             continue;
@@ -220,7 +235,11 @@ async fn each_view_is_answered_for_itself_whichever_asks_first() {
             };
             for caller in order {
                 let answer = executor
-                    .execute_with_security(&document, None, caller)
+                    .execute_with_security(
+                        &document,
+                        None,
+                        &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                    )
                     .await
                     .map_err(|e| e.to_string());
                 let unknown = answer.as_ref().is_err_and(|e| e.contains("Unknown type `Ledger`"));

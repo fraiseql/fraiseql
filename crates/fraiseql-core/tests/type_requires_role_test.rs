@@ -314,7 +314,13 @@ async fn the_propagated_role_is_enforced_on_the_regular_query_path() {
     let adapter = CapturingAdapter::new();
     let executor = Executor::new(schema.clone(), adapter.clone());
     let err = executor
-        .execute_with_security(query, None, &ctx_with_roles(&["viewer"]))
+        .execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(
+                (ctx_with_roles(&["viewer"])).clone(),
+            ),
+        )
         .await
         .unwrap_err();
     assert!(err.to_string().contains("not found"), "got: {err}");
@@ -324,7 +330,13 @@ async fn the_propagated_role_is_enforced_on_the_regular_query_path() {
     let adapter = CapturingAdapter::new();
     let executor = Executor::new(schema, adapter.clone());
     let result = executor
-        .execute_with_security(query, None, &ctx_with_roles(&["admin"]))
+        .execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(
+                (ctx_with_roles(&["admin"])).clone(),
+            ),
+        )
         .await
         .expect("a holder of `admin` must be served");
     assert!(result["data"].get("orderSummary").is_some(), "got: {result}");
@@ -347,7 +359,13 @@ async fn an_explicitly_gated_operation_is_unchanged() {
     let executor = Executor::new(schema, adapter.clone());
     assert!(
         executor
-            .execute_with_security(query, None, &ctx_with_roles(&["admin"]))
+            .execute_with_security(
+                query,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(
+                    (ctx_with_roles(&["admin"])).clone()
+                )
+            )
             .await
             .is_ok(),
         "a holder of `admin` is served"

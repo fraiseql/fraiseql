@@ -197,7 +197,7 @@ pub(crate) async fn replayed_caller(
         tenant,
     )
     .await
-    .map(Some)
+    .map(|caller| Some(caller.into_context()))
     .map_err(|refusal| refusal.to_string())
 }
 

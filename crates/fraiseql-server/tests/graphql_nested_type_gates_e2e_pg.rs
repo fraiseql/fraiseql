@@ -519,7 +519,13 @@ fn policy_config(schema: &CompiledSchema, policy: Policy) -> RuntimeConfig {
 }
 
 async fn graphql(executor: &Executor, query: &str) -> Result<Value> {
-    executor.execute_with_security(query, None, &alice()).await
+    executor
+        .execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(alice().clone()),
+        )
+        .await
 }
 
 /// The margins served under every user's orders, in order-id order.
@@ -656,7 +662,11 @@ async fn a_nested_margin_is_served_to_a_principal_holding_its_scope() {
         ..alice()
     };
     let out = executor
-        .execute_with_security("{ users { id orders { id margin } } }", None, &analyst)
+        .execute_with_security(
+            "{ users { id orders { id margin } } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(analyst.clone()),
+        )
         .await
         .unwrap();
     assert_eq!(nested_values(&out, "margin"), [7, 8, 9], "{out}");
@@ -823,7 +833,14 @@ fn rest_match(executor: &Executor, query: &str, fields: &[&str]) -> QueryMatch {
 
 async fn rest_select(executor: &Executor, query: &str, fields: &[&str]) -> Result<Value> {
     let query_match = rest_match(executor, query, fields);
-    executor.execute_query_direct(&query_match, None, Some(&alice()), None).await
+    executor
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(alice().clone())),
+            None,
+        )
+        .await
 }
 
 /// A GraphQL counterpart: `Team.budget` under `members { team }`.
@@ -884,7 +901,12 @@ async fn a_rest_selection_of_a_nested_list_applies_its_owner_policy() {
     };
     let query_match = rest_match(&executor, "users", &["id", "orders"]);
     let out = executor
-        .execute_query_direct(&query_match, None, Some(&cleared), None)
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(cleared.clone())),
+            None,
+        )
         .await
         .unwrap();
     let orders = out["data"]["users"][0]["orders"].as_array().unwrap();
@@ -901,13 +923,28 @@ async fn a_rest_selection_of_a_nested_list_applies_its_owner_policy() {
 async fn a_streamed_rest_selection_of_a_gated_nested_object_is_refused() {
     let executor = rig_or_skip!("v_user_fk", Policy::Tenant);
     let query_match = rest_match(&executor, "members", &["id", "team"]);
-    let result = executor.stream_query_direct(query_match, None, Some(alice())).await;
+    let result = executor
+        .stream_query_direct(
+            query_match,
+            None,
+            Some(fraiseql_core::security::AdmittedCaller::for_test(alice())),
+        )
+        .await;
     assert!(matches!(result, Err(FraiseQLError::Unsupported { .. })), "{:?}", result.err());
 
     // Ungated, the same selection streams.
     let executor = rig_or_skip!("v_user_fk", Policy::None);
     let query_match = rest_match(&executor, "members", &["id", "team"]);
-    assert!(executor.stream_query_direct(query_match, None, Some(alice())).await.is_ok());
+    assert!(
+        executor
+            .stream_query_direct(
+                query_match,
+                None,
+                Some(fraiseql_core::security::AdmittedCaller::for_test(alice()))
+            )
+            .await
+            .is_ok()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1555,13 +1592,25 @@ async fn a_rest_leaf_object_deeper_than_its_expansion_is_refused() {
         ..alice()
     };
     let query_match = rest_match(&executor, "folders", &["id", "parent"]);
-    let result = executor.execute_query_direct(&query_match, None, Some(&cleared), None).await;
+    let result = executor
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(cleared.clone())),
+            None,
+        )
+        .await;
     assert!(matches!(result, Err(FraiseQLError::Validation { .. })), "{result:?}");
 
     // A to-one that does not reach itself expands whole, as before.
     let query_match = rest_match(&executor, "members", &["id", "team"]);
     let out = executor
-        .execute_query_direct(&query_match, None, Some(&cleared), None)
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(cleared.clone())),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out["data"]["members"][0]["team"]["name"], "red", "{out}");
@@ -1631,7 +1680,11 @@ async fn control_m_a_mutation_serves_margin_to_a_principal_holding_its_scope() {
         ..alice()
     };
     let root = executor
-        .execute_with_security("mutation { touchOrder(id: 10) { id margin } }", None, &analyst)
+        .execute_with_security(
+            "mutation { touchOrder(id: 10) { id margin } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(analyst.clone()),
+        )
         .await
         .unwrap();
     assert_eq!(root["data"]["touchOrder"]["margin"], 7, "{root}");
@@ -1639,7 +1692,7 @@ async fn control_m_a_mutation_serves_margin_to_a_principal_holding_its_scope() {
         .execute_with_security(
             "mutation { touchUser(id: 1) { id orders { id margin } } }",
             None,
-            &analyst,
+            &fraiseql_core::security::AdmittedCaller::for_test(analyst.clone()),
         )
         .await
         .unwrap();
@@ -2029,7 +2082,7 @@ async fn control_e_an_error_payload_serves_its_detail() {
         .execute_with_security(
             "mutation { failOrder(id: 10) { ... on OrderConflict { order_id margin } } }",
             None,
-            &analyst,
+            &fraiseql_core::security::AdmittedCaller::for_test(analyst.clone()),
         )
         .await
         .unwrap();

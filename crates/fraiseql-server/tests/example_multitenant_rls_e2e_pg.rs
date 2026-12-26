@@ -214,7 +214,11 @@ async fn rows_for(
     ctx: &SecurityContext,
 ) -> Vec<Value> {
     let response = executor
-        .execute_with_security(query, None, ctx)
+        .execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
+        )
         .await
         .unwrap_or_else(|e| panic!("execute `{query}`: {e}"));
     assert!(response.get("errors").is_none(), "`{query}` returned errors: {response}");

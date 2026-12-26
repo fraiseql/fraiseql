@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use fraiseql_core::security::SecurityContext;
+use fraiseql_core::security::AdmittedCaller;
 use serde_json::Value;
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, warn};
@@ -70,7 +70,7 @@ pub(crate) async fn execute_claimed(
     // The submitter is admitted again, as `/graphql` would admit that principal now: its
     // token not expired and not revoked (or its service account unchanged), its identity
     // resolved again, and the operation authorized on that identity when it executes.
-    let ctx: SecurityContext = match crate::stored_caller::readmit_stored_caller(
+    let ctx: AdmittedCaller = match crate::stored_caller::readmit_stored_caller(
         &op.security_context,
         crate::stored_caller::CallerChecks {
             revocation:       state.revocation_manager.as_deref(),

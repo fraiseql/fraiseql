@@ -83,7 +83,13 @@ fn caller(roles: &[&str]) -> SecurityContext {
 }
 
 async fn run(executor: &Executor, doc: &str, roles: &[&str]) -> Result<Value, FraiseQLError> {
-    executor.execute_with_security(doc, None, &caller(roles)).await
+    executor
+        .execute_with_security(
+            doc,
+            None,
+            &crate::security::AdmittedCaller::for_test((caller(roles)).clone()),
+        )
+        .await
 }
 
 async fn refusal(executor: &Executor, doc: &str, roles: &[&str]) -> String {

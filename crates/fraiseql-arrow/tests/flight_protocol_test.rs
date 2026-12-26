@@ -22,6 +22,7 @@ use fraiseql_arrow::{
     db::DescribedRows,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use futures::StreamExt as _;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
@@ -431,8 +432,9 @@ async fn test_list_actions_includes_all_admin_actions() {
 /// Targets `ta_users` (all-Utf8 schema) to avoid unsupported timestamp conversion.
 #[tokio::test]
 async fn test_do_get_optimized_view_streams_arrow_data() {
-    let service =
+    let mut service =
         FraiseQLFlightService::new_with_db(Arc::new(MockAdapter)).with_session_secret(TEST_SECRET);
+    service.set_caller_admission(Arc::new(ClaimsAdmission));
     let ticket = FlightTicket::OptimizedView {
         view:     "ta_users".to_string(),
         filter:   None,
@@ -458,7 +460,8 @@ async fn test_do_get_optimized_view_streams_arrow_data() {
 /// `do_get` with an unknown view name must return `Status::not_found`.
 #[tokio::test]
 async fn test_do_get_unknown_view_returns_not_found() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let mut service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    service.set_caller_admission(Arc::new(ClaimsAdmission));
     let ticket = FlightTicket::OptimizedView {
         view:     "does_not_exist".to_string(),
         filter:   None,

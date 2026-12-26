@@ -66,7 +66,7 @@ fn roles_from_claims(extra_claims: &HashMap<String, serde_json::Value>) -> Vec<S
 /// What a transport should do after an enrichment attempt (#1336).
 ///
 /// Lives here rather than in `fraiseql-server` because a third crate needs it:
-/// `fraiseql-arrow`'s Flight transport resolves through the [`IdentityEnricher`] seam
+/// `fraiseql-arrow`'s Flight transport resolves through the [`CallerAdmission`] seam
 /// below and must answer a denial exactly as the other six transports do (#1349).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnrichmentOutcome {
@@ -95,24 +95,39 @@ impl EnrichmentOutcome {
 /// `async_trait`, keeping the dyn-dispatch ratchet flat (ADR-0016 §2.2).
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Resolve a request subject's database identity and merge it into the context (#1349).
+/// Admit the user a transport's verified credential names, as the
+/// [`AdmittedCaller`](crate::security::AdmittedCaller) its call runs as.
 ///
-/// The implementation lives in `fraiseql-server` — it needs `sqlx` and the unscoped
-/// enrichment pool — so this is the seam a crate that cannot depend on the server calls.
-/// It exists for exactly one caller today: `fraiseql-arrow`'s Flight handlers, which
-/// build their own principal and had no way to resolve it.
-///
-/// Transports inside `fraiseql-server` call `identity::resolve_request_identity`
-/// directly rather than through this trait; both run the same resolver, so a denial
-/// means the same thing on every door.
-pub trait IdentityEnricher: Send + Sync {
-    /// Resolve `ctx`'s identity, merging the resolved fields on success.
+/// The principal is built from the user's claims, and its database identity resolved when
+/// the deployment resolves identities. The implementation lives in `fraiseql-server`, as
+/// admission's identity step, which every other transport's caller passes; this is the seam a crate
+/// that cannot depend on the server calls. Its one caller is `fraiseql-arrow`'s Flight handlers,
+/// which build a session's principal from its token. A Flight service without one runs no
+/// session-authenticated call.
+pub trait CallerAdmission: Send + Sync {
+    /// Admit `user`, or answer why its identity did not resolve.
     ///
-    /// All-or-nothing: on a denial or a transient failure nothing is merged and the
-    /// caller must stop the request. On success the context is marked
-    /// [`EnrichmentMark::Resolved`], which is what keeps the engine's backstop from
-    /// refusing it downstream.
-    fn enrich<'a>(&'a self, ctx: &'a mut SecurityContext) -> BoxFuture<'a, EnrichmentOutcome>;
+    /// All-or-nothing: a principal whose identity is denied, or cannot be resolved now,
+    /// is answered for the transport's refusal record, and the transport stops the call.
+    /// One that resolves is marked [`EnrichmentMark::Resolved`], which keeps the engine's
+    /// backstop from refusing it downstream.
+    ///
+    /// The principal's tenant is read from the claim `tenant_claim` names.
+    fn admit<'a>(
+        &'a self,
+        user: &'a AuthenticatedUser,
+        tenant_claim: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<crate::security::AdmittedCaller, Unresolved>>;
+}
+
+/// Why a principal's identity did not resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unresolved {
+    /// The resolver denies the subject: refused (403 / `PERMISSION_DENIED`).
+    Denied,
+    /// The resolver cannot answer now: refused (503 / `UNAVAILABLE`), never served
+    /// unresolved.
+    Unavailable,
 }
 
 /// The validation of a bearer token, for a crate that cannot depend on the server: its
@@ -134,7 +149,7 @@ pub trait BearerAdmission: Send + Sync {
 /// store's verdict on its `jti`, and on its subject's revoke-all epoch.
 ///
 /// The implementation lives in `fraiseql-server`, beside the store; this is the seam a
-/// crate that cannot depend on the server calls, as [`IdentityEnricher`] is. A transport
+/// crate that cannot depend on the server calls, as [`CallerAdmission`] is. A transport
 /// that admits a token through it answers a revoked one exactly as `/graphql` does.
 pub trait TokenRevocationCheck: Send + Sync {
     /// `Ok` when the token may proceed; otherwise the reason it is refused, worded as the

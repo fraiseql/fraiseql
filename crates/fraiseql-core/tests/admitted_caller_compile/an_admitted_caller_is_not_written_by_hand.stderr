@@ -1,0 +1,20 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/admitted_caller_compile/an_admitted_caller_is_not_written_by_hand.rs:5:5
+  |
+5 |     AdmittedCaller(context)
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: a struct named `AdmittedCaller` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> src/security/admitted_caller.rs
+  |
+  | pub struct AdmittedCaller(SecurityContext);
+  |                           ^^^^^^^^^^^^^^^ private field
+help: you might have meant to use an associated function to build this type
+  |
+5 -     AdmittedCaller(context)
+5 +     AdmittedCaller::from_admission(_)
+  |
+5 -     AdmittedCaller(context)
+5 +     AdmittedCaller::for_test(_)
+  |

@@ -81,7 +81,15 @@ const SCHEMA_DOC: &str =
 async fn answer(executor: &Executor, doc: &str, who: Option<&[&str]>) -> Value {
     match who {
         None => executor.execute(doc, None).await,
-        Some(roles) => executor.execute_with_security(doc, None, &caller(roles)).await,
+        Some(roles) => {
+            executor
+                .execute_with_security(
+                    doc,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test((caller(roles)).clone()),
+                )
+                .await
+        },
     }
     .unwrap_or_else(|e| panic!("introspection failed: {e}"))
 }
@@ -209,7 +217,15 @@ async fn a_memoised_answer_is_not_served_to_another_caller() {
 async fn refusal(executor: &Executor, doc: &str, who: Option<&[&str]>) -> String {
     match who {
         None => executor.execute(doc, None).await,
-        Some(roles) => executor.execute_with_security(doc, None, &caller(roles)).await,
+        Some(roles) => {
+            executor
+                .execute_with_security(
+                    doc,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test((caller(roles)).clone()),
+                )
+                .await
+        },
     }
     .map(|ok| panic!("{doc} was answered: {ok}"))
     .unwrap_err()

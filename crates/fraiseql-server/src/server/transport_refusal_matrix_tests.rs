@@ -3862,11 +3862,21 @@ async fn a_client_is_never_served_a_functions_cached_read() {
 
     let function = executor
         .for_functions()
-        .execute_with_security("{ whoRuns { id } }", None, &identity("p3176-function"))
+        .execute_with_security(
+            "{ whoRuns { id } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(
+                (identity("p3176-function")).clone(),
+            ),
+        )
         .await
         .expect("the function's read");
     let client = executor
-        .execute_with_security("{ whoami { id } }", None, &identity("p3176-client"))
+        .execute_with_security(
+            "{ whoami { id } }",
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((identity("p3176-client")).clone()),
+        )
         .await
         .expect("the client's read");
     exec(&admin, "DROP VIEW public.v_p3176_whoami").await;

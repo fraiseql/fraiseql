@@ -199,7 +199,11 @@ fn plan_filtering_by_secret(roles: &[&str]) -> Result<(), FraiseQLError> {
         parse_query("subscription($secret: String) { orderUpdated(secret: $secret) { id } }")
             .unwrap();
     executor
-        .plan_subscription(&document, Some(&json!({"secret": "s"})), Some(&subscriber(roles)))
+        .plan_subscription(
+            &document,
+            Some(&json!({"secret": "s"})),
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(subscriber(roles))),
+        )
         .map(drop)
 }
 

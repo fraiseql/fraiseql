@@ -216,10 +216,22 @@ impl Rig {
         )
         .unwrap();
         let body = if embeds.is_empty() && counts.is_empty() {
-            self.executor.execute_relay_direct(&query_match, Some(principal), None).await?
+            self.executor
+                .execute_relay_direct(
+                    &query_match,
+                    Some(&fraiseql_core::security::AdmittedCaller::for_test(principal.clone())),
+                    None,
+                )
+                .await?
         } else {
             self.executor
-                .execute_relay_composed(&query_match, embeds, counts, Some(principal), None)
+                .execute_relay_composed(
+                    &query_match,
+                    embeds,
+                    counts,
+                    Some(&fraiseql_core::security::AdmittedCaller::for_test(principal.clone())),
+                    None,
+                )
                 .await?
         };
         Ok(body["data"]["users"]["edges"]

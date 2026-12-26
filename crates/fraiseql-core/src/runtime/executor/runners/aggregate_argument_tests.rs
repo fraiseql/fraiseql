@@ -107,7 +107,13 @@ fn published() -> crate::schema::CompiledSchema {
 async fn by_document(document: &str, variables: &Value) -> Outcome {
     let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
     let res = Executor::new(published(), adapter.clone())
-        .execute_with_security(document, Some(variables), &tenant_security_context("tenant-abc"))
+        .execute_with_security(
+            document,
+            Some(variables),
+            &crate::security::AdmittedCaller::for_test(
+                (tenant_security_context("tenant-abc")).clone(),
+            ),
+        )
         .await;
     (res, adapter.captured_aggregate_sql())
 }
@@ -227,7 +233,9 @@ async fn a_declared_variable_of_another_shape_is_refused() {
             "query Q($w: SalesAggregateWhere) { sales_aggregate(where: $w, groupBy: \
              {tenant_id: true}, aggregates: [{count: true}]) { count } }",
             Some(&json!({"w": 7})),
-            &tenant_security_context("tenant-abc"),
+            &crate::security::AdmittedCaller::for_test(
+                (tenant_security_context("tenant-abc")).clone(),
+            ),
         )
         .await;
     let (message, _) = refusal("declared $w: 7", &(res, adapter.captured_aggregate_sql()));

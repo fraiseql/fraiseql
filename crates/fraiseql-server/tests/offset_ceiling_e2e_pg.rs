@@ -168,7 +168,13 @@ impl Rig {
             email:            None,
             display_name:     None,
         };
-        self.executor.execute_with_security(query, None, &alice).await
+        self.executor
+            .execute_with_security(
+                query,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(alice.clone()),
+            )
+            .await
     }
 }
 

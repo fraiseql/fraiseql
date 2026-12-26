@@ -48,7 +48,12 @@ async fn resolve(
     );
     let executor = Executor::with_config(schema, adapter.clone(), config);
     let result = executor
-        .execute_operation_with_security(query, variables.as_ref(), &principal(), operation)
+        .execute_operation_with_security(
+            query,
+            variables.as_ref(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+            operation,
+        )
         .await;
     let asked = authorizer.0.lock().unwrap().clone();
     (result, asked, adapter.captured_aggregate_sql())

@@ -1229,7 +1229,7 @@ async fn query_with_security_context_applies_rls_where_clause() {
         false,
         &req_msg,
         type_def,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         &executor.request_budget(),
     )
     .await
@@ -1691,7 +1691,7 @@ async fn a_configured_rls_policy_is_the_one_a_grpc_read_applies() {
         false,
         &req_msg,
         type_def,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         &executor.request_budget(),
     )
     .await
@@ -1759,7 +1759,7 @@ async fn an_unconfigured_policy_is_not_invented_for_a_grpc_read() {
         false,
         &req_msg,
         type_def,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         &executor.request_budget(),
     )
     .await
@@ -1854,7 +1854,7 @@ async fn a_streaming_read_refuses_when_its_rls_policy_fails() {
         row_descriptor,
         type_def,
         &req_msg,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
@@ -1912,7 +1912,7 @@ async fn a_streaming_read_applies_a_working_rls_policy() {
         row_descriptor,
         type_def,
         &req_msg,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
@@ -2053,7 +2053,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_unary_arm() {
         true,
         &list_users_request(None),
         type_def,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         &executor.request_budget(),
     )
     .await
@@ -2094,7 +2094,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_unary_arm
         true,
         &list_users_request(None),
         type_def,
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         &executor.request_budget(),
     )
     .await
@@ -2135,7 +2135,7 @@ async fn a_denied_operation_never_reaches_the_database_on_the_streaming_arm() {
         user_row_descriptor(),
         type_def,
         &list_users_request(None),
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),
@@ -2177,7 +2177,7 @@ async fn the_same_operation_a_permitted_principal_makes_is_read_on_the_streaming
         user_row_descriptor(),
         type_def,
         &list_users_request(None),
-        Some(&ctx),
+        Some(&fraiseql_core::security::AdmittedCaller::for_test(ctx.clone())),
         budget,
         10,
         Arc::new(fraiseql_server::config::ErrorSanitizer::disabled()),

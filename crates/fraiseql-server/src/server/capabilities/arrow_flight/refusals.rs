@@ -3,19 +3,26 @@
 //! the credential it presented.
 
 use fraiseql_arrow::{CallRefusal, Credential};
-use fraiseql_core::security::{Provenance, SecurityContext};
+use fraiseql_core::security::{AuthenticatedUser, Provenance};
 
 use crate::{
     admission::{Origin, Refusal, audit},
     middleware::oidc_auth::{ABSENT, MALFORMED, STEP as AUTHENTICATE},
 };
 
-/// The server's audit trail, as the Flight service records its refusals.
-pub(super) struct AuditTrail;
+/// The server's audit trail, as the Flight service records its refusals: a refusal by a
+/// known user names the principal its claims name, its tenant read from `tenant_claim`.
+pub(super) struct AuditTrail {
+    pub(super) tenant_claim: String,
+}
 
 impl fraiseql_arrow::RefusalRecorder for AuditTrail {
-    fn refused(&self, refusal: CallRefusal, address: &str, principal: Option<&SecurityContext>) {
-        let origin = Origin::new(address.to_string(), principal);
+    fn refused(&self, refusal: CallRefusal, address: &str, user: Option<&AuthenticatedUser>) {
+        let client = Origin::new(address.to_string(), None);
+        let origin = match user {
+            Some(user) => client.naming_bearer(user, &self.tenant_claim),
+            None => client,
+        };
         let (kind, reason, presented, step) = match refusal {
             CallRefusal::Absent(credential) => {
                 (audit::Kind::AuthFailure, ABSENT, Some(credential), AUTHENTICATE)

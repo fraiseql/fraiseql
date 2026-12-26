@@ -805,7 +805,7 @@ mod chokepoint {
             "createUser",
             &request(),
             false,
-            Some(&caller),
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(caller.clone())),
             &executor.request_budget(),
         )
         .await;
@@ -831,7 +831,7 @@ mod chokepoint {
             "createUser",
             &request(),
             false,
-            Some(&caller),
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(caller.clone())),
             &executor.request_budget(),
         )
         .await;
@@ -880,7 +880,7 @@ mod chokepoint {
             "createUser",
             &request(),
             false,
-            Some(&caller),
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(caller.clone())),
             &executor.request_budget(),
         )
         .await;

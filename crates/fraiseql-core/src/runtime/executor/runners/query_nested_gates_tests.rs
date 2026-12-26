@@ -163,7 +163,15 @@ async fn run(
         Arc::new(CapturingMockAdapter::new(rows.into_iter().map(JsonbValue::new).collect()));
     let executor = Executor::read_only_with_config(schema, adapter.clone(), config);
     let result = match caller {
-        Some(caller) => executor.execute_with_security(query, None, caller).await,
+        Some(caller) => {
+            executor
+                .execute_with_security(
+                    query,
+                    None,
+                    &crate::security::AdmittedCaller::for_test(caller.clone()),
+                )
+                .await
+        },
         None => executor.execute(query, None).await,
     };
     (result, adapter)
@@ -536,7 +544,12 @@ async fn a_direct_reads_nested_level_carries_its_types_predicate() {
     let query_match =
         executor.matcher().match_query("{ users { id orders { id } } }", None).unwrap();
     executor
-        .execute_query_direct(&query_match, None, Some(&principal()), None)
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .unwrap();
 
@@ -556,7 +569,13 @@ async fn a_streamed_read_of_a_row_scoped_nested_level_is_refused() {
     );
     let query_match =
         executor.matcher().match_query("{ users { id orders { id } } }", None).unwrap();
-    let result = executor.stream_query_direct(query_match, None, Some(principal())).await;
+    let result = executor
+        .stream_query_direct(
+            query_match,
+            None,
+            Some(crate::security::AdmittedCaller::for_test(principal())),
+        )
+        .await;
     assert!(matches!(result, Err(FraiseQLError::Unsupported { .. })), "a stream must refuse");
 }
 
@@ -963,7 +982,11 @@ async fn a_gated_nested_level_over_an_adapter_that_cannot_compose_is_refused() {
         with_policy(OwnerPolicy::declared(&["Order"])),
     );
     let result = executor
-        .execute_with_security("{ users { id orders { id } } }", None, &principal())
+        .execute_with_security(
+            "{ users { id orders { id } } }",
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await;
     assert!(matches!(result, Err(FraiseQLError::Unsupported { .. })), "{result:?}");
     assert!(adapter.captured_composed().is_none());
@@ -1008,10 +1031,13 @@ async fn a_composed_rest_read_selecting_a_gated_nested_object_is_refused() {
             &[embed],
             &[],
             None,
-            Some(&SecurityContext {
-                roles: vec!["costing".to_string()],
-                ..principal()
-            }),
+            Some(&crate::security::AdmittedCaller::for_test(
+                (SecurityContext {
+                    roles: vec!["costing".to_string()],
+                    ..principal()
+                })
+                .clone(),
+            )),
             None,
         )
         .await;
@@ -1241,7 +1267,12 @@ async fn an_enum_at_the_leaf_expansions_depth_is_a_value_not_a_level() {
     let executor = Executor::new(schema, Arc::new(CapturingMockAdapter::new(vec![])));
 
     let result = executor
-        .execute_query_direct(&query_match, None, Some(&principal()), None)
+        .execute_query_direct(
+            &query_match,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await;
     assert!(result.is_ok(), "{result:?}");
 }
@@ -1305,7 +1336,13 @@ mod federation {
             r#"{{ _entities(representations: [{{ __typename: "{typename}", id: {id} }}]) {{ ... on {typename} {{ {selection} }} }} }}"#
         );
         let variables = json!({"representations": [{"__typename": typename, "id": id}]});
-        let result = executor.execute_with_security(&query, Some(&variables), &principal()).await;
+        let result = executor
+            .execute_with_security(
+                &query,
+                Some(&variables),
+                &crate::security::AdmittedCaller::for_test(principal().clone()),
+            )
+            .await;
         (result, adapter)
     }
 
@@ -1349,7 +1386,13 @@ mod federation {
                 r#"{{ _entities(representations: [{{ __typename: "{typename}", id: {id} }}]) {{ ... on {typename} {{ id }} }} }}"#
             );
             let variables = json!({"representations": [{"__typename": typename, "id": id}]});
-            executor.execute_with_security(&query, Some(&variables), &principal()).await
+            executor
+                .execute_with_security(
+                    &query,
+                    Some(&variables),
+                    &crate::security::AdmittedCaller::for_test(principal().clone()),
+                )
+                .await
         };
         let order = resolve("Order", 10, order_rows()).await;
         assert!(matches!(order, Err(FraiseQLError::Authorization { .. })), "{order:?}");

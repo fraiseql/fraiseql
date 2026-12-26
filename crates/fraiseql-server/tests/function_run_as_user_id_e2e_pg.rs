@@ -139,7 +139,12 @@ async fn a_run_as_user_id_reaches_a_uuid_sub_inject() {
         return;
     };
     let definition = function(&json!({ "user_id": SERVICE_PRINCIPAL }));
-    let identity = definition.run_as.unwrap_or_default().identity(&definition.name, "p1700_req");
+    let run_as = definition.run_as.as_ref().map(fraiseql_core::schema::RunAs::from);
+    let identity = fraiseql_server::query_bridge::declared(
+        &run_as.unwrap_or_default(),
+        &definition.name,
+        "p1700_req",
+    );
     let bridge = RunAsQueryExecutor::new(ExecutorSource::of(&state), identity);
 
     bridge.execute_query(WRITE, None).await.expect("the write runs");

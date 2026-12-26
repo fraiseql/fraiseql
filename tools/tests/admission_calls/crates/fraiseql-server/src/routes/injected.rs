@@ -125,6 +125,18 @@ fn twins(headers: &mut HeaderMap, client: &Client, url: &str, token: &str) {
     let _ = headers.get(keys.header_name_of(tenant));
 }
 
+fn admitted_by_hand(principal: SecurityContext) -> AdmittedCaller {
+    AdmittedCaller::from_admission(principal)
+}
+
+fn declared_by_hand(run_as: &RunAs) -> DeclaredCaller {
+    DeclaredCaller::from_run_as(run_as, "job", "firing")
+}
+
+fn served_unidentified(principal: SecurityContext) -> AdmittedCaller {
+    crate::admission::not_identified(principal)
+}
+
 #[cfg(test)]
 mod tests {
     fn reads(headers: &HeaderMap, store: &Store) {

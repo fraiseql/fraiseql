@@ -1,14 +1,17 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
-use fraiseql_core::{security::SecurityContext, types::UserId};
+use fraiseql_core::{
+    security::{AdmittedCaller, SecurityContext},
+    types::UserId,
+};
 
 use super::{Reidentified, StreamRefusal, settle};
 
-fn principal(user: &str, roles: &[&str]) -> SecurityContext {
+fn principal(user: &str, roles: &[&str]) -> AdmittedCaller {
     let mut ctx = SecurityContext::system_job("t", "r", vec![], vec![], None);
     ctx.user_id = UserId::new(user);
     ctx.roles = roles.iter().map(ToString::to_string).collect();
-    ctx
+    AdmittedCaller::for_test(ctx)
 }
 
 #[test]
@@ -59,7 +62,7 @@ mod key_cadence {
     use std::{sync::Arc, time::Duration};
 
     use axum::http::HeaderMap;
-    use fraiseql_core::{runtime::Executor, schema::CompiledSchema, security::SecurityContext};
+    use fraiseql_core::{runtime::Executor, schema::CompiledSchema, security::AdmittedCaller};
     use fraiseql_test_utils::failing_adapter::FailingAdapter;
 
     use super::super::{StreamAuthGuard, StreamPrincipal, StreamRefusal};
@@ -110,7 +113,13 @@ mod key_cadence {
             None,
             AdmissionPolicy::REST,
         );
-        (StreamPrincipal::new(guard, Some(*admitted)), store)
+        (
+            StreamPrincipal::new(
+                guard,
+                Some(fraiseql_core::security::AdmittedCaller::for_test(*admitted)),
+            ),
+            store,
+        )
     }
 
     fn lookups(principal: &StreamPrincipal) -> usize {
@@ -230,8 +239,8 @@ mod key_cadence {
         )
         .await
         .expect("the upgrade admits the key's subject")
-        .into_security_context();
-        let guard = StreamAuthGuard::new(upgraded.as_ref(), None, None).with_identity(
+        .into_caller();
+        let guard = StreamAuthGuard::new(upgraded.as_deref(), None, None).with_identity(
             Some(&app),
             &headers(KEY),
             Some(PEER),
@@ -251,7 +260,7 @@ mod key_cadence {
 
     /// The owner `principal` carries, what a row policy scopes an operation on. A key's
     /// subject holds the key's roles: the resolver grants it fields, never roles.
-    fn owner(principal: Option<&SecurityContext>) -> Option<serde_json::Value> {
+    fn owner(principal: Option<&AdmittedCaller>) -> Option<serde_json::Value> {
         principal
             .expect("a principal")
             .attributes
@@ -335,7 +344,10 @@ mod close_records {
     /// state.
     fn expired() -> StreamPrincipal {
         let context = SecurityContext::from_token_claims(&bearer(-HOUR), "r".to_string(), None);
-        StreamPrincipal::new(StreamAuthGuard::new(Some(&context), None, None), Some(context))
+        StreamPrincipal::new(
+            StreamAuthGuard::new(Some(&context), None, None),
+            Some(fraiseql_core::security::AdmittedCaller::for_test(context)),
+        )
     }
 
     #[tokio::test]

@@ -29,7 +29,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
-use fraiseql_core::{runtime::Executor, security::SecurityContext};
+use fraiseql_core::{
+    runtime::Executor,
+    security::{AdmittedCaller, SecurityContext},
+};
 use helpers::{
     error_response, parse_query_pairs, rest_result_to_response, strip_base_path, to_axum_path,
 };
@@ -664,7 +667,7 @@ struct RestStateInner {
 /// session variables are then read from **that tenant's** compiled schema, as `/graphql`
 /// reads them. Read from the default schema, a tenant whose schema requires
 /// authentication was served to anonymous callers whenever the default's did not.
-struct RestSecurityContext(Option<SecurityContext>, crate::request_scope::RequestScope, RestScope);
+struct RestSecurityContext(Option<AdmittedCaller>, crate::request_scope::RequestScope, RestScope);
 
 impl FromRequestParts<RestState> for RestSecurityContext {
     type Rejection = Response;
@@ -714,7 +717,7 @@ impl FromRequestParts<RestState> for RestSecurityContext {
             }
             let rest_scope = state.scope(&tenant, identified.security_context()).map_err(|r| *r)?;
             let executor = Arc::clone(&rest_scope.executor);
-            let security_ctx = identified.into_security_context();
+            let security_ctx = identified.into_caller();
 
             let query_pairs = parse_query_pairs(parts.uri.query().unwrap_or(""));
             let argument =
@@ -723,7 +726,7 @@ impl FromRequestParts<RestState> for RestSecurityContext {
                 executor.public_schema(),
                 Some(&parts.headers),
                 Some(&argument),
-                security_ctx.as_ref(),
+                security_ctx.as_deref(),
             )
             .map_err(|e| rest_result_to_response(Err(RestError::from(e)), &sanitizer))?;
             Ok(Self(security_ctx, scope, rest_scope))
@@ -775,7 +778,7 @@ async fn rest_get_handler(
 /// - `Accept: application/json` (default) → standard envelope response
 async fn rest_get_handler_in_scope(
     State(rest): State<RestState>,
-    security_ctx: Option<SecurityContext>,
+    security_ctx: Option<AdmittedCaller>,
     scope: RestScope,
     request: Request<Body>,
 ) -> Response {
@@ -918,7 +921,7 @@ async fn rest_post_handler(
 /// POST handler — create mutation or custom action.
 async fn rest_post_handler_in_scope(
     State(rest): State<RestState>,
-    security_ctx: Option<SecurityContext>,
+    security_ctx: Option<AdmittedCaller>,
     scope: RestScope,
     request: Request<Body>,
 ) -> Response {
@@ -962,7 +965,7 @@ async fn rest_put_handler(
 /// PUT handler — full update mutation.
 async fn rest_put_handler_in_scope(
     State(rest): State<RestState>,
-    security_ctx: Option<SecurityContext>,
+    security_ctx: Option<AdmittedCaller>,
     scope: RestScope,
     request: Request<Body>,
 ) -> Response {
@@ -1003,7 +1006,7 @@ async fn rest_patch_handler(
 /// PATCH handler — partial update mutation or bulk update.
 async fn rest_patch_handler_in_scope(
     State(rest): State<RestState>,
-    security_ctx: Option<SecurityContext>,
+    security_ctx: Option<AdmittedCaller>,
     scope: RestScope,
     request: Request<Body>,
 ) -> Response {
@@ -1054,7 +1057,7 @@ async fn rest_delete_handler(
 /// DELETE handler — single-resource delete or bulk delete.
 async fn rest_delete_handler_in_scope(
     State(rest): State<RestState>,
-    security_ctx: Option<SecurityContext>,
+    security_ctx: Option<AdmittedCaller>,
     scope: RestScope,
     request: Request<Body>,
 ) -> Response {
@@ -1190,7 +1193,7 @@ async fn rest_sse_handler_in_scope(
     // defect look like the intended state again. Same treatment, and the same reason, as
     // `mount` in `derive_rest_context` (#1291).
     #[cfg_attr(not(feature = "observers"), allow(unused_variables))] security_ctx: Option<
-        SecurityContext,
+        AdmittedCaller,
     >,
     scope: RestScope,
     request: Request<Body>,
@@ -1270,7 +1273,7 @@ async fn rest_sse_handler_in_scope(
             // None` means *every tenant* — so one authenticated caller would have
             // received every tenant's events, `data` payload included.
             let tenant = match super::sse::stream_tenant_scope(
-                security_ctx.as_ref(),
+                security_ctx.as_deref(),
                 schema.is_multi_tenant(),
             ) {
                 Ok(scope) => scope,
@@ -1358,7 +1361,7 @@ async fn rest_sse_handler_in_scope(
                     Err(rejection) => return IntoResponse::into_response(rejection),
                 };
             let guard = crate::middleware::stream_auth::StreamAuthGuard::new(
-                security_ctx.as_ref(),
+                security_ctx.as_deref(),
                 parts
                     .extensions
                     .get::<crate::middleware::oidc_auth::SessionTokenClaims>()

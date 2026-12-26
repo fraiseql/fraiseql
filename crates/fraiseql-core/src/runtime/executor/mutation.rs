@@ -105,9 +105,10 @@ impl Executor {
         &self,
         mutation_name: &str,
         variables: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
         selections: WriteSelections<'_>,
     ) -> Result<crate::runtime::MutationExecution> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         self.execute_mutation_detailed(
             mutation_name,
             mutation_name,
@@ -141,8 +142,9 @@ impl Executor {
         &self,
         mutation_name: &str,
         arguments: &serde_json::Value,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
     ) -> crate::error::Result<serde_json::Value> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         let selections = mutation_return_selections(&self.ctx.schema, mutation_name);
         self.execute_mutation_detailed(
             mutation_name,
@@ -171,8 +173,9 @@ impl Executor {
         &self,
         mutation_name: &str,
         items: &[serde_json::Value],
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
     ) -> crate::error::Result<crate::runtime::BulkResult> {
+        let security_context = security_context.map(crate::security::AdmittedCaller::context);
         let selections = mutation_return_selections(&self.ctx.schema, mutation_name);
         let executions = runners::mutation::execute_mutation_batch_impl(
             &self.ctx,
@@ -214,7 +217,7 @@ impl Executor {
         id_field: &str,
         ids: &[serde_json::Value],
         body: Option<&serde_json::Value>,
-        security_context: Option<&SecurityContext>,
+        security_context: Option<&crate::security::AdmittedCaller>,
     ) -> crate::error::Result<crate::runtime::BulkResult> {
         let items: Vec<serde_json::Value> = ids
             .iter()

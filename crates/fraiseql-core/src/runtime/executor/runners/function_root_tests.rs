@@ -132,7 +132,11 @@ const DOCUMENT: &str = r#"{ lineItems(assetId: "a1", asOf: "2026-01-01") { id la
 async fn a_function_root_reads_its_function_with_its_arguments_in_declaration_order() {
     let (executor, adapter) = executor(plain_schema(), RuntimeConfig::default());
     let response = executor
-        .execute_with_security(DOCUMENT, None, &principal())
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a function-backed read");
     assert_eq!(
@@ -146,7 +150,11 @@ async fn a_function_root_reads_its_function_with_its_arguments_in_declaration_or
 async fn a_function_roots_arguments_are_parameters_not_filters() {
     let (executor, adapter) = executor(plain_schema(), RuntimeConfig::default());
     executor
-        .execute_with_security(DOCUMENT, None, &principal())
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a function-backed read");
     assert!(adapter.captured_where().is_none(), "{}", where_text(&adapter));
@@ -156,7 +164,11 @@ async fn a_function_roots_arguments_are_parameters_not_filters() {
 async fn an_omitted_argument_binds_its_default() {
     let (executor, adapter) = executor(plain_schema(), RuntimeConfig::default());
     executor
-        .execute_with_security(r#"{ lineItems(assetId: "a1") { id } }"#, None, &principal())
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1") { id } }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a function-backed read");
     assert_eq!(
@@ -170,7 +182,11 @@ async fn an_omitted_argument_with_no_default_binds_null() {
     let schema = schema_with(|q| q.arguments[1].default_value = None);
     let (executor, adapter) = executor(schema, RuntimeConfig::default());
     executor
-        .execute_with_security(r#"{ lineItems(assetId: "a1") { id } }"#, None, &principal())
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1") { id } }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a function-backed read");
     assert_eq!(
@@ -186,7 +202,7 @@ async fn a_variable_binds_like_an_inline_argument() {
         .execute_with_security(
             "query($a: ID!) { lineItems(assetId: $a) { id } }",
             Some(&serde_json::json!({"a": "a9"})),
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a function-backed read");
@@ -200,7 +216,11 @@ async fn a_variable_binds_like_an_inline_argument() {
 async fn a_function_roots_inject_params_follow_its_arguments() {
     let (executor, adapter) = executor(schema_with(tenant_scoped), RuntimeConfig::default());
     executor
-        .execute_with_security(DOCUMENT, None, &principal())
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a tenant-bound function read");
     assert_eq!(
@@ -233,7 +253,12 @@ async fn a_direct_read_of_a_function_root_binds_its_arguments() {
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
     executor
-        .execute_query_direct(&qm, None, Some(&principal()), None)
+        .execute_query_direct(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect("a direct function-backed read");
     assert_eq!(
@@ -253,7 +278,11 @@ async fn a_function_roots_rows_are_scoped_by_the_row_policy() {
     let config = RuntimeConfig::default().with_rls_policy(Arc::new(OwnerPolicy));
     let (executor, adapter) = executor(plain_schema(), config);
     executor
-        .execute_with_security(DOCUMENT, None, &principal())
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a policy-scoped function read");
     assert!(where_text(&adapter).contains("owner"), "{}", where_text(&adapter));
@@ -277,7 +306,7 @@ async fn a_function_roots_rows_are_filtered_by_the_clients_where() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1", where: { label: { eq: "Rental" } }) { id } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a filtered function read");
@@ -295,7 +324,7 @@ async fn a_function_roots_page_is_held_to_the_page_ceiling() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1", limit: 50) { id } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect_err("a page over the ceiling");
@@ -323,7 +352,11 @@ async fn a_count_of_a_function_root_counts_the_rows_of_its_call() {
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
     let total = executor
-        .count_rows(&qm, None, Some(&principal()))
+        .count_rows(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+        )
         .await
         .expect("a count of a function root");
     assert_eq!(total, 2);
@@ -341,7 +374,7 @@ async fn a_count_sibling_of_a_function_root_counts_its_call_under_the_same_filte
         .execute_with_security(
             r#"{ lineItemsCount(assetId: "a1", where: { label: { eq: "Rental" } }) }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a count sibling of a function root");
@@ -358,7 +391,11 @@ async fn a_count_sibling_binds_the_tenant_its_list_binds() {
     let (executor, adapter) =
         executor(with_count(schema_with(tenant_scoped)), RuntimeConfig::default());
     executor
-        .execute_with_security(r#"{ lineItemsCount(assetId: "a1") }"#, None, &principal())
+        .execute_with_security(
+            r#"{ lineItemsCount(assetId: "a1") }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a tenant-bound count");
     assert_eq!(
@@ -376,7 +413,11 @@ async fn a_count_sibling_is_scoped_by_the_row_policy() {
     let config = RuntimeConfig::default().with_rls_policy(Arc::new(OwnerPolicy));
     let (executor, adapter) = executor(with_count(plain_schema()), config);
     executor
-        .execute_with_security(r#"{ lineItemsCount(assetId: "a1") }"#, None, &principal())
+        .execute_with_security(
+            r#"{ lineItemsCount(assetId: "a1") }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a scoped count");
     assert!(where_text(&adapter).contains("user-42"), "{}", where_text(&adapter));
@@ -390,7 +431,7 @@ async fn a_stream_of_a_function_root_is_refused() {
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
     let err = executor
-        .stream_query_direct(qm, None, Some(principal()))
+        .stream_query_direct(qm, None, Some(crate::security::AdmittedCaller::for_test(principal())))
         .await
         .err()
         .expect("a function root is not streamed");
@@ -411,7 +452,7 @@ async fn a_relay_function_root_is_refused() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1") { edges { node { id } } } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect_err("a function root is not a connection");
@@ -451,7 +492,11 @@ async fn a_node_lookup_reads_the_types_relation_not_its_function_root() {
         RuntimeConfig::default(),
     );
     executor
-        .execute_with_security(&typed_node_document(), None, &principal())
+        .execute_with_security(
+            &typed_node_document(),
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("the relation's gates admit a viewer");
     assert_eq!(
@@ -475,7 +520,7 @@ async fn a_bare_id_node_lookup_probes_the_types_relation_not_its_function_root()
         .execute_with_security(
             &format!(r#"{{ node(id: "{ITEM_ID}") {{ ... on LineItem {{ id }} }} }}"#),
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("the relation's gates admit a viewer");
@@ -506,7 +551,11 @@ async fn an_auto_param_declared_as_an_argument_is_not_bound_to_the_function() {
     });
     let (executor, adapter) = executor(schema, RuntimeConfig::default());
     executor
-        .execute_with_security(DOCUMENT, None, &principal())
+        .execute_with_security(
+            DOCUMENT,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a function-backed read");
     assert_eq!(
@@ -523,7 +572,14 @@ async fn a_function_root_as_the_root_of_a_composed_read_is_refused() {
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
     let err = executor
-        .execute_query_composed(&qm, &[], &[], None, Some(&principal()), None)
+        .execute_query_composed(
+            &qm,
+            &[],
+            &[],
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await
         .expect_err("a composed level reads a relation");
     assert!(is_unsupported(&err), "{err:?}");
@@ -538,7 +594,13 @@ async fn a_row_shaped_read_of_a_function_root_is_refused() {
         .match_query(DOCUMENT, None)
         .expect("the fixture document matches");
     let err = executor
-        .execute_row_read(&qm, None, Some(&principal()), &[], &executor.request_budget())
+        .execute_row_read(
+            &qm,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            &[],
+            &executor.request_budget(),
+        )
         .await
         .expect_err("a row-shaped read reads the type's row view, not the call");
     assert!(is_unsupported(&err), "{err:?}");
@@ -578,7 +640,7 @@ async fn a_function_root_selecting_a_row_scoped_nested_level_is_refused() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1") { id product { id } } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect_err("the nested level needs a composed statement");
@@ -614,7 +676,7 @@ async fn a_where_operand_fills_its_parameter_at_its_position() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1", where: { label: { gte: "R" } }) { id } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a function read bound to its where");
@@ -635,7 +697,7 @@ async fn a_bound_operand_still_filters_the_rows() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1", where: { label: { gte: "Rx" } }) { id } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a function read bound to its where");
@@ -646,7 +708,11 @@ async fn a_bound_operand_still_filters_the_rows() {
 async fn an_absent_operand_binds_null_and_a_default_when_declared() {
     let (without_default, adapter) = executor(bound_schema(|_| {}), RuntimeConfig::default());
     without_default
-        .execute_with_security(r#"{ lineItems(assetId: "a1") { id } }"#, None, &principal())
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1") { id } }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect("a function read with no where");
     assert_eq!(
@@ -665,7 +731,7 @@ async fn an_absent_operand_binds_null_and_a_default_when_declared() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1", where: { label: { lte: "Z" } }) { id } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a function read with another operand");
@@ -684,7 +750,11 @@ async fn a_required_operand_the_request_leaves_out_is_refused() {
     let schema = bound_schema(|p| p.argument.nullable = false);
     let (executor, adapter) = executor(schema, RuntimeConfig::default());
     let err = executor
-        .execute_with_security(r#"{ lineItems(assetId: "a1") { id } }"#, None, &principal())
+        .execute_with_security(
+            r#"{ lineItems(assetId: "a1") { id } }"#,
+            None,
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
+        )
         .await
         .expect_err("the operand is required");
     assert!(is_validation(&err), "{err:?}");
@@ -706,7 +776,7 @@ async fn a_bound_operand_below_the_top_level_is_refused() {
             .execute_with_security(
                 &format!(r#"{{ lineItems(assetId: "a1", where: {filter}) {{ id }} }}"#),
                 None,
-                &principal(),
+                &crate::security::AdmittedCaller::for_test(principal().clone()),
             )
             .await
             .expect_err(filter);
@@ -723,7 +793,7 @@ async fn another_operand_below_the_top_level_is_not_refused() {
         .execute_with_security(
             r#"{ lineItems(assetId: "a1", where: { label: { gte: "R" }, _or: [{ label: { lte: "Z" } }, { id: { eq: "l1" } }] }) { id } }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("only the bound operand is held to the top level");
@@ -744,7 +814,7 @@ async fn a_bound_operand_from_a_variable_fills_its_parameter() {
         .execute_with_security(
             "query($w: LineItemWhereInput) { lineItems(assetId: \"a1\", where: $w) { id } }",
             Some(&serde_json::json!({"w": {"label": {"gte": "V"}}})),
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a function read bound through a variable");
@@ -774,7 +844,7 @@ async fn a_count_sibling_binds_the_parameters_its_list_fills_from_where() {
         .execute_with_security(
             r#"{ lineItemsCount(assetId: "a1", where: { label: { gte: "R" } }) }"#,
             None,
-            &principal(),
+            &crate::security::AdmittedCaller::for_test(principal().clone()),
         )
         .await
         .expect("a count bound to its where");

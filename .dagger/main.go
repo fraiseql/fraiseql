@@ -819,6 +819,9 @@ func (m *FraiseqlCi) Test(
 		// over: a wide `--features` list cannot see a feature-OFF arm (#1179).
 		"echo '### cargo test -p fraiseql-core --lib (default features: the feature-OFF arms)'",
 		"cargo test -p fraiseql-core --lib",
+		// Not here: core's compile-fail cases (`tests/admitted_caller_compile.rs`). Their
+		// `.stderr` is the pinned toolchain's wording, and this leg runs latest stable in CI,
+		// so they run in integrationPostgres's `--test '*'` line, on the pinned toolchain.
 		"echo '### cargo test -p fraiseql-db --lib (SYNC:DB_FEATURES; tests/* = testcontainer integration → Phase 04)'",
 		"cargo test -p fraiseql-db --lib --features '" + dbTestFeatures + "'",
 		// #974: server::routing::storage_policy_admin_tests drives the bucket

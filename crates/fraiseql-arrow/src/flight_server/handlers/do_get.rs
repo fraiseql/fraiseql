@@ -40,11 +40,9 @@ pub(super) async fn handle(
     info!("DoGet called (authenticated): {:?}", ticket);
 
     // Create security context for RLS filtering
-    let mut security_context = gate.session_principal(&authenticated_user);
     // #1349: resolve before any ticket is served. Fail-closed at source — a denial stops
     // the request before a data query runs.
-    gate.resolve_identity(&mut security_context).await?;
-    let security_context = security_context;
+    let security_context = gate.admit_user(&authenticated_user).await?;
 
     match ticket {
         FlightTicket::GraphQLQuery { query, variables } => {

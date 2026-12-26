@@ -221,7 +221,13 @@ async fn rig() -> Option<(Executor, Arc<PostgresAdapter>)> {
 }
 
 async fn as_tenant_a(executor: &Executor, document: &str) -> Result<Value, FraiseQLError> {
-    executor.execute_with_security(document, None, &tenant_a()).await
+    executor
+        .execute_with_security(
+            document,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
+        )
+        .await
 }
 
 /// How many writes `touchOrder` performed.

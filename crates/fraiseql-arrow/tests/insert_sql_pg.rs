@@ -384,8 +384,10 @@ async fn batched_queries_with_heterogeneous_schemas_error_loudly() {
         let pg = fraiseql_core::db::PostgresAdapter::new(&url).await.unwrap();
         let adapter: std::sync::Arc<dyn fraiseql_arrow::ArrowDatabaseAdapter> =
             std::sync::Arc::new(TestFlightAdapter { inner: pg });
-        let service =
+        let mut service =
             fraiseql_arrow::FraiseQLFlightService::new_with_db(adapter).with_raw_sql_enabled();
+        // The stand-in for the server's admission, installed as the server installs its own.
+        service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
 
         let ticket = fraiseql_arrow::ticket::FlightTicket::BatchedQueries {
             queries: vec![

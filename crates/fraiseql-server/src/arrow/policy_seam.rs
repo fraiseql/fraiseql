@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use fraiseql_arrow::{CallerAddress, QueryExecutor};
-use fraiseql_core::security::SecurityContext;
+use fraiseql_core::security::AdmittedCaller;
 use http::HeaderMap;
 
 use crate::{
@@ -92,7 +92,7 @@ impl QueryExecutor for PolicyGatedExecutor {
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
-        security_context: &SecurityContext,
+        security_context: &AdmittedCaller,
         caller: &CallerAddress,
     ) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError> {
         // 1. Trusted documents / `persisted_queries_only`. Flight carries no `documentId`, so every

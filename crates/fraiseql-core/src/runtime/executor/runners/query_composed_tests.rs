@@ -189,7 +189,14 @@ async fn run(
     let executor = Executor::read_only_with_config(schema, adapter.clone(), config);
     let ctx = principal();
     let result = executor
-        .execute_query_composed(query_match, embeds, counts, None, Some(&ctx), None)
+        .execute_query_composed(
+            query_match,
+            embeds,
+            counts,
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(ctx.clone())),
+            None,
+        )
         .await;
     Run { adapter, result }
 }
@@ -635,7 +642,14 @@ async fn an_adapter_without_the_capability_is_refused_from_the_flag_before_sendi
 
     assert!(!executor.supports_composed_reads(), "the flag the mount reads");
     let result = executor
-        .execute_query_composed(&qm, &[orders(&["id"])], &[], None, Some(&principal()), None)
+        .execute_query_composed(
+            &qm,
+            &[orders(&["id"])],
+            &[],
+            None,
+            Some(&crate::security::AdmittedCaller::for_test(principal().clone())),
+            None,
+        )
         .await;
 
     assert!(matches!(result, Err(FraiseQLError::Unsupported { .. })), "{result:?}");

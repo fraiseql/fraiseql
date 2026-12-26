@@ -323,7 +323,11 @@ async fn both_paths(doc: &str) -> Option<(Value, Value)> {
     let full_row = executor_over(schema_with(true), Some(config())).await?;
     let read = |exec: Executor| async move {
         let response = exec
-            .execute_with_security(doc, None, &caller())
+            .execute_with_security(
+                doc,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(caller().clone()),
+            )
             .await
             .unwrap_or_else(|e| panic!("{doc}: {e:?}"));
         response["data"].clone()
@@ -423,7 +427,11 @@ async fn owned_executor(max_response_bytes: Option<u64>) -> Option<Executor> {
 
 async fn owned_orders(exec: &Executor, doc: &str) -> Value {
     let response = exec
-        .execute_with_security(doc, None, &caller())
+        .execute_with_security(
+            doc,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(caller().clone()),
+        )
         .await
         .unwrap_or_else(|e| panic!("{doc}: {e:?}"));
     response["data"]["owned"][0]["orders"].clone()
@@ -440,7 +448,14 @@ async fn a_row_gated_nested_list_reads_its_page_of_the_rows_it_may_read() {
     assert_eq!(ids(&orders), [8, 10]);
 
     let doc = "{ owned { a: orders(limit: 1) { id } b: orders(limit: 2, offset: 1) { id } } }";
-    let response = exec.execute_with_security(doc, None, &caller()).await.unwrap();
+    let response = exec
+        .execute_with_security(
+            doc,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(caller().clone()),
+        )
+        .await
+        .unwrap();
     let owned = &response["data"]["owned"][0];
     assert_eq!(ids(&owned["a"]), [2], "each selection of one level reads its own page");
     assert_eq!(ids(&owned["b"]), [4, 6]);
@@ -470,7 +485,11 @@ async fn every_nested_list_is_cut_before_it_leaves_the_database_on_both_read_pat
     for gated in [false, true] {
         let exec = require_pg!(executor_over(schema_with(gated), Some(config(gated))).await);
         let response = exec
-            .execute_with_security(EVERY_LIST, None, &caller())
+            .execute_with_security(
+                EVERY_LIST,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(caller().clone()),
+            )
             .await
             .unwrap_or_else(|e| panic!("gated={gated}: {e:?}"));
         assert_eq!(len(&response["data"]["customers"][0]["orders"]), DEFAULT_PAGE);

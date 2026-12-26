@@ -1932,13 +1932,23 @@ async fn an_authenticated_eligible_read_is_answered_raw_with_the_value_paths_byt
     let mut failures = Vec::new();
     for query in RAW_ELIGIBLE {
         let value = exec
-            .execute_operation_with_security(query, None, &principal, None)
+            .execute_operation_with_security(
+                query,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
+                None,
+            )
             .await
             .unwrap_or_else(|e| panic!("{query}: {e}"));
         let expected = serde_json::to_vec(&value).unwrap();
         assert!(holds_rows(&expected), "{query}: the fixture returned no rows");
         let body = exec
-            .execute_operation_with_security_body(query, None, &principal, None)
+            .execute_operation_with_security_body(
+                query,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(principal.clone()),
+                None,
+            )
             .await
             .unwrap_or_else(|e| panic!("{query}: {e}"));
         if !body.is_raw() {
@@ -2015,13 +2025,23 @@ async fn a_masked_read_is_answered_raw_with_the_value_paths_bytes() {
             ("allowed", &allowed),
         ] {
             let value = exec
-                .execute_operation_with_security(query, None, caller, None)
+                .execute_operation_with_security(
+                    query,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                    None,
+                )
                 .await
                 .unwrap_or_else(|e| panic!("{query}: {e}"));
             let expected = serde_json::to_vec(&value).unwrap();
             assert!(holds_rows(&expected), "{query}: the fixture returned no rows");
             let body = exec
-                .execute_operation_with_security_body(query, None, caller, None)
+                .execute_operation_with_security_body(
+                    query,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                    None,
+                )
                 .await
                 .unwrap_or_else(|e| panic!("{query}: {e}"));
             if !body.is_raw() {
@@ -2056,8 +2076,22 @@ async fn as_the_value_path(
     query: &str,
     caller: &SecurityContext,
 ) -> Result<bool, String> {
-    let value = exec.execute_operation_with_security(query, None, caller, None).await;
-    let body = exec.execute_operation_with_security_body(query, None, caller, None).await;
+    let value = exec
+        .execute_operation_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+            None,
+        )
+        .await;
+    let body = exec
+        .execute_operation_with_security_body(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+            None,
+        )
+        .await;
     match (value, body) {
         (Ok(value), Ok(body)) => {
             let expected = serde_json::to_vec(&value).unwrap();
@@ -2470,7 +2504,14 @@ async fn a_gated_field_of_a_member_stays_gated_when_the_union_is_read_whole() {
             eprintln!("SKIP: no PostgreSQL (set DATABASE_URL)");
             return;
         };
-        let value = exec.execute_operation_with_security(query, None, caller, None).await;
+        let value = exec
+            .execute_operation_with_security(
+                query,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                None,
+            )
+            .await;
         match (value, expected) {
             (Ok(response), Some((label, parties))) => {
                 let got = column(&response, "holdings", "party");
@@ -3001,11 +3042,21 @@ async fn an_interface_field_answers_its_scalars_with_the_stored_text() {
 /// answer or its error's text.
 async fn answers_for(exec: &Executor, query: &str, caller: &SecurityContext) -> [String; 2] {
     let value = exec
-        .execute_operation_with_security(query, None, caller, None)
+        .execute_operation_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+            None,
+        )
         .await
         .map_or_else(|e| format!("error: {e}"), |v| v.to_string());
     let body = exec
-        .execute_operation_with_security_body(query, None, caller, None)
+        .execute_operation_with_security_body(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+            None,
+        )
         .await
         .map_or_else(
             |e| format!("error: {e}"),
@@ -3316,7 +3367,14 @@ async fn a_gated_field_below_an_interface_stays_gated() {
             eprintln!("SKIP: no PostgreSQL (set DATABASE_URL)");
             return;
         };
-        let value = exec.execute_operation_with_security(query, None, caller, None).await;
+        let value = exec
+            .execute_operation_with_security(
+                query,
+                None,
+                &fraiseql_core::security::AdmittedCaller::for_test(caller.clone()),
+                None,
+            )
+            .await;
         match (value, expected) {
             (Ok(response), Some(holders)) => {
                 let got = column(&response, "holdings", "holder");

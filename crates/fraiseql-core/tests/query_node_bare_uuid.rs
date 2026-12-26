@@ -161,10 +161,24 @@ async fn a_bare_id_resolves_only_where_the_caller_may_read() {
     let anonymous = executor.execute(&node(ACME), None).await.unwrap();
     assert_eq!(anonymous["data"]["node"], Value::Null, "anonymous: {anonymous}");
 
-    let other = executor.execute_with_security(&node(ACME), None, &tenant("t2")).await.unwrap();
+    let other = executor
+        .execute_with_security(
+            &node(ACME),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t2")).clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(other["data"]["node"], Value::Null, "another tenant: {other}");
 
-    let own = executor.execute_with_security(&node(ACME), None, &tenant("t1")).await.unwrap();
+    let own = executor
+        .execute_with_security(
+            &node(ACME),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t1")).clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(own["data"]["node"]["name"], "Acme", "its tenant: {own}");
 }
 
@@ -191,10 +205,23 @@ async fn ambiguity_is_judged_among_the_types_the_caller_may_read() {
     let executor = executor(true).await;
     let query = format!("{{ node(id: \"{ACME}\") {{ ... on AccountCard {{ name }} }} }}");
 
-    let outsider = executor.execute_with_security(&query, None, &tenant("t2")).await.unwrap();
+    let outsider = executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t2")).clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(outsider["data"]["node"]["name"], "Acme", "{outsider}");
 
-    let member = executor.execute_with_security(&query, None, &tenant("t1")).await;
+    let member = executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t1")).clone()),
+        )
+        .await;
     let message = member.unwrap_err().to_string();
     assert!(
         message.contains("Account,") || message.contains("Account, AccountCard"),
@@ -251,12 +278,26 @@ async fn an_id_only_a_role_gated_type_holds_is_null_without_the_role() {
     let executor = executor_gating_the_account_card(json!({ "requires_role": "admin" })).await;
     let query = format!("{{ node(id: \"{ACME}\") {{ ... on AccountCard {{ name }} }} }}");
 
-    let refused = executor.execute_with_security(&query, None, &tenant("t1")).await.unwrap();
+    let refused = executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t1")).clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(refused["data"]["node"], Value::Null, "{refused}");
 
     let mut admin = tenant("t1");
     admin.roles = vec!["admin".to_string()];
-    let served = executor.execute_with_security(&query, None, &admin).await.unwrap();
+    let served = executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(admin.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(served["data"]["node"]["name"], "Acme", "the role holder is served: {served}");
 }
 
@@ -267,11 +308,25 @@ async fn an_id_only_an_actor_restricted_type_holds_is_null_to_another_class() {
         executor_gating_the_account_card(json!({ "requires_actor": ["service_account"] })).await;
     let query = format!("{{ node(id: \"{ACME}\") {{ ... on AccountCard {{ name }} }} }}");
 
-    let refused = executor.execute_with_security(&query, None, &tenant("t1")).await.unwrap();
+    let refused = executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t1")).clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(refused["data"]["node"], Value::Null, "{refused}");
 
     let service = tenant("t1").with_actor_type(fraiseql_core::security::ActorType::ServiceAccount);
-    let served = executor.execute_with_security(&query, None, &service).await.unwrap();
+    let served = executor
+        .execute_with_security(
+            &query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(service.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(served["data"]["node"]["name"], "Acme", "the listed class is served: {served}");
 }
 
@@ -281,7 +336,13 @@ async fn an_id_only_an_actor_restricted_type_holds_is_null_to_another_class() {
 async fn a_type_whose_role_the_caller_lacks_is_not_a_candidate() {
     let executor = executor_gating_the_card(json!({ "requires_role": "admin" })).await;
 
-    let resolved = executor.execute_with_security(&user_node(ALICE), None, &tenant("t1")).await;
+    let resolved = executor
+        .execute_with_security(
+            &user_node(ALICE),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t1")).clone()),
+        )
+        .await;
     assert_eq!(resolved.unwrap()["data"]["node"]["name"], "Alice");
 }
 
@@ -290,6 +351,12 @@ async fn a_type_whose_role_the_caller_lacks_is_not_a_candidate() {
 async fn a_type_restricted_to_another_actor_class_is_not_a_candidate() {
     let executor = executor_gating_the_card(json!({ "requires_actor": ["service_account"] })).await;
 
-    let resolved = executor.execute_with_security(&user_node(ALICE), None, &tenant("t1")).await;
+    let resolved = executor
+        .execute_with_security(
+            &user_node(ALICE),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test((tenant("t1")).clone()),
+        )
+        .await;
     assert_eq!(resolved.unwrap()["data"]["node"]["name"], "Alice");
 }

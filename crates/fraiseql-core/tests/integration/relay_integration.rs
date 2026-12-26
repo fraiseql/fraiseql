@@ -504,7 +504,14 @@ async fn node_lookup_inherits_the_backing_querys_actor_allow_list() {
 
     let human = SecurityContext::system_job("t", "r", vec![], vec![], None)
         .with_actor_type(ActorType::HumanUser);
-    let found = exec.execute_with_security(query, Some(&vars), &human).await.unwrap();
+    let found = exec
+        .execute_with_security(
+            query,
+            Some(&vars),
+            &fraiseql_core::security::AdmittedCaller::for_test(human.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         found["data"]["node"]["id"],
         json!(alice_uuid),
@@ -513,7 +520,13 @@ async fn node_lookup_inherits_the_backing_querys_actor_allow_list() {
 
     let agent = SecurityContext::system_job("t", "r", vec![], vec![], None)
         .with_actor_type(ActorType::AiAgent);
-    let refused = exec.execute_with_security(query, Some(&vars), &agent).await;
+    let refused = exec
+        .execute_with_security(
+            query,
+            Some(&vars),
+            &fraiseql_core::security::AdmittedCaller::for_test(agent.clone()),
+        )
+        .await;
     match refused {
         Err(fraiseql_core::error::FraiseQLError::Authorization { .. }) => {},
         other => panic!("the node lookup must refuse what its query refuses, got: {other:?}"),
@@ -1646,7 +1659,7 @@ mod relay_security {
                     &json!({"first": 10}),
                 ),
                 Some(&json!({"first": 10})),
-                &ctx,
+                &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await;
 
@@ -1681,7 +1694,7 @@ mod relay_security {
                     &json!({"first": 10}),
                 ),
                 Some(&json!({"first": 10})),
-                &ctx,
+                &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await;
 
@@ -1712,7 +1725,7 @@ mod relay_security {
                     &json!({"first": 10}),
                 ),
                 Some(&json!({"first": 10})),
-                &ctx,
+                &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await;
 

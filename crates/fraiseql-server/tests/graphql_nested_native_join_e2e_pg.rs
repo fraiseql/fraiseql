@@ -279,7 +279,14 @@ async fn run(
     let executor = Executor::with_config(schema, adapter, config);
 
     observer.batch_execute("SELECT pg_stat_statements_reset()").await.unwrap();
-    let response = executor.execute_with_security(query, None, &tenant_a()).await.unwrap();
+    let response = executor
+        .execute_with_security(
+            query,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
+        )
+        .await
+        .unwrap();
 
     let statements = observer
         .query(

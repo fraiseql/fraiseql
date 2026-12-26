@@ -97,8 +97,8 @@ impl Capability for ArrowFlight {
 }
 
 /// Attach what the server enforces to a Flight service, at serve time: the identity
-/// enricher, the token revocation check, the tenant claim its principals are built with,
-/// and the policy seam its GraphQL tickets execute through.
+/// admission of a session's user, the token revocation check, the tenant claim its principals are
+/// built with, and the policy seam its GraphQL tickets execute through.
 #[cfg(feature = "arrow")]
 fn wire_policy(
     flight_service: &mut fraiseql_arrow::FraiseQLFlightService,
@@ -119,13 +119,20 @@ fn wire_policy(
     // deployment.
     // Every refusal of a Flight call is recorded in the server's audit trail, as HTTP's are:
     // the server never serves Flight without its recorder.
-    flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail));
+    let tenant_claim = app_state.executor().public_schema().tenant_claim().to_string();
+    flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail {
+        tenant_claim: tenant_claim.clone(),
+    }));
 
+    // A session's user runs as the principal admission builds from its claims and
+    // resolves, as every other transport's caller does; without it Flight runs no
+    // session-authenticated call.
+    flight_service.set_caller_admission(crate::admission::flight::caller_admission(
+        #[cfg(feature = "auth")]
+        app_state.identity.clone(),
+    ));
     #[cfg(feature = "auth")]
     if !app_state.identity.is_empty() {
-        flight_service.set_identity_enricher(crate::admission::flight::identity_enricher(
-            app_state.identity.clone(),
-        ));
         info!("Arrow Flight resolves identity before dispatch (#1349)");
     }
 
@@ -139,7 +146,7 @@ fn wire_policy(
 
     // A session token's principal carries the tenant claim and attributes a token gives
     // every other transport.
-    flight_service.set_tenant_claim(app_state.executor().public_schema().tenant_claim());
+    flight_service.set_tenant_claim(tenant_claim);
     flight_service.set_executor(crate::arrow::policy_seam::policy_gated_executor(app_state));
     info!(
         "Arrow Flight GraphQL execution enabled through the policy seam (tenant \

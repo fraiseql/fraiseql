@@ -13,6 +13,7 @@
 //! - Introspection control
 
 pub mod actor_type;
+pub mod admitted_caller;
 pub mod audit;
 #[cfg(feature = "audit-syslog")]
 pub mod audit_export_syslog;
@@ -23,6 +24,9 @@ pub mod authorization;
 pub mod authorizer;
 pub mod bearer;
 pub mod claim_time;
+// A test rig: test-only, listed so by tools/check-principal-producers.sh.
+#[cfg(any(test, feature = "test-utils"))]
+pub mod claims_admission;
 pub mod errors;
 pub mod field_authorizer;
 pub mod field_masking;
@@ -53,6 +57,7 @@ pub const ENRICHED_NAMESPACE_PREFIX: &str = "fraiseql.enriched.";
 
 // Re-export key types for convenience
 pub use actor_type::{ActorType, derive_actor};
+pub use admitted_caller::{AdmittedCaller, DeclaredCaller};
 pub use audit::{
     AuditEntry, AuditExportConfig, AuditExporter, AuditLevel, AuditLogger, AuditStats,
     SyslogExportConfig, WebhookExportConfig,
@@ -68,6 +73,8 @@ pub use authorizer::{
 };
 pub use bearer::bearer_credential;
 pub use claim_time::instant_from_claim;
+#[cfg(any(test, feature = "test-utils"))]
+pub use claims_admission::ClaimsAdmission;
 pub use errors::SecurityError;
 pub use field_authorizer::{FieldAuthorizer, FieldAuthzDecision, FieldAuthzRequest};
 pub use field_masking::{FieldMasker, FieldSensitivity};
@@ -93,8 +100,8 @@ pub use rls_policy::{
 };
 pub use scope::scope_grants;
 pub use security_context::{
-    BearerAdmission, BoxFuture, EnrichmentMark, EnrichmentOutcome, IdentityEnricher,
-    SecurityContext, TokenRevocationCheck,
+    BearerAdmission, BoxFuture, CallerAdmission, EnrichmentMark, EnrichmentOutcome,
+    SecurityContext, TokenRevocationCheck, Unresolved,
 };
 
 pub use crate::graphql::complexity::QueryMetrics;
@@ -102,5 +109,7 @@ pub use crate::graphql::complexity::QueryMetrics;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod admitted_caller_ban_tests;
 #[cfg(test)]
 mod rls_policy_ban_tests;

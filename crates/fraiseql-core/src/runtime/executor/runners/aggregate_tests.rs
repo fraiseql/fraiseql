@@ -119,7 +119,7 @@ async fn aggregate_query_with_rls_includes_tenant_filter_in_sql() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &crate::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -148,7 +148,7 @@ async fn aggregate_query_admin_bypasses_rls() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &crate::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -177,7 +177,7 @@ async fn aggregate_query_no_rls_policy_returns_unfiltered() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &crate::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -213,7 +213,7 @@ async fn aggregate_rls_composes_with_user_where() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &crate::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -254,7 +254,7 @@ async fn window_query_with_rls_includes_tenant_filter_in_sql() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &crate::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -290,7 +290,7 @@ async fn window_query_admin_bypasses_rls() {
                 &vars,
             ),
             Some(&vars),
-            &ctx,
+            &crate::security::AdmittedCaller::for_test(ctx.clone()),
         )
         .await
         .unwrap();
@@ -393,7 +393,7 @@ mod gated_fact_tables {
             .execute_with_security(
                 &crate::runtime::executor::test_support::writing_each_variable(root, vars),
                 Some(vars),
-                ctx,
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
             )
             .await;
         (res, adapter.captured_aggregate_sql())
@@ -920,7 +920,9 @@ mod anonymous_under_a_row_policy {
             .execute_with_security(
                 "{ sales_aggregate { count } }",
                 Some(&vars),
-                &tenant_security_context("tenant-abc"),
+                &crate::security::AdmittedCaller::for_test(
+                    (tenant_security_context("tenant-abc")).clone(),
+                ),
             )
             .await
             .expect("the policy is evaluated for the principal");
@@ -1027,7 +1029,11 @@ mod tenant_scoped_fact_tables {
         let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
         let ctx = tenant_security_context("tenant-abc");
         let res = Executor::with_config(schema, adapter.clone(), config)
-            .execute_with_security(root, Some(vars), &ctx)
+            .execute_with_security(
+                root,
+                Some(vars),
+                &crate::security::AdmittedCaller::for_test(ctx.clone()),
+            )
             .await;
         (res, adapter.captured_aggregate_sql())
     }
@@ -1300,7 +1306,13 @@ mod fact_table_roots {
     ) -> (crate::error::Result<serde_json::Value>, Option<String>) {
         let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
         let res = Executor::new(schema_with_fact_table(), adapter.clone())
-            .execute_with_security(document, Some(vars), &tenant_security_context("tenant-abc"))
+            .execute_with_security(
+                document,
+                Some(vars),
+                &crate::security::AdmittedCaller::for_test(
+                    (tenant_security_context("tenant-abc")).clone(),
+                ),
+            )
             .await;
         (res, adapter.captured_aggregate_sql())
     }
@@ -1461,7 +1473,13 @@ mod fact_table_roots {
         ] {
             let adapter = Arc::new(CapturingMockAdapter::new(vec![]));
             let res = Executor::new(schema.clone(), adapter.clone())
-                .execute_with_security(&document, None, &tenant_security_context("tenant-abc"))
+                .execute_with_security(
+                    &document,
+                    None,
+                    &crate::security::AdmittedCaller::for_test(
+                        (tenant_security_context("tenant-abc")).clone(),
+                    ),
+                )
                 .await;
             assert!(res.is_ok(), "{document}: {res:?}");
             let response = res.unwrap();
@@ -1513,7 +1531,13 @@ mod row_projection {
             .collect();
         let adapter = Arc::new(CapturingMockAdapter::new(vec![]).with_aggregate_rows(rows));
         let res = Executor::new(published_schema(), adapter.clone())
-            .execute_with_security(document, None, &tenant_security_context("tenant-abc"))
+            .execute_with_security(
+                document,
+                None,
+                &crate::security::AdmittedCaller::for_test(
+                    (tenant_security_context("tenant-abc")).clone(),
+                ),
+            )
             .await;
         (res, adapter.captured_aggregate_sql())
     }

@@ -218,11 +218,22 @@ async fn changelog_e2e_full_stack() {
     let writer = ctx(&[READ_ROLE, WRITE_ROLE]);
 
     // ── Cursor pagination: gap-free, numeric (not lexicographic) ordering ──
-    let page1 = executor.execute_with_security(&page_query(0, 20), None, &reader).await.unwrap();
+    let page1 = executor
+        .execute_with_security(
+            &page_query(0, 20),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(pks(&page1), (1..=20).collect::<Vec<_>>(), "page 1");
 
     let page2 = executor
-        .execute_with_security(&page_query(20, 20), None, &reader)
+        .execute_with_security(
+            &page_query(20, 20),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
         .await
         .unwrap();
     assert_eq!(pks(&page2), (21..=40).collect::<Vec<_>>(), "page 2");
@@ -231,7 +242,11 @@ async fn changelog_e2e_full_stack() {
     insert_rows(&adapter, SCHEMA, "Order", 10).await; // pk 51..60
 
     let page3 = executor
-        .execute_with_security(&page_query(40, 20), None, &reader)
+        .execute_with_security(
+            &page_query(40, 20),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -242,7 +257,11 @@ async fn changelog_e2e_full_stack() {
 
     // Numeric keyset proof: a cursor of 9 must NOT lexicographically exclude 10..60.
     let after9 = executor
-        .execute_with_security(&page_query(9, 1000), None, &reader)
+        .execute_with_security(
+            &page_query(9, 1000),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
         .await
         .unwrap();
     assert_eq!(pks(&after9), (10..=60).collect::<Vec<_>>(), "gt is numeric, not text");
@@ -254,7 +273,7 @@ async fn changelog_e2e_full_stack() {
                orderBy: [{field: pk_entity_change_log, direction: \"ASC\"}], limit: 100) \
                { pk_entity_change_log object_type } }",
             None,
-            &reader,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
         )
         .await
         .unwrap();
@@ -272,7 +291,7 @@ async fn changelog_e2e_full_stack() {
                 &upsert_vars(42),
             ),
             Some(&upsert_vars(42)),
-            &writer,
+            &fraiseql_core::security::AdmittedCaller::for_test(writer.clone()),
         )
         .await
         .unwrap();
@@ -280,7 +299,7 @@ async fn changelog_e2e_full_stack() {
         .execute_with_security(
             "{ transport_checkpoint(transport_name: \"sidecar-1\") { last_pk } }",
             None,
-            &reader,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
         )
         .await
         .unwrap();
@@ -295,7 +314,7 @@ async fn changelog_e2e_full_stack() {
                 &upsert_vars(100),
             ),
             Some(&upsert_vars(100)),
-            &writer,
+            &fraiseql_core::security::AdmittedCaller::for_test(writer.clone()),
         )
         .await
         .unwrap();
@@ -303,7 +322,7 @@ async fn changelog_e2e_full_stack() {
         .execute_with_security(
             "{ transport_checkpoint(transport_name: \"sidecar-1\") { last_pk } }",
             None,
-            &reader,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
         )
         .await
         .unwrap();
@@ -312,7 +331,13 @@ async fn changelog_e2e_full_stack() {
 
     // ── RBAC: missing read role → "not found" (enumeration prevention) ──
     let outsider = ctx(&["unrelated"]);
-    let denied = executor.execute_with_security(&page_query(0, 5), None, &outsider).await;
+    let denied = executor
+        .execute_with_security(
+            &page_query(0, 5),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(outsider.clone()),
+        )
+        .await;
     let derr = denied.unwrap_err().to_string();
     assert!(derr.contains("not found in schema"), "read denied without role, got: {derr}");
 
@@ -325,7 +350,7 @@ async fn changelog_e2e_full_stack() {
                 &upsert_vars(7),
             ),
             Some(&upsert_vars(7)),
-            &reader,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
         )
         .await;
     let werr = write_denied.unwrap_err().to_string();
@@ -360,8 +385,14 @@ async fn changelog_polls_see_new_rows_through_the_result_cache() {
     let reader = ctx(&[READ_ROLE]);
     let writer = ctx(&[READ_ROLE, WRITE_ROLE]);
 
-    let caught_up =
-        executor.execute_with_security(&page_query(3, 20), None, &reader).await.unwrap();
+    let caught_up = executor
+        .execute_with_security(
+            &page_query(3, 20),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(pks(&caught_up), Vec::<i64>::new(), "nothing after pk 3 yet");
 
     elsewhere
@@ -372,7 +403,14 @@ async fn changelog_polls_see_new_rows_through_the_result_cache() {
         ))
         .await
         .unwrap();
-    let next = executor.execute_with_security(&page_query(3, 20), None, &reader).await.unwrap();
+    let next = executor
+        .execute_with_security(
+            &page_query(3, 20),
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(pks(&next), vec![4], "the same cursor sees the row written after the last poll");
 
     // A checkpoint another server advanced is read as it is now, not as this one cached it.
@@ -385,11 +423,18 @@ async fn changelog_polls_see_new_rows_through_the_result_cache() {
                 &json!({ "transport_name": "sidecar-1", "last_pk": 3 }),
             ),
             Some(&json!({ "transport_name": "sidecar-1", "last_pk": 3 })),
-            &writer,
+            &fraiseql_core::security::AdmittedCaller::for_test(writer.clone()),
         )
         .await
         .unwrap();
-    let before = executor.execute_with_security(checkpoint, None, &reader).await.unwrap();
+    let before = executor
+        .execute_with_security(
+            checkpoint,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(before["data"]["transport_checkpoint"]["last_pk"].as_i64(), Some(3));
     elsewhere
         .execute_raw_query(&format!(
@@ -398,7 +443,14 @@ async fn changelog_polls_see_new_rows_through_the_result_cache() {
         ))
         .await
         .unwrap();
-    let after = executor.execute_with_security(checkpoint, None, &reader).await.unwrap();
+    let after = executor
+        .execute_with_security(
+            checkpoint,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(reader.clone()),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         after["data"]["transport_checkpoint"]["last_pk"].as_i64(),
         Some(4),

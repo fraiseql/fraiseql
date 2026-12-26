@@ -102,7 +102,15 @@ async fn graphql(
     let executor = Executor::with_config(schema, adapter.clone(), config);
     let document = &crate::runtime::executor::test_support::writing_each_variable(document, vars);
     let res = match principal {
-        Some(principal) => executor.execute_with_security(document, Some(vars), principal).await,
+        Some(principal) => {
+            executor
+                .execute_with_security(
+                    document,
+                    Some(vars),
+                    &crate::security::AdmittedCaller::for_test(principal.clone()),
+                )
+                .await
+        },
         None => executor.execute(document, Some(vars)).await,
     };
     Served {

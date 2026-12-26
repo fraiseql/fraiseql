@@ -245,7 +245,7 @@ async fn an_authenticated_text_sort_follows_the_request_locale() {
         executor.execute_with_security(
             "{ words(orderBy: [{field: word, direction: ASC}]) { word } }",
             None,
-            &ctx,
+            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
         ),
     )
     .await

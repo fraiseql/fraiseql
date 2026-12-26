@@ -118,13 +118,13 @@ pub enum CallRefusal {
 /// server installs it at serve time ([`FraiseQLFlightService::set_refusal_recorder`]), as
 /// it does the revocation check. A service with none records nothing.
 pub trait RefusalRecorder: Send + Sync {
-    /// Record `refusal` of a call from `address`, whose principal was `principal` when the
+    /// Record `refusal` of a call from `address`, by the user its credential named when the
     /// call had come that far.
     fn refused(
         &self,
         refusal: CallRefusal,
         address: &str,
-        principal: Option<&fraiseql_core::security::SecurityContext>,
+        user: Option<&fraiseql_core::security::AuthenticatedUser>,
     );
 }
 
@@ -190,7 +190,7 @@ pub trait QueryExecutor: Send + Sync {
         &self,
         query: &str,
         variables: Option<&serde_json::Value>,
-        security_context: &fraiseql_core::security::SecurityContext,
+        security_context: &fraiseql_core::security::AdmittedCaller,
         caller: &CallerAddress,
     ) -> Result<serde_json::Value, fraiseql_core::error::FraiseQLError>;
 }
@@ -296,17 +296,13 @@ pub struct FraiseQLFlightService {
     pub(crate) executor: Option<Arc<dyn QueryExecutor>>,
     /// Optional query result cache for improving throughput on repeated queries
     pub(crate) cache: Option<Arc<QueryCache>>,
-    /// Resolves a request subject's database identity before dispatch (#1349).
+    /// Admits a session's user: the principal it runs as, built and resolved by the
+    /// server's admission.
     ///
-    /// `Some` exactly when `[identity.enrichment]` is enabled. The resolver needs `sqlx`
-    /// and the unscoped enrichment pool, so it lives in `fraiseql-server`; this crate
-    /// holds the object-safe seam and the server installs it at serve time — the same
-    /// wiring point, and the same reason, as `set_executor` (#954).
-    ///
-    /// Until this existed, Flight was the one transport that built a principal and
-    /// dispatched it unresolved, so an enrichment-declaring deployment had its requests
-    /// refused by the engine's fail-closed backstop (#1336).
-    pub(crate) identity_enricher: Option<Arc<dyn fraiseql_core::security::IdentityEnricher>>,
+    /// Admission lives in `fraiseql-server`, so this crate holds the object-safe seam and
+    /// the server installs it at serve time — the same wiring point, and the same reason,
+    /// as `set_executor`. `None`: no session-authenticated call runs.
+    pub(crate) caller_admission: Option<Arc<dyn fraiseql_core::security::CallerAdmission>>,
     /// The token revocation check, installed at serve time when the server has a
     /// revocation store: the handshake and every session-authenticated call consult it,
     /// as `/graphql` does. `None`: no store, nothing to consult.

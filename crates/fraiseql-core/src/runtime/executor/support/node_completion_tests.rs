@@ -161,7 +161,12 @@ async fn a_node_read_is_answered_completed_through_the_body_entry() {
         display_name:     None,
     };
     let body = out_of_format()
-        .execute_operation_with_security_body(&document, None, &context, None)
+        .execute_operation_with_security_body(
+            &document,
+            None,
+            &crate::security::AdmittedCaller::for_test(context.clone()),
+            None,
+        )
         .await
         .unwrap();
     assert!(matches!(body, ResponseBody::Value(_)), "a node read was answered raw");

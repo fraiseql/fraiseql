@@ -130,7 +130,15 @@ async fn answers(executor: &Executor, document: &str, variables: Option<&Value>)
         text(executor.execute(document, variables).await),
         text(executor.execute_operation(document, variables, None).await),
         text(body),
-        text(executor.execute_with_security(document, variables, &principal()).await),
+        text(
+            executor
+                .execute_with_security(
+                    document,
+                    variables,
+                    &fraiseql_core::security::AdmittedCaller::for_test(principal().clone()),
+                )
+                .await,
+        ),
     ]
 }
 

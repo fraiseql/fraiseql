@@ -391,7 +391,13 @@ macro_rules! rig_or_skip {
 }
 
 async fn as_tenant_a(executor: &Executor, document: &str) -> Result<Value, FraiseQLError> {
-    executor.execute_with_security(document, None, &tenant_a()).await
+    executor
+        .execute_with_security(
+            document,
+            None,
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
+        )
+        .await
 }
 
 const ORDERS_WITH_SHIPMENT: &str = "{ orders { id shipment { label } } }";
@@ -503,7 +509,11 @@ async fn control_entities_reads_the_type_under_its_own_scope() {
             "representations": [{ "__typename": "Shipment", "id": id }],
         });
         let out = executor
-            .execute_with_security(document, Some(&vars), &tenant_a())
+            .execute_with_security(
+                document,
+                Some(&vars),
+                &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
+            )
             .await
             .unwrap();
         assert_eq!(out["data"]["_entities"], expected, "{id}: {out}");
@@ -528,7 +538,12 @@ fn rest_orders(executor: &Executor) -> QueryMatch {
 async fn a_rest_selection_serves_another_tenants_embedded_document_as_null() {
     let (executor, _) = rig_or_skip!(SERVED);
     let out = executor
-        .execute_query_direct(&rest_orders(&executor), None, Some(&tenant_a()), None)
+        .execute_query_direct(
+            &rest_orders(&executor),
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone())),
+            None,
+        )
         .await
         .unwrap();
     let labels: Vec<Value> = out["data"]["orders"]
@@ -546,7 +561,11 @@ async fn a_rest_selection_serves_another_tenants_embedded_document_as_null() {
 async fn a_streamed_rest_selection_of_an_embedded_scoped_document_is_refused() {
     let (executor, _) = rig_or_skip!(SERVED);
     match executor
-        .stream_query_direct(rest_orders(&executor), None, Some(tenant_a()))
+        .stream_query_direct(
+            rest_orders(&executor),
+            None,
+            Some(fraiseql_core::security::AdmittedCaller::for_test(tenant_a())),
+        )
         .await
     {
         Err(FraiseQLError::Unsupported { .. }) => {},
@@ -569,7 +588,13 @@ async fn a_subscription_to_the_type_suppresses_another_tenants_event() {
     let document =
         fraiseql_core::graphql::parse_query("subscription { shipmentChanged { id label } }")
             .unwrap();
-    let plan = executor.plan_subscription(&document, None, Some(&tenant_a())).unwrap();
+    let plan = executor
+        .plan_subscription(
+            &document,
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(tenant_a())),
+        )
+        .unwrap();
     assert!(plan.read("2").await.unwrap().is_none(), "read tenant B's shipment");
     let own = plan.read("1").await.unwrap().expect("tenant A reads its own shipment");
     assert!(plan.deliver(&own, false).is_some(), "tenant A's own shipment is delivered");
@@ -578,7 +603,12 @@ async fn a_subscription_to_the_type_suppresses_another_tenants_event() {
 #[tokio::test]
 async fn a_type_stream_suppresses_another_tenants_event() {
     let (executor, _) = rig_or_skip!(SERVED);
-    let plan = executor.plan_type_stream("Shipment", Some(&tenant_a())).unwrap();
+    let plan = executor
+        .plan_type_stream(
+            "Shipment",
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(tenant_a())),
+        )
+        .unwrap();
     assert!(plan.read("2").await.unwrap().is_none(), "streamed tenant B's shipment");
     assert!(plan.read("1").await.unwrap().is_some(), "tenant A's own shipment is streamed");
 }
@@ -590,7 +620,13 @@ async fn a_subscription_serves_another_tenants_embedded_document_as_null() {
         "subscription { orderChanged { id shipment { label } } }",
     )
     .unwrap();
-    let plan = executor.plan_subscription(&document, None, Some(&tenant_a())).unwrap();
+    let plan = executor
+        .plan_subscription(
+            &document,
+            None,
+            Some(&fraiseql_core::security::AdmittedCaller::for_test(tenant_a())),
+        )
+        .unwrap();
     let order_2 = plan.read("2").await.unwrap().expect("tenant A reads its order 2");
     let served = plan.deliver(&order_2, false).expect("tenant A's order is delivered");
     assert_eq!(served.data, json!({ "id": 2, "shipment": null }));
@@ -617,7 +653,7 @@ async fn an_aggregate_cannot_group_by_an_embedded_scoped_document() {
         .execute_with_security(
             &written(&format!("{{ {} {{ shipment count }} }}", aggregate_root()), &vars),
             Some(&vars),
-            &tenant_a(),
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
         )
         .await;
     assert!(matches!(out, Err(FraiseQLError::Authorization { .. })), "{out:?}");
@@ -634,7 +670,7 @@ async fn a_window_cannot_select_an_embedded_scoped_document() {
         .execute_with_security(
             &written(&format!("{{ {} }}", window_root()), &vars),
             Some(&vars),
-            &tenant_a(),
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
         )
         .await;
     assert!(matches!(out, Err(FraiseQLError::Authorization { .. })), "{out:?}");
@@ -649,7 +685,7 @@ async fn an_aggregate_cannot_group_by_a_key_inside_an_embedded_scoped_document()
         .execute_with_security(
             &written(&format!("{{ {} {{ lbl count }} }}", aggregate_root()), &vars),
             Some(&vars),
-            &tenant_a(),
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
         )
         .await;
     assert!(matches!(out, Err(FraiseQLError::Authorization { .. })), "{out:?}");
@@ -666,7 +702,7 @@ async fn a_window_cannot_select_a_key_inside_an_embedded_scoped_document() {
         .execute_with_security(
             &written(&format!("{{ {} }}", window_root()), &vars),
             Some(&vars),
-            &tenant_a(),
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
         )
         .await;
     assert!(matches!(out, Err(FraiseQLError::Authorization { .. })), "{out:?}");
@@ -681,7 +717,7 @@ async fn control_an_aggregate_over_the_fact_table_is_served() {
         .execute_with_security(
             &written(&format!("{{ {} {{ count }} }}", aggregate_root()), &vars),
             Some(&vars),
-            &tenant_a(),
+            &fraiseql_core::security::AdmittedCaller::for_test(tenant_a().clone()),
         )
         .await
         .unwrap();

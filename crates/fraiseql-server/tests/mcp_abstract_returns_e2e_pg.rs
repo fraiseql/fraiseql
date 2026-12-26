@@ -526,7 +526,10 @@ async fn call_as(
             schema:           &schema,
             executor:         &executor,
             config:           &config,
-            security_context: caller,
+            security_context: caller
+                .cloned()
+                .map(fraiseql_core::security::AdmittedCaller::for_test)
+                .as_ref(),
             error_sanitizer:  &sanitizer,
             charge_cost:      None,
         },

@@ -109,7 +109,15 @@ async fn refusals(executor: &Executor, document: &str) -> Vec<Result<String, Str
     vec![
         refusal(executor.execute(document, None).await),
         refusal(body),
-        refusal(executor.execute_with_security(document, None, &principal()).await),
+        refusal(
+            executor
+                .execute_with_security(
+                    document,
+                    None,
+                    &fraiseql_core::security::AdmittedCaller::for_test(principal().clone()),
+                )
+                .await,
+        ),
     ]
 }
 

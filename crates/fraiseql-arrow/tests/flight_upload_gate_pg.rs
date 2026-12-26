@@ -168,7 +168,10 @@ fn session_token() -> String {
 }
 
 /// Serve `service` on an ephemeral port; returns the endpoint URL.
-async fn serve(service: FraiseQLFlightService) -> String {
+async fn serve(mut service: FraiseQLFlightService) -> String {
+    // The stand-in for the server's admission, installed as the server installs its own
+    // before it serves Flight.
+    service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
