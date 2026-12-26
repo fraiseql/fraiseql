@@ -50,8 +50,6 @@ const STEPS: &[(&str, Routed)] = &[
     // The admitter a transport mounted beside the server holds: each step is one above.
     ("authenticate_bearer", Delegates("bearer::authenticate")),
     ("identify_call", Delegates("identify_from")),
-    // `/ws` mounted without the application identifies a subscription's principal.
-    ("enrich_for_policy", Delegates("identify_from")),
     // A caller stored with deferred work, identified again when the work runs.
     ("identify_stored", Delegates("identify_from")),
 ];

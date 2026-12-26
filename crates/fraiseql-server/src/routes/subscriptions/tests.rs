@@ -37,7 +37,7 @@ fn state(suspended: bool, domains: &[(&str, &str)]) -> SubscriptionState {
         app.domain_registry().register(host, *key);
     }
     let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-    SubscriptionState::new(manager).with_app(app.with_tenant_registry(Arc::new(registry)))
+    SubscriptionState::new(manager, app.with_tenant_registry(Arc::new(registry)))
 }
 
 /// A minimal `SecurityContext` carrying a JWT `tenant_id`.
@@ -79,7 +79,7 @@ fn admitted(
     h: &HeaderMap,
 ) -> Result<Option<String>, Refusal> {
     admit_upgrade(state, ctx, h, crate::admission::Origin::default())
-        .map(|tenant| tenant.and_then(|tenant| tenant.key().map(str::to_owned)))
+        .map(|tenant| tenant.key().map(str::to_owned))
 }
 
 #[test]
@@ -126,12 +126,12 @@ fn no_tenant_sources_and_no_host_is_misdirected() {
 #[test]
 fn no_tenant_sources_on_a_default_host_resolves_to_none() {
     let mut subscriptions = state(false, &[]);
-    let app = subscriptions.app.take().unwrap();
+    let app = subscriptions.app.clone();
     let domains = crate::tenancy::key::DomainRegistry::with_default_hosts(
         crate::server_config::UnmappedHost::Refuse,
         std::iter::once("api.example.com".to_string()).collect(),
     );
-    subscriptions.app = Some(app.with_domain_registry(Arc::new(domains)));
+    subscriptions.app = app.with_domain_registry(Arc::new(domains));
     let resolved =
         admitted(&subscriptions, None, &headers(&[("Host", "API.example.com.:443")])).unwrap();
     assert!(resolved.is_none());
@@ -172,8 +172,7 @@ fn the_upgrade_holds_no_permit_once_admitted() {
         },
     );
     let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-    let state =
-        SubscriptionState::new(manager).with_app(app.with_tenant_registry(Arc::new(registry)));
+    let state = SubscriptionState::new(manager, app.with_tenant_registry(Arc::new(registry)));
     let h = headers(&[("X-Tenant-ID", "foo")]);
     for _ in 0..2 {
         assert_eq!(admitted(&state, None, &h).unwrap().as_deref(), Some("foo"));
@@ -300,6 +299,37 @@ mod row_visibility_596 {
         assert_eq!(map.len(), 1);
     }
 
+    /// An application over `schema` whose subjects resolve against `resolver`.
+    #[cfg(feature = "auth")]
+    fn resolving_app(
+        resolver: crate::identity::IdentityResolver,
+        schema: CompiledSchema,
+    ) -> AppState {
+        AppState::new(Arc::new(Executor::new(schema, Arc::new(FailingAdapter::new()))))
+            .with_identity_resolver(Arc::new(resolver))
+    }
+
+    /// The owner conditions `principal` subscribes to `orderUpdated` under: identified as
+    /// the upgrade identifies it, then derived as the subscribe derives them.
+    #[cfg(feature = "auth")]
+    async fn subscribed(
+        state: &SubscriptionState,
+        principal: SecurityContext,
+    ) -> Result<Vec<(String, serde_json::Value)>, String> {
+        let caller = crate::admission::identify(
+            &state.app,
+            &HeaderMap::new(),
+            None,
+            Some(principal),
+            &crate::admission::AdmissionPolicy::SUBSCRIPTION,
+        )
+        .await
+        .map_err(|refusal| format!("the upgrade is refused: {refusal:?}"))?
+        .into_caller();
+        resolve_subscription_rls(state, None, "orderUpdated", caller.as_deref())
+            .map_err(|error| format!("the subscription is refused: {error:?}"))
+    }
+
     /// #1858: a role the actor table grants reaches `/ws`'s `bypass_roles`, so the
     /// application table can lift a subscription's owner filter. A subject the table
     /// does not grant the role to stays owner-scoped.
@@ -323,23 +353,22 @@ mod row_visibility_596 {
         };
 
         let state_granting = |role: serde_json::Value| {
-            let identity = crate::identity::RequestIdentity::default()
-                .with_resolver(Arc::new(crate::identity::tests::resolver_granting_roles(role)));
-            identity.refresh_role_names(&schema);
             let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-            SubscriptionState::new(manager)
+            let app = resolving_app(
+                crate::identity::tests::resolver_granting_roles(role),
+                schema.clone(),
+            );
+            SubscriptionState::new(manager, app)
                 .with_live_subscription_policies(Some(Arc::clone(&policies)))
-                .with_identity(identity)
         };
         let alice = principal("alice", &[], &[]);
 
         let dispatcher = state_granting(serde_json::json!("dispatcher"));
-        let lifted =
-            resolve_subscription_rls(&dispatcher, None, "orderUpdated", Some(&alice)).await;
+        let lifted = subscribed(&dispatcher, alice.clone()).await;
         assert_eq!(lifted.expect("bypass → ok"), Vec::new(), "the table's role bypasses");
 
         let viewer = state_granting(serde_json::json!("viewer"));
-        let scoped = resolve_subscription_rls(&viewer, None, "orderUpdated", Some(&alice)).await;
+        let scoped = subscribed(&viewer, alice).await;
         assert_eq!(
             scoped.expect("a resolvable identity → ok"),
             vec![("owner_id".to_string(), serde_json::json!("a-1"))],
@@ -361,10 +390,11 @@ mod row_visibility_596 {
         let live: LiveSubscriptionPolicies = Arc::new(move || live_swap_reader.load_full());
 
         let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-        let state = SubscriptionState::new(manager).with_live_subscription_policies(Some(live));
+        let state = SubscriptionState::new(manager, AppState::new(executor()))
+            .with_live_subscription_policies(Some(live));
 
         // Before the reload: no policy → unscoped (deliver-all), even for an anonymous sub.
-        let before = resolve_subscription_rls(&state, None, "orderUpdated", None).await;
+        let before = resolve_subscription_rls(&state, None, "orderUpdated", None);
         assert_eq!(before.expect("no policy → ok"), Vec::new());
 
         // Reload adds a policy for orderUpdated.
@@ -374,7 +404,7 @@ mod row_visibility_596 {
 
         // A NEW anonymous subscription now sees the added policy → refused (fail-closed),
         // NOT deliver-all. This is the layer-1 guarantee that closes the fail-open window.
-        let after = resolve_subscription_rls(&state, None, "orderUpdated", None).await;
+        let after = resolve_subscription_rls(&state, None, "orderUpdated", None);
         assert!(
             after.is_err(),
             "a hot-reloaded policy must apply to new subscriptions (fail-closed): {after:?}"
@@ -392,12 +422,12 @@ mod row_visibility_596 {
         let live_empty: LiveSubscriptionPolicies = Arc::new(|| Arc::new(HashMap::new()));
 
         let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-        let state = SubscriptionState::new(manager)
+        let state = SubscriptionState::new(manager, AppState::new(executor()))
             .with_subscription_policies(Arc::new(snapshot))
             .with_live_subscription_policies(Some(live_empty));
 
         // The live (empty) source wins over the snapshot → unscoped, not the snapshot's refuse.
-        let r = resolve_subscription_rls(&state, None, "orderUpdated", None).await;
+        let r = resolve_subscription_rls(&state, None, "orderUpdated", None);
         assert_eq!(
             r.expect("live source removed the policy → unscoped"),
             Vec::new(),
@@ -412,13 +442,14 @@ mod row_visibility_596 {
         let mut snapshot = HashMap::new();
         snapshot.insert("orderUpdated".to_string(), policy());
         let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-        let state = SubscriptionState::new(manager).with_subscription_policies(Arc::new(snapshot));
+        let state = SubscriptionState::new(manager, AppState::new(executor()))
+            .with_subscription_policies(Arc::new(snapshot));
 
-        let r = resolve_subscription_rls(&state, None, "orderUpdated", None).await;
+        let r = resolve_subscription_rls(&state, None, "orderUpdated", None);
         assert!(r.is_err(), "snapshot policy still fails closed for an anonymous sub: {r:?}");
     }
 
-    /// A subscription scoped by the actor the resolver maps the subject to.
+    /// A subscription scoped by the actor the application's resolver maps the subject to.
     #[cfg(feature = "auth")]
     fn resolving_against(resolver: crate::identity::IdentityResolver) -> SubscriptionState {
         let mut snapshot = HashMap::new();
@@ -430,14 +461,11 @@ mod row_visibility_596 {
             },
         );
         let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-        SubscriptionState::new(manager)
+        SubscriptionState::new(manager, resolving_app(resolver, CompiledSchema::default()))
             .with_subscription_policies(Arc::new(snapshot))
-            .with_identity(
-                crate::identity::RequestIdentity::default().with_resolver(Arc::new(resolver)),
-            )
     }
 
-    /// The subscriber's owner is the actor the resolver maps it to at subscribe time.
+    /// The subscriber's owner is the actor the resolver maps it to when it connects.
     #[cfg(feature = "auth")]
     #[tokio::test]
     async fn a_resolved_subscriber_is_scoped_to_the_actor_it_resolves_to() {
@@ -446,7 +474,7 @@ mod row_visibility_596 {
             ("actor_role", serde_json::json!("viewer")),
         ]));
         let alice = principal("alice", &[], &[]);
-        let scoped = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
+        let scoped = subscribed(&state, alice).await;
         assert_eq!(
             scoped.expect("a resolved subject → ok"),
             vec![("owner_id".to_string(), serde_json::json!("a-1"))]
@@ -460,7 +488,7 @@ mod row_visibility_596 {
     async fn a_subject_the_resolver_denies_is_refused_a_scoped_subscription() {
         let state = resolving_against(crate::identity::tests::resolver_returning(&[]));
         let alice = principal("alice", &[], &[]);
-        let refused = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
+        let refused = subscribed(&state, alice).await;
         assert!(refused.is_err(), "a denied subject is refused: {refused:?}");
     }
 
@@ -471,12 +499,12 @@ mod row_visibility_596 {
     async fn a_resolver_outage_refuses_a_scoped_subscription() {
         let state = resolving_against(crate::identity::tests::resolver_unavailable());
         let alice = principal("alice", &[], &[]);
-        let refused = resolve_subscription_rls(&state, None, "orderUpdated", Some(&alice)).await;
+        let refused = subscribed(&state, alice).await;
         assert!(refused.is_err(), "an outage refuses: {refused:?}");
     }
 
-    /// A subject the resolver denies, or cannot answer for, at subscribe time is refused
-    /// the subscription whatever roles it carries, as `/graphql` refuses its request. The
+    /// A subject the resolver denies, or cannot answer for, is refused the subscription
+    /// whatever roles it carries, as `/graphql` refuses its request. The
     /// control: the same principal, resolved, holds the policy's every-row role.
     #[cfg(feature = "auth")]
     #[tokio::test]
@@ -487,8 +515,7 @@ mod row_visibility_596 {
             (crate::identity::tests::resolver_unavailable(), "outage"),
         ] {
             let state = resolving_against(resolver);
-            let refused =
-                resolve_subscription_rls(&state, None, "orderUpdated", Some(&admin)).await;
+            let refused = subscribed(&state, admin.clone()).await;
             assert!(refused.is_err(), "{what}: {refused:?}");
         }
 
@@ -496,7 +523,7 @@ mod row_visibility_596 {
             ("actor_id", serde_json::json!("a-1")),
             ("actor_role", serde_json::json!("viewer")),
         ]));
-        let every_row = resolve_subscription_rls(&state, None, "orderUpdated", Some(&admin)).await;
+        let every_row = subscribed(&state, admin).await;
         assert_eq!(every_row.expect("resolved → ok"), Vec::new(), "the role sees every row");
     }
 }
@@ -1030,7 +1057,7 @@ mod structural_limits {
         let live = live.map(|executor| -> crate::routes::subscriptions::LiveExecutor {
             Arc::new(move || Arc::clone(&executor))
         });
-        let state = SubscriptionState::new(manager).with_app(app).with_live_executor(live);
+        let state = SubscriptionState::new(manager, app).with_live_executor(live);
         let app = axum::Router::new()
             .route("/ws", axum::routing::get(subscription_handler))
             .with_state(state);
@@ -1302,7 +1329,7 @@ mod recheck_scoping {
     use super::*;
     use crate::{
         identity::{
-            IdentityResolver, RequestIdentity,
+            IdentityResolver,
             tests::{SwitchableRole, flush_subject, switchable_roles_resolver},
         },
         middleware::oidc_auth::AuthUser,
@@ -1378,19 +1405,16 @@ mod recheck_scoping {
             schema.clone(),
             Arc::new(FailingAdapter::new().answering_by_id().with_response("v_order", rows)),
         ));
-        let identity = RequestIdentity::default().with_resolver(Arc::clone(&resolver));
-        identity.refresh_role_names(&schema);
         let policies = Arc::new(build_subscription_policies(&schema));
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
         let planner = Arc::clone(&executor);
-        let state = SubscriptionState::new(Arc::clone(&manager))
-            .with_app(
-                AppState::new(Arc::clone(&executor)).with_identity_resolver(Arc::clone(&resolver)),
-            )
-            .with_identity(identity)
-            .with_live_subscription_policies(Some(Arc::new(move || Arc::clone(&policies))))
-            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
-            .with_auth_recheck_interval(Duration::from_millis(50));
+        let state = SubscriptionState::new(
+            Arc::clone(&manager),
+            AppState::new(Arc::clone(&executor)).with_identity_resolver(Arc::clone(&resolver)),
+        )
+        .with_live_subscription_policies(Some(Arc::new(move || Arc::clone(&policies))))
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+        .with_auth_recheck_interval(Duration::from_millis(50));
         let rechecks = state.rechecks_done.subscribe();
         let user = AuthenticatedUser {
             user_id:      UserId::new(SUBJECT),
@@ -1632,22 +1656,18 @@ mod recheck_scoping {
                 schema.clone(),
                 Arc::new(FailingAdapter::new().answering_by_id().with_response("v_order", rows)),
             ));
-            let identity = RequestIdentity::default().with_resolver(Arc::clone(&resolver));
-            identity.refresh_role_names(&schema);
             let policies = Arc::new(build_subscription_policies(&schema));
             let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
             let planner = Arc::clone(&executor);
             let (reload, reloads) = tokio::sync::watch::channel(0);
-            let state = SubscriptionState::new(Arc::clone(&manager))
-                .with_app(
-                    AppState::new(Arc::clone(&executor))
-                        .with_identity_resolver(Arc::clone(&resolver)),
-                )
-                .with_identity(identity)
-                .with_live_subscription_policies(Some(Arc::new(move || Arc::clone(&policies))))
-                .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
-                .with_policy_reload(Some(reloads))
-                .with_auth_recheck_interval(recheck);
+            let state = SubscriptionState::new(
+                Arc::clone(&manager),
+                AppState::new(Arc::clone(&executor)).with_identity_resolver(Arc::clone(&resolver)),
+            )
+            .with_live_subscription_policies(Some(Arc::new(move || Arc::clone(&policies))))
+            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+            .with_policy_reload(Some(reloads))
+            .with_auth_recheck_interval(recheck);
             let user = AuthenticatedUser {
                 user_id:      UserId::new(SUBJECT),
                 scopes:       vec![],
@@ -1958,7 +1978,7 @@ mod unauthenticated_upgrades {
 
     fn subscription_state() -> SubscriptionState {
         let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
-        SubscriptionState::new(manager)
+        SubscriptionState::new(manager, AppState::new(executor()))
     }
 
     /// One account, whose secret is `s3cret`, read from `x-api-key`.
@@ -2030,6 +2050,74 @@ mod unauthenticated_upgrades {
     }
 }
 
+/// An upgrade's principal is identified as a `/graphql` request's is, before a connection
+/// is opened: a subject the resolver denies, or cannot answer for, is refused the upgrade
+/// with `/graphql`'s status, not served until a subscribe refuses it.
+#[cfg(feature = "auth")]
+mod identified_upgrades {
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+    use super::*;
+    use crate::{
+        identity::{
+            IdentityResolver,
+            tests::{resolver_returning, resolver_unavailable},
+        },
+        middleware::{
+            oidc_auth::AuthUser,
+            stream_auth::closes::{HOUR, bearer},
+        },
+        routes::subscriptions::subscription_handler,
+    };
+
+    /// The status `/ws` answers an authenticated upgrade with, its subject resolved by
+    /// `resolver`.
+    async fn upgrade_resolved_by(resolver: IdentityResolver) -> u16 {
+        let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::default())));
+        let app = AppState::new(executor()).with_identity_resolver(Arc::new(resolver));
+        let router = axum::Router::new()
+            .route("/ws", axum::routing::get(subscription_handler))
+            .layer(axum::Extension(AuthUser(bearer(HOUR))))
+            .with_state(SubscriptionState::new(manager, app));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let request = format!("ws://{addr}/ws").into_client_request().unwrap();
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((_, response)) => response.status().as_u16(),
+            Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+            Err(other) => panic!("no answer to the upgrade: {other:?}"),
+        }
+    }
+
+    /// The control: a subject the resolver answers for is served.
+    #[tokio::test]
+    async fn a_subject_the_resolver_answers_for_is_served() {
+        let resolver = resolver_returning(&[
+            ("actor_id", serde_json::json!("a-1")),
+            ("actor_role", serde_json::json!("viewer")),
+        ]);
+        assert_eq!(upgrade_resolved_by(resolver).await, 101);
+    }
+
+    #[tokio::test]
+    async fn a_subject_the_resolver_denies_is_refused_the_upgrade() {
+        assert_eq!(upgrade_resolved_by(resolver_returning(&[])).await, 403);
+    }
+
+    #[tokio::test]
+    async fn a_subject_the_resolver_cannot_answer_for_is_refused_the_upgrade() {
+        assert_eq!(upgrade_resolved_by(resolver_unavailable()).await, 503);
+    }
+}
+
 /// A connection closed because its principal may no longer be served is recorded once, at
 /// `recheck`: an expired token at a re-check, before a client message and at delivery as
 /// `auth_failure`, a revoked one as `auth_failure`, a subject identified as no one as
@@ -2042,7 +2130,6 @@ mod stream_closes {
         fraiseql_time::jiff::SignedDuration,
         runtime::subscription::{SubscriptionEvent, SubscriptionOperation},
         schema::{FieldDefinition, FieldType, SubscriptionDefinition, TypeDefinition},
-        security::EnrichmentOutcome,
     };
     use futures::{SinkExt, StreamExt};
     use serde_json::{Value, json};
@@ -2077,8 +2164,6 @@ mod stream_closes {
         expires_in: SignedDuration,
         /// The revocation store the re-check consults, with the token's claims.
         revocation: Option<Arc<TokenRevocationManager>>,
-        /// Whether the connection has application state to identify its subject with.
-        app:        bool,
         recheck:    Duration,
     }
 
@@ -2099,13 +2184,10 @@ mod stream_closes {
         let executor = Arc::new(Executor::new(schema.clone(), Arc::new(FailingAdapter::new())));
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema)));
         let planner = Arc::clone(&executor);
-        let mut state = SubscriptionState::new(Arc::clone(&manager))
+        let state = SubscriptionState::new(Arc::clone(&manager), AppState::new(executor))
             .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
             .with_revocation_manager(serving.revocation.clone())
             .with_auth_recheck_interval(serving.recheck);
-        if serving.app {
-            state = state.with_app(AppState::new(executor));
-        }
         let mut app = axum::Router::new()
             .route("/ws", axum::routing::get(subscription_handler))
             .layer(axum::Extension(AuthUser(bearer(serving.expires_in))));
@@ -2213,7 +2295,6 @@ mod stream_closes {
         let served = serve(Serving {
             expires_in: SignedDuration::from_millis(500),
             revocation: None,
-            app:        true,
             recheck:    OFTEN,
         })
         .await;
@@ -2230,7 +2311,6 @@ mod stream_closes {
         let served = serve(Serving {
             expires_in: HOUR,
             revocation: Some(revoked().await),
-            app:        true,
             recheck:    OFTEN,
         })
         .await;
@@ -2243,27 +2323,6 @@ mod stream_closes {
         assert!(context.contains("peer_ip=\"127.0.0.1\""), "{context}");
     }
 
-    /// A principal nothing can identify again, on a connection with no application state,
-    /// is identified as no one at the next re-check; recorded from the address a request
-    /// with no peer is named by, as no application state names the connection's.
-    #[tokio::test]
-    async fn a_subject_identified_as_no_one_is_recorded_at_the_recheck_that_closes() {
-        let served = serve(Serving {
-            expires_in: HOUR,
-            revocation: None,
-            app:        false,
-            recheck:    OFTEN,
-        })
-        .await;
-        let mut socket = acknowledged(&served).await;
-        assert_eq!(
-            closed(&mut socket).await,
-            (4403, EnrichmentOutcome::DENIED_MESSAGE.to_string())
-        );
-        let context = take_the_close("admission_refused", EnrichmentOutcome::DENIED_MESSAGE);
-        assert!(context.contains("peer_ip=\"unknown\""), "{context}");
-    }
-
     /// A client message on an expired token closes the connection before it is served:
     /// the subscription after the acknowledgement.
     #[tokio::test]
@@ -2271,7 +2330,6 @@ mod stream_closes {
         let served = serve(Serving {
             expires_in: -HOUR,
             revocation: None,
-            app:        true,
             recheck:    NEVER,
         })
         .await;
@@ -2294,7 +2352,6 @@ mod stream_closes {
         let served = serve(Serving {
             expires_in,
             revocation: None,
-            app: true,
             recheck: NEVER,
         })
         .await;
@@ -2313,7 +2370,6 @@ mod stream_closes {
         let served = serve(Serving {
             expires_in: HOUR,
             revocation: Some(unrevoked()),
-            app:        true,
             recheck:    OFTEN,
         })
         .await;

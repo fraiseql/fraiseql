@@ -16,7 +16,7 @@
 //! // Requires: running server with initialized subscription manager.
 //! use fraiseql_server::routes::subscriptions::{subscription_handler, SubscriptionState};
 //!
-//! let state = SubscriptionState::new(subscription_manager);
+//! let state = SubscriptionState::new(subscription_manager, app_state);
 //!
 //! let app = Router::new()
 //!     .route("/ws", get(subscription_handler))
@@ -161,10 +161,9 @@ pub struct SubscriptionState {
     /// Maximum subscriptions per connection (`None` = unlimited).
     pub max_subscriptions_per_connection: Option<u32>,
     /// What an upgrade and each subscription are admitted through, as a `/graphql`
-    /// request is: the tenant the connection runs as, its registration, suspension and
-    /// quotas, and each subscription's cost. `None` in a harness that mounts no
-    /// application: the connection then runs as no tenant.
-    pub app: Option<AppState>,
+    /// request is: the principal identified, the tenant the connection runs as, its
+    /// registration, suspension and quotas, and each subscription's document and cost.
+    pub app: AppState,
     /// Refuse an upgrade that resolved no principal.
     pub require_auth: bool,
     /// Optional operation-level authorizer (#422). When set, each subscription is
@@ -201,13 +200,6 @@ pub struct SubscriptionState {
     /// executor: a subscription is then refused, as one its plan refuses is, and § 5.8.2
     /// reads `live_schema`.
     pub live_executor: Option<LiveExecutor>,
-    /// What the connection's `SecurityContext` resolves against at subscribe time (only
-    /// for policy-declaring subscriptions): the enriched-identity resolver (#539), so the
-    /// `fraiseql.enriched.*` owner field is server-resolved, never client-asserted, and
-    /// the assigned roles (#1632), which a policy's bypass roles are matched against.
-    /// Without a resolver a policy-declaring subscription fails closed.
-    #[cfg(feature = "auth")]
-    pub identity: crate::identity::RequestIdentity,
     /// Service-account authenticator (ADR-0018). The auth layer in front of `/ws` admits
     /// a service account as itself (#1650); this lets the handler refuse an upgrade
     /// that carries a secret no account matched rather than serve it anonymously.
@@ -254,13 +246,14 @@ pub struct SubscriptionState {
 }
 
 impl SubscriptionState {
-    /// Create new subscription state.
-    pub fn new(manager: Arc<SubscriptionManager>) -> Self {
+    /// Create the subscription state of `app`: its upgrades and subscriptions are
+    /// admitted through it, as its `/graphql` requests are.
+    pub fn new(manager: Arc<SubscriptionManager>, app: AppState) -> Self {
         Self {
             manager,
             lifecycle: Arc::new(crate::subscriptions::lifecycle::NoopLifecycle),
             max_subscriptions_per_connection: None,
-            app: None,
+            app,
             require_auth: false,
             authorizer: None,
             tenant_status_source: None,
@@ -268,8 +261,6 @@ impl SubscriptionState {
             live_subscription_policies: None,
             live_schema: None,
             live_executor: None,
-            #[cfg(feature = "auth")]
-            identity: crate::identity::RequestIdentity::default(),
             service_account_authenticator: None,
             policy_reload: None,
             drain: None,
@@ -397,16 +388,6 @@ impl SubscriptionState {
         self
     }
 
-    /// Install what a principal resolves against (#539, #1632) when it derives
-    /// row-visibility owner boundaries at subscribe time. Without a resolver,
-    /// policy-declaring subscriptions stay fail-closed (refused).
-    #[cfg(feature = "auth")]
-    #[must_use]
-    pub fn with_identity(mut self, identity: crate::identity::RequestIdentity) -> Self {
-        self.identity = identity;
-        self
-    }
-
     /// Install the tenant-status source (M-tenant-ws-suspended). When set, new
     /// subscriptions for a suspended tenant are rejected and event delivery to a
     /// suspended tenant is paused. Typically the `TenantExecutorRegistry`.
@@ -426,13 +407,6 @@ impl SubscriptionState {
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: Option<Arc<dyn Authorizer>>) -> Self {
         self.authorizer = authorizer;
-        self
-    }
-
-    /// Install the application the upgrade and each subscription are admitted through.
-    #[must_use]
-    pub fn with_app(mut self, app: AppState) -> Self {
-        self.app = Some(app);
         self
     }
 
@@ -482,10 +456,9 @@ pub fn build_subscription_policies(schema: &CompiledSchema) -> HashMap<String, S
 /// - `Ok(vec![])` — the subscription declares no policy (back-compat) **or** the principal holds a
 ///   bypass role (full visibility);
 /// - `Ok(vec![(owner_field, identity_value)])` — a scoped subscriber sees only its rows;
-/// - `Err(error)` — the policy applies but the identity is unresolvable, or (on a `/ws` mounted
-///   without the application) the identity resolver refuses the subject; the caller **refuses** the
+/// - `Err(error)` — the policy applies but the identity is unresolvable; the caller **refuses** the
 ///   subscription (fail-closed, never deliver-all).
-async fn resolve_subscription_rls(
+fn resolve_subscription_rls(
     state: &SubscriptionState,
     tenant_executor: Option<&fraiseql_core::runtime::Executor>,
     subscription_name: &str,
@@ -508,24 +481,10 @@ async fn resolve_subscription_rls(
     };
 
     // The owner boundary derives from the server-resolved `fraiseql.enriched.*` namespace,
-    // never a client claim. With the application mounted, `principal` is the subject as
-    // admission identified it for this subscription. Without it, the principal is identified
-    // here, for policy-declaring subscriptions only, so unscoped streams pay nothing. A
-    // subject the resolver denies, or cannot answer for, is refused either way, before any
-    // role is read; an identity with no owner field refuses at derivation (fail-closed).
-    #[cfg(feature = "auth")]
-    let identified = match state.app {
-        Some(_) => None,
-        None => crate::admission::enrich_for_policy(&state.identity, principal)
-            .await
-            .map_err(|refusal| refusal_error(&refusal))?,
-    };
-    #[cfg(feature = "auth")]
-    let effective = identified.as_ref().or(principal);
-    #[cfg(not(feature = "auth"))]
-    let effective = principal;
-
-    derive_policy_conditions(policy, effective)
+    // never a client claim: `principal` is the subject as admission identified it for this
+    // subscription, which refused a subject the resolver denies or cannot answer for. An
+    // identity with no owner field refuses at derivation (fail-closed).
+    derive_policy_conditions(policy, principal)
         .map_err(|reason| GraphQLError::with_code(reason, "SUBSCRIPTION_REFUSED"))
 }
 
@@ -614,34 +573,30 @@ pub async fn subscription_handler(
     // The principal as authenticated is kept too: the periodic re-check identifies it
     // again, so a subject the resolver no longer admits stops being served.
     let authenticated = security_context.clone();
-    let mut origin = crate::admission::Origin::new(String::new(), security_context.as_ref());
-    let security_context = match state.app.as_ref() {
-        Some(app) => match crate::admission::identify(
-            app,
-            &headers,
-            peer,
-            security_context,
-            &crate::admission::AdmissionPolicy::SUBSCRIPTION,
-        )
-        .await
-        {
-            Ok(identified) => {
-                origin = identified.origin().clone();
-                identified.into_caller()
-            },
-            Err(refusal) => {
-                warn!(?refusal, "Subscription upgrade refused by admission");
-                return crate::error::ErrorResponse::from_error(
-                    crate::routes::graphql::admission_error(&refusal),
-                )
-                .into_response();
-            },
+    let (security_context, origin) = match crate::admission::identify(
+        &state.app,
+        &headers,
+        peer,
+        security_context,
+        &crate::admission::AdmissionPolicy::SUBSCRIPTION,
+    )
+    .await
+    {
+        Ok(identified) => {
+            let origin = identified.origin().clone();
+            (identified.into_caller(), origin)
         },
-        None => security_context.map(crate::admission::not_identified),
+        Err(refusal) => {
+            warn!(?refusal, "Subscription upgrade refused by admission");
+            return crate::error::ErrorResponse::from_error(
+                crate::routes::graphql::admission_error(&refusal),
+            )
+            .into_response();
+        },
     };
 
     let tenant = match admit_upgrade(&state, security_context.as_deref(), &headers, origin) {
-        Ok(tenant) => tenant,
+        Ok(tenant) => Some(tenant),
         Err(refusal) => {
             warn!(?refusal, "Subscription upgrade refused by admission");
             return crate::error::ErrorResponse::from_error(
@@ -683,7 +638,7 @@ pub async fn subscription_handler(
         state.revocation_manager.clone(),
     )
     .with_identity(
-        state.app.as_ref(),
+        Some(&state.app),
         &headers,
         peer,
         authenticated,
@@ -728,7 +683,7 @@ fn take_connection_slot(
     let holder = if let Some(ctx) = security_context {
         let key = tenant.and_then(Tenant::key);
         let tenant_cap = key.and_then(|key| {
-            let registry = state.app.as_ref()?.tenant_registry()?;
+            let registry = state.app.tenant_registry()?;
             registry.tenant_quota(key).ok()?.max_subscription_connections
         });
         Holder::Principal {
@@ -756,13 +711,10 @@ fn admit_upgrade(
     security_context: Option<&SecurityContext>,
     headers: &HeaderMap,
     origin: crate::admission::Origin,
-) -> Result<Option<Tenant>, Refusal> {
-    let Some(app) = state.app.as_ref() else {
-        return Ok(None);
-    };
-    let tenant = Tenant::of(app, security_context, headers, origin)?;
-    drop(tenant.dispatch(app)?);
-    Ok(Some(tenant))
+) -> Result<Tenant, Refusal> {
+    let tenant = Tenant::of(&state.app, security_context, headers, origin)?;
+    drop(tenant.dispatch(&state.app)?);
+    Ok(tenant)
 }
 
 /// The executor of the tenant a connection runs as, when it runs as one: its subscriptions
@@ -778,9 +730,9 @@ fn tenant_executor(
     state: &SubscriptionState,
     tenant: Option<&Tenant>,
 ) -> Result<Option<Arc<fraiseql_core::runtime::Executor>>, Refusal> {
-    match (state.app.as_ref(), tenant) {
-        (Some(app), Some(tenant)) if tenant.key().is_some() => {
-            tenant.executor(app).map(|executor| Some(Arc::clone(&executor)))
+    match tenant {
+        Some(tenant) if tenant.key().is_some() => {
+            tenant.executor(&state.app).map(|executor| Some(Arc::clone(&executor)))
         },
         _ => Ok(None),
     }
@@ -1358,7 +1310,6 @@ async fn rederive_operations_after_policy_reload(
                 &name,
                 principal.map(AdmittedCaller::context),
             )
-            .await
             .map(|conditions| (conditions, Some(plan))),
             None => resolve_subscription_rls(
                 state,
@@ -1366,7 +1317,6 @@ async fn rederive_operations_after_policy_reload(
                 &name,
                 principal.map(AdmittedCaller::context),
             )
-            .await
             .map(|conditions| (conditions, None)),
         };
         match derived.and_then(|(conditions, plan)| {
@@ -1595,7 +1545,7 @@ async fn handle_client_message(
                 serde_json::to_value(&payload.extensions).ok().as_ref(),
             );
             let admitted = match crate::trusted_documents::admit(
-                state.app.as_ref().and_then(|app| app.trusted_docs.as_deref()),
+                state.app.trusted_docs.as_deref(),
                 document_id.as_deref(),
                 Some(payload.query.as_str()).filter(|query| !query.is_empty()),
             ) {
@@ -1620,7 +1570,8 @@ async fn handle_client_message(
             // variables payload), with its message, before the subscription is planned:
             // scored against the schema of the executor it runs on, the tenant's own when
             // the connection runs as one.
-            if let Some(app) = state.app.as_ref() {
+            {
+                let app = &state.app;
                 let variables = serde_json::to_value(&payload.variables).ok();
                 let scored_by =
                     tenant_executor.clone().unwrap_or_else(|| Arc::clone(&app.executor()));
@@ -1786,9 +1737,9 @@ async fn handle_client_message(
 
             // Each subscription is admitted as a `/graphql` operation is: its tenant must be
             // registered and active, and its estimated cost must fit the tenant's budget.
-            if let (Some(app), Some(tenant)) = (state.app.as_ref(), tenant) {
+            if let Some(tenant) = tenant {
                 if let Err(refusal) =
-                    admit_subscription(app, tenant, &admitted, &variables_value, principal)
+                    admit_subscription(&state.app, tenant, &admitted, &variables_value, principal)
                 {
                     WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);
                     warn!(
@@ -1917,9 +1868,7 @@ async fn handle_client_message(
                 tenant_executor.as_deref(),
                 &subscription_name,
                 principal,
-            )
-            .await
-            {
+            ) {
                 Ok(conditions) => conditions,
                 Err(refused) => {
                     WS_SUBSCRIPTIONS_REJECTED.fetch_add(1, Ordering::Relaxed);

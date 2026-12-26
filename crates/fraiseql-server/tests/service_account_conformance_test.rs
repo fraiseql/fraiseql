@@ -114,9 +114,7 @@ fn state() -> (Arc<SubscriptionManager>, SubscriptionState) {
     );
     let app = fraiseql_server::routes::graphql::AppState::new(Arc::clone(&executor))
         .with_identity_resolver(Arc::new(resolver));
-    let state = SubscriptionState::new(manager.clone())
-        .with_identity(app.identity.clone())
-        .with_app(app)
+    let state = SubscriptionState::new(manager.clone(), app)
         .with_subscription_policies(policies)
         .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))))
         .with_service_account_authenticator(Some(sa_authenticator()));

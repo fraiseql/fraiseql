@@ -166,10 +166,8 @@ pub(crate) enum CallerRefusal {
         reason: String,
     },
     /// Identity resolution denied the caller.
-    #[cfg(feature = "auth")]
     IdentityDenied,
     /// Identity resolution could not reach its source.
-    #[cfg(feature = "auth")]
     IdentityUnavailable,
 }
 
@@ -186,7 +184,6 @@ impl CallerRefusal {
         use crate::admission::audit;
         let class = match self {
             Self::Credential { class, .. } => class,
-            #[cfg(feature = "auth")]
             Self::IdentityDenied | Self::IdentityUnavailable => return,
         };
         let principal = serde_json::from_value::<StoredCaller>(caller.clone())
@@ -208,11 +205,11 @@ impl std::fmt::Display for CallerRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Credential { reason, .. } => f.write_str(reason),
-            #[cfg(feature = "auth")]
-            Self::IdentityDenied => f.write_str(crate::identity::EnrichmentOutcome::DENIED_MESSAGE),
-            #[cfg(feature = "auth")]
+            Self::IdentityDenied => {
+                f.write_str(fraiseql_core::security::EnrichmentOutcome::DENIED_MESSAGE)
+            },
             Self::IdentityUnavailable => {
-                f.write_str(crate::identity::EnrichmentOutcome::UNAVAILABLE_MESSAGE)
+                f.write_str(fraiseql_core::security::EnrichmentOutcome::UNAVAILABLE_MESSAGE)
             },
         }
     }
@@ -262,25 +259,22 @@ pub(crate) async fn readmit_stored_caller(
     if principal.provenance() == Some(Provenance::BearerToken) {
         clear_enrichment(&mut principal);
     }
-    #[cfg(feature = "auth")]
-    {
-        use crate::admission::Refusal;
-        crate::admission::identify_stored(identity, address, requested, principal)
-            .await
-            .map_err(|refusal| match refusal {
-                Refusal::IdentityUnavailable => CallerRefusal::IdentityUnavailable,
-                _ => CallerRefusal::IdentityDenied,
-            })?
-            .into_caller()
-            // A principal went in, so one comes out; were none to, it is not acted for.
-            .ok_or_else(uncheckable)
-            .inspect_err(|refusal| refusal.record(caller, address, requested))
-    }
-    #[cfg(not(feature = "auth"))]
-    {
-        let _ = address;
-        Ok(crate::admission::not_identified(principal))
-    }
+    crate::admission::identify_stored(
+        #[cfg(feature = "auth")]
+        identity,
+        address,
+        requested,
+        principal,
+    )
+    .await
+    .map_err(|refusal| match refusal {
+        crate::admission::Refusal::IdentityUnavailable => CallerRefusal::IdentityUnavailable,
+        _ => CallerRefusal::IdentityDenied,
+    })?
+    .into_caller()
+    // A principal went in, so one comes out; were none to, it is not acted for.
+    .ok_or_else(uncheckable)
+    .inspect_err(|refusal| refusal.record(caller, address, requested))
 }
 
 /// Remove what enrichment added to `principal`: the roles it recorded adding, the reserved
@@ -296,6 +290,8 @@ fn clear_enrichment(principal: &mut SecurityContext) {
 }
 
 // The readmission resolves identity, which is built only with `auth`.
+#[cfg(all(test, not(feature = "auth")))]
+mod no_auth_tests;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(all(test, feature = "auth"))]

@@ -81,7 +81,7 @@ fn planned_state_over(
     adapter: fraiseql_test_utils::failing_adapter::FailingAdapter,
 ) -> SubscriptionState {
     let executor = Arc::new(fraiseql_core::runtime::Executor::new(schema, Arc::new(adapter)));
-    SubscriptionState::new(manager)
+    SubscriptionState::new(manager, application())
         .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))))
 }
 
@@ -455,7 +455,7 @@ async fn ws_e2e_change_spine_names_no_principal_but_the_subscriber() {
 async fn ws_e2e_connection_init_ack_handshake() {
     let schema = Arc::new(CompiledSchema::new());
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager);
+    let state = SubscriptionState::new(manager, application());
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -474,7 +474,7 @@ async fn ws_e2e_connection_init_ack_handshake() {
 async fn ws_e2e_subscribe_unknown_returns_error() {
     let schema = Arc::new(CompiledSchema::new()); // empty schema, no subscriptions
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager);
+    let state = SubscriptionState::new(manager, application());
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -529,7 +529,10 @@ async fn ws_refusal(query: &str, suggestions: bool) -> String {
         Arc::new(SubscriptionManager::new(Arc::new(schema)).with_suggestions(suggestions));
     let live: fraiseql_server::routes::subscriptions::LiveExecutor =
         Arc::new(move || Arc::clone(&serving));
-    let url = spawn_ws_server(SubscriptionState::new(manager).with_live_executor(Some(live))).await;
+    let url = spawn_ws_server(
+        SubscriptionState::new(manager, application()).with_live_executor(Some(live)),
+    )
+    .await;
     let (mut sink, mut stream) = connect_ws(&url).await;
     send_json(&mut sink, json!({"type": "connection_init"})).await;
     let ack = recv_json(&mut stream).await;
@@ -662,7 +665,8 @@ impl Authorizer for AllowAll {
 async fn ws_e2e_authorizer_deny_rejects_subscription() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone()).with_authorizer(Some(Arc::new(DenyAll)));
+    let state = SubscriptionState::new(manager.clone(), application())
+        .with_authorizer(Some(Arc::new(DenyAll)));
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -703,7 +707,8 @@ async fn ws_e2e_authorizer_deny_rejects_subscription() {
 async fn ws_e2e_authorizer_outage_rejects_as_unavailable_not_forbidden() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone()).with_authorizer(Some(Arc::new(Raising)));
+    let state = SubscriptionState::new(manager.clone(), application())
+        .with_authorizer(Some(Arc::new(Raising)));
 
     let url = spawn_ws_server(state).await;
     let (mut sink, mut stream) = connect_ws(&url).await;
@@ -780,7 +785,7 @@ async fn ws_e2e_authorizer_sees_the_subscriptions_type() {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema.clone()));
     let live: fraiseql_server::routes::subscriptions::LiveSchema = Arc::new(move || schema.clone());
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_authorizer(Some(Arc::new(DenyOrders)))
         .with_live_schema(Some(live));
 
@@ -835,7 +840,7 @@ async fn recv_close_code(
 fn plain_state() -> SubscriptionState {
     let schema = Arc::new(schema_with_subscription("orderCreated", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    SubscriptionState::new(manager)
+    SubscriptionState::new(manager, application())
 }
 
 /// Before `connection_ack`, an undecodable message must close 4400 — not be
@@ -1119,7 +1124,7 @@ async fn ws_e2e_a_policy_reload_replans_a_live_subscription() {
     let live = Arc::clone(&serving);
     let manager = Arc::new(SubscriptionManager::new(Arc::new(order(false))));
     let (reload_tx, reload_rx) = tokio::sync::watch::channel(0_u64);
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(Some(Arc::new(move || Arc::clone(&live.lock().unwrap()))))
         .with_policy_reload(Some(reload_rx));
     let url = spawn_ws_server(state).await;
@@ -1191,7 +1196,7 @@ async fn ws_e2e_a_reload_that_refuses_the_plan_ends_the_subscription() {
     let live = Arc::clone(&serving);
     let manager = Arc::new(SubscriptionManager::new(Arc::new(order(false))));
     let (reload_tx, reload_rx) = tokio::sync::watch::channel(0_u64);
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(Some(Arc::new(move || Arc::clone(&live.lock().unwrap()))))
         .with_policy_reload(Some(reload_rx));
     let url = spawn_ws_server(state).await;
@@ -1266,7 +1271,7 @@ async fn answer_to_subscribe(
 #[tokio::test]
 async fn ws_ae1_a_subscription_this_server_does_not_define_is_refused() {
     let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::new())));
-    let state = SubscriptionState::new(manager);
+    let state = SubscriptionState::new(manager, application());
     let answer =
         answer_to_subscribe(state, &[], "subscription { postCreated { id body } }", json!({}))
             .await;
@@ -1290,7 +1295,7 @@ async fn ws_a_subscription_giving_an_argument_twice_is_refused() {
         ("subscription { postCreated { id @include(if: false, if: true) } }", "if"),
     ] {
         let manager = Arc::new(SubscriptionManager::new(Arc::new(CompiledSchema::new())));
-        let state = SubscriptionState::new(manager);
+        let state = SubscriptionState::new(manager, application());
         let frame = answer_to_subscribe(state, &[], query, json!({}))
             .await
             .expect("the subscribe must be answered, not forwarded");
@@ -1320,9 +1325,12 @@ async fn ws_ae1_a_routed_subscription_is_still_planned() {
     );
 }
 
-/// `state` admitting through an application over `schema` where `tenant_a` is registered,
-/// so an upgrade naming it runs as that tenant.
-fn admitting_tenant_a(state: SubscriptionState, schema: &CompiledSchema) -> SubscriptionState {
+/// A state over `manager` admitting through an application over `schema` where `tenant_a`
+/// is registered, so an upgrade naming it runs as that tenant.
+fn admitting_tenant_a(
+    manager: Arc<SubscriptionManager>,
+    schema: &CompiledSchema,
+) -> SubscriptionState {
     let schema = with_order_type(schema.clone());
     let executor = || {
         Arc::new(fraiseql_core::runtime::Executor::new(
@@ -1333,7 +1341,7 @@ fn admitting_tenant_a(state: SubscriptionState, schema: &CompiledSchema) -> Subs
     let app = fraiseql_server::routes::graphql::AppState::new(executor());
     let registry = fraiseql_server::tenancy::TenantExecutorRegistry::new(Arc::clone(&app.executor));
     registry.upsert("tenant_a", executor());
-    state.with_app(app.with_tenant_registry(Arc::new(registry)))
+    SubscriptionState::new(manager, app.with_tenant_registry(Arc::new(registry)))
 }
 
 /// A client-supplied tenant that contradicts the server-resolved one is refused.
@@ -1341,7 +1349,7 @@ fn admitting_tenant_a(state: SubscriptionState, schema: &CompiledSchema) -> Subs
 async fn ws_ae1_a_routed_subscription_still_answers_the_tenant_check() {
     let schema = schema_with_subscription("orderCreated", "Order");
     let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
-    let state = admitting_tenant_a(SubscriptionState::new(manager), &schema);
+    let state = admitting_tenant_a(manager, &schema);
     let answer = answer_to_subscribe(
         state,
         &[("x-tenant-id", "tenant_a")],
@@ -1369,7 +1377,7 @@ async fn ws_a_defaulted_tenant_variable_still_answers_the_tenant_check() {
             FieldType::String,
         ));
     let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
-    let state = admitting_tenant_a(SubscriptionState::new(manager), &schema);
+    let state = admitting_tenant_a(manager, &schema);
     let answer = answer_to_subscribe(
         state,
         &[("x-tenant-id", "tenant_a")],
@@ -1392,10 +1400,8 @@ async fn ws_an_inline_tenant_argument_still_answers_the_tenant_check() {
             "tenant_id",
             FieldType::String,
         ));
-    let state = admitting_tenant_a(
-        SubscriptionState::new(Arc::new(SubscriptionManager::new(Arc::new(schema.clone())))),
-        &schema,
-    );
+    let state =
+        admitting_tenant_a(Arc::new(SubscriptionManager::new(Arc::new(schema.clone()))), &schema);
     let answer = answer_to_subscribe(
         state,
         &[("x-tenant-id", "tenant_a")],
@@ -1541,4 +1547,15 @@ async fn ws_e2e_a_rows_state_is_not_sent_twice_in_a_row() {
     let statuses = [recv_json(&mut stream).await, recv_json(&mut stream).await]
         .map(|frame| frame["payload"]["data"]["orderCreated"]["status"].clone());
     assert_eq!(statuses, [json!("paid"), json!("shipped")]);
+}
+
+/// An application serving no data: what the upgrade and each subscription are admitted
+/// through, as `/graphql` admits a request, where a test exercises the subscription path.
+fn application() -> fraiseql_server::routes::graphql::AppState {
+    fraiseql_server::routes::graphql::AppState::new(Arc::new(
+        fraiseql_core::runtime::Executor::new(
+            fraiseql_core::schema::CompiledSchema::default(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        ),
+    ))
 }

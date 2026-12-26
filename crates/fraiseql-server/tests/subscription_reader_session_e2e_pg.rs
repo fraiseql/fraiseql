@@ -242,7 +242,7 @@ impl Fixture {
         )
         .expect("REST query router");
         let live = Arc::clone(&executor);
-        let state = SubscriptionState::new(Arc::clone(&manager))
+        let state = SubscriptionState::new(Arc::clone(&manager), application())
             .with_live_executor(Some(Arc::new(move || Arc::clone(&live))));
         // The caller's principal, named by a header, as the auth layer would set it.
         let app = axum::Router::new()
@@ -608,4 +608,15 @@ async fn a_rest_stream_carries_neither_a_row_nor_a_delete_its_reader_cannot_read
         !frames.contains(&alices),
         "carol's stream carried alice's row or its delete before her own:\n{frames}"
     );
+}
+
+/// An application serving no data: what the upgrade and each subscription are admitted
+/// through, as `/graphql` admits a request, where a test exercises the subscription path.
+fn application() -> fraiseql_server::routes::graphql::AppState {
+    fraiseql_server::routes::graphql::AppState::new(Arc::new(
+        fraiseql_core::runtime::Executor::new(
+            fraiseql_core::schema::CompiledSchema::default(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        ),
+    ))
 }

@@ -115,7 +115,7 @@ impl Pipeline {
         let bridge_handle = bridge.spawn();
 
         // Production `/ws` handler over the same manager.
-        let state = SubscriptionState::new(Arc::clone(&manager))
+        let state = SubscriptionState::new(Arc::clone(&manager), application())
             .with_live_executor(Some(Arc::new(move || Arc::clone(&executor))));
         let app = axum::Router::new()
             .route("/ws", axum::routing::get(subscription_handler))
@@ -963,4 +963,15 @@ async fn an_untyped_inline_fragment_is_delivered_as_its_fields_written_out() {
         Some(&json!({"id": id, "status": "created"})),
         "{frame}"
     );
+}
+
+/// An application serving no data: what the upgrade and each subscription are admitted
+/// through, as `/graphql` admits a request, where a test exercises the subscription path.
+fn application() -> fraiseql_server::routes::graphql::AppState {
+    fraiseql_server::routes::graphql::AppState::new(Arc::new(
+        fraiseql_core::runtime::Executor::new(
+            fraiseql_core::schema::CompiledSchema::default(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        ),
+    ))
 }

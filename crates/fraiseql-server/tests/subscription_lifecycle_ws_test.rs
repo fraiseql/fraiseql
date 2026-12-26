@@ -218,7 +218,7 @@ fn order_event(id: &str) -> SubscriptionEvent {
 async fn lagged_subscriber_gets_explicit_gap_notification() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::with_capacity(schema, 4));
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(planner(&(0..50).map(|i| format!("order_{i}")).collect::<Vec<_>>()));
 
     let url = spawn_ws_server(state).await;
@@ -319,7 +319,7 @@ fn user_expiring_in(
 async fn expired_token_stops_event_delivery_and_closes_4401() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(planner(&["order_after_expiry"]));
 
     let url = spawn_ws_server_with_principal(
@@ -390,9 +390,8 @@ async fn idle_expired_stream_is_closed_by_the_periodic_recheck() {
     // Mounted with application state, as the server mounts it: each re-check identifies
     // the connection's principal again, so only the token's expiry can end it here.
     let app = fraiseql_server::routes::graphql::AppState::new((live.as_ref().unwrap())());
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), app)
         .with_live_executor(live)
-        .with_app(app)
         .with_auth_recheck_interval(std::time::Duration::from_millis(100));
 
     let url = spawn_ws_server_with_principal(
@@ -444,7 +443,7 @@ async fn revoked_token_terminates_live_subscription_with_4401() {
 
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(planner::<&str>(&[]))
         .with_revocation_manager(Some(Arc::clone(&revocation)))
         .with_auth_recheck_interval(std::time::Duration::from_millis(100));
@@ -552,7 +551,7 @@ async fn hot_reload_tightened_policy_terminates_existing_anonymous_subscription(
 
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(planner(&["order_before"]))
         .with_live_subscription_policies(Some(live))
         .with_policy_reload(Some(reload_rx));
@@ -629,7 +628,7 @@ async fn drain_sends_complete_frames_and_closes_1001() {
 
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_live_executor(planner::<&str>(&[]))
         .with_drain_signal(Some(drain_rx));
 
@@ -751,17 +750,17 @@ async fn tenant_fail_closed_gate_activates_on_the_live_ws_path() {
     let manager = Arc::new(SubscriptionManager::new(Arc::new(schema.clone())));
     // A tenant-less connection is planned by the default executor, as the server plans it.
     let default = executor();
-    let state = SubscriptionState::new(manager.clone())
-        .with_live_executor(Some(Arc::new(move || Arc::clone(&default))))
-        .with_app(
-            app.with_domain_registry(Arc::new(
-                fraiseql_server::tenancy::key::DomainRegistry::with_default_hosts(
-                    fraiseql_server::server_config::UnmappedHost::Default,
-                    std::collections::HashSet::new(),
-                ),
-            ))
-            .with_tenant_registry(Arc::new(registry)),
-        );
+    let state = SubscriptionState::new(
+        manager.clone(),
+        app.with_domain_registry(Arc::new(
+            fraiseql_server::tenancy::key::DomainRegistry::with_default_hosts(
+                fraiseql_server::server_config::UnmappedHost::Default,
+                std::collections::HashSet::new(),
+            ),
+        ))
+        .with_tenant_registry(Arc::new(registry)),
+    )
+    .with_live_executor(Some(Arc::new(move || Arc::clone(&default))));
     let url = spawn_ws_server(state).await;
 
     let (mut sink_a, mut stream_a) = connect_ws_with_tenant(&url, Some("tenant_a")).await;
@@ -840,7 +839,7 @@ async fn a_subscribe_sent_after_the_token_expired_closes_4401() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
     // No periodic re-check: only the client's own message can observe the expiry.
-    let state = SubscriptionState::new(manager.clone())
+    let state = SubscriptionState::new(manager.clone(), application())
         .with_auth_recheck_interval(std::time::Duration::ZERO);
 
     let url = spawn_ws_server_with_principal(
@@ -876,7 +875,9 @@ async fn a_subscribe_sent_after_the_token_expired_closes_4401() {
 async fn an_anonymous_upgrade_is_refused_where_auth_is_required() {
     let schema = Arc::new(schema_with_subscription("orderChanged", "Order"));
     let manager = Arc::new(SubscriptionManager::new(schema));
-    let url = spawn_ws_server(SubscriptionState::new(manager).with_require_auth(true)).await;
+    let url =
+        spawn_ws_server(SubscriptionState::new(manager, application()).with_require_auth(true))
+            .await;
     match connect_async(&url).await {
         Err(tungstenite::Error::Http(response)) => {
             assert_eq!(response.status(), http::StatusCode::UNAUTHORIZED);
@@ -915,8 +916,10 @@ mod tenant_admission {
             "orderChanged",
             "Order",
         ))));
-        let state = SubscriptionState::new(Arc::clone(&manager))
-            .with_app(app.with_tenant_registry(Arc::clone(&registry)));
+        let state = SubscriptionState::new(
+            Arc::clone(&manager),
+            app.with_tenant_registry(Arc::clone(&registry)),
+        );
         (spawn_ws_server(state).await, manager, registry)
     }
 
@@ -1018,12 +1021,14 @@ mod tenant_admission {
         );
         let planner = Arc::clone(&default);
         let validator = Arc::clone(&default);
-        let state = SubscriptionState::new(Arc::clone(&manager))
-            .with_subscription_policies(Arc::new(policies))
-            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
-            .with_live_schema(Some(Arc::new(move || Arc::new(validator.public_schema().clone()))))
-            .with_authorizer(authorizer)
-            .with_app(app.with_tenant_registry(registry));
+        let state =
+            SubscriptionState::new(Arc::clone(&manager), app.with_tenant_registry(registry))
+                .with_subscription_policies(Arc::new(policies))
+                .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+                .with_live_schema(Some(Arc::new(move || {
+                    Arc::new(validator.public_schema().clone())
+                })))
+                .with_authorizer(authorizer);
         (spawn_ws_server(state).await, manager)
     }
 
@@ -1098,10 +1103,12 @@ mod tenant_admission {
         let manager = Arc::new(SubscriptionManager::new(Arc::new(order_schema(false))));
         let (reload_tx, reload_rx) = tokio::sync::watch::channel(0_u64);
         let planner = Arc::clone(&default);
-        let state = SubscriptionState::new(Arc::clone(&manager))
-            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
-            .with_policy_reload(Some(reload_rx))
-            .with_app(app.with_tenant_registry(Arc::clone(&registry)));
+        let state = SubscriptionState::new(
+            Arc::clone(&manager),
+            app.with_tenant_registry(Arc::clone(&registry)),
+        )
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+        .with_policy_reload(Some(reload_rx));
         let url = spawn_ws_server(state).await;
         let (mut sink, mut stream) = connect_as_acme(&url).await;
         assert_eq!(subscribe_code(&mut sink, &mut stream, &manager).await, None);
@@ -1223,10 +1230,12 @@ mod tenant_admission {
         let manager = Arc::new(SubscriptionManager::new(Arc::new(order_schema(false))));
         let (reload_tx, reload_rx) = tokio::sync::watch::channel(0_u64);
         let planner = Arc::clone(&default);
-        let state = SubscriptionState::new(Arc::clone(&manager))
-            .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
-            .with_policy_reload(Some(reload_rx))
-            .with_app(app.with_tenant_registry(Arc::clone(&registry)));
+        let state = SubscriptionState::new(
+            Arc::clone(&manager),
+            app.with_tenant_registry(Arc::clone(&registry)),
+        )
+        .with_live_executor(Some(Arc::new(move || Arc::clone(&planner))))
+        .with_policy_reload(Some(reload_rx));
         let url = spawn_ws_server(state).await;
         let (mut sink, _stream) = connect_as_acme(&url).await;
         send_json(
@@ -1361,7 +1370,7 @@ mod variable_type_visibility {
         let serving = Arc::clone(&executor);
         let live_schema: LiveSchema = Arc::new(move || Arc::new(serving.public_schema().clone()));
         let live_executor: LiveExecutor = Arc::new(move || Arc::clone(&executor));
-        let state = SubscriptionState::new(Arc::clone(&manager))
+        let state = SubscriptionState::new(Arc::clone(&manager), application())
             .with_live_schema(Some(live_schema))
             .with_live_executor(Some(live_executor));
         let mut user =
@@ -1404,8 +1413,8 @@ mod variable_type_visibility {
     async fn without_an_executor_the_live_schema_refuses_an_unknown_type() {
         let manager = Arc::new(SubscriptionManager::new(Arc::new(schema())));
         let live_schema: LiveSchema = Arc::new(|| Arc::new(schema()));
-        let state =
-            SubscriptionState::new(Arc::clone(&manager)).with_live_schema(Some(live_schema));
+        let state = SubscriptionState::new(Arc::clone(&manager), application())
+            .with_live_schema(Some(live_schema));
         let url = spawn_ws_server(state).await;
         let (mut sink, mut stream) = connect_ws(&url).await;
         send_json(&mut sink, json!({"type": "connection_init"})).await;
@@ -1466,7 +1475,7 @@ async fn subscribe_planned_by(
         "Order",
     ))));
     let lifecycle = Arc::new(RecordingLifecycle::default());
-    let state = SubscriptionState::new(Arc::clone(&manager))
+    let state = SubscriptionState::new(Arc::clone(&manager), application())
         .with_lifecycle(lifecycle.clone())
         .with_live_executor(planner);
     let url = spawn_ws_server(state).await;
@@ -1539,4 +1548,15 @@ async fn control_a_ws_with_an_executor_plans_hooks_and_registers_the_subscriptio
     assert_eq!(frame["type"], "registered", "{frame}");
     assert_eq!(hooks, ["orderChanged"], "the subscribe hook ran");
     assert_eq!(manager.subscription_count(), 1, "the subscription registered");
+}
+
+/// An application serving no data: what the upgrade and each subscription are admitted
+/// through, as `/graphql` admits a request, where a test exercises the subscription path.
+fn application() -> fraiseql_server::routes::graphql::AppState {
+    fraiseql_server::routes::graphql::AppState::new(Arc::new(
+        fraiseql_core::runtime::Executor::new(
+            fraiseql_core::schema::CompiledSchema::default(),
+            Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
+        ),
+    ))
 }
