@@ -703,8 +703,8 @@ const ROWS: &[Row] = &[
             FlightRefused("Unavailable", "suspended"),
             FlightRefused("ResourceExhausted", ""),
             NotApplicable(FLIGHT_NAMES_NO_TENANT),
-            PendingHeld,
-            PendingHeld,
+            OwnRowsOnly,
+            FlightRefused("PermissionDenied", FIELD_NOT_GRANTED),
             FlightRefused("PermissionDenied", DENIED),
             FlightRefused("Unavailable", UNAVAILABLE),
             // The handshake payload is Flight's `Authorization` value.
@@ -722,7 +722,7 @@ const ROWS: &[Row] = &[
             ADMISSION_REFUSED,
             RATE_LIMITED,
             Audit::None(FLIGHT_NAMES_NO_TENANT),
-            Audit::Held,
+            SERVED,
             Audit::Held,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
@@ -763,6 +763,8 @@ const GRPC_CODES: &[&str] = &[
 
 /// What a refusal of case 7a and 7b says, where the door says it in words.
 const DENIED: &str = "Access denied";
+/// What a refusal of case 6 says, where the door says it in words.
+const FIELD_NOT_GRANTED: &str = "requires a scope you do not have";
 const UNAVAILABLE: &str = "Identity resolution temporarily unavailable";
 const LOOKUP_RESOLVES_NO_SUBJECT: &str = "a lookup or cancellation executes nothing, so its caller's identity is not resolved: it \
      finds an operation its subject submitted, which the submission resolved";
@@ -1304,9 +1306,9 @@ fn storage(dir: &std::path::Path) -> std::collections::HashMap<String, StorageSe
 /// A running server.
 struct Rig {
     base:     String,
-    /// The Arrow Flight endpoint, on every rig but the row-level-security one.
+    /// The Arrow Flight endpoint.
     #[cfg(feature = "arrow")]
-    flight:   Option<String>,
+    flight:   String,
     http:     reqwest::Client,
     issuer:   TestIssuer,
     sessions: Arc<TokenRevocationManager>,
@@ -1408,18 +1410,17 @@ async fn rig(shape: Shape) -> Option<Rig> {
     if let Some(db) = &separated {
         config = on_separated(db, config);
     }
+    // Every rig is served as the binary serves, so Arrow Flight listens too, on a port of
+    // its own, and reads through the same cache as every other door.
+    let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    config.bind_addr = any_port;
+    #[cfg(feature = "arrow")]
+    {
+        config.flight_bind_addr = any_port;
+        // Read when the Flight service is built.
+        std::env::set_var("FLIGHT_SESSION_SECRET", "p1643-transport-matrix-flight-session-secret");
+    }
     if !rls {
-        let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-        config.bind_addr = any_port;
-        #[cfg(feature = "arrow")]
-        {
-            config.flight_bind_addr = any_port;
-            // Read when the Flight service is built.
-            std::env::set_var(
-                "FLIGHT_SESSION_SECRET",
-                "p1643-transport-matrix-flight-session-secret",
-            );
-        }
         config.tenancy.runtime.enabled = true;
         // The rig's requests are sent to 127.0.0.1, which the default tenant answers on.
         config.tenancy.runtime.default_hosts = vec!["127.0.0.1".to_string()];
@@ -1471,39 +1472,20 @@ async fn rig(shape: Shape) -> Option<Rig> {
     let ledger = server.mount_ledger();
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
     let within = std::time::Duration::from_secs(10);
-    // Every rig but the row-level-security one is served as the binary serves, so Arrow
-    // Flight listens too, on a port of its own.
-    let bound = (!rls).then(|| server.bound_addresses());
-    let base = if let Some(bound) = &bound {
-        tokio::spawn(async move {
-            server
-                .serve_with_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await
-        });
-        let http = bound.http_within(within).await.expect("HTTP binds a port within 10s");
-        format!("http://{http}")
-    } else {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            server
-                .serve_on_listener(listener, async {
-                    let _ = rx.await;
-                })
-                .await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        format!("http://127.0.0.1:{port}")
-    };
+    let bound = server.bound_addresses();
+    tokio::spawn(async move {
+        server
+            .serve_with_shutdown(async {
+                let _ = rx.await;
+            })
+            .await
+    });
+    let http = bound.http_within(within).await.expect("HTTP binds a port within 10s");
+    let base = format!("http://{http}");
     #[cfg(feature = "arrow")]
-    let flight = match &bound {
-        Some(bound) => {
-            let flight = bound.flight_within(within).await.expect("Flight binds a port within 10s");
-            Some(format!("http://{flight}"))
-        },
-        None => None,
+    let flight = {
+        let flight = bound.flight_within(within).await.expect("Flight binds a port within 10s");
+        format!("http://{flight}")
     };
     let rig = Rig {
         base,
@@ -2180,7 +2162,7 @@ async fn case_4_a_forwarded_address_does_not_lift_the_limit() {
     {
         let row = flight_row();
         rig.under_the_limit(Shape::RateLimited).await;
-        let flight = rig.flight.as_deref().unwrap();
+        let flight = &rig.flight;
         let mut answers = Vec::new();
         for client in 0..5 {
             let forwarded = format!("203.0.113.{client}");
@@ -2244,22 +2226,53 @@ async fn case_5b_a_cached_read_serves_only_its_own_tenants_rows() {
         checked += 1;
     }
     assert!(checked >= 4, "graphql, its stream, REST and the MCP tool call read: {checked}");
+    let (hits, stats) = query_result_hits(&rig).await;
+    assert!(hits > 0, "the cache was never hit, so case 5b tested nothing: {stats}");
+    // Flight reads the same cache, warmed by every door above. Its hits are counted across
+    // its own calls alone, so the doors above cannot answer for it.
+    #[cfg(feature = "arrow")]
+    {
+        let row = flight_row();
+        assert!(matches!(row.cells[5], OwnRowsOnly), "arrow_flight case 5b: {:?}", row.cells[5]);
+        for _ in 0..2 {
+            for (tenant, token) in &tokens {
+                drain();
+                let markers = flight_markers(&rig.flight, token, ITEMS).await;
+                assert_eq!(
+                    markers,
+                    Ok(vec![format!("ROW-tenant_{tenant}")]),
+                    "arrow_flight as {tenant}: its own row only"
+                );
+                check_audit(row, 5, &[], &mut failures);
+            }
+        }
+        let (after, stats) = query_result_hits(&rig).await;
+        assert!(
+            after > hits,
+            "Flight's reads never hit the cache, so its case 5b tested nothing: {stats}"
+        );
+    }
+    assert_no_failures(&failures);
+}
+
+/// The query-result cache's hit count, and the stats it was read from.
+async fn query_result_hits(rig: &Rig) -> (u64, String) {
     let (status, stats) = rig
         .send(rig.http.get(rig.url("/api/v1/admin/cache/stats")).bearer_auth(ADMIN))
         .await;
     assert_eq!(status, 200, "{stats}");
-    let stats: Value = serde_json::from_str(&stats).unwrap();
-    let hits = stats["data"]["caches"]
+    let parsed: Value = serde_json::from_str(&stats).unwrap();
+    let hits = parsed["data"]["caches"]
         .as_array()
         .and_then(|caches| caches.iter().find(|cache| cache["cache"] == "query_result"))
         .and_then(|cache| cache["hits"].as_u64())
         .unwrap_or(0);
-    assert!(hits > 0, "the cache was never hit, so case 5b tested nothing: {stats}");
-    assert_no_failures(&failures);
+    (hits, stats)
 }
 
 /// Case 6: the owner, who holds no role, asks for `Secret.secret`, which only
-/// `read:secret` grants. Every door that selects fields refuses it, as its audit cell says.
+/// `read:secret` grants. Every door that selects fields refuses it, as its audit cell says;
+/// Flight, served the same root without the field, refuses the field.
 #[tokio::test]
 async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
     let Some(rig) = Box::pin(rig(Shape::Tenants)).await else {
@@ -2300,6 +2313,22 @@ async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
         checked += 1;
     }
     assert!(checked >= 4, "GraphQL, its stream, REST and the MCP call select: {checked}");
+    #[cfg(feature = "arrow")]
+    {
+        let row = flight_row();
+        let cell @ FlightRefused(..) = row.cells[6] else {
+            panic!("arrow_flight case 6: no driver for {:?}", row.cells[6]);
+        };
+        flight_serves_the_owner(&rig, &own, &mut failures).await;
+        // The root is served without the field, so the refusal below is the field's.
+        let unscoped = flight_call(&rig.flight, Some(&own), None, "{ secrets { id } }").await;
+        assert_eq!(unscoped, "1 rows", "arrow_flight: the root without the field");
+        drain();
+        let answer = flight_call(&rig.flight, Some(&own), None, "{ secrets { id secret } }").await;
+        assert!(!answer.contains("SECRET-"), "arrow_flight: the field was served: {answer}");
+        assert_flight(row, 6, cell, &answer);
+        check_audit(row, 6, &[], &mut failures);
+    }
     assert_no_failures(&failures);
 }
 
@@ -3499,6 +3528,40 @@ async fn flight_call(
     forwarded: Option<&str>,
     query: &str,
 ) -> String {
+    match flight_batches(endpoint, token, forwarded, query).await {
+        Ok(batches) => format!("{} rows", batches.iter().map(|b| b.num_rows()).sum::<usize>()),
+        Err(refused) => refused,
+    }
+}
+
+/// The `marker` of every row a Flight `do_get` of `query` streams to `token`'s session,
+/// or what refused it, as [`flight_call`] answers.
+#[cfg(feature = "arrow")]
+async fn flight_markers(endpoint: &str, token: &str, query: &str) -> Result<Vec<String>, String> {
+    use fraiseql_arrow::arrow::{
+        array::Array as _,
+        util::display::{ArrayFormatter, FormatOptions},
+    };
+
+    let mut markers = Vec::new();
+    for batch in flight_batches(endpoint, Some(token), None, query).await? {
+        let column = batch.column_by_name("marker").ok_or("no `marker` column")?;
+        let formatter = ArrayFormatter::try_new(column.as_ref(), &FormatOptions::default())
+            .map_err(|e| format!("the `marker` column: {e}"))?;
+        markers.extend((0..column.len()).map(|i| formatter.value(i).to_string()));
+    }
+    Ok(markers)
+}
+
+/// The batches a Flight `do_get` streams, as [`flight_call`] describes it, or the status
+/// code and message of the handshake or the call that refused it.
+#[cfg(feature = "arrow")]
+async fn flight_batches(
+    endpoint: &str,
+    token: Option<&str>,
+    forwarded: Option<&str>,
+    query: &str,
+) -> Result<Vec<fraiseql_arrow::arrow::record_batch::RecordBatch>, String> {
     use fraiseql_arrow::{
         arrow_flight::{
             HandshakeRequest, Ticket, decode::FlightRecordBatchStream, error::FlightError,
@@ -3527,12 +3590,12 @@ async fn flight_call(
     }
     let mut answers = match client().await.handshake(handshake).await {
         Ok(answers) => answers.into_inner(),
-        Err(status) => return refused(&status),
+        Err(status) => return Err(refused(&status)),
     };
     let session = match answers.next().await {
         Some(Ok(answer)) => String::from_utf8(answer.payload.to_vec()).unwrap(),
-        Some(Err(status)) => return refused(&status),
-        None => return "the handshake answered nothing".to_string(),
+        Some(Err(status)) => return Err(refused(&status)),
+        None => return Err("the handshake answered nothing".to_string()),
     };
     let ticket = json!({ "type": "GraphQLQuery", "query": query }).to_string();
     let mut request = Request::new(Ticket {
@@ -3545,17 +3608,16 @@ async fn flight_call(
         metadata.insert("x-real-ip", forwarded.parse().unwrap());
     }
     let streamed = match client().await.do_get(request).await {
-        Err(status) => return refused(&status),
+        Err(status) => return Err(refused(&status)),
         Ok(response) => response.into_inner().map_err(FlightError::from),
     };
-    match FlightRecordBatchStream::new_from_flight_data(streamed)
+    FlightRecordBatchStream::new_from_flight_data(streamed)
         .try_collect::<Vec<_>>()
         .await
-    {
-        Ok(batches) => format!("{} rows", batches.iter().map(|b| b.num_rows()).sum::<usize>()),
-        Err(FlightError::Tonic(status)) => refused(&status),
-        Err(e) => format!("stream: {e}"),
-    }
+        .map_err(|e| match e {
+            FlightError::Tonic(status) => refused(&status),
+            e => format!("stream: {e}"),
+        })
 }
 
 /// A Flight handshake presenting `payload`, the whole payload as given: the status code
@@ -3598,7 +3660,7 @@ fn flight_row() -> &'static Row {
 #[cfg(feature = "arrow")]
 async fn flight_serves_the_owner(rig: &Rig, own: &str, failures: &mut Vec<String>) {
     drain();
-    let served = flight_call(rig.flight.as_deref().unwrap(), Some(own), None, ITEMS).await;
+    let served = flight_call(&rig.flight, Some(own), None, ITEMS).await;
     assert_eq!(served, "1 rows", "arrow_flight: the owner is not served its row");
     check_served(flight_row(), failures);
 }
@@ -3611,7 +3673,7 @@ async fn check_flight(rig: &Rig, case: usize, token: Option<&str>, failures: &mu
         PendingHeld | NotApplicable(_) => {},
         cell @ FlightRefused(..) => {
             drain();
-            let answer = flight_call(rig.flight.as_deref().unwrap(), token, None, ITEMS).await;
+            let answer = flight_call(&rig.flight, token, None, ITEMS).await;
             assert_flight(row, case, cell, &answer);
             check_audit(row, case, &[], failures);
         },
@@ -3630,7 +3692,7 @@ async fn check_flight_handshake(
 ) {
     let row = flight_row();
     drain();
-    let answer = flight_handshake(rig.flight.as_deref().unwrap(), payload).await;
+    let answer = flight_handshake(&rig.flight, payload).await;
     assert_flight(row, case, row.cells[case], &answer);
     check_audit(row, case, &[], failures);
 }
