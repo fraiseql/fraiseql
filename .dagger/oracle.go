@@ -80,7 +80,8 @@ func (m *FraiseqlCi) GraphqlJsOracle(
 
 	bins := m.smokeBinaries(source, lane)
 	return m.shellBase().
-		WithExec(aptInstall("nodejs", "npm", "curl")).
+		// xz-utils: the pinned Node is the .tar.xz whose checksum is above, and the base has no xz.
+		WithExec(aptInstall("nodejs", "npm", "curl", "xz-utils")).
 		WithFile("/usr/local/bin/fraiseql-cli", bins.File("fraiseql-cli")).
 		WithFile("/usr/local/bin/fraiseql-server", bins.File("fraiseql-server")).
 		WithServiceBinding(pgBindHost, m.pgService(source)).
