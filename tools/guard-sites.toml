@@ -6577,3 +6577,99 @@ killers = [
   "a_write_giving_one_field_under_both_spellings_is_refused",
 ]
 shard = "core-lib-gates"
+
+[[shard]]
+name = "core-lib-relay-cursor"
+crate = "crates/fraiseql-core"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- schema::compiled::relay_cursor_field_tests runners::query_projection::order_by_validation"
+
+[[site]]
+id = "relay-cursor.scope"
+file = "crates/fraiseql-core/src/schema/compiled/relay_cursor_field.rs"
+function = "relay_cursor_field_violations"
+anchor = "let restriction = match (field.requires_scope.as_deref(), field.authorize) {"
+mutant = "let restriction = match (None::<&str>, field.authorize) {"
+killers = [
+  "a_camel_case_cursor_field_is_refused",
+  "a_cursor_field_that_masks_without_a_scope_is_refused",
+  "a_cursor_field_that_refuses_without_a_scope_is_refused",
+]
+shard = "core-lib-relay-cursor"
+
+[[site]]
+id = "relay-cursor.authorize"
+file = "crates/fraiseql-core/src/schema/compiled/relay_cursor_field.rs"
+function = "relay_cursor_field_violations"
+anchor = "let restriction = match (field.requires_scope.as_deref(), field.authorize) {"
+mutant = "let restriction = match (field.requires_scope.as_deref(), false) {"
+killers = ["a_cursor_field_under_a_policy_is_refused"]
+shard = "core-lib-relay-cursor"
+
+[[site]]
+id = "relay-cursor.storage-key"
+file = "crates/fraiseql-core/src/schema/compiled/relay_cursor_field.rs"
+function = "relay_cursor_field_violations"
+anchor = "for field in type_def.fields_at_storage_key(column) {"
+mutant = "for field in type_def.find_field(column) {"
+killers = ["a_camel_case_cursor_field_is_refused"]
+shard = "core-lib-relay-cursor"
+
+[[site]]
+id = "relay-cursor.load"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "finish_load"
+anchor = "let violations = self.relay_cursor_field_violations();"
+mutant = "let violations: Vec<String> = Vec::new();"
+killers = [
+  "a_camel_case_cursor_field_is_refused",
+  "a_cursor_field_that_masks_without_a_scope_is_refused",
+  "a_cursor_field_that_refuses_without_a_scope_is_refused",
+  "a_cursor_field_under_a_policy_is_refused",
+]
+shard = "core-lib-relay-cursor"
+
+[[site]]
+id = "relay-cursor.boot"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = "let violations = schema.relay_cursor_field_violations();"
+mutant = "let violations: Vec<String> = Vec::new();"
+killers = ["a_relay_query_keyed_on_a_restricted_field_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[site]]
+id = "order-by.storage-key"
+file = "crates/fraiseql-core/src/runtime/executor/runners/query_projection.rs"
+function = "enrich_order_by_clauses"
+anchor = "for field_def in td.fields_at_storage_key(&clause.field) {"
+mutant = "for field_def in td.find_field(&clause.field) {"
+killers = ["a_sort_key_spelled_as_a_restricted_fields_storage_key_is_refused"]
+shard = "core-lib-relay-cursor"
+
+[[site]]
+id = "storage-key.lookup"
+file = "crates/fraiseql-core/src/schema/graphql_type_defs.rs"
+function = "fields_at_storage_key"
+anchor = ".filter(move |f| crate::utils::to_snake_case(f.name.as_str()) == key)"
+mutant = ".filter(move |f| f.name.as_str() == key)"
+killers = [
+  "a_camel_case_cursor_field_is_refused",
+  "a_sort_key_spelled_as_a_restricted_fields_storage_key_is_refused",
+]
+shard = "core-lib-relay-cursor"
+
+[[shard]]
+name = "rest-relay-cursor-scope"
+crate = "crates/fraiseql-server"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-server --features 'arrow,auth,aws-s3,federation,grpc,mcp,metrics,observers,redis-apq,redis-pkce,redis-rate-limiting,rest,secrets,storage-transforms,testing,tracing-opentelemetry,webhooks,admin-sql,export-csv,export-xlsx,functions-runtime-deno,inbound-email' --test rest_pagination_stability_e2e_pg relay_cursor_scope -- --test-threads=1"
+
+[[site]]
+id = "relay-cursor.boot-served"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = "let violations = schema.relay_cursor_field_violations();"
+mutant = "let violations: Vec<String> = Vec::new();"
+killers = [
+  "a_schema_handed_over_in_memory_keyed_on_a_restricted_field_does_not_boot",
+]
+shard = "rest-relay-cursor-scope"

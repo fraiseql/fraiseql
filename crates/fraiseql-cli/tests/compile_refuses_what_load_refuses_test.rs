@@ -101,6 +101,28 @@ const NOT_GRAPHQL_NAMES: &str = r#"{
   }]
 }"#;
 
+/// `Item` with a `pk` field named `field` carrying `restriction`, paged by the relay query
+/// `items`, which the compiler keys on `pk_item`. The `reader` role grants `read:pk`.
+fn relay_item(field: &str, restriction: &str) -> String {
+    format!(
+        r#"{{
+  "types": [{{
+    "name": "Item",
+    "sql_source": "v_item",
+    "fields": [
+      {{"name": "id", "type": "ID", "nullable": false}},
+      {{"name": "{field}", "type": "Int", "nullable": false, {restriction}}}
+    ]
+  }}],
+  "queries": [{{
+    "name": "items", "return_type": "Item", "returns_list": true, "nullable": false,
+    "sql_source": "v_item", "relay": true
+  }}],
+  "security": {{"role_definitions": [{{"name": "reader", "scopes": ["read:pk"]}}]}}
+}}"#
+    )
+}
+
 /// Compile `schema_json` from a fresh temp dir, restoring the working directory.
 async fn compile(schema_json: &str) -> anyhow::Result<()> {
     let dir = TempDir::new().expect("temp dir");
@@ -250,6 +272,27 @@ async fn compile_refuses_what_the_server_would_refuse_to_load() {
             && msg.contains("argument `users(a'b:)` is not a GraphQL name"),
         "names the type and the argument: {msg}"
     );
+
+    // A relay query's cursor carries its `pk_<type>` value on every edge: the field that
+    // reads it cannot be restricted, by a scope (either `on_deny`) or a policy.
+    for (field, restriction) in [
+        ("pk_item", r#""requires_scope": "read:pk", "on_deny": "reject""#),
+        ("pk_item", r#""requires_scope": "read:pk", "on_deny": "mask""#),
+        ("pkItem", r#""requires_scope": "read:pk", "on_deny": "mask""#),
+        ("pk_item", r#""authorize": true"#),
+    ] {
+        let err = compile(&relay_item(field, restriction))
+            .await
+            .expect_err("a relay query keyed on a restricted field must not compile");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("items") && msg.contains(&format!("Item.{field}")),
+            "names the query and the field ({restriction}): {msg}"
+        );
+    }
+    compile(&relay_item("pk_item", r#""description": "the row's key""#))
+        .await
+        .expect("a relay query keyed on an unrestricted field compiles");
 
     // Control: the complete link compiles.
     let complete =

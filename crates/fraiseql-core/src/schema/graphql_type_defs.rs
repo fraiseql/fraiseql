@@ -254,6 +254,23 @@ impl TypeDefinition {
         self.fields.iter().find(|f| f.name == name)
     }
 
+    /// The fields stored under `name`'s storage key: those whose `snake_case` form is
+    /// `name`'s, so `organizationId` and `organization_id` name one stored value.
+    ///
+    /// What a reference to a stored value is checked against: a sort key, a fact-table
+    /// name, a relay cursor's column. Every field is yielded, since nothing refuses two
+    /// declared fields that share a key, and a check that stopped at the first would pass
+    /// the other.
+    pub fn fields_at_storage_key<'a>(
+        &'a self,
+        name: &str,
+    ) -> impl Iterator<Item = &'a FieldDefinition> + 'a {
+        let key = crate::utils::to_snake_case(name);
+        self.fields
+            .iter()
+            .filter(move |f| crate::utils::to_snake_case(f.name.as_str()) == key)
+    }
+
     /// The localized field `name` is the translations sibling of (`nameTranslations` →
     /// `name`, #1513). `None` for any other name. A declared field never collides with a
     /// sibling: the schema is refused at load when one would.

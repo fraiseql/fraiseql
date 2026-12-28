@@ -873,6 +873,18 @@ impl CompiledSchema {
                 path:    Some("queries.orderBy".to_string()),
             });
         }
+        // Every cursor a relay query serves carries the value of the column it pages by, so
+        // the field that reads that value cannot be restricted.
+        let violations = self.relay_cursor_field_violations();
+        if !violations.is_empty() {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "a relay query is keyed on a restricted field:\n  - {}",
+                    violations.join("\n  - ")
+                ),
+                path:    Some("queries.relay".to_string()),
+            });
+        }
         // A capture entry the trigger generator would drop unread, or could not
         // write as a column, is refused where it was declared.
         let violations = self.capture_violations();

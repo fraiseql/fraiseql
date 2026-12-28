@@ -17,11 +17,7 @@ use crate::{
 /// query filter's storage key is (`support::security`), so `organizationId` and
 /// `organization_id` are one field.
 pub fn fact_field<'a>(type_def: &'a TypeDefinition, name: &str) -> Option<&'a FieldDefinition> {
-    let key = crate::utils::to_snake_case(name);
-    type_def
-        .fields
-        .iter()
-        .find(|f| crate::utils::to_snake_case(f.name.as_str()) == key)
+    type_def.fields_at_storage_key(name).next()
 }
 
 /// Where a fact-table name reads: the first key of its dimension path, the key it is

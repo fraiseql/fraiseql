@@ -5186,6 +5186,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Security
 
+- **A relay query keyed on a restricted field is refused, and a sort key is held to the
+  scope of the field it names under either spelling.** A relay connection's cursors carry
+  the value of the column it pages by, `pk_<type>`. A schema whose relay query reads that
+  column through a field with `requires_scope` (either `on_deny`) or `authorize` is refused
+  by `fraiseql compile`, by the loader and at server boot, naming the query, the type and
+  the field. An `orderBy` key spelled as a field's storage key (`owner_id` for `ownerId`)
+  is refused to a caller who may not read the field, as the declared name is.
+  **Migration:** a schema that scopes the pk field of a relay type is refused: leave that
+  field unrestricted (clients identify a row by `id`), or remove `relay` from the query.
+
 - **A filter on a localized field, through an accent-insensitive operator or by a
   hierarchy node is held to the read rules a plain filter is.** A field the caller may not
   read is refused as a filter however its comparison is written. A filter through a to-one

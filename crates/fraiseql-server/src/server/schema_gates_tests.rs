@@ -86,6 +86,23 @@ fn a_field_marked_for_encryption_is_refused() {
     assert!(err.contains("User.email"), "{err}");
 }
 
+/// A relay query keyed on a field under a policy, handed over in memory (past the loader).
+#[test]
+fn a_relay_query_keyed_on_a_restricted_field_is_refused() {
+    let mut schema = CompiledSchema::new();
+    let mut item = TypeDefinition::new("Item", "v_item");
+    let mut pk = FieldDefinition::new("pk_item", FieldType::Int);
+    pk.authorize = true;
+    item.fields.push(pk);
+    schema.types.push(item);
+    let mut items = QueryDefinition::new("items", "Item");
+    items.relay = true;
+    items.relay_cursor_column = Some("pk_item".to_string());
+    schema.queries.push(items);
+    let err = refusal(check_static(&schema, &ctx(false)));
+    assert!(err.contains("Item.pk_item"), "{err}");
+}
+
 /// A schema reading an enriched field, with nothing to resolve it.
 #[test]
 fn an_enriched_field_nothing_resolves_is_refused() {

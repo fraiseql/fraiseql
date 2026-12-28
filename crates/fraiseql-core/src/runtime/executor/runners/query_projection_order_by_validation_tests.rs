@@ -139,3 +139,53 @@ fn a_type_with_no_fields_cannot_adjudicate_and_passes() {
     enrich_order_by_clauses(clause("anything"), &schema, "Order", &HashMap::new(), None, true)
         .expect("an empty field list is absence of evidence, not evidence of absence");
 }
+
+/// `Order` whose `ownerId` refuses a caller without `read:owner`, granted by `reader`; the
+/// query maps the column `owner_id`, the field's storage key, so `owner_id` is a sort key.
+fn scoped_owner() -> (CompiledSchema, HashMap<String, crate::schema::NativeColumn>) {
+    let mut schema = CompiledSchema::default();
+    let mut order = TypeDefinition::new("Order", "v_order");
+    order.fields.push(FieldDefinition::new("label", FieldType::String));
+    order.fields.push(
+        FieldDefinition::new("ownerId", FieldType::String)
+            .with_requires_scope("read:owner")
+            .with_on_deny(crate::schema::FieldDenyPolicy::Reject),
+    );
+    schema.types.push(order);
+    let mut security = crate::schema::SecurityConfig::default();
+    security.add_role(crate::schema::RoleDefinition::new("reader", vec!["read:owner".into()]));
+    schema.security = Some(security);
+    let mut native = HashMap::new();
+    native.insert("owner_id".to_string(), crate::schema::NativeColumn::nullable("text"));
+    (schema, native)
+}
+
+fn caller(roles: &[&str]) -> crate::security::SecurityContext {
+    crate::security::SecurityContext::service_account(
+        "sorter",
+        "req-1",
+        roles.iter().map(ToString::to_string).collect(),
+        vec![],
+        None,
+    )
+}
+
+/// Ordering by a field ranks rows by its value (ruling AA 3), whichever spelling of the
+/// field names it: its declared name or the storage key it is read under.
+#[test]
+fn a_sort_key_spelled_as_a_restricted_fields_storage_key_is_refused() {
+    let (schema, native) = scoped_owner();
+    for key in ["ownerId", "owner_id"] {
+        let unscoped = caller(&[]);
+        let refused =
+            enrich_order_by_clauses(clause(key), &schema, "Order", &native, Some(&unscoped), true);
+        assert!(
+            matches!(refused, Err(crate::error::FraiseQLError::Authorization { .. })),
+            "ordering by `{key}` without `read:owner` is refused: {refused:?}"
+        );
+        let reader = caller(&["reader"]);
+        let served =
+            enrich_order_by_clauses(clause(key), &schema, "Order", &native, Some(&reader), true);
+        assert!(served.is_ok(), "a caller holding `read:owner` orders by `{key}`: {served:?}");
+    }
+}

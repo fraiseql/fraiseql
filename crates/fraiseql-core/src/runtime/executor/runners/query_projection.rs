@@ -598,8 +598,10 @@ pub fn enrich_order_by_clauses(
 
         // Look up the field type from the schema definition.
         if let Some(td) = type_def {
-            if let Some(field_def) = td.find_field(&clause.field) {
-                // Ordering by a field the caller may not read ranks rows by it (ruling AA 3).
+            // Ordering by a field the caller may not read ranks rows by it (ruling AA 3),
+            // whichever spelling names it: its declared name, or the storage key a mapped
+            // column is sorted under.
+            for field_def in td.fields_at_storage_key(&clause.field) {
                 super::super::support::security::refuse_unreadable_reference(
                     schema,
                     return_type,
@@ -607,6 +609,8 @@ pub fn enrich_order_by_clauses(
                     security_context,
                     "order by",
                 )?;
+            }
+            if let Some(field_def) = td.find_field(&clause.field) {
                 clause.field_type = field_type_to_order_by_type(&field_def.field_type);
                 if matches!(field_def.field_type, crate::schema::FieldType::String)
                     && native_column_of(native_columns, clause)
