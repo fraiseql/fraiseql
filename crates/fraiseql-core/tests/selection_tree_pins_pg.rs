@@ -244,13 +244,12 @@ async fn a_nested_list_is_answered_as_the_tree_selects() {
 
 #[tokio::test]
 async fn a_nested_union_is_answered_as_its_member_is() {
-    pin(
+    for document in [
         "{ posts { about { __typename ... on User { name } ... on Post { title } } } }",
-        "Post",
-        &[post()],
-        true,
-    )
-    .await;
+        "{ posts { about { ... on Hit { __typename } ... on Named { id } } } }",
+    ] {
+        pin(document, "Post", &[post()], true).await;
+    }
 }
 
 /// A row of an interface or a union is answered as its object type: here every row is a
@@ -260,6 +259,7 @@ async fn an_abstract_root_is_answered_as_its_rows_type() {
     for document in [
         "{ named { name ... on User { id } ... on Post { title } __typename } }",
         "{ hits { ... on User { name } ... on Named { id } __typename } }",
+        "{ hits { ... on Hit { __typename name } } }",
     ] {
         pin(document, "User", &[user()], true).await;
     }

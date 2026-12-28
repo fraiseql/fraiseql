@@ -1315,7 +1315,8 @@ fn lookup_source<'a>(obj: &'a Map<String, JsonValue>, field_name: &str) -> Optio
 }
 
 /// Flatten a selection set for a concrete object type: direct fields, plus the
-/// contents of any inline fragment `... on T` (or on an interface `T` implements).
+/// contents of any inline fragment `... on T` that applies to it (`T` is the type, an
+/// interface it implements or a union it is a member of).
 /// Resolve inline `... on T` fragments in `selections` against `type_name`,
 /// returning the flat list of field selections that apply to it.
 ///
@@ -1331,11 +1332,7 @@ pub fn effective_selections<'a>(
     for sel in selections {
         if let Some(frag_type) = sel.name.strip_prefix("...on ") {
             let frag_type = frag_type.trim();
-            let applies = frag_type == type_name
-                || schema
-                    .find_type(type_name)
-                    .is_some_and(|td| td.implements.iter().any(|i| i == frag_type));
-            if applies {
+            if schema.fragment_applies(frag_type, type_name) {
                 out.extend(effective_selections(&sel.nested_fields, type_name, schema));
             }
         } else {

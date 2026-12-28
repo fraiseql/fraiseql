@@ -372,6 +372,17 @@ impl CompiledSchema {
         Some(self.find_union(name)?.member_types.iter().map(String::as_str).collect())
     }
 
+    /// Whether a fragment on `condition` applies to a value of the object type `type_name`
+    /// (§ 6.3.2, `DoesFragmentTypeApply`): `condition` is that type, or an interface or a
+    /// union it is one of the [possible types](Self::possible_types) of.
+    #[must_use]
+    pub fn fragment_applies(&self, condition: &str, type_name: &str) -> bool {
+        condition == type_name
+            || self
+                .possible_types(condition)
+                .is_some_and(|possible| possible.contains(&type_name))
+    }
+
     /// The one type of `possible` whose own view is `view`, if exactly one is: what a row
     /// of `view` that names no `__typename` is.
     #[must_use]

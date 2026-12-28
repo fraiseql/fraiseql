@@ -1,12 +1,13 @@
 //! Inline fragments that apply wherever they stand, read into their selection set.
 //!
 //! An inline fragment `... on T` at a position holding the object type `O` selects on it
-//! when `T` is `O` or an interface `O` implements (§ 6.3.2, `DoesFragmentTypeApply`): every
-//! value there is an `O`, so the schema alone decides it, once per document. Its fields
-//! are then the set's own, each under the fragment's directives, as a named spread's are
-//! when it is expanded. Read into the set here, before the fields are collected, every
-//! reader of them (field access, masks, the projection, completion) meets the fields the
-//! document selects, as it would with the fragment written out.
+//! when `T` is `O`, an interface `O` implements or a union `O` is a member of (§ 6.3.2,
+//! `DoesFragmentTypeApply`): every value there is an `O`, so the schema alone decides it,
+//! once per document. Its fields are then the set's own, each under the fragment's
+//! directives, as a named spread's are when it is expanded. Read into the set here, before
+//! the fields are collected, every reader of them (field access, masks, the projection,
+//! completion) meets the fields the document selects, as it would with the fragment written
+//! out.
 //!
 //! A fragment at an abstract position (an interface or a union) is left as written: which
 //! of them applies depends on each value's type, which the read decides. So is one that
@@ -71,9 +72,7 @@ fn splice(
     let mut fields = Vec::with_capacity(selections.len());
     for mut selection in selections {
         if let Some(condition) = selection.name.strip_prefix("...on ") {
-            let applies = condition.is_empty()
-                || condition == type_name
-                || object.implements.iter().any(|i| i == condition);
+            let applies = condition.is_empty() || schema.fragment_applies(condition, type_name);
             if applies {
                 let start = fields.len();
                 fields.extend(splice(selection.nested_fields, type_name, schema, resolved));

@@ -3,11 +3,15 @@
 use super::{select_for_object, splice_query_roots};
 use crate::{
     graphql::{FieldSelection, parse_query},
-    schema::{CompiledSchema, FieldDefinition, FieldType, QueryDefinition, TypeDefinition},
+    schema::{
+        CompiledSchema, FieldDefinition, FieldType, InterfaceDefinition, QueryDefinition,
+        TypeDefinition, UnionDefinition,
+    },
 };
 
-/// `User: Node { id name partner: Node friends: [User] }`, and the queries `users` (a list
-/// of them), `usersConnection` (a Relay connection) and `userCount` (a count).
+/// `User: Node { id name partner: Node friends: [User] }`, the union `Hit = User`, and the
+/// queries `users` (a list of them), `usersConnection` (a Relay connection) and `userCount`
+/// (a count).
 fn schema() -> CompiledSchema {
     let mut s = CompiledSchema::new();
     let mut user = TypeDefinition::new("User", "v_user");
@@ -19,6 +23,12 @@ fn schema() -> CompiledSchema {
         FieldDefinition::nullable("friends", FieldType::list(FieldType::Object("User".into()))),
     ];
     s.types.push(user);
+    s.interfaces.push(
+        InterfaceDefinition::new("Node").with_field(FieldDefinition::new("id", FieldType::Id)),
+    );
+    let mut hit = UnionDefinition::new("Hit");
+    hit.member_types = vec!["User".into()];
+    s.unions.push(hit);
     s.queries.push(QueryDefinition::new("users", "User").returning_list());
     let mut connection = QueryDefinition::new("usersConnection", "User").returning_list();
     connection.relay = true;
@@ -62,6 +72,11 @@ fn a_fragments_directives_travel_onto_its_fields() {
         spliced("{ users { ... on User @skip(if: true) { id name @include(if: true) } } }"),
         ["id[\"skip\"]", "name[\"skip\", \"include\"]"]
     );
+}
+
+#[test]
+fn a_fragment_on_a_union_the_type_is_a_member_of_is_its_fields() {
+    assert_eq!(spliced("{ users { ... on Hit { name } id } }"), ["name[]", "id[]"]);
 }
 
 #[test]
