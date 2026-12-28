@@ -263,6 +263,12 @@ whatever it is ordered by — and a client walking a large relation should prefe
 A connection takes the same `where` and `orderBy` a list does, published with the same
 types (`{Entity}WhereInput`, `[{Entity}OrderByInput!]`), when the query enables them.
 
+A Relay type `T` (`relay = true`) is given `TConnection { edges pageInfo totalCount }` and
+`TEdge { cursor node }`, and the schema one `PageInfo { hasNextPage hasPreviousPage
+startCursor endCursor }`. A connection answers exactly the fields its selection names and
+refuses any other. The compiler generates these types, so a schema with a Relay type may not
+declare a type under one of their names: rename the declared type, or remove `relay = true`.
+
 ### Paging under an `orderBy`
 
 A connection with an `orderBy` is ordered by its keys, then by the cursor column, which

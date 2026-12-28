@@ -24,16 +24,25 @@ use crate::schema::{
 ///
 /// Once: the `PageInfo` type (`hasNextPage: Boolean!`, `hasPreviousPage: Boolean!`,
 /// `startCursor: String`, `endCursor: String`) and the `Node` interface (`id: ID!`).
-/// A type or interface the schema already declares under one of these names is kept.
+/// An interface the schema already declares as `Node` is kept.
 ///
 /// A compile step. It does not check that each Relay type can back `id: ID!`: the caller
 /// refuses a schema whose Relay type cannot, before running it.
-pub fn inject_relay_types(schema: &mut CompiledSchema) {
+///
+/// # Errors
+///
+/// Every type the schema declares under a name generated for its Relay types
+/// ([`generated_names_taken`]); the schema is then given nothing.
+pub fn inject_relay_types(schema: &mut CompiledSchema) -> Result<(), Vec<GeneratedNameTaken>> {
     let relay_types: Vec<String> =
         schema.types.iter().filter(|t| t.relay).map(|t| t.name.to_string()).collect();
 
     if relay_types.is_empty() {
-        return;
+        return Ok(());
+    }
+    let taken = generated_names_taken(schema);
+    if !taken.is_empty() {
+        return Err(taken);
     }
 
     // --- Node interface (inject once if not already present) ---
@@ -66,28 +75,25 @@ pub fn inject_relay_types(schema: &mut CompiledSchema) {
         );
     }
 
-    // --- PageInfo type (inject once if not already present) ---
-    let has_page_info = schema.types.iter().any(|t| t.name == PAGE_INFO_TYPE);
-    if !has_page_info {
-        let page_info = TypeDefinition {
-            name:                PAGE_INFO_TYPE.into(),
-            sql_source:          String::new().into(), // synthetic — no DB source
-            jsonb_column:        String::new(),
-            fields:              surface_fields(&PAGE_INFO_FIELDS, ""),
-            description:         Some("Relay pagination info.".to_string()),
-            sql_projection_hint: None,
-            implements:          Vec::new(),
-            requires_role:       None,
-            is_error:            false,
-            relay:               false,
-            internal:            false,
-            embedded:            false,
-            relationships:       Vec::new(),
-            inject_params:       indexmap::IndexMap::new(),
-            subscription_policy: None,
-        };
-        schema.types.push(page_info);
-    }
+    // --- PageInfo type, once ---
+    let page_info = TypeDefinition {
+        name:                PAGE_INFO_TYPE.into(),
+        sql_source:          String::new().into(), // synthetic — no DB source
+        jsonb_column:        String::new(),
+        fields:              surface_fields(&PAGE_INFO_FIELDS, ""),
+        description:         Some("Relay pagination info.".to_string()),
+        sql_projection_hint: None,
+        implements:          Vec::new(),
+        requires_role:       None,
+        is_error:            false,
+        relay:               false,
+        internal:            false,
+        embedded:            false,
+        relationships:       Vec::new(),
+        inject_params:       indexmap::IndexMap::new(),
+        subscription_policy: None,
+    };
+    schema.types.push(page_info);
 
     // --- Add "Node" to implements of each relay type ---
     for type_def in &mut schema.types {
@@ -103,53 +109,47 @@ pub fn inject_relay_types(schema: &mut CompiledSchema) {
         let edge_name = edge_type(type_name);
         let conn_name = connection_type(type_name);
 
-        // Only inject if not already defined (allow user overrides).
-        let has_edge = schema.types.iter().any(|t| t.name == edge_name);
-        if !has_edge {
-            new_types.push(TypeDefinition {
-                name:                edge_name.into(),
-                sql_source:          String::new().into(),
-                jsonb_column:        String::new(),
-                fields:              surface_fields(&EDGE_FIELDS, type_name),
-                description:         Some(format!("An edge in the {type_name} Relay connection.")),
-                sql_projection_hint: None,
-                implements:          Vec::new(),
-                requires_role:       None,
-                is_error:            false,
-                relay:               false,
-                internal:            false,
-                embedded:            false,
-                relationships:       Vec::new(),
-                inject_params:       indexmap::IndexMap::new(),
-                subscription_policy: None,
-            });
-        }
+        new_types.push(TypeDefinition {
+            name:                edge_name.into(),
+            sql_source:          String::new().into(),
+            jsonb_column:        String::new(),
+            fields:              surface_fields(&EDGE_FIELDS, type_name),
+            description:         Some(format!("An edge in the {type_name} Relay connection.")),
+            sql_projection_hint: None,
+            implements:          Vec::new(),
+            requires_role:       None,
+            is_error:            false,
+            relay:               false,
+            internal:            false,
+            embedded:            false,
+            relationships:       Vec::new(),
+            inject_params:       indexmap::IndexMap::new(),
+            subscription_policy: None,
+        });
 
-        let has_conn = schema.types.iter().any(|t| t.name == conn_name);
-        if !has_conn {
-            new_types.push(TypeDefinition {
-                name:                conn_name.into(),
-                sql_source:          String::new().into(),
-                jsonb_column:        String::new(),
-                fields:              surface_fields(&CONNECTION_FIELDS, type_name),
-                description:         Some(format!(
-                    "A Relay connection for paginating {type_name} records."
-                )),
-                sql_projection_hint: None,
-                implements:          Vec::new(),
-                requires_role:       None,
-                is_error:            false,
-                relay:               false,
-                internal:            false,
-                embedded:            false,
-                relationships:       Vec::new(),
-                inject_params:       indexmap::IndexMap::new(),
-                subscription_policy: None,
-            });
-        }
+        new_types.push(TypeDefinition {
+            name:                conn_name.into(),
+            sql_source:          String::new().into(),
+            jsonb_column:        String::new(),
+            fields:              surface_fields(&CONNECTION_FIELDS, type_name),
+            description:         Some(format!(
+                "A Relay connection for paginating {type_name} records."
+            )),
+            sql_projection_hint: None,
+            implements:          Vec::new(),
+            requires_role:       None,
+            is_error:            false,
+            relay:               false,
+            internal:            false,
+            embedded:            false,
+            relationships:       Vec::new(),
+            inject_params:       indexmap::IndexMap::new(),
+            subscription_policy: None,
+        });
     }
 
     schema.types.extend(new_types);
+    Ok(())
 }
 
 /// The declarations of the surface's `fields`, in a connection over `node_type`.
@@ -177,4 +177,65 @@ fn surface_fields(fields: &[SurfaceField], node_type: &str) -> Vec<FieldDefiniti
             period:             None,
         })
         .collect()
+}
+
+/// A type a schema declares under a name the Relay surface generates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GeneratedNameTaken {
+    /// A Relay type's `<T>Edge` or `<T>Connection`.
+    OfType {
+        /// The declared type's name.
+        declared:   String,
+        /// The Relay type `T`.
+        relay_type: String,
+        /// The other types generated with it: the edge or connection, and `PageInfo`.
+        with:       [String; 2],
+    },
+    /// `PageInfo`, generated once for every Relay type.
+    PageInfo {
+        /// The schema's Relay types.
+        relay_types: Vec<String>,
+    },
+}
+
+impl GeneratedNameTaken {
+    /// The declared type's name.
+    #[must_use]
+    pub fn declared(&self) -> &str {
+        match self {
+            Self::OfType { declared, .. } => declared,
+            Self::PageInfo { .. } => PAGE_INFO_TYPE,
+        }
+    }
+}
+
+/// Each type `schema` declares under a name generated for its Relay types.
+///
+/// A Relay type's (`relay = true`) `<T>Edge` or `<T>Connection`, and `PageInfo` when the
+/// schema has a Relay type. Empty for a schema with no Relay type.
+#[must_use]
+pub fn generated_names_taken(schema: &CompiledSchema) -> Vec<GeneratedNameTaken> {
+    let relay_types: Vec<String> =
+        schema.types.iter().filter(|t| t.relay).map(|t| t.name.to_string()).collect();
+    if relay_types.is_empty() {
+        return Vec::new();
+    }
+    let declared = |name: &str| schema.types.iter().any(|t| t.name == name);
+    let mut taken: Vec<GeneratedNameTaken> = Vec::new();
+    for relay in &relay_types {
+        let (edge, connection) = (edge_type(relay), connection_type(relay));
+        for (name, other) in [(&edge, &connection), (&connection, &edge)] {
+            if declared(name) {
+                taken.push(GeneratedNameTaken::OfType {
+                    declared:   name.clone(),
+                    relay_type: relay.clone(),
+                    with:       [other.clone(), PAGE_INFO_TYPE.to_string()],
+                });
+            }
+        }
+    }
+    if declared(PAGE_INFO_TYPE) {
+        taken.push(GeneratedNameTaken::PageInfo { relay_types });
+    }
+    taken
 }

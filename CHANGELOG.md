@@ -18,6 +18,15 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A schema with a Relay type may not declare `<T>Edge`, `<T>Connection` or `PageInfo`
+  (#2707).** The compiler generates these types for each `relay = true` type `T`, and now
+  refuses a schema that declares a type under one of their names, naming the Relay type it
+  is generated for; a declared type took the generated one's place. A name is taken only
+  beside a Relay type: without one, a schema may declare `PageInfo` or `OrderEdge`. For
+  embedders, `fraiseql_core::compiler::relay::inject_relay_types` returns the names taken
+  (`Result<(), Vec<GeneratedNameTaken>>`) and gives such a schema nothing.
+  **Migration:** rename the declared type, or remove `relay = true` from its Relay type.
+
 - **The executor runs as an `AdmittedCaller`; embedders only.** Every `Executor` entry
   point that runs a document, a row read, a mutation, a stream or a subscription plan
   under a principal (`execute_with_security`, `execute_operation_with_security`,

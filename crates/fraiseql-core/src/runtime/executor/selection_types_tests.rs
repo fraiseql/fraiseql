@@ -63,7 +63,7 @@ fn schema() -> CompiledSchema {
         ]
     });
     let mut schema = CompiledSchema::from_json(&doc.to_string(), false).expect("fixture loads");
-    inject_relay_types(&mut schema);
+    inject_relay_types(&mut schema).expect("the fixture declares no generated name");
     schema.add_fact_table(
         "tf_ledger".to_string(),
         FactTableMetadata {

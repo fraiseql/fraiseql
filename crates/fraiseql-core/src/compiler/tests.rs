@@ -798,3 +798,64 @@ mod window_order_by_allowlist_tests {
         assert!(err.to_string().contains("declare it under dimensions.paths"), "{err}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// relay.rs tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod relay_tests {
+    use serde_json::json;
+
+    use crate::{
+        compiler::relay::{GeneratedNameTaken, inject_relay_types},
+        schema::CompiledSchema,
+    };
+
+    /// `Order`, a Relay type, beside the declared types `declared`.
+    fn schema_declaring(declared: &[&str]) -> CompiledSchema {
+        let id = json!({"name": "id", "field_type": "ID", "nullable": false});
+        let mut types = vec![
+            json!({"name": "Order", "sql_source": "v_order", "relay": true,
+                                    "fields": [id.clone()]}),
+        ];
+        types.extend(
+            declared
+                .iter()
+                .map(|name| json!({"name": name, "sql_source": "v_other", "fields": [id.clone()]})),
+        );
+        let doc = json!({"types": types, "queries": [], "mutations": [], "subscriptions": []});
+        CompiledSchema::from_json(&doc.to_string(), false).unwrap()
+    }
+
+    /// A type declared under a generated name is reported, and the schema is given nothing.
+    #[test]
+    fn a_declared_generated_name_is_refused_and_nothing_is_given() {
+        let mut schema = schema_declaring(&["OrderEdge", "PageInfo"]);
+        let before = serde_json::to_value(&schema).unwrap();
+        assert_eq!(
+            inject_relay_types(&mut schema).unwrap_err(),
+            vec![
+                GeneratedNameTaken::OfType {
+                    declared:   "OrderEdge".into(),
+                    relay_type: "Order".into(),
+                    with:       ["OrderConnection".into(), "PageInfo".into()],
+                },
+                GeneratedNameTaken::PageInfo {
+                    relay_types: vec!["Order".into()],
+                },
+            ]
+        );
+        assert_eq!(serde_json::to_value(&schema).unwrap(), before);
+    }
+
+    /// With no generated name taken, each generated type is given once.
+    #[test]
+    fn each_generated_type_is_given_once() {
+        let mut schema = schema_declaring(&["Other"]);
+        inject_relay_types(&mut schema).unwrap();
+        for name in ["OrderEdge", "OrderConnection", "PageInfo"] {
+            assert_eq!(schema.types.iter().filter(|t| t.name == name).count(), 1, "{name}");
+        }
+    }
+}

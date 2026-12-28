@@ -2918,6 +2918,95 @@ mod tenancy_tests {
         assert!(msg.contains("Fix:"), "offers a remedy: {msg}");
     }
 
+    /// A type declared under a name generated for a Relay type is refused, naming the Relay
+    /// type and what is generated with it, whichever of its two names it takes.
+    #[test]
+    fn a_declared_edge_or_connection_of_a_relay_type_is_refused() {
+        use crate::schema::SchemaConverter;
+        for (declared, sibling) in [
+            ("OrderEdge", "OrderConnection"),
+            ("OrderConnection", "OrderEdge"),
+        ] {
+            let mut order = entity_with_id("Order", "ID");
+            order.relay = true;
+            let schema = make_schema(
+                vec![order, entity_with_id(declared, "ID")],
+                vec![make_query("orders", "Order")],
+                vec![],
+            );
+            let msg = format!("{:#}", SchemaConverter::convert(schema).unwrap_err());
+            assert!(
+                msg.contains(&format!(
+                    "`{declared}` is generated for the Relay type `Order` (`relay = true`), with \
+                     `{sibling}` and `PageInfo`; a schema may not declare it.\nFix: rename the \
+                     declared type, or remove `relay = true` from `Order`."
+                )),
+                "{msg}"
+            );
+        }
+    }
+
+    /// A declared `PageInfo` is refused in a schema with a Relay type, naming every one.
+    #[test]
+    fn a_declared_page_info_beside_a_relay_type_is_refused() {
+        use crate::schema::SchemaConverter;
+        let mut order = entity_with_id("Order", "ID");
+        order.relay = true;
+        let mut item = entity_with_id("Item", "ID");
+        item.relay = true;
+        let schema = make_schema(
+            vec![order, item, entity_with_id("PageInfo", "ID")],
+            vec![make_query("orders", "Order")],
+            vec![],
+        );
+        let msg = format!("{:#}", SchemaConverter::convert(schema).unwrap_err());
+        assert!(
+            msg.contains(
+                "`PageInfo` is generated for the schema's Relay types (`Order`, `Item`); a \
+                 schema with a Relay type may not declare it.\nFix: rename the declared type, \
+                 or remove `relay = true` from `Order`, `Item`."
+            ),
+            "{msg}"
+        );
+    }
+
+    /// The names are generated only for Relay types: without `relay = true` a type may be
+    /// named `<T>Edge`, `<T>Connection` or `PageInfo`.
+    #[test]
+    fn the_generated_names_are_free_without_a_relay_type() {
+        use crate::schema::SchemaConverter;
+        let schema = make_schema(
+            vec![
+                entity_with_id("Order", "ID"),
+                entity_with_id("OrderEdge", "ID"),
+                entity_with_id("OrderConnection", "ID"),
+                entity_with_id("PageInfo", "ID"),
+            ],
+            vec![make_query("orders", "Order")],
+            vec![],
+        );
+        let compiled = SchemaConverter::convert(schema).expect("no Relay type, no generated name");
+        for name in ["OrderEdge", "OrderConnection", "PageInfo"] {
+            assert_eq!(compiled.types.iter().filter(|t| t.name.as_str() == name).count(), 1);
+        }
+    }
+
+    /// A Relay type that cannot back `id: ID!` and a generated name taken are both reported.
+    #[test]
+    fn a_taken_name_is_reported_with_the_relay_id_refusal() {
+        use crate::schema::SchemaConverter;
+        let mut order = entity_with_id("Order", "Int");
+        order.relay = true;
+        let schema = make_schema(
+            vec![order, entity_with_id("OrderEdge", "ID")],
+            vec![make_query("orders", "Order")],
+            vec![],
+        );
+        let msg = format!("{:#}", SchemaConverter::convert(schema).unwrap_err());
+        assert!(msg.contains("`id` is Int, not ID"), "{msg}");
+        assert!(msg.contains("`OrderEdge` is generated for the Relay type `Order`"), "{msg}");
+    }
+
     /// Phase-2 soundness invariant: no synthesis pass may emit IR that `validate()`
     /// rejects with a swallowed bail. Across id types × interface-forcing features,
     /// `convert()` must either succeed or fail with a *legible* synthesis error
