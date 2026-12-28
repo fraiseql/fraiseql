@@ -119,7 +119,10 @@ pub use header_policy::{
     header_variables_read_by_policies, policies_reading_settings_sql, policy_setting_reads,
 };
 pub use hierarchy::{HierarchiesConfig, HierarchyDefinition};
-pub(crate) use introspection::{CallerIntrospection, arg_type_ref, input_field_type_ref};
+pub(crate) use introspection::{
+    CallerIntrospection, MUTATION_TYPE_NAME, QUERY_TYPE_NAME, SUBSCRIPTION_TYPE_NAME, arg_type_ref,
+    input_field_type_ref,
+};
 pub use introspection::{
     DirectiveLocation, IntrospectionBuilder, IntrospectionDirective, IntrospectionEnumValue,
     IntrospectionField, IntrospectionInputValue, IntrospectionResponses, IntrospectionSchema,

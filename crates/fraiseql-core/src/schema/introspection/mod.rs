@@ -39,7 +39,10 @@ mod types;
 pub use caller_view::{CallerIntrospection, reachable_types_from};
 pub use default_literal::{argument_default, input_field_default};
 pub use field_resolver::arg_type_ref;
-pub use schema_builder::{IntrospectionBuilder, IntrospectionResponses};
+pub use schema_builder::{
+    IntrospectionBuilder, IntrospectionResponses, MUTATION_TYPE_NAME, QUERY_TYPE_NAME,
+    SUBSCRIPTION_TYPE_NAME,
+};
 pub use type_resolver::{input_field_type_ref, published_scalar_names};
 pub use types::{
     DirectiveLocation, IntrospectionDirective, IntrospectionEnumValue, IntrospectionField,

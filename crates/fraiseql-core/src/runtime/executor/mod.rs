@@ -188,6 +188,14 @@ mod execution;
 pub mod mutation;
 mod relay_direct;
 mod response_body;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the validation rules move onto it, one per commit (#2707)"
+    )
+)]
+mod selection_types;
 pub use response_body::ResponseBody;
 mod runners;
 pub use runners::query_params::NestedPages;
@@ -235,6 +243,9 @@ mod node_fragment_condition_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod selection_types_tests;
 
 #[cfg(test)]
 mod undeclared_variable_tests;

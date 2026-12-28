@@ -22,6 +22,14 @@ use super::{
     },
 };
 
+/// The query root's type name: the one introspection and the SDL publish, and the root a
+/// request's selection is collected on.
+pub const QUERY_TYPE_NAME: &str = "Query";
+/// The mutation root's type name, published when the schema has a mutation.
+pub const MUTATION_TYPE_NAME: &str = "Mutation";
+/// The subscription root's type name, published when the schema has a subscription.
+pub const SUBSCRIPTION_TYPE_NAME: &str = "Subscription";
+
 // =============================================================================
 // IntrospectionBuilder
 // =============================================================================

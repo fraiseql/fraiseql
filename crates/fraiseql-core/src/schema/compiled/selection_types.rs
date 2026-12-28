@@ -7,7 +7,7 @@
 
 use crate::{
     graphql::selection_tree::{FieldKind, SchemaTypes},
-    schema::{CompiledSchema, FieldType},
+    schema::{CompiledSchema, FieldType, TypeDefinition},
 };
 
 impl SchemaTypes for CompiledSchema {
@@ -28,7 +28,15 @@ impl SchemaTypes for CompiledSchema {
     }
 
     fn field_kind(&self, object: &str, field: &str) -> Option<FieldKind> {
-        let declared = self.find_type(object)?.find_field(field)?;
+        self.find_type(object)?.selection_field_kind(field)
+    }
+}
+
+impl TypeDefinition {
+    /// What this type's field `field` holds, itself or as a list's elements
+    /// ([`SchemaTypes::field_kind`]). `None` when it declares no such field.
+    pub(crate) fn selection_field_kind(&self, field: &str) -> Option<FieldKind> {
+        let declared = self.find_field(field)?;
         let mut held = &declared.field_type;
         while let Some(item) = held.inner_type() {
             held = item;
