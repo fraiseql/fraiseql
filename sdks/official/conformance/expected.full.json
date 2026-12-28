@@ -557,14 +557,6 @@
     ],
     "placeOrder": []
   },
-  "mutation_invalidates_fact_tables": {
-    "createUser": [
-      "tf_signup"
-    ],
-    "placeOrder": [
-      "tf_sale"
-    ]
-  },
   "mutation_invalidates_views": {
     "createUser": [
       "v_user",

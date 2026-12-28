@@ -180,7 +180,6 @@ registerMutation(
     operation: "insert",           // insert | update | delete
     inject_params: { tenant_id: "jwt:tenant_id" },
     invalidates_views: ["v_user"],
-    invalidates_fact_tables: ["tf_signup"],
   }
 );
 ```
@@ -653,8 +652,6 @@ SchemaRegistry.registerFactTable(
   [{ name: "occurred_at", sql_type: "TIMESTAMPTZ", indexed: true }]
 );
 ```
-
-A mutation keeps the facts current by declaring `invalidates_fact_tables: ["tf_sale"]`.
 
 ### Aggregate Queries
 

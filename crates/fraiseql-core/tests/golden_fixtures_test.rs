@@ -141,11 +141,6 @@ fn golden_01_mutations_all_operations() {
     assert_eq!(create.description.as_deref(), Some("Create a new user account"));
     assert_eq!(create.arguments.len(), 2);
     assert!(create.inject_params.is_empty());
-    assert!(
-        create.invalidates_fact_tables.is_empty(),
-        "{:?}",
-        create.invalidates_fact_tables
-    );
     assert!(create.invalidates_views.is_empty(), "{:?}", create.invalidates_views);
     assert!(create.deprecation.is_none());
     match &create.operation {
@@ -361,7 +356,6 @@ fn golden_05_mutation_inject_and_invalidates() {
     assert_eq!(create_order.inject_params.len(), 2);
     assert!(create_order.inject_params.contains_key("user_id"));
     assert!(create_order.inject_params.contains_key("tenant_id"));
-    assert_eq!(create_order.invalidates_fact_tables, vec!["tf_sales", "tf_order_count"]);
     assert_eq!(create_order.invalidates_views, vec!["v_order_summary", "v_order_items"]);
 }
 

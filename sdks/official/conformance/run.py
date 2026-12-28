@@ -250,7 +250,6 @@ def casing_hint(construct: str, want: object, got: object, compiled: dict | None
         "mutations": "mutations",
         "mutation_arguments": "mutations",
         "mutation_invalidates_views": "mutations",
-        "mutation_invalidates_fact_tables": "mutations",
         "mutation_requires_role": "mutations",
         "mutation_requires_actor": "mutations",
         "subscriptions": "subscriptions",

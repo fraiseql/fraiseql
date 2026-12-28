@@ -22,5 +22,3 @@ code archaeology.
 **Cached data is stale after a mutation** → read [cache.md](cache.md) §"Cascade Invalidation"
 
 **Fact table dimensions are missing** → read [fact-table.md](fact-table.md) §"JSONB Dimension Extraction"
-
-**Fact table aggregation results are stale** → read [fact-table.md](fact-table.md) §"Aggregation Result Caching"

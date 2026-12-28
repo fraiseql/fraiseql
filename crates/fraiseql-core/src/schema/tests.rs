@@ -132,11 +132,6 @@ fn test_schema_from_json_full() {
         MutationOperation::Insert { table } if table == "users"
     ));
     assert!(create_user.inject_params.is_empty());
-    assert!(
-        create_user.invalidates_fact_tables.is_empty(),
-        "{:?}",
-        create_user.invalidates_fact_tables
-    );
     assert!(create_user.invalidates_views.is_empty(), "{:?}", create_user.invalidates_views);
     assert!(create_user.deprecation.is_none());
 
@@ -187,7 +182,6 @@ fn test_mutation_full_fields() {
     assert_eq!(m.inject_params.len(), 2);
     assert!(m.inject_params.contains_key("user_id"));
     assert!(m.inject_params.contains_key("tenant_id"));
-    assert_eq!(m.invalidates_fact_tables, vec!["tf_sales", "tf_order_count"]);
     assert_eq!(m.invalidates_views, vec!["v_order_summary", "v_order_items"]);
 }
 

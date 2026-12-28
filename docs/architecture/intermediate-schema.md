@@ -327,7 +327,7 @@ Similar to `IntermediateQuery` with additional fields:
 |-------------|------|-------------|
 | `operation` | `string?` | `CREATE`/`INSERT`, `UPDATE`, `DELETE` or `CUSTOM`. Matched **case-insensitively**, so `"insert"` and `"INSERT"` are the same verb; anything else is a hard error |
 | `invalidates_views` | `string[]` | Views whose cached results are invalidated after this mutation. **The key is `invalidates_views`, not `invalidates`** |
-| `invalidates_fact_tables` | `string[]` | Fact tables whose cached aggregates are invalidated. No inference fallback — an aggregate is only ever invalidated from this list |
+| `invalidates_fact_tables` | `string[]` | Removed: fact-table result caching was removed. An empty list is taken; a non-empty one is refused (`E-SCHEMA-RETIRED`) |
 | `changelog` | `bool` | Whether to write a Change-Spine row; defaults to `true` |
 | `changelog_pre_image` | `bool` | Whether to record the entity's before-state |
 | `input_style` | `string` | `"flatten"` (default) or `"jsonb"` |
@@ -712,8 +712,7 @@ Every construct the conformance suite holds the SDKs to.
         { "name": "email", "type": "String", "nullable": false },
         { "name": "name", "type": "String", "nullable": true }
       ],
-      "invalidates_views": ["v_user", "v_user_summary"],
-      "invalidates_fact_tables": ["tf_signup"]
+      "invalidates_views": ["v_user", "v_user_summary"]
     },
     {
       "name": "placeOrder",
@@ -724,8 +723,7 @@ Every construct the conformance suite holds the SDKs to.
       "operation": "INSERT",
       "arguments": [],
       "inject_params": { "user_id": "jwt:sub" },
-      "invalidates_views": ["v_order_summary"],
-      "invalidates_fact_tables": ["tf_sale"]
+      "invalidates_views": ["v_order_summary"]
     }
   ]
 }

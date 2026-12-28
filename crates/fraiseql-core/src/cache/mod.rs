@@ -188,7 +188,6 @@
 mod adapter;
 mod by_id;
 mod config;
-mod fact_table_cache;
 mod fence;
 mod invalidation_api;
 mod key;
@@ -206,9 +205,6 @@ pub mod entity_key;
 pub mod feed;
 pub mod tviews_feed;
 
-// Fact table aggregation caching
-pub mod fact_table_version;
-
 // What a mutation can be proven, from the schema alone, to invalidate (#910).
 pub mod mutation_reach;
 
@@ -224,9 +220,6 @@ pub use config::{CacheConfig, RlsEnforcement};
 // Export dependency tracker (used in doctests and advanced use cases)
 pub use embedding_graph::{read_embedding_graph, swept_view_names};
 pub use entity_key::EntityKey;
-pub use fact_table_version::{
-    FactTableCacheConfig, FactTableVersionProvider, FactTableVersionStrategy, VERSION_TABLE_SCHEMA,
-};
 pub use fraiseql_db::ViewName;
 pub use key::{
     extract_accessed_views, generate_cache_key, generate_composed_query_key,

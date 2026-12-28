@@ -403,7 +403,6 @@ def paged_derived() -> list[User]:
     sql_source="fn_create_user",
     operation="insert",
     invalidates_views=["v_user", "v_user_summary"],
-    invalidates_fact_tables=["tf_signup"],
     # #1253: the role gate on the write side. `query_requires_role` has been a construct
     # since this suite was written and the mutation half never was, so eleven mutation
     # builders grew `requires_role` with nothing comparing the result — which is how Go
@@ -423,7 +422,6 @@ def create_user(email: str, name: str | None, display_name: fraiseql.Localized[s
     operation="insert",
     inject={"user_id": "jwt:sub"},
     invalidates_views=["v_order_summary"],
-    invalidates_fact_tables=["tf_sale"],
     retry_on_abort=False,
     expose="functions",
 )

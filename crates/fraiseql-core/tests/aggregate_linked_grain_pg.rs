@@ -38,10 +38,7 @@ use std::{
 
 use async_trait::async_trait;
 use fraiseql_core::{
-    cache::{
-        CacheConfig, CachedDatabaseAdapter, FactTableCacheConfig, FactTableVersionStrategy,
-        QueryResultCache,
-    },
+    cache::{CacheConfig, CachedDatabaseAdapter, QueryResultCache},
     compiler::fact_table::{
         Additivity, DimensionColumn, DimensionPath, FactGrain, FactRowScope, FactTableMetadata,
         FilterColumn, GrainBucket, MeasureColumn, SemiAdditiveReduction, SqlType,
@@ -700,15 +697,10 @@ async fn a_change_to_an_edge_row_reaches_the_next_answer() {
         eprintln!("SKIP: no PostgreSQL (set DATABASE_URL)");
         return;
     };
-    let mut strategies = FactTableCacheConfig::default();
-    for table in [DAY, MONTH] {
-        strategies.set_strategy(table, FactTableVersionStrategy::time_based(300));
-    }
-    let cached = CachedDatabaseAdapter::with_fact_table_config(
+    let cached = CachedDatabaseAdapter::new(
         adapter,
         QueryResultCache::new(CacheConfig::enabled()),
         "linked-v1".to_string(),
-        strategies,
     );
     let executor = Executor::new(schema(|_| {}), Arc::new(cached));
     let request = request(&split_range(), &[], &["amount_sum"]);

@@ -400,17 +400,4 @@ pub trait Writer: DatabaseAdapter {
     fn dispatch_ledger(&self) -> Result<&dyn DispatchLedger> {
         Err(dispatch_ledger_unsupported())
     }
-
-    /// Bump the version counters of `tables` after a committed write that changed them, so
-    /// cached aggregates over them are invalidated by version key.
-    ///
-    /// Provided: nothing to bump for an adapter with no aggregate cache. The cache wrapper
-    /// overrides it, bumping through [`execute_write`](Self::execute_write).
-    ///
-    /// # Errors
-    ///
-    /// A database error from the bump.
-    async fn bump_fact_table_versions(&self, _tables: &[String]) -> Result<()> {
-        Ok(())
-    }
 }

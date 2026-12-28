@@ -4,7 +4,6 @@
  * A fact table is a denormalized, append-only table FraiseQL maintains for you: numeric
  * **measures** to aggregate, a JSONB **dimension** column with extracted paths to group
  * by, and **denormalized filters** materialised as real columns so `WHERE` stays fast.
- * Mutations declare `invalidates_fact_tables` to keep it current.
  *
  * **Aggregate queries are not declared here.** `aggregate_queries` in an authored schema
  * reached no compiled artifact and is now refused outright (#956); declare each one as an
@@ -70,8 +69,8 @@ SchemaRegistry.registerFactTable(
 // Keeping it current
 // ============================================================================
 
-// `invalidates_fact_tables` is how a write tells the engine which facts went stale.
-// Without it the fact table drifts from the transactional data with nothing to notice.
+// An aggregate over the fact table is read from the database each time it is asked, so
+// a write declares only the views it changes.
 registerMutation(
   "recordSale",
   "Sale",
@@ -82,12 +81,11 @@ registerMutation(
     { name: "revenue", type: "Float", nullable: false },
     { name: "quantity", type: "Int", nullable: false },
   ],
-  "Record a sale and refresh the sales facts",
+  "Record a sale",
   {
     sql_source: "fn_record_sale",
     operation: "insert",
     invalidates_views: ["v_sale"],
-    invalidates_fact_tables: ["tf_sale"],
   }
 );
 

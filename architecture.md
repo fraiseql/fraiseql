@@ -142,9 +142,7 @@
   │    result.rs          Per-entry TTL, view/entity reverse indexes
   │    adapter/           CachedDatabaseAdapter (wraps DatabaseAdapter)
   │      query.rs         Cache-aware SELECT path
-  │      mutation.rs      Invalidation-triggering mutation path
   │    cascade_invalidator  Dependency-graph cache invalidation
-  │    fact_table_cache   Fact table version tracking
   │    relay_cache        Cursor cache
   │
   ├─ security/            Field-level and query-level security

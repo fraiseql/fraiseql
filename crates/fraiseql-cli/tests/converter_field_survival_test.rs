@@ -220,27 +220,43 @@ fn converter_threads_sql_source_on_mutation() {
     );
 }
 
+/// Fact-table result caching was removed, so a mutation that still lists fact tables to
+/// invalidate is refused by name, with what to do; an empty list is taken, and the compiled
+/// mutation carries no such key.
 #[test]
-fn converter_threads_invalidates_fact_tables_on_mutation() {
-    let schema = IntermediateSchema {
+fn a_mutation_listing_fact_tables_to_invalidate_is_refused_by_name() {
+    let mutation = |tables: Vec<String>| IntermediateSchema {
         types: vec![order_type()],
         mutations: vec![IntermediateMutation {
             name: "createOrder".to_string(),
             return_type: "Order".to_string(),
             sql_source: Some("fn_create_order".to_string()),
-            invalidates_fact_tables: vec!["tf_sales".to_string()],
+            invalidates_fact_tables: tables,
             ..Default::default()
         }],
         ..Default::default()
     };
 
-    let compiled = SchemaConverter::convert(schema).expect("convert must succeed");
-    let m = compiled.find_mutation("createOrder").expect("'createOrder' must be present");
-
+    let err = SchemaConverter::convert(mutation(vec!["tf_sales".to_string()]))
+        .expect_err("a mutation listing fact tables to invalidate is refused");
+    let found = fraiseql_cli::diagnostic::diagnostics_of(&err);
+    assert_eq!(found.len(), 1, "one refusal: {found:?}");
+    let refusal = &found[0];
+    assert_eq!(refusal.code.as_str(), "E-SCHEMA-RETIRED", "{refusal:?}");
+    assert!(refusal.path.ends_with("invalidates_fact_tables"), "{refusal:?}");
+    assert!(refusal.message.contains("createOrder"), "names the mutation: {refusal:?}");
     assert_eq!(
-        m.invalidates_fact_tables,
-        vec!["tf_sales"],
-        "invalidates_fact_tables must survive SchemaConverter::convert()"
+        refusal.suggestion.as_deref(),
+        Some("remove it; fact-table result caching was removed"),
+        "{refusal:?}"
+    );
+
+    let compiled = SchemaConverter::convert(mutation(Vec::new())).expect("an empty list is taken");
+    let m = compiled.find_mutation("createOrder").expect("'createOrder' must be present");
+    let written = serde_json::to_value(m).expect("a compiled mutation serializes");
+    assert!(
+        written.get("invalidates_fact_tables").is_none(),
+        "the compiled mutation carries no such key: {written}"
     );
 }
 

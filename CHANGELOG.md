@@ -18,6 +18,21 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Fact-table result caching is removed, with a mutation's `invalidates_fact_tables`.**
+  The compiler refuses a mutation that lists fact tables in `invalidates_fact_tables`
+  (`E-SCHEMA-RETIRED`, naming the mutation); an empty list is taken. The compiled schema
+  carries no such key, and an aggregate over a fact table is read from the database each
+  time it is asked. The compiler's invalidation fan-out warning counts a mutation's views.
+  For embedders, `CachedDatabaseAdapter::with_fact_table_config`, `fact_table_config`,
+  `version_provider` and `execute_aggregation_query` are removed, as are the
+  `cache::fact_table_version` module (`FactTableCacheConfig`, `FactTableVersionStrategy`,
+  `FactTableVersionProvider`, `VERSION_TABLE_SCHEMA`) and `Writer::bump_fact_table_versions`.
+  **Migration:** remove `invalidates_fact_tables` from each mutation; compile refuses a
+  non-empty list. An artifact compiled with it still loads: the key is ignored on load;
+  recompile. An embedder wraps its adapter
+  with `CachedDatabaseAdapter::new`. A `tf_versions` table and `bump_tf_version` function
+  made for the version-table strategy are read by nothing and can be dropped.
+
 - **A schema with a Relay type may not declare `<T>Edge`, `<T>Connection` or `PageInfo`
   (#2707).** The compiler generates these types for each `relay = true` type `T`, and now
   refuses a schema that declares a type under one of their names, naming the Relay type it

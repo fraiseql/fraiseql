@@ -861,7 +861,7 @@ impl SchemaConverter {
     /// Accepts up to three dot-separated segments (`name`, `schema.name`, or
     /// `catalog.schema.name`), each matching `[A-Za-z_][A-Za-z0-9_]*`.
     /// This prevents SQL injection via view names supplied in
-    /// `additional_views` or `invalidates_fact_tables`.
+    /// `additional_views` or `invalidates_views`.
     pub(crate) fn is_safe_sql_identifier(s: &str) -> bool {
         if s.is_empty() {
             return false;

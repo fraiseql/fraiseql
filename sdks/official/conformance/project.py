@@ -289,7 +289,6 @@ CONSTRUCTS = (
     "mutation_arguments",
     "mutation_argument_localized",
     "mutation_invalidates_views",
-    "mutation_invalidates_fact_tables",
     "fact_tables",
     "fact_table_hierarchy",
     "fact_table_grain",
@@ -800,12 +799,6 @@ def project(compiled: dict[str, Any]) -> dict[str, Any]:
         name: mutations[name]["invalidates_views"]
         for name in AUTHORED_MUTATIONS
         if mutations.get(name, {}).get("invalidates_views")
-    }
-
-    observations["mutation_invalidates_fact_tables"] = {
-        name: mutations[name]["invalidates_fact_tables"]
-        for name in AUTHORED_MUTATIONS
-        if mutations.get(name, {}).get("invalidates_fact_tables")
     }
 
     # The role gate on the write side. `query_requires_role` has been a construct since

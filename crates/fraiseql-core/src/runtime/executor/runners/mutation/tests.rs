@@ -8788,10 +8788,9 @@ mod batch {
     use crate::backend::types::{DatabaseType, PoolMetrics, sql_hints::OrderByClause};
 
     /// A writer whose every call returns one successful `Post`, and which counts the
-    /// invalidations and fact-table bumps that follow.
+    /// invalidations that follow.
     #[derive(Default)]
     struct CountingAdapter {
-        bumps:        AtomicUsize,
         invalidation: AtomicUsize,
     }
 
@@ -8885,11 +8884,6 @@ mod batch {
         ) -> Result<Vec<Vec<HashMap<String, serde_json::Value>>>> {
             crate::runtime::executor::test_support::each_write(self, requests, gate).await
         }
-
-        async fn bump_fact_table_versions(&self, _tables: &[String]) -> Result<()> {
-            self.bumps.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
     }
 
     #[tokio::test]
@@ -8902,7 +8896,6 @@ mod batch {
 
         assert_eq!(result.affected_rows, 3);
         assert_eq!(adapter.invalidation.load(Ordering::SeqCst), 1, "one sweep, after the commit");
-        assert_eq!(adapter.bumps.load(Ordering::SeqCst), 1, "one fact-table bump");
     }
 
     #[test]
@@ -8974,10 +8967,10 @@ mod batch {
 
 // ── AA 6 (rulings AD 3, AD 4): a dry run commits nothing, and nothing follows it ──
 //
-// A dry run runs the function and rolls back. What follows a commit — the fact-table
-// version bump, view / entity / response-cache invalidation, the `mutation.executed` audit
-// event — must not follow it: nothing was written. And the cache wrapper, which every
-// server-side adapter is, must pass the dry run through rather than refuse it.
+// A dry run runs the function and rolls back. What follows a commit — view / entity /
+// response-cache invalidation, the `mutation.executed` audit event — must not follow it: nothing
+// was written. And the cache wrapper, which every server-side adapter is, must pass the dry run
+// through rather than refuse it.
 mod dry_run {
     use std::{
         collections::HashMap,
@@ -8998,7 +8991,6 @@ mod dry_run {
     #[derive(Default)]
     pub(super) struct DryRunAdapter {
         dry_runs:     AtomicUsize,
-        bumps:        AtomicUsize,
         invalidation: AtomicUsize,
     }
 
@@ -9124,20 +9116,14 @@ mod dry_run {
             gate(&rows)?;
             Ok(rows)
         }
-
-        async fn bump_fact_table_versions(&self, _tables: &[String]) -> Result<()> {
-            self.bumps.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
     }
 
-    /// `createPost: Post`, invalidating `v_post` and the fact table `tf_posts`.
+    /// `createPost: Post`, invalidating `v_post`.
     pub(super) fn schema() -> CompiledSchema {
         let mut s = CompiledSchema::new();
         s.mutations.push(MutationDefinition {
             sql_source: Some("fn_create_post".to_string()),
             invalidates_views: vec!["v_post".to_string()],
-            invalidates_fact_tables: vec!["tf_posts".to_string()],
             ..MutationDefinition::new("createPost", "Post")
         });
         let mut post = TypeDefinition::new("Post", "v_post");
@@ -9163,11 +9149,6 @@ mod dry_run {
             .expect("the dry run answers as the write would");
         assert_eq!(res["data"]["createPost"]["id"], "p1");
         assert_eq!(adapter.dry_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            adapter.bumps.load(Ordering::SeqCst),
-            0,
-            "no fact table moved: nothing committed"
-        );
         assert_eq!(
             adapter.invalidation.load(Ordering::SeqCst),
             0,

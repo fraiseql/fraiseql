@@ -193,7 +193,6 @@ public class ConformanceExport {
             .arg("name", "String")
             .localizedArg("displayName", true)
             .invalidatesViews(List.of("v_user", "v_user_summary"))
-            .invalidatesFactTables(List.of("tf_signup"))
             // #1253: the role gate on the write side, implemented in all eleven mutation
             // builders and compared in none until this construct.
             .requiresRole("admin")
@@ -208,7 +207,6 @@ public class ConformanceExport {
             .operation("insert")
             .inject(userInject)
             .invalidatesViews(List.of("v_order_summary"))
-            .invalidatesFactTables(List.of("tf_sale"))
             .retryOnAbort(false)
             .register();
 

@@ -72,7 +72,6 @@ use async_trait::async_trait;
 use super::{
     cascade_invalidator::CascadeInvalidator,
     collections::CollectionTagging,
-    fact_table_version::{FactTableCacheConfig, FactTableVersionProvider},
     feed::{CacheEvictor, Eviction, FeedOutbox},
     result::QueryResultCache,
     tviews_feed::TviewsListener,
@@ -90,7 +89,6 @@ use crate::{
 
 #[cfg(test)]
 mod composed_tests;
-mod mutation;
 mod query;
 #[cfg(test)]
 mod tests;
@@ -180,20 +178,14 @@ pub struct CachedDatabaseAdapter<A: DatabaseAdapter> {
     /// mode, **only** views in `cacheable_views` are cached; all others bypass
     /// key-generation entirely.
     ///
-    /// When `false` (default, adapter created with [`Self::new`] or
-    /// [`Self::with_fact_table_config`] without a schema call), all views remain
+    /// When `false` (default, adapter created with [`Self::new`] without a schema
+    /// call), all views remain
     /// cacheable — preserving backward-compatible behaviour for tests and direct
     /// usage that do not use per-query TTL annotations.
     pub(super) opt_in_mode: bool,
 
     /// Whether the schema has RLS configured (affects caching for unauthenticated requests).
     pub(super) has_rls: bool,
-
-    /// Configuration for fact table aggregation caching.
-    pub(super) fact_table_config: FactTableCacheConfig,
-
-    /// Version provider for fact tables (caches version lookups).
-    pub(super) version_provider: Arc<FactTableVersionProvider>,
 
     /// Optional cascade invalidator for transitive view dependency expansion.
     ///
@@ -256,8 +248,6 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
             view_secondary_views: HashMap::new(),
             opt_in_mode: false,
             has_rls: false,
-            fact_table_config: FactTableCacheConfig::default(),
-            version_provider: Arc::new(FactTableVersionProvider::default()),
             cascade_invalidator: None,
             feed: None,
             collections: CollectionTagging::default(),
@@ -524,8 +514,6 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
             view_secondary_views: HashMap::new(),
             opt_in_mode:          true,
             has_rls:              self.has_rls,
-            fact_table_config:    self.fact_table_config,
-            version_provider:     self.version_provider,
             cascade_invalidator:  self.cascade_invalidator,
             feed:                 self.feed,
             collections:          self.collections,
@@ -535,67 +523,6 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
         // cannot work at boot and stop working after a hot reload.
         rebuilt.read_schema_cache_metadata(schema);
         rebuilt
-    }
-
-    /// Create new cached database adapter with fact table caching configuration.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapter` - Underlying database adapter to wrap
-    /// * `cache` - Query result cache instance
-    /// * `schema_version` - Current schema version (e.g., git hash, semver)
-    /// * `fact_table_config` - Configuration for fact table aggregation caching
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use fraiseql_core::cache::{
-    ///     CachedDatabaseAdapter, QueryResultCache, CacheConfig,
-    ///     FactTableCacheConfig, FactTableVersionStrategy,
-    /// };
-    /// use fraiseql_core::db::postgres::PostgresAdapter;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let db = PostgresAdapter::new("postgresql://localhost/db").await?;
-    /// let cache = QueryResultCache::new(CacheConfig::default());
-    ///
-    /// // Configure fact table caching strategies
-    /// let mut ft_config = FactTableCacheConfig::default();
-    /// ft_config.set_strategy("tf_sales", FactTableVersionStrategy::VersionTable);
-    /// ft_config.set_strategy("tf_events", FactTableVersionStrategy::time_based(300));
-    ///
-    /// let adapter = CachedDatabaseAdapter::with_fact_table_config(
-    ///     db,
-    ///     cache,
-    ///     "1.0.0".to_string(),
-    ///     ft_config,
-    /// );
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn with_fact_table_config(
-        adapter: A,
-        cache: QueryResultCache,
-        schema_version: String,
-        fact_table_config: FactTableCacheConfig,
-    ) -> Self {
-        Self {
-            adapter,
-            cache: Arc::new(cache),
-            schema_version,
-            view_ttl_overrides: HashMap::new(),
-            cacheable_views: HashSet::new(),
-            view_secondary_views: HashMap::new(),
-            opt_in_mode: false,
-            has_rls: false,
-            fact_table_config,
-            version_provider: Arc::new(FactTableVersionProvider::default()),
-            cascade_invalidator: None,
-            feed: None,
-            collections: CollectionTagging::default(),
-            by_id_sources: Arc::default(),
-        }
     }
 
     /// Get reference to underlying adapter.
@@ -651,18 +578,6 @@ impl<A: DatabaseAdapter> CachedDatabaseAdapter<A> {
     #[must_use]
     pub fn schema_version(&self) -> &str {
         &self.schema_version
-    }
-
-    /// Get fact table cache configuration.
-    #[must_use]
-    pub const fn fact_table_config(&self) -> &FactTableCacheConfig {
-        &self.fact_table_config
-    }
-
-    /// Get the version provider for fact tables.
-    #[must_use]
-    pub fn version_provider(&self) -> &FactTableVersionProvider {
-        &self.version_provider
     }
 
     /// Verify that Row-Level Security is genuinely enforceable on the sources this
@@ -747,8 +662,6 @@ impl<A: DatabaseAdapter + Clone> Clone for CachedDatabaseAdapter<A> {
             view_secondary_views: self.view_secondary_views.clone(),
             opt_in_mode:          self.opt_in_mode,
             has_rls:              self.has_rls,
-            fact_table_config:    self.fact_table_config.clone(),
-            version_provider:     Arc::clone(&self.version_provider),
             cascade_invalidator:  self.cascade_invalidator.clone(),
             feed:                 self.feed.clone(),
             collections:          self.collections.clone(),
@@ -852,8 +765,7 @@ impl<A: DatabaseAdapter> DatabaseAdapter for CachedDatabaseAdapter<A> {
         &self,
         sql: &str,
     ) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>> {
-        // Use the aggregation caching method which handles fact table versioning
-        self.execute_aggregation_query(sql).await
+        self.adapter.execute_raw_query(sql).await
     }
 
     async fn execute_parameterized_aggregate(
@@ -1298,10 +1210,6 @@ impl<A: Writer> Writer for CachedDatabaseAdapter<A> {
         gate: BatchRowGate<'_>,
     ) -> Result<Vec<Vec<std::collections::HashMap<String, serde_json::Value>>>> {
         self.adapter.execute_writes(requests, gate).await
-    }
-
-    async fn bump_fact_table_versions(&self, tables: &[String]) -> Result<()> {
-        self.bump_fact_table_versions_impl(tables).await
     }
 
     /// The wrapped adapter's ledger: the cache keeps none of its own, and must not hide one.

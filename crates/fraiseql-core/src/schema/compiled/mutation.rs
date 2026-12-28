@@ -78,27 +78,6 @@ pub struct MutationDefinition {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub inject_params: IndexMap<String, InjectedParamSource>,
 
-    /// Fact tables whose version counter should be bumped after this mutation succeeds.
-    ///
-    /// When the mutation PostgreSQL function returns successfully, the runtime calls
-    /// `SELECT bump_tf_version($1)` for each listed table, incrementing the version used
-    /// in fact-table cache keys. This ensures that analytic/aggregate queries backed by
-    /// `FactTableVersionStrategy::VersionTable` are automatically invalidated.
-    ///
-    /// Each entry must be a valid SQL identifier validated at compile time.
-    ///
-    /// # Example
-    ///
-    /// ```python
-    /// @fraiseql.mutation(
-    ///     sql_source="fn_create_order",
-    ///     invalidates_fact_tables=["tf_sales", "tf_order_count"],
-    /// )
-    /// def create_order(amount: Decimal) -> Order: ...
-    /// ```
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invalidates_fact_tables: Vec<String>,
-
     /// View names whose cached query results should be invalidated after this
     /// mutation succeeds.
     ///
@@ -351,30 +330,29 @@ impl MutationDefinition {
     #[must_use]
     pub fn new(name: impl Into<String>, return_type: impl Into<String>) -> Self {
         Self {
-            name:                    name.into(),
-            return_type:             return_type.into(),
-            arguments:               Vec::new(),
-            description:             None,
-            operation:               MutationOperation::default(),
-            deprecation:             None,
-            sql_source:              None,
-            function:                None,
-            inject_params:           IndexMap::new(),
-            invalidates_fact_tables: Vec::new(),
-            invalidates_views:       Vec::new(),
-            rest_path:               None,
-            rest_method:             None,
-            upsert_function:         None,
-            requires_role:           None,
-            expose:                  super::OperationAudience::Public,
-            requires_actor:          Vec::new(),
-            changelog:               true,
-            input_style:             InputStyle::Flatten,
-            changelog_pre_image:     false,
-            cascade:                 false,
-            retry_on_abort:          true,
-            success_fields:          Vec::new(),
-            cascade_source:          CascadeSource::Function,
+            name:                name.into(),
+            return_type:         return_type.into(),
+            arguments:           Vec::new(),
+            description:         None,
+            operation:           MutationOperation::default(),
+            deprecation:         None,
+            sql_source:          None,
+            function:            None,
+            inject_params:       IndexMap::new(),
+            invalidates_views:   Vec::new(),
+            rest_path:           None,
+            rest_method:         None,
+            upsert_function:     None,
+            requires_role:       None,
+            expose:              super::OperationAudience::Public,
+            requires_actor:      Vec::new(),
+            changelog:           true,
+            input_style:         InputStyle::Flatten,
+            changelog_pre_image: false,
+            cascade:             false,
+            retry_on_abort:      true,
+            success_fields:      Vec::new(),
+            cascade_source:      CascadeSource::Function,
         }
     }
 

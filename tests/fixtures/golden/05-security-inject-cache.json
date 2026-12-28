@@ -97,10 +97,6 @@
           "claim": "org_id"
         }
       },
-      "invalidates_fact_tables": [
-        "tf_sales",
-        "tf_order_count"
-      ],
       "invalidates_views": [
         "v_order_summary",
         "v_order_items"

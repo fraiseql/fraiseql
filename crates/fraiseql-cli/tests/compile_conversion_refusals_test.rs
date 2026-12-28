@@ -492,8 +492,7 @@ fn every_refusal_of_one_mutation_is_reported() {
         refused(&doc),
         expected(&[
             ("E-SCHEMA-INVALID-VALUE", "mutations[0].operation"),
-            ("E-SCHEMA-INVALID-IDENTIFIER", "mutations[0].invalidates_fact_tables[0]"),
-            ("E-SCHEMA-INVALID-IDENTIFIER", "mutations[0].invalidates_fact_tables[1]"),
+            ("E-SCHEMA-RETIRED", "mutations[0].invalidates_fact_tables"),
             ("E-SCHEMA-INVALID-IDENTIFIER", "mutations[0].invalidates_views[0]"),
             ("E-SCHEMA-INVALID-IDENTIFIER", "mutations[0].invalidates_views[1]"),
             ("E-SCHEMA-INVALID-VALUE", "mutations[0].requires_actor[0]"),

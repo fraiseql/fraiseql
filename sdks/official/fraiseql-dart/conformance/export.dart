@@ -368,7 +368,6 @@ FraiseQLSchema authorFull() {
       'displayName': const FieldType.string(localized: true),
     },
     invalidatesViews: ['v_user', 'v_user_summary'],
-    invalidatesFactTables: ['tf_signup'],
     // #1253: the role gate on the write side, implemented in all eleven mutation builders
     // and compared in none until this construct.
     requiresRole: 'admin',
@@ -382,7 +381,6 @@ FraiseQLSchema authorFull() {
     operation: 'insert',
     inject: {'user_id': 'jwt:sub'},
     invalidatesViews: ['v_order_summary'],
-    invalidatesFactTables: ['tf_sale'],
     retryOnAbort: false,
   );
 

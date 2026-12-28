@@ -6272,11 +6272,6 @@ function = "reads_cte"
 reason = "a name the compiled schema or the configuration declares, written into a catalog or DDL query at compile or boot; never a request value"
 
 [[exempt]]
-file = "crates/fraiseql-core/src/cache/fact_table_cache.rs"
-function = "fetch_table_version"
-reason = "a fact table's name from the compiled schema; never a request value"
-
-[[exempt]]
 file = "crates/fraiseql-core/src/compiler/fact_table/detector.rs"
 function = "generate_json_path"
 reason = "JSON path parts read from the database's own catalog by the compiler; never a request value"

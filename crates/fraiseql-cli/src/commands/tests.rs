@@ -102,21 +102,16 @@ mod compile_tests {
         },
     };
 
-    fn mutation_with_fanout(
-        name: &str,
-        views: &[&str],
-        fact_tables: &[&str],
-    ) -> MutationDefinition {
+    fn mutation_with_fanout(name: &str, views: &[&str]) -> MutationDefinition {
         let mut m = MutationDefinition::new(name, "SomeResult");
         m.invalidates_views = views.iter().map(|s| (*s).to_string()).collect();
-        m.invalidates_fact_tables = fact_tables.iter().map(|s| (*s).to_string()).collect();
         m
     }
 
     #[test]
     fn test_wide_cascade_below_threshold_not_flagged() {
         let schema = CompiledSchema {
-            mutations: vec![mutation_with_fanout("update", &["tv_user", "tv_post"], &[])],
+            mutations: vec![mutation_with_fanout("update", &["tv_user", "tv_post"])],
             ..Default::default()
         };
         assert!(
@@ -131,7 +126,6 @@ mod compile_tests {
             mutations: vec![mutation_with_fanout(
                 "updateUserWithPosts",
                 &["tv_user", "tv_post", "tv_comment"],
-                &[],
             )],
             ..Default::default()
         };
@@ -141,25 +135,11 @@ mod compile_tests {
     }
 
     #[test]
-    fn test_wide_cascade_views_plus_fact_tables_counted_together() {
-        let schema = CompiledSchema {
-            mutations: vec![mutation_with_fanout(
-                "createOrder",
-                &["tv_order", "tv_order_item"],
-                &["tf_sales"],
-            )],
-            ..Default::default()
-        };
-        let flagged = wide_cascade_mutations(&schema, WIDE_FANOUT_THRESHOLD);
-        assert_eq!(flagged.len(), 1, "2 views + 1 fact table = 3 total, meets threshold");
-    }
-
-    #[test]
     fn test_wide_cascade_only_wide_mutations_flagged() {
         let schema = CompiledSchema {
             mutations: vec![
-                mutation_with_fanout("narrow", &["tv_user"], &[]),
-                mutation_with_fanout("wide", &["tv_user", "tv_post", "tv_comment"], &[]),
+                mutation_with_fanout("narrow", &["tv_user"]),
+                mutation_with_fanout("wide", &["tv_user", "tv_post", "tv_comment"]),
             ],
             ..Default::default()
         };

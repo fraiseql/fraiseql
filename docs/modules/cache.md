@@ -6,7 +6,7 @@
 - `crates/fraiseql-core/src/cache/result.rs` — `QueryResultCache` (`moka::sync::Cache`, W-TinyLFU eviction, lock-free reads) and `CachedResult`
 - `crates/fraiseql-core/src/cache/key.rs` (~632 lines) — cache key construction and security model
 - `crates/fraiseql-core/src/cache/cascade_invalidator.rs` — view dependency graph and cascade invalidation
-- Supporting: `invalidation_api.rs`, `fact_table_cache.rs`, `relay_cache.rs`, `config.rs`
+- Supporting: `invalidation_api.rs`, `relay_cache.rs`, `config.rs`
 
 **Tests**: Unit tests in `#[cfg(test)] mod tests` inside each source file. Run with:
 

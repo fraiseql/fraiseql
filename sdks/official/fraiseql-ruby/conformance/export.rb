@@ -229,7 +229,6 @@ def author_full
   schema.mutation :create_user, return_type: "User", sql_source: "fn_create_user",
                                 operation: "insert",
                                 invalidates_views: %w[v_user v_user_summary],
-                                invalidates_fact_tables: %w[tf_signup],
                                 # #1253: the role gate on the write side, implemented in
                                 # all eleven mutation builders and compared in none until
                                 # this construct.
@@ -244,7 +243,6 @@ def author_full
                                 operation: "insert",
                                 inject: { "user_id" => "jwt:sub" },
                                 invalidates_views: %w[v_order_summary],
-                                invalidates_fact_tables: %w[tf_sale],
                                 retry_on_abort: false
 
   # #1329: a function-backed root query field. The query and the function it names are one

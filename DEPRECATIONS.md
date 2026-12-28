@@ -48,7 +48,7 @@ to compile until it implements `Writer`.
 | `DatabaseAdapter::execute_function_call_gated` | `fraiseql-db` | `Writer::execute_write` (the gate is its second argument) |
 | `DatabaseAdapter::supports_mutations` | `fraiseql-db` | implement `Writer` |
 | `DatabaseAdapter::supports_gated_writes` | `fraiseql-db` | implement `Writer` |
-| `DatabaseAdapter::bump_fact_table_versions` | `fraiseql-db` | `Writer::bump_fact_table_versions` |
+| `DatabaseAdapter::bump_fact_table_versions` | `fraiseql-db` | none — fact-table result caching was removed |
 | `SupportsMutations` (marker trait) | `fraiseql-db` | `Writer` |
 | `Executor::writes_refused` | `fraiseql-core` | none — the state it reported cannot be built |
 

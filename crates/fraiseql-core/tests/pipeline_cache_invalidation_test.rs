@@ -7,13 +7,13 @@
 //!   `Executor::execute(mutation)` → success → `adapter.invalidate_views()`
 //!   → cache entries for `invalidates_views` are evicted
 //!
-//! Also tests fact table version bumping:
-//!   mutation success → `adapter.bump_fact_table_versions(invalidates_fact_tables)`
-//!   → `FactTableVersionProvider` version counter incremented
+//! An artifact compiled while mutations could list fact tables to invalidate still
+//! carries `invalidates_fact_tables`: it loads, the key is ignored, and the mutation is
+//! served exactly as the same artifact without the key serves it.
 //!
 //! Tests use `CachedDatabaseAdapter` wrapping a plain mock so the actual
-//! invalidation / version-bumping logic is exercised through the same code path
-//! the production executor uses.
+//! invalidation logic is exercised through the same code path the production executor
+//! uses.
 
 #[path = "common/documents.rs"]
 mod documents;
@@ -22,10 +22,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
 use fraiseql_core::{
-    cache::{
-        CacheConfig, CachedDatabaseAdapter, FactTableCacheConfig, FactTableVersionStrategy,
-        QueryResultCache,
-    },
+    cache::{CacheConfig, CachedDatabaseAdapter, QueryResultCache},
     db::{
         traits::DatabaseAdapter,
         types::{DatabaseType, JsonbValue, OrderByClause, PoolMetrics},
@@ -44,11 +41,16 @@ use serde_json::json;
 
 struct InnerMockAdapter {
     mutation_row: HashMap<String, serde_json::Value>,
+    /// The function of each write, in the order the executor made them.
+    writes:       std::sync::Mutex<Vec<String>>,
 }
 
 impl InnerMockAdapter {
     const fn with_row(mutation_row: HashMap<String, serde_json::Value>) -> Self {
-        Self { mutation_row }
+        Self {
+            mutation_row,
+            writes: std::sync::Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -124,13 +126,7 @@ impl InnerMockAdapter {
         function_name: &str,
         _args: &[serde_json::Value],
     ) -> Result<Vec<HashMap<String, serde_json::Value>>> {
-        // When the executor calls `bump_tf_version` for fact table version bumping,
-        // return a row with the new version number.
-        if function_name == "bump_tf_version" {
-            let mut row = HashMap::new();
-            row.insert("version".to_string(), json!(2_i64));
-            return Ok(vec![row]);
-        }
+        self.writes.lock().unwrap().push(function_name.to_string());
         Ok(vec![self.mutation_row.clone()])
     }
 
@@ -366,54 +362,33 @@ async fn failed_mutation_does_not_invalidate_cache() {
 // Fact table version bumping
 // ---------------------------------------------------------------------------
 
-/// Pipeline 4: successful mutation bumps fact table version counters.
-///
-/// When `createOrder` succeeds with `VersionTable` strategy configured for
-/// the fact tables in `invalidates_fact_tables`, the executor calls
-/// `bump_fact_table_versions`. The inner mock returns `version=2` for
-/// `bump_tf_version` calls, so the `FactTableVersionProvider` must record that.
-#[tokio::test]
-async fn mutation_bumps_fact_table_version_counter() {
-    let json = include_str!("../../../tests/fixtures/golden/05-security-inject-cache.json");
-    let schema = CompiledSchema::from_json(json, false).expect("golden fixture must parse");
-
-    // Verify fixture has invalidates_fact_tables
-    let m = schema
+/// The writes and the response of `createOrder` served from `artifact`, and whether each
+/// cache entry of a view the mutation invalidates was evicted.
+async fn served(artifact: &str) -> (Vec<String>, serde_json::Value, Vec<bool>) {
+    let schema = CompiledSchema::from_json(artifact, false).expect("the artifact loads");
+    let views = schema
         .find_mutation("createOrder")
-        .expect("'createOrder' must be in golden fixture 05");
-    assert!(
-        !m.invalidates_fact_tables.is_empty(),
-        "pre-condition: createOrder must have invalidates_fact_tables in fixture 05"
-    );
-    let fact_tables = m.invalidates_fact_tables.clone();
-
-    // Configure VersionTable strategy for each fact table
-    let mut ft_config = FactTableCacheConfig::default();
-    for table in &fact_tables {
-        ft_config.set_strategy(table, FactTableVersionStrategy::VersionTable);
+        .expect("'createOrder' must be in golden fixture 05")
+        .invalidates_views
+        .clone();
+    let cache = QueryResultCache::new(CacheConfig::enabled());
+    for (key, view) in (1_u64..).zip(&views) {
+        cache
+            .put(
+                key,
+                vec![JsonbValue::new(json!({"stale": true}))],
+                vec![view.clone()],
+                None,
+                None,
+                None,
+            )
+            .expect("pre-population must succeed");
     }
-
     let inner = InnerMockAdapter::with_row(order_success_row());
-    let cached_adapter = Arc::new(CachedDatabaseAdapter::with_fact_table_config(
-        inner,
-        QueryResultCache::new(CacheConfig::default()),
-        "test-v1".to_string(),
-        ft_config,
-    ));
-
-    // All versions must be None before the mutation
-    for table in &fact_tables {
-        assert!(
-            cached_adapter.version_provider().get_cached_version(table).is_none(),
-            "pre-condition: version for '{table}' must be None before mutation"
-        );
-    }
-
+    let cached_adapter = Arc::new(CachedDatabaseAdapter::new(inner, cache, "test-v1".to_string()));
     let executor = Executor::new(schema, Arc::clone(&cached_adapter));
-    let ctx = admin_security_context();
     let vars = serde_json::json!({"amount": "99.99"});
-
-    executor
+    let response = executor
         .execute_with_security(
             &documents::writing_each_variable(
                 executor.public_schema(),
@@ -421,76 +396,38 @@ async fn mutation_bumps_fact_table_version_counter() {
                 &vars,
             ),
             Some(&vars),
-            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
+            &fraiseql_core::security::AdmittedCaller::for_test(admin_security_context()),
         )
         .await
         .expect("mutation must succeed");
-
-    // After the mutation, versions must have been bumped (inner mock returns version=2
-    // for bump_tf_version calls).
-    for table in &fact_tables {
-        let version = cached_adapter.version_provider().get_cached_version(table);
-        assert_eq!(
-            version,
-            Some(2),
-            "fact table '{table}' version must be bumped to 2 after successful mutation"
-        );
-    }
+    let evicted = (1..=views.len())
+        .map(|key| cached_adapter.cache().get(key as u64).unwrap().is_none())
+        .collect();
+    let writes = cached_adapter.inner().writes.lock().unwrap().clone();
+    (writes, response, evicted)
 }
 
-/// Pipeline 4: fact table version bump is skipped for `TimeBased` strategy.
-///
-/// When the strategy for a table is `TimeBased`, `bump_fact_table_versions` is a
-/// no-op — no database call is made and the version cache stays empty.
+/// An artifact compiled while mutations could list fact tables to invalidate loads with
+/// the key, and its mutation is served as the artifact without the key serves it: the
+/// same writes, the same response, the same views evicted.
 #[tokio::test]
-async fn mutation_skips_bump_for_time_based_strategy() {
-    let json = include_str!("../../../tests/fixtures/golden/05-security-inject-cache.json");
-    let schema = CompiledSchema::from_json(json, false).expect("golden fixture must parse");
-
-    let m = schema.find_mutation("createOrder").expect("createOrder must exist");
+async fn an_artifact_carrying_invalidates_fact_tables_is_served_as_before() {
+    let current = include_str!("../../../tests/fixtures/golden/05-security-inject-cache.json");
+    let mut old: serde_json::Value = serde_json::from_str(current).unwrap();
+    let create_order = old["mutations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|m| m["name"] == "createOrder")
+        .expect("'createOrder' must be in golden fixture 05");
     assert!(
-        !m.invalidates_fact_tables.is_empty(),
-        "pre-condition: createOrder must have invalidates_fact_tables"
+        create_order.get("invalidates_fact_tables").is_none(),
+        "pre-condition: the current artifact carries no such key"
     );
+    create_order["invalidates_fact_tables"] = json!(["tf_sales", "tf_order_count"]);
 
-    // Use TimeBased strategy — no bump_tf_version call should be made
-    let mut ft_config = FactTableCacheConfig::default();
-    for table in &m.invalidates_fact_tables {
-        ft_config.set_strategy(table, FactTableVersionStrategy::time_based(300));
-    }
-    let fact_tables = m.invalidates_fact_tables.clone();
-
-    let inner = InnerMockAdapter::with_row(order_success_row());
-    let cached_adapter = Arc::new(CachedDatabaseAdapter::with_fact_table_config(
-        inner,
-        QueryResultCache::new(CacheConfig::default()),
-        "test-v1".to_string(),
-        ft_config,
-    ));
-
-    let executor = Executor::new(schema, Arc::clone(&cached_adapter));
-    let ctx = admin_security_context();
-
-    // Must succeed without error
-    let vars = serde_json::json!({"amount": "99.99"});
-    executor
-        .execute_with_security(
-            &documents::writing_each_variable(
-                executor.public_schema(),
-                r"mutation { createOrder { id } }",
-                &vars,
-            ),
-            Some(&vars),
-            &fraiseql_core::security::AdmittedCaller::for_test(ctx.clone()),
-        )
-        .await
-        .expect("mutation with TimeBased fact-table strategy must succeed");
-
-    // Version counter must remain None — TimeBased strategy does not bump
-    for table in &fact_tables {
-        assert!(
-            cached_adapter.version_provider().get_cached_version(table).is_none(),
-            "TimeBased strategy must not bump version for '{table}'"
-        );
-    }
+    let as_before = served(current).await;
+    assert_eq!(as_before.0, ["fn_create_order"], "one write, the mutation's own");
+    assert!(as_before.2.iter().all(|evicted| *evicted), "its views are evicted");
+    assert_eq!(served(&old.to_string()).await, as_before);
 }

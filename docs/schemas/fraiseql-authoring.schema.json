@@ -1951,7 +1951,7 @@
           ]
         },
         "function": {
-          "description": "Answer this root field with a declared function instead of a SQL function.\n\nNames an entry in the `functions` section whose trigger is `request:mutation`.\nMutually exclusive with [`sql_source`](Self::sql_source). Everything that\ndescribes the SQL function's write is refused beside it rather than ignored:\n`operation`, `inject_params`, `invalidates_fact_tables`, `invalidates_views`,\n`changelog_pre_image`, `cascade` and `success_fields`, and a `rest` route. The\nfunction's own writes are mutations, and each carries those settings itself.",
+          "description": "Answer this root field with a declared function instead of a SQL function.\n\nNames an entry in the `functions` section whose trigger is `request:mutation`.\nMutually exclusive with [`sql_source`](Self::sql_source). Everything that\ndescribes the SQL function's write is refused beside it rather than ignored:\n`operation`, `inject_params`, `invalidates_views`, `changelog_pre_image`,\n`cascade` and `success_fields`, and a `rest` route. The\nfunction's own writes are mutations, and each carries those settings itself.",
           "type": [
             "string",
             "null"
@@ -2029,11 +2029,12 @@
           }
         },
         "invalidates_fact_tables": {
-          "description": "Fact tables whose version counter should be bumped after this mutation succeeds.\n\nUsed for correct invalidation of analytic/aggregate cache entries.",
+          "description": "Removed: fact-table result caching was removed. Read only so the compiler can\nrefuse a non-empty list by name; an empty list is taken.",
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "writeOnly": true
         },
         "invalidates_views": {
           "description": "View names whose cached query results should be invalidated after this\nmutation succeeds.",

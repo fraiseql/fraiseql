@@ -1543,7 +1543,6 @@ pub(in super::super) async fn execute_mutation_impl(
 
     after_commit(
         ctx,
-        writer,
         prepared.mutation_def,
         mutation_name,
         security_ctx,
@@ -2748,11 +2747,10 @@ fn dispatch_sink(ctx: &ExecutorContext) -> Option<crate::backend::DispatchLedger
 }
 
 /// What follows a commit follows only a commit (ruling AD 3), once for every call a
-/// transaction committed together: a dry run rolled back, so no fact table moved, no cached
-/// read is stale, and nothing was executed to audit.
+/// transaction committed together: a dry run rolled back, so no cached read is stale, and
+/// nothing was executed to audit.
 async fn after_commit(
     ctx: &ExecutorContext,
-    writer: &dyn crate::backend::Writer,
     mutation_def: &crate::schema::MutationDefinition,
     mutation_name: &str,
     security_ctx: Option<&SecurityContext>,
@@ -2762,28 +2760,6 @@ async fn after_commit(
     if ctx.config.dry_run_mutations {
         return Ok(());
     }
-    let succeeded = || {
-        written
-            .iter()
-            .filter(|(envelope, ..)| matches!(envelope, MutationOutcome::Success { .. }))
-    };
-
-    // 6a. Bump fact table versions after a successful mutation.
-    //
-    // This invalidates cached aggregation results for any fact tables listed
-    // in `MutationDefinition.invalidates_fact_tables`.  We bump versions on
-    // Success only — an Error outcome means no data was written, so caches
-    // remain valid.  Non-cached adapters return Ok(()) from the default trait
-    // implementation (no-op); only `CachedDatabaseAdapter` performs actual work.
-    if succeeded().next().is_some() && !mutation_def.invalidates_fact_tables.is_empty() {
-        // Through the write handle, like the dispatch above: this bumps a version row
-        // in the database, so it is write-shaped even though it is cache bookkeeping.
-        // It is unreachable without the handle anyway — it runs only after a mutation
-        // succeeded — but taking it from the same place keeps "the handle is the
-        // permission" true of every write in this function rather than nearly every one.
-        writer.bump_fact_table_versions(&mutation_def.invalidates_fact_tables).await?;
-    }
-
     // Invalidate query result cache for views/entities touched by this mutation.
     //
     // The decision is one pure function over (mutation_def, outcome, schema) —
@@ -2968,16 +2944,8 @@ pub(in super::super) async fn execute_mutation_batch_impl(
 
     if let Some(first) = prepared.first() {
         let written: Vec<&Adjudicated> = built.iter().collect();
-        after_commit(
-            ctx,
-            writer,
-            first.mutation_def,
-            mutation_name,
-            security_ctx,
-            &written,
-            &sinks,
-        )
-        .await?;
+        after_commit(ctx, first.mutation_def, mutation_name, security_ctx, &written, &sinks)
+            .await?;
     }
     Ok(prepared
         .iter()

@@ -1530,14 +1530,13 @@ pub(crate) fn field_type_to_pg(ft: &FieldType) -> String {
     }
 }
 
-/// Minimum distinct invalidation targets (views + fact tables) that triggers
-/// the HOT-update fan-out warning.
+/// Minimum distinct invalidated views that triggers the HOT-update fan-out warning.
 pub(crate) const WIDE_FANOUT_THRESHOLD: usize = 3;
 
 /// Return mutations whose total invalidation fan-out meets or exceeds `threshold`.
 ///
-/// Fan-out is the count of distinct views (`invalidates_views`) plus fact tables
-/// (`invalidates_fact_tables`) that a mutation touches on every successful write.
+/// Fan-out is the count of distinct views (`invalidates_views`) that a mutation touches
+/// on every successful write.
 /// Used by [`warn_wide_cascade_mutations`] and exposed for unit testing.
 pub(crate) fn wide_cascade_mutations(
     schema: &CompiledSchema,
@@ -1546,7 +1545,7 @@ pub(crate) fn wide_cascade_mutations(
     schema
         .mutations
         .iter()
-        .filter(|m| m.invalidates_views.len() + m.invalidates_fact_tables.len() >= threshold)
+        .filter(|m| m.invalidates_views.len() >= threshold)
         .collect()
 }
 
@@ -1564,20 +1563,16 @@ pub(crate) fn wide_cascade_mutations(
 /// (`tv_foo` / `v_foo` → `tb_foo`).
 fn warn_wide_cascade_mutations(schema: &CompiledSchema) {
     for mutation in wide_cascade_mutations(schema, WIDE_FANOUT_THRESHOLD) {
-        let total = mutation.invalidates_views.len() + mutation.invalidates_fact_tables.len();
+        let total = mutation.invalidates_views.len();
 
         // Build a sorted, deduplicated target list for a stable message.
-        let mut targets: Vec<&str> = mutation
-            .invalidates_views
-            .iter()
-            .chain(mutation.invalidates_fact_tables.iter())
-            .map(String::as_str)
-            .collect();
+        let mut targets: Vec<&str> =
+            mutation.invalidates_views.iter().map(String::as_str).collect();
         targets.sort_unstable();
         targets.dedup();
 
         // Derive a likely backing-table name from FraiseQL view naming conventions.
-        // tv_foo → tb_foo, v_foo → tb_foo, anything else (e.g. fact tables) unchanged.
+        // tv_foo → tb_foo, v_foo → tb_foo, anything else unchanged.
         let alter_stmts: Vec<String> = targets
             .iter()
             .map(|&name| {

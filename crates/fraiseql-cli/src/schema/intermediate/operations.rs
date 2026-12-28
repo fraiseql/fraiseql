@@ -563,8 +563,8 @@ pub struct IntermediateMutation {
     /// Names an entry in the `functions` section whose trigger is `request:mutation`.
     /// Mutually exclusive with [`sql_source`](Self::sql_source). Everything that
     /// describes the SQL function's write is refused beside it rather than ignored:
-    /// `operation`, `inject_params`, `invalidates_fact_tables`, `invalidates_views`,
-    /// `changelog_pre_image`, `cascade` and `success_fields`, and a `rest` route. The
+    /// `operation`, `inject_params`, `invalidates_views`, `changelog_pre_image`,
+    /// `cascade` and `success_fields`, and a `rest` route. The
     /// function's own writes are mutations, and each carries those settings itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
@@ -621,10 +621,9 @@ pub struct IntermediateMutation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires_actor: Vec<String>,
 
-    /// Fact tables whose version counter should be bumped after this mutation succeeds.
-    ///
-    /// Used for correct invalidation of analytic/aggregate cache entries.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Removed: fact-table result caching was removed. Read only so the compiler can
+    /// refuse a non-empty list by name; an empty list is taken.
+    #[serde(default, skip_serializing)]
     pub invalidates_fact_tables: Vec<String>,
 
     /// View names whose cached query results should be invalidated after this

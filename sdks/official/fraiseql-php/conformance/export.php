@@ -433,7 +433,6 @@ function authorFull(): void
         ->argument('name', 'String', nullable: true)
         ->argument('displayName', 'String', nullable: true, localized: true)
         ->invalidatesViews(['v_user', 'v_user_summary'])
-        ->invalidatesFactTables(['tf_signup'])
         // #1253: the role gate on the write side, implemented in all eleven mutation
         // builders and compared in none until this construct.
         ->requiresRole('admin')
@@ -446,7 +445,6 @@ function authorFull(): void
         ->operation('insert')
         ->inject(['user_id' => 'jwt:sub'])
         ->invalidatesViews(['v_order_summary'])
-        ->invalidatesFactTables(['tf_sale'])
         ->retryOnAbort(false)
         ->register();
 

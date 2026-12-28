@@ -50,20 +50,18 @@ impl SchemaConverter {
             .deprecated
             .map(|d| fraiseql_core::schema::DeprecationInfo { reason: d.reason });
 
-        // Validate invalidates_fact_tables entries as safe SQL identifiers.
-        for (index, table) in intermediate.invalidates_fact_tables.iter().enumerate() {
-            if !Self::is_safe_sql_identifier(table) {
-                found.push(Diagnostic::error(
-                    DiagnosticCode::InvalidIdentifier,
-                    format!("invalidates_fact_tables[{index}]"),
+        if !intermediate.invalidates_fact_tables.is_empty() {
+            found.push(
+                Diagnostic::error(
+                    DiagnosticCode::SchemaRetired,
+                    "invalidates_fact_tables",
                     format!(
-                        "Mutation '{}': invalidates_fact_tables entry {:?} is not a valid SQL \
-                     identifier. Use only letters, digits, and underscores (must start with \
-                     a letter or underscore).",
-                        intermediate.name, table
+                        "Mutation '{}': `invalidates_fact_tables` is no longer taken.",
+                        intermediate.name
                     ),
-                ));
-            }
+                )
+                .suggesting("remove it; fact-table result caching was removed"),
+            );
         }
 
         // Validate invalidates_views entries as safe SQL identifiers.
@@ -139,7 +137,6 @@ impl SchemaConverter {
             sql_source: intermediate.sql_source,
             function: intermediate.function,
             inject_params,
-            invalidates_fact_tables: intermediate.invalidates_fact_tables,
             invalidates_views: intermediate.invalidates_views,
             rest_path,
             rest_method,
@@ -167,7 +164,6 @@ impl SchemaConverter {
             ("sql_source", mutation.sql_source.is_some()),
             ("operation", mutation.operation.is_some()),
             ("inject_params", !mutation.inject.is_empty()),
-            ("invalidates_fact_tables", !mutation.invalidates_fact_tables.is_empty()),
             ("invalidates_views", !mutation.invalidates_views.is_empty()),
             ("changelog_pre_image", mutation.changelog_pre_image),
             ("cascade", mutation.cascade),
