@@ -440,6 +440,10 @@ name = "selection_conformance_postgres"
 required-features = ["postgres"]
 
 [[test]]
+name = "selection_tree_pins_pg"
+required-features = ["postgres"]
+
+[[test]]
 name = "semi_additive_aggregate_pg"
 required-features = ["postgres"]
 
