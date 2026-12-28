@@ -8,6 +8,10 @@
 use crate::schema::{
     CompiledSchema, FieldDefinition, FieldDenyPolicy, FieldType, InterfaceDefinition,
     TypeDefinition,
+    relay_surface::{
+        CONNECTION_FIELDS, EDGE_FIELDS, PAGE_INFO_FIELDS, PAGE_INFO_TYPE, SurfaceField,
+        connection_type, edge_type,
+    },
 };
 
 /// Give `schema` the Relay surface of its Relay types (`relay = true`); a schema with none is
@@ -63,58 +67,13 @@ pub fn inject_relay_types(schema: &mut CompiledSchema) {
     }
 
     // --- PageInfo type (inject once if not already present) ---
-    let has_page_info = schema.types.iter().any(|t| t.name == "PageInfo");
+    let has_page_info = schema.types.iter().any(|t| t.name == PAGE_INFO_TYPE);
     if !has_page_info {
-        let make_field = |name: &str, ft: FieldType, nullable: bool, desc: &str| FieldDefinition {
-            name: name.into(),
-            field_type: ft,
-            nullable,
-            description: Some(desc.to_string()),
-            default_value: None,
-            vector_config: None,
-            vector_distance: None,
-            alias: None,
-            deprecation: None,
-            requires_scope: None,
-            on_deny: FieldDenyPolicy::default(),
-            authorize: false,
-            encryption: None,
-            hierarchy: None,
-            unique: false,
-            localized: false,
-            scoped_like_parent: false,
-            period: None,
-        };
         let page_info = TypeDefinition {
-            name:                "PageInfo".into(),
+            name:                PAGE_INFO_TYPE.into(),
             sql_source:          String::new().into(), // synthetic — no DB source
             jsonb_column:        String::new(),
-            fields:              vec![
-                make_field(
-                    "hasNextPage",
-                    FieldType::Boolean,
-                    false,
-                    "Whether there are more items after the current page.",
-                ),
-                make_field(
-                    "hasPreviousPage",
-                    FieldType::Boolean,
-                    false,
-                    "Whether there are more items before the current page.",
-                ),
-                make_field(
-                    "startCursor",
-                    FieldType::String,
-                    true,
-                    "Cursor for the first item in the current page.",
-                ),
-                make_field(
-                    "endCursor",
-                    FieldType::String,
-                    true,
-                    "Cursor for the last item in the current page.",
-                ),
-            ],
+            fields:              surface_fields(&PAGE_INFO_FIELDS, ""),
             description:         Some("Relay pagination info.".to_string()),
             sql_projection_hint: None,
             implements:          Vec::new(),
@@ -138,56 +97,20 @@ pub fn inject_relay_types(schema: &mut CompiledSchema) {
     }
 
     // --- Generate XxxEdge and XxxConnection for each relay type ---
-    let make_field = |name: &str, ft: FieldType, nullable: bool, desc: &str| FieldDefinition {
-        name: name.into(),
-        field_type: ft,
-        nullable,
-        description: Some(desc.to_string()),
-        default_value: None,
-        vector_config: None,
-        vector_distance: None,
-        alias: None,
-        deprecation: None,
-        requires_scope: None,
-        on_deny: FieldDenyPolicy::default(),
-        authorize: false,
-        encryption: None,
-        hierarchy: None,
-        unique: false,
-        localized: false,
-        scoped_like_parent: false,
-        period: None,
-    };
-
     let mut new_types: Vec<TypeDefinition> = Vec::new();
 
     for type_name in &relay_types {
-        let edge_name = format!("{type_name}Edge");
-        let conn_name = format!("{type_name}Connection");
+        let edge_name = edge_type(type_name);
+        let conn_name = connection_type(type_name);
 
         // Only inject if not already defined (allow user overrides).
         let has_edge = schema.types.iter().any(|t| t.name == edge_name);
         if !has_edge {
             new_types.push(TypeDefinition {
-                name:                edge_name.clone().into(),
+                name:                edge_name.into(),
                 sql_source:          String::new().into(),
                 jsonb_column:        String::new(),
-                fields:              vec![
-                    make_field(
-                        "cursor",
-                        FieldType::String,
-                        false,
-                        "Opaque pagination cursor (base64-encoded BIGINT pk).",
-                    ),
-                    // nullable: true — per Relay spec an edge node may be null
-                    // when the underlying object is deleted or access is denied.
-                    make_field(
-                        "node",
-                        FieldType::Object(type_name.clone()),
-                        true,
-                        "The item at this edge.",
-                    ),
-                ],
+                fields:              surface_fields(&EDGE_FIELDS, type_name),
                 description:         Some(format!("An edge in the {type_name} Relay connection.")),
                 sql_projection_hint: None,
                 implements:          Vec::new(),
@@ -208,26 +131,7 @@ pub fn inject_relay_types(schema: &mut CompiledSchema) {
                 name:                conn_name.into(),
                 sql_source:          String::new().into(),
                 jsonb_column:        String::new(),
-                fields:              vec![
-                    make_field(
-                        "edges",
-                        FieldType::list(FieldType::Object(edge_name)),
-                        false,
-                        "List of edges.",
-                    ),
-                    make_field(
-                        "pageInfo",
-                        FieldType::Object("PageInfo".to_string()),
-                        false,
-                        "Pagination metadata.",
-                    ),
-                    make_field(
-                        "totalCount",
-                        FieldType::Int,
-                        true,
-                        "Total number of items matching the filter.",
-                    ),
-                ],
+                fields:              surface_fields(&CONNECTION_FIELDS, type_name),
                 description:         Some(format!(
                     "A Relay connection for paginating {type_name} records."
                 )),
@@ -246,4 +150,31 @@ pub fn inject_relay_types(schema: &mut CompiledSchema) {
     }
 
     schema.types.extend(new_types);
+}
+
+/// The declarations of the surface's `fields`, in a connection over `node_type`.
+fn surface_fields(fields: &[SurfaceField], node_type: &str) -> Vec<FieldDefinition> {
+    fields
+        .iter()
+        .map(|f| FieldDefinition {
+            name:               f.name.into(),
+            field_type:         f.holds.field_type(node_type),
+            nullable:           f.nullable,
+            description:        Some(f.description.to_string()),
+            default_value:      None,
+            vector_config:      None,
+            vector_distance:    None,
+            alias:              None,
+            deprecation:        None,
+            requires_scope:     None,
+            on_deny:            FieldDenyPolicy::default(),
+            authorize:          false,
+            encryption:         None,
+            hierarchy:          None,
+            unique:             false,
+            localized:          false,
+            scoped_like_parent: false,
+            period:             None,
+        })
+        .collect()
 }

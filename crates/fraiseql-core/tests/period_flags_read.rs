@@ -644,7 +644,9 @@ async fn a_composed_read_computes_the_same_flags_at_every_level() {
 /// computes the flags of the rows it embeds.
 #[tokio::test]
 async fn a_relay_page_computes_the_flags_of_the_rows_it_embeds() {
-    let query = "{ ledgersConnection(first: 50) { edges { node { id } } } }";
+    // The REST relay route's match: the root selects the node's fields, and the runner reads
+    // them as `edges { cursor node { … } } pageInfo { … }`.
+    let query = "{ ledgersConnection(first: 50) { id } }";
     let booking = fraiseql_core::runtime::EmbedSelection {
         relationship: "booking".to_string(),
         output_key: "booking".to_string(),

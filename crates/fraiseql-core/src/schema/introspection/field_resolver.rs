@@ -7,6 +7,7 @@ use super::{
     super::{
         CompiledSchema, FieldDefinition, FieldType, LOCALIZED_INPUT_TYPE,
         LOCALIZED_STRING_INPUT_TYPE, LOCALIZED_STRING_TYPE, TRANSLATIONS_SUFFIX,
+        locale::LOCALIZED_STRING_FIELDS,
     },
     types::{
         IntrospectionField, IntrospectionInputValue, IntrospectionType,
@@ -81,10 +82,13 @@ pub(super) fn build_localized_string_type() -> IntrospectionType {
         kind:               TypeKind::Object,
         name:               Some(LOCALIZED_STRING_TYPE.to_string()),
         description:        Some("One locale's label of a localized field.".to_string()),
-        fields:             Some(vec![
-            field("locale", "The locale tag."),
-            field("value", "The label in that locale."),
-        ]),
+        fields:             Some(
+            LOCALIZED_STRING_FIELDS
+                .iter()
+                .zip(["The locale tag.", "The label in that locale."])
+                .map(|(name, description)| field(name, description))
+                .collect(),
+        ),
         interfaces:         Some(vec![]),
         possible_types:     None,
         enum_values:        None,

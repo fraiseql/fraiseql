@@ -15,11 +15,9 @@ use crate::{
     error::{FraiseQLError, Result},
     graphql::{FieldSelection, page_argument::page_argument},
     runtime::{CountSelection, EmbedSelection, matcher::QueryMatch},
+    schema::relay_surface::{CURSOR, EDGES, NODE, PAGE_INFO, PAGE_INFO_FIELDS},
     security::{RequestBudget, SecurityContext},
 };
-
-/// The `pageInfo` a connection page answers.
-const PAGE_INFO: [&str; 4] = ["hasNextPage", "hasPreviousPage", "startCursor", "endCursor"];
 
 /// A leaf selection of `name`.
 fn leaf(name: &str) -> FieldSelection {
@@ -48,8 +46,8 @@ fn as_connection(query_match: &QueryMatch) -> QueryMatch {
     if let Some(root) = roots.first_mut() {
         let node = std::mem::take(&mut root.nested_fields);
         root.nested_fields = vec![
-            object("edges", vec![leaf("cursor"), object("node", node)]),
-            object("pageInfo", PAGE_INFO.iter().map(|f| leaf(f)).collect()),
+            object(EDGES, vec![leaf(CURSOR), object(NODE, node)]),
+            object(PAGE_INFO, PAGE_INFO_FIELDS.iter().map(|f| leaf(f.name)).collect()),
         ];
     }
     connection.selections = Arc::from(roots);
@@ -134,9 +132,9 @@ impl QueryRunner {
 
         // The response-bytes ceiling, charged on the rows the page serves.
         if let Some(budget) = request_budget.and_then(RequestBudget::bytes) {
-            let edges = response["data"][query_match.response_key()]["edges"].as_array();
+            let edges = response["data"][query_match.response_key()][EDGES].as_array();
             for edge in edges.into_iter().flatten() {
-                budget.charge(crate::security::response_budget::json_bytes(&edge["node"]))?;
+                budget.charge(crate::security::response_budget::json_bytes(&edge[NODE]))?;
             }
         }
         Ok(response)

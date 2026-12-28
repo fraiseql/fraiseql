@@ -30,6 +30,10 @@ pub const TRANSLATIONS_SUFFIX: &str = "Translations";
 /// The type of a translations sibling's elements: `LocalizedString { locale value }`.
 pub const LOCALIZED_STRING_TYPE: &str = "LocalizedString";
 
+/// The fields of a [`LOCALIZED_STRING_TYPE`], each a `String!`: the locale tag, and the label
+/// in that locale.
+pub const LOCALIZED_STRING_FIELDS: [&str; 2] = ["locale", "value"];
+
 /// The input type a localized argument or input field takes: exactly one of
 /// `{value: String}` (the request locale's label) or `{translations: [LocalizedStringInput!]}`.
 pub const LOCALIZED_INPUT_TYPE: &str = "LocalizedInput";

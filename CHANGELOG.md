@@ -3867,6 +3867,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A Relay connection answers exactly what it selects (#2707).** A Relay connection
+  answers each field it selects, under its response key and in the selection's order,
+  through aliases, fragments and `@skip` / `@include`, and nothing else; a field the
+  connection, its edges or `PageInfo` do not declare (`nodes`, or a misspelt name) is
+  refused with `Cannot query field '…' on type '…'.` before anything is read.
+
 - **`not` over `array_overlaps` leaves out a row whose array is null or absent
   (#3519).** `array_overlaps` read such an array as sharing no element, so its `not`
   returned the row. Like `array_contains` and `array_contained_by`, it now reads it as

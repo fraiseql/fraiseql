@@ -383,7 +383,7 @@ fn build_count_query_field(query: &QueryDefinition, schema: &CompiledSchema) -> 
 /// - Arguments are `first: Int, after: String, last: Int, before: String` (instead of
 ///   `limit`/`offset`)
 fn build_relay_query_field(query: &QueryDefinition, schema: &CompiledSchema) -> IntrospectionField {
-    let connection_type = format!("{}Connection", query.return_type);
+    let connection_type = crate::schema::relay_surface::connection_type(&query.return_type);
 
     // Return type: XxxConnection! (always non-null)
     let return_type = IntrospectionType {

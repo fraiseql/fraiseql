@@ -2065,6 +2065,10 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// binary-metric refusals. The first vector suite that runs SQL at all —
 		// every prior "vector test" was sql.contains("<=>").
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test graphql_vector_e2e_pg -- --test-threads=1",
+		// A Relay connection answers exactly what its selection names, through the real
+		// `/graphql` handler on a compiled document: aliases, `__typename`, fragments and
+		// directives at every level of it, and a field it does not declare refused.
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test graphql_relay_connection_e2e_pg -- --test-threads=1",
 		// #387 — GraphQL-over-SSE + root-field @stream, through the real
 		// `Server::serve_on_listener` mount: negotiation is opt-in, batches
 		// re-enter the full pipeline, auth is enforced before the stream and

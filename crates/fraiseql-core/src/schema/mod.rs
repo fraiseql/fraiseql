@@ -66,6 +66,7 @@ mod observer_types;
 pub mod period;
 pub mod redis_url;
 mod relation_scope_gate;
+pub(crate) mod relay_surface;
 mod rls_gate;
 mod scalar_types;
 pub mod security_config;

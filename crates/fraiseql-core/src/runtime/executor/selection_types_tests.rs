@@ -26,7 +26,7 @@ use crate::{
     },
     graphql::{
         parse_query_with_operation_name,
-        selection_tree::{self, Children, NormaliseError, SelectionNode},
+        selection_tree::{self, Children, NormaliseError, SchemaTypes, SelectionNode},
     },
     schema::CompiledSchema,
 };
@@ -179,6 +179,112 @@ fn a_relay_root_selects_into_its_connection_and_below_it() {
         panic!("an object position")
     };
     assert_eq!(object(&edge[1]), ("User", vec!["id", "name"]));
+}
+
+/// The connection is typed as the runner answers it, from the one definition of the surface,
+/// in a schema that declares none of its types.
+#[test]
+fn a_connection_is_typed_as_the_runner_answers_it_without_declared_types() {
+    let mut schema = schema();
+    let surface = ["UserConnection", "UserEdge", "PageInfo"];
+    schema.types.retain(|t| !surface.contains(&t.name.as_str()));
+    schema.build_indexes();
+    assert!(surface.iter().all(|t| schema.find_type(t).is_none()));
+    let fields = collect(
+        &schema,
+        "Query",
+        "{ users { edges { cursor node { id } } pageInfo { hasNextPage hasPreviousPage \
+         startCursor endCursor } totalCount } }",
+    )
+    .unwrap();
+    let users = &fields[0];
+    assert_eq!(object(users), ("UserConnection", vec!["edges", "pageInfo", "totalCount"]));
+    let Children::Object { fields: below, .. } = &users.children else {
+        panic!("an object position")
+    };
+    assert_eq!(object(&below[0]), ("UserEdge", vec!["cursor", "node"]));
+    assert_eq!(
+        object(&below[1]),
+        ("PageInfo", vec!["hasNextPage", "hasPreviousPage", "startCursor", "endCursor"])
+    );
+    assert!(matches!(below[2].children, Children::Leaf));
+    let Children::Object { fields: edge, .. } = &below[0].children else {
+        panic!("an object position")
+    };
+    assert!(matches!(edge[0].children, Children::Leaf));
+    assert_eq!(object(&edge[1]), ("User", vec!["id"]));
+}
+
+/// A field the surface does not declare is refused at each of its types, `nodes` among them.
+#[test]
+fn a_field_the_connection_does_not_declare_is_refused() {
+    let schema = schema();
+    for (source, object, field) in [
+        ("{ users { nodes { id } } }", "UserConnection", "nodes"),
+        ("{ users { edgez } }", "UserConnection", "edgez"),
+        ("{ users { edges { curser } } }", "UserEdge", "curser"),
+        ("{ users { pageInfo { hasMore } } }", "PageInfo", "hasMore"),
+        ("{ users { edges { node { nmae } } } }", "User", "nmae"),
+    ] {
+        assert_eq!(
+            collect(&schema, "Query", source).unwrap_err(),
+            NormaliseError::UnknownField {
+                object: object.into(),
+                field:  field.into(),
+            },
+            "{source}"
+        );
+    }
+}
+
+/// The surface is a Relay query's: with no Relay query there is no `PageInfo`, and a
+/// connection is named for the query's node type only.
+#[test]
+fn the_surface_is_only_a_relay_querys() {
+    let mut schema = schema();
+    schema.queries.retain(|q| !q.relay);
+    schema.types.retain(|t| t.name != "PageInfo");
+    schema.build_indexes();
+    let types = RuntimeTypes::new(&schema);
+    assert_eq!(SchemaTypes::possible_types(&types, "PageInfo"), None);
+    assert_eq!(SchemaTypes::possible_types(&types, "PostConnection"), None);
+}
+
+/// A localized field's translations sibling is a field of its type, a list of
+/// `LocalizedString { locale value }`, as introspection publishes it.
+#[test]
+fn a_translations_sibling_selects_localized_strings() {
+    let doc = json!({
+        "types": [{"name": "Post", "sql_source": "v_post", "fields": [
+            {"name": "id", "field_type": "ID", "nullable": false},
+            {"name": "title", "field_type": "String", "nullable": true, "localized": true}
+        ]}],
+        "queries": [{"name": "posts", "return_type": "Post", "returns_list": true,
+                     "nullable": false, "sql_source": "v_post", "arguments": []}],
+        "locale": {"default": "en-US", "allowed": ["en-US", "fr"]}
+    });
+    let mut schema = CompiledSchema::from_json(&doc.to_string(), false).unwrap();
+    schema.build_indexes();
+    let fields =
+        collect(&schema, "Query", "{ posts { titleTranslations { locale value } } }").unwrap();
+    let Children::Object { fields: post, .. } = &fields[0].children else {
+        panic!("an object position")
+    };
+    assert_eq!(object(&post[0]), ("LocalizedString", vec!["locale", "value"]));
+    assert_eq!(
+        collect(&schema, "Query", "{ posts { titleTranslations { lang } } }").unwrap_err(),
+        NormaliseError::UnknownField {
+            object: "LocalizedString".into(),
+            field:  "lang".into(),
+        }
+    );
+    assert_eq!(
+        collect(&schema, "Query", "{ posts { idTranslations { locale } } }").unwrap_err(),
+        NormaliseError::UnknownField {
+            object: "Post".into(),
+            field:  "idTranslations".into(),
+        }
+    );
 }
 
 #[test]

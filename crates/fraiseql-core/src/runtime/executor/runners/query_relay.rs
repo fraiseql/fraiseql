@@ -8,16 +8,24 @@ use super::{
         client_where_argument, coerce_pagination_arg, compute_projection_reduction,
         enforce_max_page_size,
     },
-    query_projection::{
-        build_typed_projection_fields, enrich_order_by_clauses, selections_contain_field,
-    },
+    query_projection::{build_typed_projection_fields, enrich_order_by_clauses},
 };
 use crate::{
     backend::{CursorValue, WhereClause, projection_generator::PostgresProjectionGenerator},
     error::{FraiseQLError, Result},
-    graphql::{FieldSelection, page_argument::page_argument},
-    runtime::ResultProjector,
-    schema::SqlProjectionHint,
+    graphql::{
+        FieldSelection,
+        page_argument::page_argument,
+        selection_tree::{self, Children, NormaliseError, SelectionNode},
+    },
+    runtime::{ResultProjector, executor::selection_types::RuntimeTypes},
+    schema::{
+        QUERY_TYPE_NAME, SqlProjectionHint,
+        relay_surface::{
+            CURSOR, EDGES, END_CURSOR, HAS_NEXT_PAGE, HAS_PREVIOUS_PAGE, NODE, PAGE_INFO,
+            START_CURSOR, TOTAL_COUNT,
+        },
+    },
     security::SecurityContext,
 };
 
@@ -86,6 +94,11 @@ impl QueryRunner {
         }
 
         let query_def = &query_match.query_def;
+
+        // What the connection selects, collected through the types the runtime answers: a
+        // field its surface or the node type does not declare is refused here, before any
+        // statement, and the answer below is exactly what it selects.
+        let connection_selection = connection_selection(query_match, variables, &self.ctx.schema)?;
 
         let sql_source =
             query_def.sql_source.as_deref().ok_or_else(|| FraiseQLError::Validation {
@@ -271,17 +284,11 @@ impl QueryRunner {
         let after_pk = decode("after", after_cursor)?;
         let before_pk = decode("before", before_cursor)?;
 
-        // Detect whether the client selected `totalCount` inside the connection.
-        // Named fragment spreads are already expanded by the matcher's FragmentResolver.
-        // Inline fragments (`... on UserConnection { totalCount }`) remain as FieldSelection
-        // entries with a name starting with "..." — we recurse one level into those.
-        let include_total_count = query_match
-            .selections
-            .iter()
-            .find(|sel| sel.name == query_def.name)
-            .is_some_and(|connection_field| {
-                selections_contain_field(&connection_field.nested_fields, "totalCount")
-            });
+        // Whether the connection selects `totalCount`, through any fragment.
+        let include_total_count = matches!(
+            &connection_selection.children,
+            Children::Object { fields, .. } if fields.iter().any(|f| f.field == TOTAL_COUNT)
+        );
 
         // Capture before the move into execute_relay_page.
         let had_after = after_pk.is_some();
@@ -471,32 +478,18 @@ impl QueryRunner {
             if !embeds.is_empty() {
                 self.attach_embeds(embeds, &mut node, embedded.as_ref(), clock)?;
             }
-            edges.push(serde_json::json!({
-                "cursor": cursor_str,
-                "node": node,
-            }));
+            edges.push((cursor_str, node));
         }
 
-        let page_info = serde_json::json!({
-            "hasNextPage": has_next_page,
-            "hasPreviousPage": has_previous_page,
-            "startCursor": start_cursor_str,
-            "endCursor": end_cursor_str,
-        });
-
-        let mut connection = serde_json::json!({
-            "edges": edges,
-            "pageInfo": page_info,
-        });
-
-        // Include totalCount when the client requested it and the adapter provided it.
-        if include_total_count {
-            if let Some(count) = result_total_count {
-                connection["totalCount"] = serde_json::json!(count);
-            } else {
-                connection["totalCount"] = serde_json::Value::Null;
-            }
-        }
+        let read = ReadConnection {
+            edges,
+            has_next_page,
+            has_previous_page,
+            start_cursor: start_cursor_str,
+            end_cursor: end_cursor_str,
+            total_count: result_total_count.map(serde_json::Value::from),
+        };
+        let connection = read.answer(&connection_selection);
 
         let response =
             ResultProjector::wrap_in_data_envelope(connection, query_match.response_key());
@@ -1229,4 +1222,111 @@ enum NodeScope {
     Readable(Option<crate::backend::WhereClause>),
     /// Never resolvable for this caller: an anonymous lookup of a policy-gated type.
     Hidden,
+}
+
+/// What the connection field of `query_match` selects, collected through the runtime's
+/// types under the request's `variables`.
+///
+/// # Errors
+///
+/// A [`Validation`](FraiseQLError::Validation) refusal of a selection the types do not
+/// answer: a field the connection, an edge, `PageInfo` or the node type does not declare.
+fn connection_selection(
+    query_match: &crate::runtime::matcher::QueryMatch,
+    variables: Option<&serde_json::Value>,
+    schema: &crate::schema::CompiledSchema,
+) -> Result<SelectionNode> {
+    let root = query_match.selections.first().ok_or_else(|| FraiseQLError::Validation {
+        message: format!("Relay query '{}' selects no connection", query_match.query_def.name),
+        path:    None,
+    })?;
+    let variables: std::collections::HashMap<String, serde_json::Value> = variables
+        .and_then(serde_json::Value::as_object)
+        .map_or_else(std::collections::HashMap::new, |vars| {
+            vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        });
+    let tree = selection_tree::normalise(
+        std::slice::from_ref(root),
+        &query_match.parsed_query.fragments,
+        QUERY_TYPE_NAME,
+        &variables,
+        &RuntimeTypes::new(schema),
+    )
+    .map_err(|refused| match refused {
+        NormaliseError::UnknownField { object, field } => FraiseQLError::Validation {
+            message: format!("Cannot query field '{field}' on type '{object}'."),
+            path:    Some(format!("{object}.{field}")),
+        },
+        other => FraiseQLError::Validation {
+            message: other.to_string(),
+            path:    None,
+        },
+    })?;
+    tree.fields.into_iter().next().ok_or_else(|| FraiseQLError::Validation {
+        message: format!("Relay query '{}' selects no connection", query_match.query_def.name),
+        path:    None,
+    })
+}
+
+/// A page of a connection, as the runner read it: each edge's cursor and node, already
+/// projected onto the node's selection.
+struct ReadConnection {
+    edges:             Vec<(String, serde_json::Value)>,
+    has_next_page:     bool,
+    has_previous_page: bool,
+    start_cursor:      Option<String>,
+    end_cursor:        Option<String>,
+    /// The connection's `totalCount`: `None` when the read gave none.
+    total_count:       Option<serde_json::Value>,
+}
+
+impl ReadConnection {
+    /// The page answered through `connection`, the connection field's collected
+    /// selection: each field it selects, under its response key, and nothing else.
+    fn answer(&self, connection: &SelectionNode) -> serde_json::Value {
+        answer_object(connection, |field| match field.field.as_str() {
+            EDGES => serde_json::Value::Array(
+                self.edges
+                    .iter()
+                    .map(|(cursor, node)| {
+                        answer_object(field, |edge_field| match edge_field.field.as_str() {
+                            CURSOR => serde_json::Value::from(cursor.as_str()),
+                            NODE => node.clone(),
+                            _ => serde_json::Value::Null,
+                        })
+                    })
+                    .collect(),
+            ),
+            PAGE_INFO => answer_object(field, |info| match info.field.as_str() {
+                HAS_NEXT_PAGE => serde_json::Value::Bool(self.has_next_page),
+                HAS_PREVIOUS_PAGE => serde_json::Value::Bool(self.has_previous_page),
+                START_CURSOR => self.start_cursor.clone().into(),
+                END_CURSOR => self.end_cursor.clone().into(),
+                _ => serde_json::Value::Null,
+            }),
+            TOTAL_COUNT => self.total_count.clone().unwrap_or(serde_json::Value::Null),
+            _ => serde_json::Value::Null,
+        })
+    }
+}
+
+/// The object `node` selects, each field it selects answered by `value` under its response
+/// key, and `__typename` by the object's type.
+fn answer_object(
+    node: &SelectionNode,
+    mut value: impl FnMut(&SelectionNode) -> serde_json::Value,
+) -> serde_json::Value {
+    let Children::Object { type_name, fields } = &node.children else {
+        return serde_json::Value::Null;
+    };
+    let mut out = serde_json::Map::with_capacity(fields.len());
+    for field in fields {
+        let answered = if field.field == "__typename" {
+            serde_json::Value::String(type_name.clone())
+        } else {
+            value(field)
+        };
+        out.insert(field.response_key.clone(), answered);
+    }
+    serde_json::Value::Object(out)
 }

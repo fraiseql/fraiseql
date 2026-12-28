@@ -188,13 +188,6 @@ mod execution;
 pub mod mutation;
 mod relay_direct;
 mod response_body;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the validation rules move onto it, one per commit (#2707)"
-    )
-)]
 mod selection_types;
 pub use response_body::ResponseBody;
 mod runners;

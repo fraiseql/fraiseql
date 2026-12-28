@@ -43,5 +43,4 @@ fraiseql_core::security::audit pending part of the audit rebuild by #1630
 fraiseql_core::security::audit_export_syslog pending becomes an audit sink by #1630
 fraiseql_core::security::audit_export_webhook pending becomes an audit sink by #1630
 fraiseql_functions::triggers::storage pending after:storage dispatch by #1654
-fraiseql_core::graphql::selection_tree::collect pending the normaliser; the validation rules move onto it by #2707
 fraiseql_core::graphql::selection_tree::shape pending the selection shapes the normaliser builds; the validation rules move onto them by #2707
