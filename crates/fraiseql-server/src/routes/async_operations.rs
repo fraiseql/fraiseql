@@ -177,7 +177,8 @@ async fn submit(
     // The structural limits `/graphql` applies (depth, complexity, alias count, the
     // variables payload), at the door: a document over a limit is refused now, not queued
     // to fail in a job. Scored against the schema of the tenant's executor, which the
-    // lookup reads without charging the tenant's quotas.
+    // lookup reads without charging the tenant's quotas; its cost is estimated by the same
+    // schema, as the worker estimates it when the operation runs.
     let scored_by = match tenant.executor(&state.app) {
         Ok(executor) => executor,
         Err(refusal) => return refusal_response(&refusal),
@@ -191,6 +192,7 @@ async fn submit(
     ) {
         return error_response(StatusCode::BAD_REQUEST, &refusal.message);
     }
+    let cost = dispatch::estimate_request_cost(&query, body.variables.as_ref(), &scored_by);
     drop(scored_by);
     let Some(ctx) = identified
         .into_caller()
@@ -231,8 +233,6 @@ async fn submit(
     // Cost is charged at submission (#379/#391): a queue must not be a budget
     // bypass, and a never-executable submission should be refused before it is
     // stored.
-    let cost =
-        dispatch::estimate_request_cost(&query, body.variables.as_ref(), &state.app.executor());
     if let Err(refusal) = tenant.charge(&state.app, Some(&ctx), cost) {
         return refusal_response(&refusal);
     }

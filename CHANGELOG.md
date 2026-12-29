@@ -3940,6 +3940,11 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **An async operation is charged at submission what its tenant's schema says it costs.**
+  `POST /operations/v1/{operation}` estimates the document's cost with the schema of the
+  tenant it runs as, the one its structural limits and the worker already read, and
+  charges the tenant's cost budget that estimate.
+
 - **A typed client generated from a schema with a Relay type declares its connection
   types once.** `fraiseql generate-client` gives each client one `PageInfo`, `Edge` and
   `Connection`, its own, which stand for the `PageInfo`, `<T>Edge` and `<T>Connection` the

@@ -273,6 +273,25 @@ mod tenant_scoring {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stored, the pool fails: {body}");
     }
 
+    /// A tenant's submission is charged what the tenant's schema says it costs: its list,
+    /// over the tenant's per-request budget, is refused at submission where the default
+    /// schema reads one object.
+    #[tokio::test]
+    async fn a_tenants_submission_is_charged_by_the_tenants_schema() {
+        let registry =
+            TenantExecutorRegistry::new(Arc::new(arc_swap::ArcSwap::from(executor(false))));
+        let quota = crate::tenancy::registry::TenantQuota {
+            cost_budget: Some(100),
+            ..crate::tenancy::registry::TenantQuota::default()
+        };
+        registry.upsert_with_quota(TENANT, executor(true), quota);
+        let app = AppState::new(executor(false)).with_tenant_registry(Arc::new(registry));
+        let (status, body) = submit_as_tenant(app).await;
+        // The default schema's estimate is under the budget: charged by it, the submission
+        // would be stored, and the pool would fail it with a 500.
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "refused for its cost: {body}");
+    }
+
     /// A submission naming an unregistered tenant, with a document over the cap, is refused
     /// for its tenant: the tenant is resolved before the document is scored, and the one
     /// record is the tenant's. The control: the same document from a registered tenant is
