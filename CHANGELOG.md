@@ -3953,6 +3953,15 @@ disagreed, and the promise was the part that was wrong.
   tenant it runs as, the one its structural limits and the worker already read, and
   charges the tenant's cost budget that estimate.
 
+- **A `float8` cell's `NaN`, `Infinity` and `-Infinity` are those strings.** A `float8`
+  cell reads as `to_jsonb` writes it, as a `float4` cell does: `NaN`, `Infinity` and
+  `-Infinity` are JSON strings, and zero has no sign, in raw and row-shaped reads,
+  mutation responses, the admin SQL console, `float8[]` elements and Flight reads.
+
+- **A whole `float8` value is a JSON integer.** On the same paths, a `float8` cell
+  holding a whole value is the JSON integer `to_jsonb` writes for it (`47`); any other
+  value is its shortest JSON number that reads back as the same double.
+
 - **A typed client generated from a schema with a Relay type declares its connection
   types once.** `fraiseql generate-client` gives each client one `PageInfo`, `Edge` and
   `Connection`, its own, which stand for the `PageInfo`, `<T>Edge` and `<T>Connection` the

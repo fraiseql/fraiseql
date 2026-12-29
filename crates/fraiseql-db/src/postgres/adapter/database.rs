@@ -1450,7 +1450,7 @@ fn decode_value(ty: &Type, raw: &[u8]) -> std::result::Result<serde_json::Value,
     } else if let Some(v) = read::<i64>(ty, raw) {
         serde_json::json!(v)
     } else if let Some(v) = read::<f64>(ty, raw) {
-        serde_json::json!(v)
+        float_json(v.to_string())
     } else if let Some(v) = read::<String>(ty, raw) {
         serde_json::Value::String(v)
     } else if let Some(v) = read::<bool>(ty, raw) {
@@ -1489,7 +1489,7 @@ fn decode_value(ty: &Type, raw: &[u8]) -> std::result::Result<serde_json::Value,
     } else if let Some(v) = read::<serde_json::Value>(ty, raw) {
         v
     } else if let Some(v) = read::<f32>(ty, raw) {
-        float4_json(v)
+        float_json(v.to_string())
     } else if let Some(v) = read::<u32>(ty, raw) {
         // `oid` → its decimal text, a string as `to_jsonb` writes it.
         serde_json::Value::String(v.to_string())
@@ -1516,20 +1516,18 @@ fn decode_value(ty: &Type, raw: &[u8]) -> std::result::Result<serde_json::Value,
     Ok(value)
 }
 
-/// A `float4` as `to_jsonb` writes it: its shortest text that reads back as the same
-/// `float4` (PostgreSQL's at its default `extra_float_digits`), as a JSON number; zero
-/// without its sign; `NaN` and the infinities as strings.
-fn float4_json(v: f32) -> serde_json::Value {
-    if v.is_nan() {
-        serde_json::Value::String("NaN".to_string())
-    } else if v.is_infinite() {
-        let sign = if v.is_sign_negative() { "-" } else { "" };
-        serde_json::Value::String(format!("{sign}Infinity"))
-    } else if v == 0.0 {
-        serde_json::json!(0)
-    } else {
-        let text = v.to_string();
-        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+/// A `float4` or `float8` as `to_jsonb` writes it, from Rust's text for it (`v.to_string()`):
+/// the shortest text that reads back as the same value (PostgreSQL's at its default
+/// `extra_float_digits`), as a JSON number, so a whole value is a JSON integer; zero without
+/// its sign; `NaN` and the infinities as strings. A JSON number cannot hold `NaN` or an
+/// infinity, and is never `null` for one.
+fn float_json(text: String) -> serde_json::Value {
+    match text.as_str() {
+        "NaN" => serde_json::Value::String(text),
+        "inf" => serde_json::Value::String("Infinity".to_string()),
+        "-inf" => serde_json::Value::String("-Infinity".to_string()),
+        "0" | "-0" => serde_json::json!(0),
+        _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
     }
 }
 
@@ -2950,3 +2948,7 @@ impl Writer for PostgresAdapter {
 #[cfg(test)]
 #[path = "database_temporal_text_tests.rs"]
 mod temporal_text_tests;
+
+#[cfg(test)]
+#[path = "database_float_text_tests.rs"]
+mod float_text_tests;
