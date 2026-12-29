@@ -50,7 +50,7 @@ pub(super) fn types(ctx: &Ctx) -> String {
         emit_interface(&mut out, iface);
         out.push('\n');
     }
-    for ty in schema.types.iter().chain(&schema.derived.fact_rows) {
+    for ty in ctx.declared_object_types() {
         emit_object(&mut out, ctx, ty);
         out.push('\n');
     }

@@ -219,6 +219,21 @@ fn relay_queries_paginate_and_return_a_connection() {
     assert!(types.contains("type Edge[T any] struct {"), "{types}");
 }
 
+/// The compiler gives a schema with a Relay type its Relay surface (`PageInfo`, `UserEdge`,
+/// `UserConnection`); the client's own `PageInfo`, `Edge` and `Connection` stand for it, so
+/// the surface is not declared again.
+#[test]
+fn the_compilers_relay_surface_is_declared_once() {
+    let mut schema = fixture();
+    schema.types.iter_mut().find(|t| t.name.as_str() == "User").unwrap().relay = true;
+    fraiseql_core::compiler::relay::inject_relay_types(&mut schema).unwrap();
+    let types = file(&generate(&schema).unwrap(), "types.go");
+    assert_eq!(types.matches("type PageInfo struct {").count(), 1, "{types}");
+    for surface in ["UserEdge", "UserConnection"] {
+        assert!(!types.contains(&format!("type {surface} struct {{")), "{types}");
+    }
+}
+
 #[test]
 fn mutations_expose_the_error_guard() {
     let mutations = file(&generate(&fixture()).unwrap(), "mutations.go");

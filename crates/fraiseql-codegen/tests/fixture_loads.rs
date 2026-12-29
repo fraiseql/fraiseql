@@ -12,12 +12,25 @@ const FIXTURE: &str = include_str!("fixtures/tutorial.schema.compiled.json");
 fn tutorial_fixture_deserializes() {
     let schema: CompiledSchema = serde_json::from_str(FIXTURE).unwrap();
 
-    assert_eq!(schema.types.len(), 5, "Tenant, User, Post, Comment, EmailTakenError");
+    assert_eq!(
+        schema.types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        [
+            "Tenant",
+            "User",
+            "Post",
+            "Comment",
+            "EmailTakenError",
+            // The Relay surface the compiler generates for `Post`, a Relay type.
+            "PageInfo",
+            "PostEdge",
+            "PostConnection",
+        ]
+    );
     assert_eq!(schema.enums.len(), 1);
     assert_eq!(schema.input_types.len(), 3);
     assert_eq!(schema.interfaces.len(), 1);
     assert_eq!(schema.unions.len(), 1);
-    assert_eq!(schema.queries.len(), 3);
+    assert_eq!(schema.queries.len(), 5);
     assert_eq!(schema.mutations.len(), 3);
 
     // The error type is flagged so the generator can add the injected `status`.

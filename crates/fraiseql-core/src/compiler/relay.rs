@@ -34,8 +34,7 @@ use crate::schema::{
 /// Every type the schema declares under a name generated for its Relay types
 /// ([`generated_names_taken`]); the schema is then given nothing.
 pub fn inject_relay_types(schema: &mut CompiledSchema) -> Result<(), Vec<GeneratedNameTaken>> {
-    let relay_types: Vec<String> =
-        schema.types.iter().filter(|t| t.relay).map(|t| t.name.to_string()).collect();
+    let relay_types = relay_types(schema);
 
     if relay_types.is_empty() {
         return Ok(());
@@ -209,14 +208,32 @@ impl GeneratedNameTaken {
     }
 }
 
+/// The names of `schema`'s Relay types (`relay = true`), in declaration order: the types
+/// the Relay surface is generated for.
+fn relay_types(schema: &CompiledSchema) -> Vec<String> {
+    schema.types.iter().filter(|t| t.relay).map(|t| t.name.to_string()).collect()
+}
+
+/// Whether `name` is one of the types the compiler generates for Relay.
+///
+/// Those are the types [`inject_relay_types`] gives a schema: `PageInfo`, and each Relay
+/// type's `<T>Edge` and `<T>Connection`. A schema with no Relay type is generated none, so a
+/// type it declares as `PageInfo` is its own.
+#[must_use]
+pub fn is_relay_surface_type(schema: &CompiledSchema, name: &str) -> bool {
+    let relay_types = relay_types(schema);
+    !relay_types.is_empty()
+        && (name == PAGE_INFO_TYPE
+            || relay_types.iter().any(|t| name == edge_type(t) || name == connection_type(t)))
+}
+
 /// Each type `schema` declares under a name generated for its Relay types.
 ///
 /// A Relay type's (`relay = true`) `<T>Edge` or `<T>Connection`, and `PageInfo` when the
 /// schema has a Relay type. Empty for a schema with no Relay type.
 #[must_use]
 pub fn generated_names_taken(schema: &CompiledSchema) -> Vec<GeneratedNameTaken> {
-    let relay_types: Vec<String> =
-        schema.types.iter().filter(|t| t.relay).map(|t| t.name.to_string()).collect();
+    let relay_types = relay_types(schema);
     if relay_types.is_empty() {
         return Vec::new();
     }

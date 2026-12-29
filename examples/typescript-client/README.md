@@ -4,9 +4,11 @@ A minimal, runnable consumer that generates a typed client from a compiled Frais
 schema and uses it. See [`docs/guides/typed-clients.md`](../../docs/guides/typed-clients.md)
 for the full guide.
 
-This example ships a ready-made `schema.compiled.json` (a small blog schema:
-users, posts, comments, a `CreateUserResult` error union, and a relay connection),
-so you can try the generator without compiling or running a database.
+This example ships a small blog schema (users, posts, comments, a `CreateUserResult`
+error union, and a relay connection) as `schema.json`, and `schema.compiled.json`
+compiled from it, so you can try the generator without compiling or running a
+database. `make compile` rewrites `schema.compiled.json` from `schema.json`; a test
+(`compiled_fixtures_are_current_test`) holds the two in step.
 
 ## Walkthrough
 
@@ -39,7 +41,7 @@ operation — note how:
   the `EmailTakenError` member (with its injected `status`).
 - `postsConnection` returns a relay `Connection<Post>`.
 
-Then edit `schema.compiled.json` (e.g. add a field to `User`), re-run `make codegen`,
+Then edit `schema.json` (e.g. add a field to `User`), re-run `make compile codegen`,
 and watch the generated types — and any now-incorrect code in `main.ts` — update.
 The `schema-hash` header in each generated file changes too, which is how a CI
 staleness check detects drift.
@@ -47,7 +49,8 @@ staleness check detects drift.
 ## Files
 
 ```
-schema.compiled.json   # input (normally produced by `fraiseql compile`)
+schema.json            # the source schema
+schema.compiled.json   # input, produced from schema.json by `make compile`
 src/main.ts            # the consumer code
 src/generated/         # produced by `make codegen` (git-ignored)
 package.json           # TypeScript devDependency + scripts

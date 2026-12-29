@@ -1,134 +1,481 @@
 {
-  "interfaces": [
-    {
-      "name": "Node",
-      "description": "An object with a globally unique ID.",
-      "fields": [
-        {"name": "id", "field_type": "ID"}
-      ]
-    }
-  ],
-  "enums": [
-    {
-      "name": "UserRole",
-      "description": "Authorization role granted to a user.",
-      "values": [
-        {"name": "ADMIN", "description": "Full administrative access."},
-        {"name": "EDITOR"},
-        {"name": "VIEWER"}
-      ]
-    }
-  ],
+  "_content_hash": "3a357fc8f4a59278f05832e6061cf3f2",
   "types": [
     {
       "name": "Tenant",
       "sql_source": "v_tenant",
       "jsonb_column": "data",
-      "description": "A billing/isolation boundary that owns users and posts.",
-      "implements": ["Node"],
       "fields": [
-        {"name": "id", "field_type": "ID"},
-        {"name": "name", "field_type": "String"}
+        {
+          "name": "id",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "name",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        }
+      ],
+      "description": "A billing/isolation boundary that owns users and posts.",
+      "implements": [
+        "Node"
       ]
     },
     {
       "name": "User",
       "sql_source": "v_user",
       "jsonb_column": "data",
-      "description": "A person who can author posts.",
-      "implements": ["Node"],
       "fields": [
-        {"name": "id", "field_type": "ID"},
-        {"name": "email", "field_type": "String"},
-        {"name": "displayName", "field_type": "String", "nullable": true, "description": "Optional human-friendly name."},
-        {"name": "role", "field_type": {"Enum": "UserRole"}},
-        {"name": "createdAt", "field_type": "DateTime"},
-        {"name": "tenant", "field_type": {"Object": "Tenant"}},
-        {"name": "posts", "field_type": {"List": {"item": {"Object": "Post"}}}}
+        {
+          "name": "id",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "email",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "displayName",
+          "field_type": "String",
+          "nullable": true,
+          "description": "Optional human-friendly name.",
+          "on_deny": "reject"
+        },
+        {
+          "name": "role",
+          "field_type": {
+            "Enum": "UserRole"
+          },
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "createdAt",
+          "field_type": "DateTime",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "tenantId",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "tenant",
+          "field_type": {
+            "Object": "Tenant"
+          },
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "posts",
+          "field_type": {
+            "List": {
+              "item": {
+                "Object": "Post"
+              }
+            }
+          },
+          "nullable": false,
+          "on_deny": "reject"
+        }
+      ],
+      "description": "A person who can author posts.",
+      "sql_projection_hint": {
+        "database": "postgresql",
+        "projection_template": "jsonb_build_object('id', data->>'id' ,'email', data->>'email' ,'displayName', data->>'displayName' ,'role', data->>'role' ,'createdAt', data->>'createdAt' ,'tenantId', data->>'tenantId' ,'tenant', data->>'tenant' ,'posts', data->>'posts' )",
+        "estimated_reduction_percent": 40,
+        "reads_only_document": false
+      },
+      "implements": [
+        "Node"
       ],
       "relationships": [
-        {"name": "tenant", "target_type": "Tenant", "cardinality": "ManyToOne", "foreign_key": "fk_tenant", "referenced_key": "id"},
-        {"name": "posts", "target_type": "Post", "cardinality": "OneToMany", "foreign_key": "fk_author", "referenced_key": "id"}
+        {
+          "name": "tenant",
+          "target_type": "Tenant",
+          "cardinality": "ManyToOne",
+          "foreign_key": "tenantId",
+          "referenced_key": "id"
+        },
+        {
+          "name": "posts",
+          "target_type": "Post",
+          "cardinality": "OneToMany",
+          "foreign_key": "authorId",
+          "referenced_key": "id"
+        }
       ]
     },
     {
       "name": "Post",
       "sql_source": "v_post",
       "jsonb_column": "data",
-      "description": "A piece of content authored by a user.",
-      "implements": ["Node"],
       "fields": [
-        {"name": "id", "field_type": "ID"},
-        {"name": "title", "field_type": "String"},
-        {"name": "body", "field_type": "String"},
-        {"name": "published", "field_type": "Boolean"},
-        {"name": "viewCount", "field_type": "Int"},
-        {"name": "score", "field_type": "Float", "nullable": true},
-        {"name": "metadata", "field_type": "Json", "nullable": true},
-        {"name": "author", "field_type": {"Object": "User"}},
-        {"name": "comments", "field_type": {"List": {"item": {"Object": "Comment"}}}}
+        {
+          "name": "id",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "title",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "body",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "published",
+          "field_type": "Boolean",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "viewCount",
+          "field_type": "Int",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "score",
+          "field_type": "Float",
+          "nullable": true,
+          "on_deny": "reject"
+        },
+        {
+          "name": "metadata",
+          "field_type": "Json",
+          "nullable": true,
+          "on_deny": "reject"
+        },
+        {
+          "name": "authorId",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "author",
+          "field_type": {
+            "Object": "User"
+          },
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "comments",
+          "field_type": {
+            "List": {
+              "item": {
+                "Object": "Comment"
+              }
+            }
+          },
+          "nullable": false,
+          "on_deny": "reject"
+        }
       ],
+      "description": "A piece of content authored by a user.",
+      "sql_projection_hint": {
+        "database": "postgresql",
+        "projection_template": "jsonb_build_object('id', data->>'id' ,'title', data->>'title' ,'body', data->>'body' ,'published', data->>'published' ,'viewCount', data->>'viewCount' ,'score', data->>'score' ,'metadata', data->>'metadata' ,'authorId', data->>'authorId' ,'author', data->>'author' ,'comments', data->>'comments' )",
+        "estimated_reduction_percent": 40,
+        "reads_only_document": false
+      },
+      "implements": [
+        "Node"
+      ],
+      "relay": true,
       "relationships": [
-        {"name": "author", "target_type": "User", "cardinality": "ManyToOne", "foreign_key": "fk_author", "referenced_key": "id"},
-        {"name": "comments", "target_type": "Comment", "cardinality": "OneToMany", "foreign_key": "fk_post", "referenced_key": "id"}
+        {
+          "name": "author",
+          "target_type": "User",
+          "cardinality": "ManyToOne",
+          "foreign_key": "authorId",
+          "referenced_key": "id"
+        },
+        {
+          "name": "comments",
+          "target_type": "Comment",
+          "cardinality": "OneToMany",
+          "foreign_key": "postId",
+          "referenced_key": "id"
+        }
       ]
     },
     {
       "name": "Comment",
       "sql_source": "v_comment",
       "jsonb_column": "data",
-      "description": "A reader's comment on a post.",
       "fields": [
-        {"name": "id", "field_type": "ID"},
-        {"name": "body", "field_type": "String"},
-        {"name": "author", "field_type": {"Object": "User"}}
-      ]
+        {
+          "name": "id",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "body",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "postId",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "author",
+          "field_type": {
+            "Object": "User"
+          },
+          "nullable": false,
+          "on_deny": "reject"
+        }
+      ],
+      "description": "A reader's comment on a post."
     },
     {
       "name": "EmailTakenError",
       "sql_source": "",
-      "jsonb_column": "data",
-      "is_error": true,
-      "description": "Returned when a mutation is rejected because the email is already in use.",
+      "jsonb_column": "",
       "fields": [
-        {"name": "message", "field_type": "String"},
-        {"name": "attemptedEmail", "field_type": "String"},
-        {"name": "existingUserId", "field_type": "ID"}
-      ]
+        {
+          "name": "message",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "attemptedEmail",
+          "field_type": "String",
+          "nullable": false,
+          "on_deny": "reject"
+        },
+        {
+          "name": "existingUserId",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        }
+      ],
+      "description": "Returned when a mutation is rejected because the email is already in use.",
+      "is_error": true
+    },
+    {
+      "name": "PageInfo",
+      "sql_source": "",
+      "jsonb_column": "",
+      "fields": [
+        {
+          "name": "hasNextPage",
+          "field_type": "Boolean",
+          "nullable": false,
+          "description": "Whether there are more items after the current page.",
+          "on_deny": "reject"
+        },
+        {
+          "name": "hasPreviousPage",
+          "field_type": "Boolean",
+          "nullable": false,
+          "description": "Whether there are more items before the current page.",
+          "on_deny": "reject"
+        },
+        {
+          "name": "startCursor",
+          "field_type": "String",
+          "nullable": true,
+          "description": "Cursor for the first item in the current page.",
+          "on_deny": "reject"
+        },
+        {
+          "name": "endCursor",
+          "field_type": "String",
+          "nullable": true,
+          "description": "Cursor for the last item in the current page.",
+          "on_deny": "reject"
+        }
+      ],
+      "description": "Relay pagination info."
+    },
+    {
+      "name": "PostEdge",
+      "sql_source": "",
+      "jsonb_column": "",
+      "fields": [
+        {
+          "name": "cursor",
+          "field_type": "String",
+          "nullable": false,
+          "description": "Opaque pagination cursor (base64-encoded BIGINT pk).",
+          "on_deny": "reject"
+        },
+        {
+          "name": "node",
+          "field_type": {
+            "Object": "Post"
+          },
+          "nullable": true,
+          "description": "The item at this edge.",
+          "on_deny": "reject"
+        }
+      ],
+      "description": "An edge in the Post Relay connection."
+    },
+    {
+      "name": "PostConnection",
+      "sql_source": "",
+      "jsonb_column": "",
+      "fields": [
+        {
+          "name": "edges",
+          "field_type": {
+            "List": {
+              "item": {
+                "Object": "PostEdge"
+              }
+            }
+          },
+          "nullable": false,
+          "description": "List of edges.",
+          "on_deny": "reject"
+        },
+        {
+          "name": "pageInfo",
+          "field_type": {
+            "Object": "PageInfo"
+          },
+          "nullable": false,
+          "description": "Pagination metadata.",
+          "on_deny": "reject"
+        },
+        {
+          "name": "totalCount",
+          "field_type": "Int",
+          "nullable": true,
+          "description": "Total number of items matching the filter.",
+          "on_deny": "reject"
+        }
+      ],
+      "description": "A Relay connection for paginating Post records."
     }
   ],
-  "unions": [
+  "enums": [
     {
-      "name": "CreateUserResult",
-      "description": "Either the created user or a typed error.",
-      "member_types": ["User", "EmailTakenError"]
+      "name": "UserRole",
+      "values": [
+        {
+          "name": "ADMIN",
+          "description": "Full administrative access."
+        },
+        {
+          "name": "EDITOR"
+        },
+        {
+          "name": "VIEWER"
+        }
+      ],
+      "description": "Authorization role granted to a user."
     }
   ],
   "input_types": [
     {
       "name": "CreateUserInput",
-      "description": "Fields required to create a user.",
       "fields": [
-        {"name": "email", "field_type": "String", "nullable": false},
-        {"name": "displayName", "field_type": "String"},
-        {"name": "role", "field_type": "UserRole", "nullable": false}
-      ]
+        {
+          "name": "email",
+          "field_type": "String",
+          "nullable": false
+        },
+        {
+          "name": "displayName",
+          "field_type": "String",
+          "nullable": true
+        },
+        {
+          "name": "role",
+          "field_type": "UserRole",
+          "nullable": false
+        }
+      ],
+      "description": "Fields required to create a user."
     },
     {
       "name": "UpdateUserInput",
       "fields": [
-        {"name": "displayName", "field_type": "String"},
-        {"name": "role", "field_type": "UserRole"}
+        {
+          "name": "displayName",
+          "field_type": "String",
+          "nullable": true
+        },
+        {
+          "name": "role",
+          "field_type": "UserRole",
+          "nullable": true
+        }
       ]
     },
     {
       "name": "UserFilter",
-      "description": "Filter criteria for listing users.",
       "fields": [
-        {"name": "email", "field_type": "String"},
-        {"name": "role", "field_type": "UserRole"},
-        {"name": "tags", "field_type": "[String!]"}
-      ]
+        {
+          "name": "email",
+          "field_type": "String",
+          "nullable": true
+        },
+        {
+          "name": "role",
+          "field_type": "UserRole",
+          "nullable": true
+        },
+        {
+          "name": "tags",
+          "field_type": "[String!]",
+          "nullable": true
+        }
+      ],
+      "description": "Filter criteria for listing users."
+    }
+  ],
+  "interfaces": [
+    {
+      "name": "Node",
+      "fields": [
+        {
+          "name": "id",
+          "field_type": "ID",
+          "nullable": false,
+          "on_deny": "reject"
+        }
+      ],
+      "description": "An object with a globally unique ID."
+    }
+  ],
+  "unions": [
+    {
+      "name": "CreateUserResult",
+      "member_types": [
+        "User",
+        "EmailTakenError"
+      ],
+      "description": "Either the created user or a typed error."
     }
   ],
   "queries": [
@@ -137,68 +484,172 @@
       "return_type": "User",
       "returns_list": false,
       "nullable": true,
-      "description": "Fetch a single user by id.",
-      "sql_source": "v_user",
       "arguments": [
-        {"name": "id", "arg_type": "ID", "nullable": false}
-      ]
+        {
+          "name": "id",
+          "arg_type": "ID",
+          "nullable": false
+        }
+      ],
+      "sql_source": "v_user",
+      "description": "Fetch a single user by id.",
+      "auto_params": {
+        "has_where": false,
+        "has_order_by": false,
+        "has_limit": false,
+        "has_offset": false
+      },
+      "jsonb_column": "data",
+      "native_columns": {
+        "id": {
+          "pg_type": "uuid",
+          "not_null": false
+        }
+      }
     },
     {
       "name": "users",
       "return_type": "User",
       "returns_list": true,
       "nullable": false,
-      "description": "List users, optionally filtered.",
-      "sql_source": "v_user",
       "arguments": [
-        {"name": "filter", "arg_type": {"Input": "UserFilter"}, "nullable": true}
+        {
+          "name": "filter",
+          "arg_type": {
+            "Input": "UserFilter"
+          },
+          "nullable": true
+        }
       ],
-      "auto_params": {"has_where": false, "has_order_by": true, "has_limit": true, "has_offset": true}
+      "sql_source": "v_user",
+      "description": "List users, optionally filtered.",
+      "auto_params": {
+        "has_where": false,
+        "has_order_by": true,
+        "has_limit": true,
+        "has_offset": true
+      },
+      "jsonb_column": "data",
+      "pagination_order": "identity"
+    },
+    {
+      "name": "tenants",
+      "return_type": "Tenant",
+      "returns_list": true,
+      "nullable": false,
+      "arguments": [],
+      "sql_source": "v_tenant",
+      "description": "List tenants.",
+      "auto_params": {
+        "has_where": true,
+        "has_order_by": true,
+        "has_limit": true,
+        "has_offset": true
+      },
+      "jsonb_column": "data",
+      "pagination_order": "identity"
+    },
+    {
+      "name": "comments",
+      "return_type": "Comment",
+      "returns_list": true,
+      "nullable": false,
+      "arguments": [],
+      "sql_source": "v_comment",
+      "description": "List comments.",
+      "auto_params": {
+        "has_where": true,
+        "has_order_by": true,
+        "has_limit": true,
+        "has_offset": true
+      },
+      "jsonb_column": "data",
+      "pagination_order": "identity"
     },
     {
       "name": "postsConnection",
       "return_type": "Post",
-      "returns_list": false,
+      "returns_list": true,
       "nullable": false,
-      "description": "Relay-style paginated posts.",
+      "arguments": [],
       "sql_source": "v_post",
+      "description": "Relay-style paginated posts.",
+      "auto_params": {
+        "has_where": true,
+        "has_order_by": true,
+        "has_limit": false,
+        "has_offset": false
+      },
+      "jsonb_column": "data",
       "relay": true,
-      "relay_cursor_column": "pk_post",
-      "arguments": []
+      "relay_cursor_column": "pk_post"
     }
   ],
   "mutations": [
     {
       "name": "createUser",
       "return_type": "CreateUserResult",
+      "arguments": [
+        {
+          "name": "input",
+          "arg_type": {
+            "Input": "CreateUserInput"
+          },
+          "nullable": false
+        }
+      ],
       "description": "Create a user; returns the user or a typed error.",
       "operation": "Custom",
       "sql_source": "create_user",
-      "arguments": [
-        {"name": "input", "arg_type": {"Input": "CreateUserInput"}, "nullable": false}
-      ]
+      "changelog": true
     },
     {
       "name": "updateUser",
       "return_type": "User",
+      "arguments": [
+        {
+          "name": "id",
+          "arg_type": "ID",
+          "nullable": false
+        },
+        {
+          "name": "input",
+          "arg_type": {
+            "Input": "UpdateUserInput"
+          },
+          "nullable": false
+        }
+      ],
       "description": "Update a user's mutable fields.",
       "operation": "Custom",
       "sql_source": "update_user",
-      "arguments": [
-        {"name": "id", "arg_type": "ID", "nullable": false},
-        {"name": "input", "arg_type": {"Input": "UpdateUserInput"}, "nullable": false}
-      ]
+      "changelog": true
     },
     {
       "name": "deleteUser",
       "return_type": "User",
-      "description": "Delete a user by id.",
-      "operation": {"Delete": {"table": "tb_user"}},
-      "sql_source": "delete_user",
       "arguments": [
-        {"name": "id", "arg_type": "ID", "nullable": false}
-      ]
+        {
+          "name": "id",
+          "arg_type": "ID",
+          "nullable": false
+        }
+      ],
+      "description": "Delete a user by id.",
+      "operation": {
+        "Delete": {
+          "table": "delete_user"
+        }
+      },
+      "sql_source": "delete_user",
+      "changelog": true
     }
   ],
-  "subscriptions": []
+  "subscriptions": [],
+  "session_variables": {
+    "variables": [],
+    "inject_started_at": true
+  },
+  "naming_convention": "camelCase",
+  "fraiseql_version": "2.19.1"
 }

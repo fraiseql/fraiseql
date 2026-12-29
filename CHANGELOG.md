@@ -3891,6 +3891,12 @@ disagreed, and the promise was the part that was wrong.
 
 ### Fixed
 
+- **A typed client generated from a schema with a Relay type declares its connection
+  types once.** `fraiseql generate-client` gives each client one `PageInfo`, `Edge` and
+  `Connection`, its own, which stand for the `PageInfo`, `<T>Edge` and `<T>Connection` the
+  compiler generates for each Relay type, so the generated Go and Rust clients compile and
+  the Python and TypeScript ones declare each type once.
+
 - **A Relay connection answers exactly what it selects (#2707).** A Relay connection
   answers each field it selects, under its response key and in the selection's order,
   through aliases, fragments and `@skip` / `@include`, and nothing else; a field the

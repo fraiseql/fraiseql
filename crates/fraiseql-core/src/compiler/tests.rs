@@ -808,7 +808,7 @@ mod relay_tests {
     use serde_json::json;
 
     use crate::{
-        compiler::relay::{GeneratedNameTaken, inject_relay_types},
+        compiler::relay::{GeneratedNameTaken, inject_relay_types, is_relay_surface_type},
         schema::CompiledSchema,
     };
 
@@ -857,5 +857,29 @@ mod relay_tests {
         for name in ["OrderEdge", "OrderConnection", "PageInfo"] {
             assert_eq!(schema.types.iter().filter(|t| t.name == name).count(), 1, "{name}");
         }
+    }
+
+    /// The Relay surface is the types generated for the schema's Relay types, and no other.
+    #[test]
+    fn the_relay_surface_is_the_generated_types() {
+        let mut schema = schema_declaring(&["Other"]);
+        inject_relay_types(&mut schema).unwrap();
+        for name in ["OrderEdge", "OrderConnection", "PageInfo"] {
+            assert!(is_relay_surface_type(&schema, name), "{name} is generated");
+        }
+        for name in ["Order", "Other", "OtherEdge", "OtherConnection"] {
+            assert!(!is_relay_surface_type(&schema, name), "{name} is not generated");
+        }
+    }
+
+    /// Without a Relay type there is no surface: a type declared as `PageInfo` is the
+    /// schema's own.
+    #[test]
+    fn a_schema_without_a_relay_type_has_no_relay_surface() {
+        let mut schema = schema_declaring(&["PageInfo"]);
+        for ty in &mut schema.types {
+            ty.relay = false;
+        }
+        assert!(!is_relay_surface_type(&schema, "PageInfo"));
     }
 }

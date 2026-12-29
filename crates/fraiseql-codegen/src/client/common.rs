@@ -63,6 +63,17 @@ impl<'a> SchemaCtx<'a> {
         }
     }
 
+    /// The object types a client declares: the schema's types and its fact-table rows,
+    /// except the compiler's Relay surface (`PageInfo`, and a Relay type's `<T>Edge` and
+    /// `<T>Connection`), which the client's own `PageInfo`, `Edge` and `Connection` stand for.
+    /// Declaring both would give a client two `PageInfo` types.
+    pub(super) fn declared_object_types(&self) -> impl Iterator<Item = &'a TypeDefinition> + 'a {
+        let schema = self.schema;
+        schema.types.iter().chain(&schema.derived.fact_rows).filter(move |t| {
+            !fraiseql_core::compiler::relay::is_relay_surface_type(schema, t.name.as_str())
+        })
+    }
+
     /// Which generated module defines a referenced type name, if any.
     ///
     /// Module names are language-neutral (`types`, `enums`, `inputs`); each

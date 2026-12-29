@@ -33,7 +33,7 @@ const RELAY_HELPERS: &str = "class PageInfo(TypedDict):\n    hasNextPage: bool\n
 pub(super) fn types(ctx: &Ctx) -> String {
     let schema = ctx.schema;
     let mut refs: BTreeSet<&str> = BTreeSet::new();
-    for t in schema.types.iter().chain(&schema.derived.fact_rows) {
+    for t in ctx.declared_object_types() {
         collect_leaf_refs(&t.fields, &mut refs);
     }
     for i in &schema.interfaces {
@@ -54,7 +54,7 @@ pub(super) fn types(ctx: &Ctx) -> String {
         emit_interface(&mut out, iface);
         out.push('\n');
     }
-    for ty in schema.types.iter().chain(&schema.derived.fact_rows) {
+    for ty in ctx.declared_object_types() {
         emit_object(&mut out, ctx, ty);
         out.push('\n');
     }

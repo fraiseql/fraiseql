@@ -1,0 +1,220 @@
+{
+  "version": "2.0.0",
+  "interfaces": [
+    {
+      "name": "Node",
+      "description": "An object with a globally unique ID.",
+      "fields": [
+        {"name": "id", "type": "ID", "nullable": false}
+      ]
+    }
+  ],
+  "enums": [
+    {
+      "name": "UserRole",
+      "description": "Authorization role granted to a user.",
+      "values": [
+        {"name": "ADMIN", "description": "Full administrative access."},
+        {"name": "EDITOR"},
+        {"name": "VIEWER"}
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "Tenant",
+      "sql_source": "v_tenant",
+      "description": "A billing/isolation boundary that owns users and posts.",
+      "implements": ["Node"],
+      "fields": [
+        {"name": "id", "type": "ID", "nullable": false},
+        {"name": "name", "type": "String", "nullable": false}
+      ]
+    },
+    {
+      "name": "User",
+      "sql_source": "v_user",
+      "description": "A person who can author posts.",
+      "implements": ["Node"],
+      "fields": [
+        {"name": "id", "type": "ID", "nullable": false},
+        {"name": "email", "type": "String", "nullable": false},
+        {"name": "displayName", "type": "String", "nullable": true, "description": "Optional human-friendly name."},
+        {"name": "role", "type": "UserRole", "nullable": false},
+        {"name": "createdAt", "type": "DateTime", "nullable": false},
+        {"name": "tenantId", "type": "ID", "nullable": false},
+        {"name": "tenant", "type": "Tenant", "nullable": false},
+        {"name": "posts", "type": "[Post!]", "nullable": false}
+      ],
+      "relationships": [
+        {"name": "tenant", "target_type": "Tenant", "cardinality": "ManyToOne", "foreign_key": "tenantId", "referenced_key": "id"},
+        {"name": "posts", "target_type": "Post", "cardinality": "OneToMany", "foreign_key": "authorId", "referenced_key": "id"}
+      ]
+    },
+    {
+      "name": "Post",
+      "sql_source": "v_post",
+      "description": "A piece of content authored by a user.",
+      "implements": ["Node"],
+      "relay": true,
+      "fields": [
+        {"name": "id", "type": "ID", "nullable": false},
+        {"name": "title", "type": "String", "nullable": false},
+        {"name": "body", "type": "String", "nullable": false},
+        {"name": "published", "type": "Boolean", "nullable": false},
+        {"name": "viewCount", "type": "Int", "nullable": false},
+        {"name": "score", "type": "Float", "nullable": true},
+        {"name": "metadata", "type": "Json", "nullable": true},
+        {"name": "authorId", "type": "ID", "nullable": false},
+        {"name": "author", "type": "User", "nullable": false},
+        {"name": "comments", "type": "[Comment!]", "nullable": false}
+      ],
+      "relationships": [
+        {"name": "author", "target_type": "User", "cardinality": "ManyToOne", "foreign_key": "authorId", "referenced_key": "id"},
+        {"name": "comments", "target_type": "Comment", "cardinality": "OneToMany", "foreign_key": "postId", "referenced_key": "id"}
+      ]
+    },
+    {
+      "name": "Comment",
+      "sql_source": "v_comment",
+      "description": "A reader's comment on a post.",
+      "fields": [
+        {"name": "id", "type": "ID", "nullable": false},
+        {"name": "body", "type": "String", "nullable": false},
+        {"name": "postId", "type": "ID", "nullable": false},
+        {"name": "author", "type": "User", "nullable": false}
+      ]
+    },
+    {
+      "name": "EmailTakenError",
+      "is_error": true,
+      "description": "Returned when a mutation is rejected because the email is already in use.",
+      "fields": [
+        {"name": "message", "type": "String", "nullable": false},
+        {"name": "attemptedEmail", "type": "String", "nullable": false},
+        {"name": "existingUserId", "type": "ID", "nullable": false}
+      ]
+    }
+  ],
+  "unions": [
+    {
+      "name": "CreateUserResult",
+      "description": "Either the created user or a typed error.",
+      "member_types": ["User", "EmailTakenError"]
+    }
+  ],
+  "input_types": [
+    {
+      "name": "CreateUserInput",
+      "description": "Fields required to create a user.",
+      "fields": [
+        {"name": "email", "type": "String", "nullable": false},
+        {"name": "displayName", "type": "String", "nullable": true},
+        {"name": "role", "type": "UserRole", "nullable": false}
+      ]
+    },
+    {
+      "name": "UpdateUserInput",
+      "fields": [
+        {"name": "displayName", "type": "String", "nullable": true},
+        {"name": "role", "type": "UserRole", "nullable": true}
+      ]
+    },
+    {
+      "name": "UserFilter",
+      "description": "Filter criteria for listing users.",
+      "fields": [
+        {"name": "email", "type": "String", "nullable": true},
+        {"name": "role", "type": "UserRole", "nullable": true},
+        {"name": "tags", "type": "[String!]", "nullable": true}
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "name": "getUser",
+      "return_type": "User",
+      "returns_list": false,
+      "nullable": true,
+      "description": "Fetch a single user by id.",
+      "sql_source": "v_user",
+      "arguments": [
+        {"name": "id", "type": "ID", "nullable": false}
+      ]
+    },
+    {
+      "name": "users",
+      "return_type": "User",
+      "returns_list": true,
+      "nullable": false,
+      "description": "List users, optionally filtered.",
+      "sql_source": "v_user",
+      "arguments": [
+        {"name": "filter", "type": "UserFilter", "nullable": true}
+      ],
+      "auto_params": {"where": false, "order_by": true, "limit": true, "offset": true}
+    },
+    {
+      "name": "tenants",
+      "return_type": "Tenant",
+      "returns_list": true,
+      "nullable": false,
+      "description": "List tenants.",
+      "sql_source": "v_tenant",
+      "arguments": []
+    },
+    {
+      "name": "comments",
+      "return_type": "Comment",
+      "returns_list": true,
+      "nullable": false,
+      "description": "List comments.",
+      "sql_source": "v_comment",
+      "arguments": []
+    },
+    {
+      "name": "postsConnection",
+      "return_type": "Post",
+      "returns_list": true,
+      "nullable": false,
+      "description": "Relay-style paginated posts.",
+      "sql_source": "v_post",
+      "relay": true,
+      "arguments": []
+    }
+  ],
+  "mutations": [
+    {
+      "name": "createUser",
+      "return_type": "CreateUserResult",
+      "description": "Create a user; returns the user or a typed error.",
+      "operation": "CUSTOM",
+      "sql_source": "create_user",
+      "arguments": [
+        {"name": "input", "type": "CreateUserInput", "nullable": false}
+      ]
+    },
+    {
+      "name": "updateUser",
+      "return_type": "User",
+      "description": "Update a user's mutable fields.",
+      "operation": "CUSTOM",
+      "sql_source": "update_user",
+      "arguments": [
+        {"name": "id", "type": "ID", "nullable": false},
+        {"name": "input", "type": "UpdateUserInput", "nullable": false}
+      ]
+    },
+    {
+      "name": "deleteUser",
+      "return_type": "User",
+      "description": "Delete a user by id.",
+      "operation": "DELETE",
+      "sql_source": "delete_user",
+      "arguments": [
+        {"name": "id", "type": "ID", "nullable": false}
+      ]
+    }
+  ],
+  "subscriptions": []
+}

@@ -6668,3 +6668,40 @@ killers = [
   "a_schema_handed_over_in_memory_keyed_on_a_restricted_field_does_not_boot",
 ]
 shard = "rest-relay-cursor-scope"
+
+[[shard]]
+name = "core-lib-relay-surface"
+crate = "crates/fraiseql-core"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- compiler::tests::relay_tests"
+
+[[site]]
+id = "relay-surface.needs-a-relay-type"
+file = "crates/fraiseql-core/src/compiler/relay.rs"
+function = "is_relay_surface_type"
+anchor = "!relay_types.is_empty()"
+mutant = "true"
+killers = ["a_schema_without_a_relay_type_has_no_relay_surface"]
+shard = "core-lib-relay-surface"
+
+[[site]]
+id = "relay-surface.edge-and-connection"
+file = "crates/fraiseql-core/src/compiler/relay.rs"
+function = "is_relay_surface_type"
+anchor = "|| relay_types.iter().any(|t| name == edge_type(t) || name == connection_type(t)))"
+mutant = "|| false)"
+killers = ["the_relay_surface_is_the_generated_types"]
+shard = "core-lib-relay-surface"
+
+[[shard]]
+name = "codegen-lib-relay-surface"
+crate = "crates/fraiseql-codegen"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-codegen --lib -- the_compilers_relay_surface_is_declared_once"
+
+[[site]]
+id = "codegen.relay-surface-not-redeclared"
+file = "crates/fraiseql-codegen/src/client/common.rs"
+function = "declared_object_types"
+anchor = "!fraiseql_core::compiler::relay::is_relay_surface_type(schema, t.name.as_str())"
+mutant = "true"
+killers = ["the_compilers_relay_surface_is_declared_once"]
+shard = "codegen-lib-relay-surface"
