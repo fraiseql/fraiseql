@@ -1910,3 +1910,57 @@ mod secret_headers {
         assert!(cache_control(&keyed).starts_with("private"), "{}", cache_control(&keyed));
     }
 }
+
+mod relay_links {
+    use fraiseql_core::runtime::relay::{
+        KEYSET_CURSOR_VERSION, KeysetCursor, encode_keyset_cursor,
+    };
+    use serde_json::json;
+
+    use super::super::relay_page::body;
+    use crate::routes::rest::params::PaginationParams;
+
+    /// A keyset cursor whose sort value is `Až`: its base64 holds a `+` and `=` padding.
+    fn cursor_with_a_plus() -> String {
+        let cursor = encode_keyset_cursor(&KeysetCursor {
+            version:   KEYSET_CURSOR_VERSION,
+            ordering:  "0123456789abcdef".to_string(),
+            sort_keys: vec![Some("Až".to_string())],
+            position:  json!(42),
+        });
+        assert!(cursor.contains('+') && cursor.ends_with('='), "{cursor}");
+        cursor
+    }
+
+    /// The links a relay page answers carry its cursors percent-encoded, so a `+`, `/` or `=`
+    /// in a cursor reaches the next request as itself.
+    #[test]
+    fn a_relay_links_cursor_is_percent_encoded() {
+        let cursor = cursor_with_a_plus();
+        let connection = json!({
+            "edges": [],
+            "pageInfo": {
+                "hasNextPage": true,
+                "hasPreviousPage": true,
+                "startCursor": cursor,
+                "endCursor": cursor,
+            },
+        });
+        let pagination = PaginationParams::Cursor {
+            first:  Some(2),
+            after:  None,
+            last:   None,
+            before: None,
+        };
+        let page = body(&connection, None, &pagination, "/rest/v1/users", &[("sort", "name")]);
+        let encoded = cursor.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+        assert_eq!(
+            page["links"]["next"],
+            json!(format!("/rest/v1/users?sort=name&first=2&after={encoded}"))
+        );
+        assert_eq!(
+            page["links"]["prev"],
+            json!(format!("/rest/v1/users?sort=name&last=2&before={encoded}"))
+        );
+    }
+}

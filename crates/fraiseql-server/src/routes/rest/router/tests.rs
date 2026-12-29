@@ -699,3 +699,18 @@ mod secret_headers {
         assert!(carrying.starts_with("private"), "{carrying}");
     }
 }
+
+/// A cursor in a relay link, percent-encoded, reads back as itself; so does one sent with a
+/// bare `+`, which a query string reads as a plus here, never as a space.
+#[test]
+fn parse_query_pairs_reads_a_cursor_back_as_itself() {
+    let cursor = "eyJ2IjoyLCJvIjoiMDEyMzQ1Njc4OWFiY2RlZiIsImsiOlsiQcW+Il0sImMiOjQyfQ==";
+    let encoded = cursor.replace('+', "%2B").replace('=', "%3D");
+    for query in [
+        format!("first=2&after={encoded}"),
+        format!("first=2&after={cursor}"),
+    ] {
+        let pairs = parse_query_pairs(&query);
+        assert_eq!(pairs[1], ("after".to_string(), cursor.to_string()), "{query}");
+    }
+}
