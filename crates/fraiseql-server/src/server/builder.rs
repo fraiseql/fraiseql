@@ -346,6 +346,11 @@ impl Server {
             super::initialization::resolve_rate_limiter(schema, config, deployment).await?;
         let client_address =
             super::initialization::resolve_client_address(schema, config, deployment)?;
+        // Refused requests are recorded as the server's schema says, for the whole process.
+        #[cfg(feature = "auth")]
+        crate::admission::audit::limiter::configure(
+            crate::admission::audit::limiter::RefusalRecords::from_schema(schema),
+        );
         // #787/#781: a configured inbound webhook route must be servable — known
         // provider, its secret env set (production), and a public_url when the
         // provider signs the request URL — or the server refuses to boot instead
@@ -378,6 +383,8 @@ impl Server {
         // the `Server` so graceful shutdown can await them.
         let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
         let trusted_docs = Self::trusted_docs_from_schema(schema, &mut tasks)?;
+        #[cfg(feature = "auth")]
+        crate::admission::audit::limiter::spawn_sweeper(&mut tasks);
 
         Ok(SchemaSubsystems {
             deployment,

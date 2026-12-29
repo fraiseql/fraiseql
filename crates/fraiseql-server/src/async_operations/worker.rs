@@ -79,7 +79,7 @@ pub(crate) async fn execute_claimed(
         #[cfg(feature = "auth")]
         &state.identity,
         fraiseql_time::Timestamp::now(),
-        audit::ASYNC_WORKER,
+        audit::Work::AsyncWorker,
         op.tenant_key.as_deref(),
     )
     .await
@@ -103,7 +103,7 @@ pub(crate) async fn execute_claimed(
     // never replay an operation against the wrong database (P19 mode 5).
     let tenant = Tenant::stored(
         op.tenant_key.clone(),
-        audit::Origin::new(audit::ASYNC_WORKER.to_string(), Some(&ctx)),
+        audit::Origin::of_work(audit::Work::AsyncWorker, Some(&ctx)),
     );
     let dispatch = match tenant.dispatch(state) {
         Ok(d) => d,

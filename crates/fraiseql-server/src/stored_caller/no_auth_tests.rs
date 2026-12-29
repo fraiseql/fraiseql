@@ -75,7 +75,7 @@ async fn a_live_stored_bearer_is_admitted_as_it_was_stored() {
             service_accounts: None,
         },
         Timestamp::now(),
-        crate::admission::audit::ASYNC_WORKER,
+        crate::admission::audit::Work::AsyncWorker,
         Some("tenant-a"),
     )
     .await

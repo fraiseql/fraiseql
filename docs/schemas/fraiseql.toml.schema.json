@@ -94,7 +94,9 @@
         "policies": [],
         "field_auth": [],
         "enterprise": {
-          "audit_logging_enabled": true
+          "audit_logging_enabled": true,
+          "audit_refusals_per_window": 20,
+          "audit_refusal_window_seconds": 60
         },
         "error_sanitization": null,
         "rate_limiting": null,
@@ -1388,7 +1390,9 @@
           "description": "Enterprise security configuration (legacy flags)",
           "$ref": "#/$defs/EnterpriseSecurityConfig",
           "default": {
-            "audit_logging_enabled": true
+            "audit_logging_enabled": true,
+            "audit_refusals_per_window": 20,
+            "audit_refusal_window_seconds": 60
           }
         },
         "error_sanitization": {
@@ -1683,13 +1687,27 @@
       ]
     },
     "EnterpriseSecurityConfig": {
-      "description": "Enterprise security features, compiled from `[security.enterprise]`.\n\nOne key, the one the runtime reads. Nine others (`rate_limiting_enabled`,\n`auth_endpoint_max_requests`, `auth_endpoint_window_seconds`, `audit_log_backend`,\n`audit_retention_days`, `error_sanitization`, `hide_implementation_details`,\n`constant_time_comparison`, `pkce_enabled`) were accepted and read by nothing; the\nsections that do the work are `[security.rate_limiting]`, `[security.error_sanitization]`\nand `[security.pkce]`. `deny_unknown_fields` refuses them by name.",
+      "description": "Enterprise security features, compiled from `[security.enterprise]`: the audit log.\n\nNine other keys (`rate_limiting_enabled`, `auth_endpoint_max_requests`,\n`auth_endpoint_window_seconds`, `audit_log_backend`, `audit_retention_days`,\n`error_sanitization`, `hide_implementation_details`, `constant_time_comparison`,\n`pkce_enabled`) were accepted and read by nothing; the sections that do the work are\n`[security.rate_limiting]`, `[security.error_sanitization]` and `[security.pkce]`.\n`deny_unknown_fields` refuses them by name.",
       "type": "object",
       "properties": {
         "audit_logging_enabled": {
-          "description": "Record mutations in the audit log (default: true).",
+          "description": "Record mutations, and refused requests, in the audit log (default: true).\n\nA refused request is one the server would not authenticate, admit or authorize. Its\nrecords follow the server's own schema for the whole process; a tenant's schema\nswitches only that tenant's mutation records.",
           "type": "boolean",
           "default": true
+        },
+        "audit_refusals_per_window": {
+          "description": "How many refused requests of one kind from one client are recorded in each window\n(default: 20); the rest are counted, and one summary record says how many.\n\nCredential refusals and tenant refusals are counted separately, so one client\nwrites up to twice this many: by client address (an `IPv6` address by its /64), and\na tenant refusal per authenticated principal's tenant as well. A denial of what a\nprincipal selected is always recorded. Read from the server's schema.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 20
+        },
+        "audit_refusal_window_seconds": {
+          "description": "The window `audit_refusals_per_window` counts over, in seconds (default: 60).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 60
         }
       },
       "additionalProperties": false

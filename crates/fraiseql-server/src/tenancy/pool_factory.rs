@@ -325,6 +325,8 @@ pub async fn create_tenant_executor_with_adapter<A: FromPoolConfig + Writer>(
         .validate_producer_version()
         .map_err(|msg| FraiseQLError::validation(format!("Incompatible compiled schema: {msg}")))?;
 
+    #[cfg(feature = "auth")]
+    crate::admission::audit::limiter::note_tenant_settings(tenant_key, &schema);
     let tenancy_mode = schema.tenancy_mode();
 
     // 2. Derive the isolation the tenancy mode calls for, and put it in the config the pool is

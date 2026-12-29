@@ -510,6 +510,14 @@ required-features = ["rest", "export-csv", "export-xlsx"]
 name = "rest_stream_fanout_e2e_pg"
 required-features = ["observers", "rest", "auth"]
 
+# One client's refused requests are recorded up to its schema's count, and summarised by
+# the sweep and by a graceful shutdown. The limiter exists only where the server
+# authenticates: `required-features` rather than a file-level `#![cfg]`, which would
+# compile to an empty binary reading green without `auth`.
+[[test]]
+name = "audit_refusal_limit_e2e_pg"
+required-features = ["auth"]
+
 # Every rate-limit refusal is counted, on HTTP and on Flight. `required-features` rather
 # than a file-level `#![cfg]`, which would compile to an empty binary reading green.
 [[test]]

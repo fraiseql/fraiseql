@@ -704,12 +704,40 @@ Splunk or Loki), and treat that store as the record.
 
 ### External Audit Log Export
 
-Mutation auditing is switched in `fraiseql.toml`, and is on unless written off:
+Auditing is switched in `fraiseql.toml`, and is on unless written off:
 
 ```toml
 [security.enterprise]
 audit_logging_enabled = true
+audit_refusals_per_window = 20
+audit_refusal_window_seconds = 60
 ```
+
+`audit_logging_enabled` records mutations and refused requests: a request refused for its
+credential (`auth_failure`) or its tenant (`admission_refused`), and a principal denied
+what it selected (`authorization_denied`), on every transport. Refused requests follow the
+server's own schema for the whole process; a tenant's schema switches only that tenant's
+mutation records, and the server warns once when a tenant's values differ.
+
+One client's credential refusals and its tenant refusals are each recorded up to
+`audit_refusals_per_window` in each window of `audit_refusal_window_seconds`: the two kinds
+are counted separately, so one client writes up to twice that many. The rest are counted
+on `fraiseql_audit_records_suppressed_total{event_type}`, and one record per client, kind
+and window, at step `summary`, says how many (`N refusals suppressed`, with `peer_ip`,
+`tenant`, `window_start` and `window_seconds` in its context). A summary's `secret_type`
+and `subject` say nothing about the refusals it covers. A denial is always recorded.
+
+- A client is its address as the rate limiter reads it (`X-Forwarded-For` only from a
+  trusted proxy), an `IPv6` client by its /64. A tenant refusal counts per authenticated
+  principal's tenant as well: one address's principals of two tenants each have their
+  own count. The tenant a request names never earns a count. Work the server runs later
+  for a stored caller counts per tenant it runs as.
+- The count is per process: `R` replicas record up to `R` times as many. A sender with
+  many addresses records that many per address; at most 10 000 clients are counted at
+  once, and the one refused least recently is summarised to make room.
+- A summary is written when its client's next window opens, at the next sweep (once a
+  window), or on a graceful shutdown. A process that is killed loses the summaries it had
+  not written.
 
 `fraiseql-core` ships two export sinks, `SyslogAuditExporter` (the `audit-syslog`
 feature) and `WebhookAuditExporter` (`audit-webhook`), which feed the library's

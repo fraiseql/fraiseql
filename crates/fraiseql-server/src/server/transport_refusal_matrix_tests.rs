@@ -1113,6 +1113,11 @@ sql_source = "v_p1844_secret"
 name = "secret-reader"
 scopes = ["read:secret"]
 
+# The matrix reads each door's own refusal record, so none may be withheld: one test refuses
+# far more requests from one client than the default count records in a window.
+[security.enterprise]
+audit_refusals_per_window = 10000
+
 [rest]
 enabled = true
 path = "/rest/v1"
@@ -1206,6 +1211,11 @@ multi_tenant = true
 
 [security.rls]
 enabled = true
+
+# The matrix reads each door's own refusal record, so none may be withheld: one test refuses
+# far more requests from one client than the default count records in a window.
+[security.enterprise]
+audit_refusals_per_window = 10000
 
 [[session_variables.variables]]
 claim = "tenant_id"

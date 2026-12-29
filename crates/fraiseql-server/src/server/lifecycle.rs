@@ -535,6 +535,9 @@ impl Server {
         // Abort and await every lifecycle task (Flight, the pollers, the SIGUSR1
         // handler, PKCE cleanup, trusted-docs reload, usage flush, …).
         drain_lifecycle_tasks(self.tasks, self.config.shutdown_timeout_secs).await;
+        // The summaries of refusals not yet recorded; a killed process loses them.
+        #[cfg(feature = "auth")]
+        crate::admission::audit::limiter::flush();
         Ok(())
     }
 

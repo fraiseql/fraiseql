@@ -2486,6 +2486,24 @@ disagreed, and the promise was the part that was wrong.
 
 ### Added
 
+- **One client's refused requests are recorded up to a count per window, the rest
+  summarised.** `[security.enterprise] audit_refusals_per_window` (default 20) and
+  `audit_refusal_window_seconds` (default 60) bound the `auth_failure` records and,
+  counted separately, the `admission_refused` records one client writes in a window, on
+  every transport, so one client writes up to twice the count. The rest are counted on
+  `fraiseql_audit_records_suppressed_total{event_type}`, and one record per kind at step
+  `summary` says how many (`N refusals suppressed`, its context naming `peer_ip`,
+  `tenant`, `window_start` and `window_seconds`; its `secret_type` and `subject` say
+  nothing about the refusals it covers). A client is its address as the rate limiter reads
+  it, an `IPv6` client by its /64; a tenant refusal counts per authenticated principal's
+  tenant as well, never by the tenant a request names; work the server runs for a stored
+  caller counts per tenant. `authorization_denied` is always recorded. The server's schema
+  sets both keys for the whole process, and the server warns once when a tenant's schema
+  differs. Summaries are written as a client's next window opens, once a window, and on a
+  graceful shutdown; a killed process loses the pending ones. The count is per process,
+  and a client with many addresses is counted per address: see the deployment security
+  guide.
+
 - **`admission::admit`, with `RequestFacts` and `Admitted`; embedders only (#1643).**
   `admit(state, facts, policy)` identifies a request, resolves its tenant and dispatches it,
   each as the step of its own name does and records, and answers the request `Admitted`:
@@ -3260,6 +3278,12 @@ disagreed, and the promise was the part that was wrong.
   read the tenant back, it refuses that tenant's requests with 503 and `Retry-After`.
 
 ### Changed
+
+- **`audit_logging_enabled` switches refused requests' records too.** `false` in
+  `[security.enterprise]` stops every `auth_failure`, `admission_refused` and
+  `authorization_denied` record, on every transport, as well as mutation records. Refused
+  requests follow the server's schema for the whole process, and a schema without the
+  section records them; a tenant's schema switches only its own mutation records.
 
 - **An ended session's refusal names its principal in the audit trail.** A valid bearer
   token whose session was ended, or whose session the revocation store cannot answer for,

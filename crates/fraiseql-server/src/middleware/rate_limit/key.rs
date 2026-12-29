@@ -177,7 +177,7 @@ impl PathRateLimit {
 ///    keying on the full /128 would let one ordinary customer mint 2^64 buckets. Bounding the
 ///    tenant and subject while leaving this open would close the front door and leave the side door
 ///    ajar. `IPv4` is keyed whole: a /32 is one host.
-pub(super) fn normalise_ip_key(candidate: &str) -> Option<String> {
+pub fn normalise_ip_key(candidate: &str) -> Option<String> {
     use std::net::IpAddr;
 
     // An IPv4-mapped IPv6 address is keyed as the IPv4 address it is, not under `::/64`.

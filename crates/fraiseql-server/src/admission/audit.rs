@@ -9,6 +9,10 @@
 //! ([`Refusal::audit_reason`]), never the token's or the key's, and the context names
 //! only the client address and the tenants: `peer_ip="…"; tenant="…";
 //! requested_tenant="…"`, each value quoted and escaped, so a value cannot add a field.
+//!
+//! One client's credential and tenant refusals are recorded up to a number per window, the
+//! rest summarised ([`limiter`]); `audit_logging_enabled = false` in the server's schema
+//! records no refusal at all.
 
 use std::sync::{Arc, OnceLock};
 
@@ -39,6 +43,29 @@ pub struct Origin {
     names:      Option<Arc<Names>>,
     /// How the principal authenticated, `None` before authentication.
     provenance: Option<Provenance>,
+    /// The work the server runs for a stored caller, `None` for a client's request.
+    work:       Option<Work>,
+}
+
+/// Work the server runs later for a caller it stored, which has no client of its own: its
+/// records name the work where a request's name the client address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Work {
+    /// An async operation, run by the worker: [`ASYNC_WORKER`].
+    AsyncWorker,
+    /// A function's own work, or a dispatch the function ledger replays: [`FUNCTION`].
+    Function,
+}
+
+impl Work {
+    /// The address its records name.
+    #[must_use]
+    pub const fn address(self) -> &'static str {
+        match self {
+            Self::AsyncWorker => ASYNC_WORKER,
+            Self::Function => FUNCTION,
+        }
+    }
 }
 
 /// A client address: given, or read when first asked for.
@@ -95,6 +122,15 @@ impl Origin {
         Self::from_address(Address::given(address), principal)
     }
 
+    /// The server's own `work` for a stored caller, `principal`.
+    #[must_use]
+    pub fn of_work(work: Work, principal: Option<&SecurityContext>) -> Self {
+        Self {
+            work: Some(work),
+            ..Self::new(work.address().to_owned(), principal)
+        }
+    }
+
     /// A request whose address is read from `address` only when a record needs it.
     pub(crate) fn deferred(address: DeferredAddress) -> Self {
         Self::from_address(
@@ -122,13 +158,17 @@ impl Origin {
                 })
             }),
             provenance: principal.and_then(SecurityContext::provenance),
+            work: None,
         }
     }
 
     /// The same client, now known as `principal`.
     #[must_use]
     pub fn as_principal(&self, principal: Option<&SecurityContext>) -> Self {
-        Self::from_address(self.address.clone(), principal)
+        Self {
+            work: self.work,
+            ..Self::from_address(self.address.clone(), principal)
+        }
     }
 
     /// The same client, named as the principal a validated bearer token names: its subject,
@@ -170,6 +210,11 @@ impl Origin {
     #[cfg(feature = "auth")]
     fn tenant(&self) -> Option<&str> {
         self.names.as_ref()?.tenant.as_deref()
+    }
+
+    #[cfg(feature = "auth")]
+    const fn work(&self) -> Option<Work> {
+        self.work
     }
 }
 
@@ -215,7 +260,7 @@ pub const IDENTIFY: &str = "identify";
 pub const RECHECK: &str = "recheck";
 
 /// What a refusal is recorded as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// The credential did not authenticate: `auth_failure`.
     AuthFailure,
@@ -287,7 +332,12 @@ fn write(
 ) {
     #[cfg(feature = "auth")]
     {
-        use fraiseql_auth::audit::logger::{AuditEntry, AuditEventType, get_audit_logger};
+        use fraiseql_auth::audit::logger::{AuditEntry, AuditEventType};
+        let verdict = limiter::admit(kind, origin, requested);
+        limiter::write_summaries(verdict.summaries);
+        if !verdict.write {
+            return;
+        }
         let entry = AuditEntry {
             event_type:    match kind {
                 Kind::AuthFailure => AuditEventType::AuthFailure,
@@ -306,12 +356,18 @@ fn write(
             ])),
             chain_hash:    None,
         };
-        #[cfg(test)]
-        captured::push(&entry);
-        get_audit_logger().log_entry(entry);
+        log(entry);
     }
     #[cfg(not(feature = "auth"))]
     let _ = (kind, reason, presented, origin, step, requested);
+}
+
+/// Write `entry` to the process's audit logger.
+#[cfg(feature = "auth")]
+fn log(entry: fraiseql_auth::audit::logger::AuditEntry) {
+    #[cfg(test)]
+    captured::push(&entry);
+    fraiseql_auth::audit::logger::get_audit_logger().log_entry(entry);
 }
 
 /// A record's context: each present field as `name="value"`, joined by `; `. The value
@@ -335,6 +391,10 @@ pub fn context_bounded(fields: &[(&str, Option<&str>)], max_value_len: usize) ->
         .collect::<Vec<_>>()
         .join("; ")
 }
+
+/// How many refusal records one client writes.
+#[cfg(feature = "auth")]
+pub mod limiter;
 
 /// The records this thread wrote, for a unit test.
 #[cfg(all(test, feature = "auth"))]

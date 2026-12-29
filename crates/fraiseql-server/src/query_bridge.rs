@@ -318,7 +318,7 @@ impl QueryExecutor for RunAsQueryExecutor {
         let tenant = tenant.filter(|_| self.per_message_tenant).or_else(|| self.tenant.clone());
         let identity = self.identity.for_message(tenant.as_deref());
         // A refusal is recorded as admission records a request's, from the function.
-        let origin = Origin::new(audit::FUNCTION.to_string(), Some(&identity));
+        let origin = Origin::of_work(audit::Work::Function, Some(&identity));
         let runs_in = identity.tenant_id.as_ref().map(|t| t.0.as_str());
         let serving = self
             .source

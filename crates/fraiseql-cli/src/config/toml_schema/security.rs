@@ -116,7 +116,8 @@ pub struct SharedSections {
     /// `service_accounts`; absent when none is declared.
     pub service_accounts:
         Option<std::collections::HashMap<String, fraiseql_core::schema::ServiceAccountConfig>>,
-    /// `enterprise`, always emitted: its one key, `audit_logging_enabled`, defaults on.
+    /// `enterprise`, always emitted, each key at the value in force: audit logging on, and
+    /// refusal records counted 20 per 60-second window, unless written otherwise.
     pub enterprise:             EnterpriseSecurityConfig,
     /// `error_sanitization`; absent is decided by the server at boot.
     pub error_sanitization:     Option<ErrorSanitizationConfig>,

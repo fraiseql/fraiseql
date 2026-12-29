@@ -683,18 +683,18 @@ async fn enrich_identity(
 }
 
 /// Identify `principal`, a caller stored with deferred work whose credential has just been
-/// re-verified, against `identity` when the work runs: from `address`, the work's own (the
-/// async worker or the function ledger's replay), in tenant `requested`, the one the work
-/// was recorded for. A refusal is recorded once, at the `identify` step, as a request's is.
-/// Without the `auth` feature there is no identity to resolve it against, and it is
-/// identified by the stored-caller policy's other steps alone.
+/// re-verified, against `identity` when the work runs: as `work` (the async worker or the
+/// function ledger's replay), in tenant `requested`, the one the work was recorded for. A refusal
+/// is recorded once, at the `identify` step, as a request's is. Without the `auth` feature there is
+/// no identity to resolve it against, and it is identified by the stored-caller policy's other
+/// steps alone.
 ///
 /// # Errors
 ///
 /// [`Refusal::IdentityDenied`] or [`Refusal::IdentityUnavailable`], recorded.
 pub(crate) async fn identify_stored(
     #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
-    address: &str,
+    work: audit::Work,
     requested: &str,
     principal: SecurityContext,
 ) -> Result<Identified, Refusal> {
@@ -704,7 +704,7 @@ pub(crate) async fn identify_stored(
             identity,
             api_keys: None,
         },
-        Origin::new(address.to_owned(), None),
+        Origin::of_work(work, None),
         &HeaderMap::new(),
         Some(principal),
         &AdmissionPolicy::STORED_CALLER,

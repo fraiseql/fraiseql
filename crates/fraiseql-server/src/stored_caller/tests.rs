@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::{CallerChecks, UNCHECKABLE_CALLER, readmit_stored_caller, stored_caller};
 use crate::{
+    admission::audit::Work,
     identity::RequestIdentity,
     service_account::ServiceAccountAuthenticator,
     token_revocation::{InMemoryRevocationStore, RevocationStore, TokenRevocationManager},
@@ -69,17 +70,10 @@ async fn readmit(
     checks: CallerChecks<'_>,
     identity: &RequestIdentity,
 ) -> Result<SecurityContext, String> {
-    readmit_stored_caller(
-        caller,
-        checks,
-        identity,
-        Timestamp::now(),
-        crate::admission::audit::ASYNC_WORKER,
-        None,
-    )
-    .await
-    .map(fraiseql_core::security::AdmittedCaller::into_context)
-    .map_err(|refusal| refusal.to_string())
+    readmit_stored_caller(caller, checks, identity, Timestamp::now(), Work::AsyncWorker, None)
+        .await
+        .map(fraiseql_core::security::AdmittedCaller::into_context)
+        .map_err(|refusal| refusal.to_string())
 }
 
 const fn revocation(manager: &TokenRevocationManager) -> CallerChecks<'_> {
@@ -222,18 +216,18 @@ async fn a_service_account_whose_secret_was_rotated_is_not_admitted() {
 /// A record as the audit log receives it, without its timestamp.
 type Recorded = (String, String, Option<String>, String, bool, Option<String>, Option<String>);
 
-/// Admit `caller` again for work that runs from `address` in tenant `requested`, and the
-/// records the refusal writes.
+/// Admit `caller` again for `work` that runs in tenant `requested`, and the records the
+/// refusal writes.
 async fn records_of(
     caller: &Value,
     checks: CallerChecks<'_>,
     identity: &RequestIdentity,
     now: Timestamp,
-    address: &str,
+    work: Work,
     requested: Option<&str>,
 ) -> Vec<Recorded> {
     let _ = crate::admission::audit::captured::take_entries();
-    let _ = readmit_stored_caller(caller, checks, identity, now, address, requested).await;
+    let _ = readmit_stored_caller(caller, checks, identity, now, work, requested).await;
     crate::admission::audit::captured::take_entries()
         .into_iter()
         .map(|entry| {
@@ -264,10 +258,8 @@ enum Class {
 
 /// The doors a stored caller is admitted again at: the async worker, in tenant `acme`,
 /// and the function ledger's replay, in the default tenant.
-const DOORS: [(&str, Option<&str>); 2] = [
-    (crate::admission::audit::ASYNC_WORKER, Some("acme")),
-    (crate::admission::audit::FUNCTION, None),
-];
+const DOORS: [(Work, Option<&str>); 2] =
+    [(Work::AsyncWorker, Some("acme")), (Work::Function, None)];
 
 /// The one record of each refusal class, at each door, as `(door, records)`.
 async fn each_refusal_recorded() -> Vec<(String, Class, Vec<Recorded>)> {
@@ -287,7 +279,7 @@ async fn each_refusal_recorded() -> Vec<(String, Class, Vec<Recorded>)> {
     let now = Timestamp::now();
     let later = now + SignedDuration::from_hours(2);
     let mut out = Vec::new();
-    for (address, requested) in DOORS {
+    for (work, requested) in DOORS {
         let cases: [(Class, &Value, CallerChecks<'_>, &RequestIdentity, Timestamp); 7] = [
             (Class::Admitted, &live, revocation(&manager), &identity(Some("actor")), now),
             (Class::Expired, &live, revocation(&manager), &identity(Some("actor")), later),
@@ -298,8 +290,8 @@ async fn each_refusal_recorded() -> Vec<(String, Class, Vec<Recorded>)> {
             (Class::Unavailable, &live, revocation(&manager), &unavailable, now),
         ];
         for (class, caller, checks, identity, at) in cases {
-            let records = records_of(caller, checks, identity, at, address, requested).await;
-            out.push((address.to_owned(), class, records));
+            let records = records_of(caller, checks, identity, at, work, requested).await;
+            out.push((work.address().to_owned(), class, records));
         }
     }
     out

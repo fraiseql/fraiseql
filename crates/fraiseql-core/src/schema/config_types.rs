@@ -175,25 +175,44 @@ pub struct FieldAuthRule {
     pub policy:     String,
 }
 
-/// Enterprise security features, compiled from `[security.enterprise]`.
+/// Enterprise security features, compiled from `[security.enterprise]`: the audit log.
 ///
-/// One key, the one the runtime reads. Nine others (`rate_limiting_enabled`,
-/// `auth_endpoint_max_requests`, `auth_endpoint_window_seconds`, `audit_log_backend`,
-/// `audit_retention_days`, `error_sanitization`, `hide_implementation_details`,
-/// `constant_time_comparison`, `pkce_enabled`) were accepted and read by nothing; the
-/// sections that do the work are `[security.rate_limiting]`, `[security.error_sanitization]`
-/// and `[security.pkce]`. `deny_unknown_fields` refuses them by name.
+/// Nine other keys (`rate_limiting_enabled`, `auth_endpoint_max_requests`,
+/// `auth_endpoint_window_seconds`, `audit_log_backend`, `audit_retention_days`,
+/// `error_sanitization`, `hide_implementation_details`, `constant_time_comparison`,
+/// `pkce_enabled`) were accepted and read by nothing; the sections that do the work are
+/// `[security.rate_limiting]`, `[security.error_sanitization]` and `[security.pkce]`.
+/// `deny_unknown_fields` refuses them by name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EnterpriseSecurityConfig {
-    /// Record mutations in the audit log (default: true).
+    /// Record mutations, and refused requests, in the audit log (default: true).
+    ///
+    /// A refused request is one the server would not authenticate, admit or authorize. Its
+    /// records follow the server's own schema for the whole process; a tenant's schema
+    /// switches only that tenant's mutation records.
     pub audit_logging_enabled: bool,
+
+    /// How many refused requests of one kind from one client are recorded in each window
+    /// (default: 20); the rest are counted, and one summary record says how many.
+    ///
+    /// Credential refusals and tenant refusals are counted separately, so one client
+    /// writes up to twice this many: by client address (an `IPv6` address by its /64), and
+    /// a tenant refusal per authenticated principal's tenant as well. A denial of what a
+    /// principal selected is always recorded. Read from the server's schema.
+    pub audit_refusals_per_window: std::num::NonZeroU32,
+
+    /// The window `audit_refusals_per_window` counts over, in seconds (default: 60).
+    pub audit_refusal_window_seconds: std::num::NonZeroU32,
 }
 
 impl Default for EnterpriseSecurityConfig {
     fn default() -> Self {
         Self {
-            audit_logging_enabled: true,
+            audit_logging_enabled:        true,
+            // 20 and 60: `MIN` is 1.
+            audit_refusals_per_window:    std::num::NonZeroU32::MIN.saturating_add(19),
+            audit_refusal_window_seconds: std::num::NonZeroU32::MIN.saturating_add(59),
         }
     }
 }

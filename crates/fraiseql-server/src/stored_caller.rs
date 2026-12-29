@@ -177,10 +177,15 @@ impl CallerRefusal {
     }
 
     /// Record this refusal of the caller's credential, the caller stored as `caller`, by the
-    /// work that runs for it from `address`, in tenant `requested`: an authentication
+    /// `work` that runs for it, in tenant `requested`: an authentication
     /// failure at `check_revocation`, as admission records a revoked token for a request.
     /// An identity refusal is recorded by admission, at `identify`.
-    fn record(&self, caller: &serde_json::Value, address: &str, requested: &str) {
+    fn record(
+        &self,
+        caller: &serde_json::Value,
+        work: crate::admission::audit::Work,
+        requested: &str,
+    ) {
         use crate::admission::audit;
         let class = match self {
             Self::Credential { class, .. } => class,
@@ -190,7 +195,7 @@ impl CallerRefusal {
             .map(|stored| stored.principal)
             .or_else(|_| serde_json::from_value::<SecurityContext>(caller.clone()))
             .ok();
-        let origin = audit::Origin::new(address.to_string(), principal.as_ref());
+        let origin = audit::Origin::of_work(work, principal.as_ref());
         audit::record(
             audit::Kind::AuthFailure,
             class,
@@ -229,7 +234,7 @@ impl std::fmt::Display for CallerRefusal {
 ///    ([`identify_stored`](crate::admission::identify_stored)): assigned roles and enrichment,
 ///    refused as `/graphql` refuses them.
 ///
-/// The work runs from `address` (the async worker or the function ledger's replay) in tenant
+/// The `work` is the async worker's or the function ledger's replay, in tenant
 /// `requested`, `None` for the default one. A refusal is recorded once, naming both: a
 /// credential's at `check_revocation`, identity's at `identify`.
 ///
@@ -241,7 +246,7 @@ pub(crate) async fn readmit_stored_caller(
     checks: CallerChecks<'_>,
     #[cfg(feature = "auth")] identity: &crate::identity::RequestIdentity,
     now: fraiseql_time::Timestamp,
-    address: &str,
+    work: crate::admission::audit::Work,
     requested: Option<&str>,
 ) -> Result<AdmittedCaller, CallerRefusal> {
     let requested = requested.unwrap_or(crate::admission::audit::DEFAULT_TENANT_NAME);
@@ -255,14 +260,14 @@ pub(crate) async fn readmit_stored_caller(
     };
     let mut principal = credential
         .await
-        .inspect_err(|refusal| refusal.record(caller, address, requested))?;
+        .inspect_err(|refusal| refusal.record(caller, work, requested))?;
     if principal.provenance() == Some(Provenance::BearerToken) {
         clear_enrichment(&mut principal);
     }
     crate::admission::identify_stored(
         #[cfg(feature = "auth")]
         identity,
-        address,
+        work,
         requested,
         principal,
     )
@@ -274,7 +279,7 @@ pub(crate) async fn readmit_stored_caller(
     .into_caller()
     // A principal went in, so one comes out; were none to, it is not acted for.
     .ok_or_else(uncheckable)
-    .inspect_err(|refusal| refusal.record(caller, address, requested))
+    .inspect_err(|refusal| refusal.record(caller, work, requested))
 }
 
 /// Remove what enrichment added to `principal`: the roles it recorded adding, the reserved

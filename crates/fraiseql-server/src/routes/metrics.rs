@@ -121,6 +121,24 @@ pub async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse
         );
     }
 
+    // The records of refused requests not written, past one client's count in a window.
+    #[cfg(feature = "auth")]
+    {
+        output.push_str(concat!(
+            "\n# HELP fraiseql_audit_records_suppressed_total ",
+            "Records of refused requests summarised rather than written, by event type\n",
+            "# TYPE fraiseql_audit_records_suppressed_total counter\n",
+        ));
+        for (event_type, total) in
+            crate::admission::audit::limiter::audit_records_suppressed_total()
+        {
+            let _ = writeln!(
+                output,
+                "fraiseql_audit_records_suppressed_total{{event_type=\"{event_type}\"}} {total}"
+            );
+        }
+    }
+
     // Append Redis rate-limiter error counter when the feature is compiled in.
     #[cfg(feature = "redis-rate-limiting")]
     {

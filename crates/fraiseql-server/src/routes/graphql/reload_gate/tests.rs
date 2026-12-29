@@ -80,3 +80,23 @@ fn enabling_api_keys_needs_a_restart() {
 
     assert_eq!(boot_frozen_drift(&current, &next), ["security"]);
 }
+
+/// How refused requests are recorded is set for the whole process when the server is
+/// built: a reload changing `[security.enterprise]` is refused with a restart, not left
+/// half applied.
+#[test]
+fn a_changed_refusal_record_count_needs_a_restart() {
+    let with_count = |per_window| CompiledSchema {
+        security: Some(SecurityConfig {
+            enterprise: Some(fraiseql_core::schema::EnterpriseSecurityConfig {
+                audit_refusals_per_window: per_window,
+                ..fraiseql_core::schema::EnterpriseSecurityConfig::default()
+            }),
+            ..SecurityConfig::default()
+        }),
+        ..CompiledSchema::default()
+    };
+
+    let (current, next) = (std::num::NonZeroU32::MAX, std::num::NonZeroU32::MIN);
+    assert_eq!(boot_frozen_drift(&with_count(current), &with_count(next)), ["security"]);
+}

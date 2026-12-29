@@ -2754,8 +2754,8 @@ shard = "async-operations"
 id = "audit.async-worker.readmit"
 file = "crates/fraiseql-server/src/async_operations/worker.rs"
 function = "execute_claimed"
-anchor = "audit::ASYNC_WORKER,\n        op.tenant_key.as_deref(),"
-mutant = "audit::FUNCTION,\n        op.tenant_key.as_deref(),"
+anchor = "audit::Work::AsyncWorker,\n        op.tenant_key.as_deref(),"
+mutant = "audit::Work::Function,\n        op.tenant_key.as_deref(),"
 killers = [
   "standing_changed_after_submission::a_token_revoked_after_submission_is_not_admitted",
   "standing_changed_after_submission::a_subject_deprovisioned_after_submission_is_not_admitted",
@@ -2766,7 +2766,7 @@ shard = "async-operations"
 id = "audit.stored-caller.credential"
 file = "crates/fraiseql-server/src/stored_caller.rs"
 function = "readmit_stored_caller"
-anchor = "let mut principal = credential\n        .await\n        .inspect_err(|refusal| refusal.record(caller, address, requested))?;"
+anchor = "let mut principal = credential\n        .await\n        .inspect_err(|refusal| refusal.record(caller, work, requested))?;"
 mutant = "let mut principal = credential\n        .await?;"
 killers = [
   "stored_caller::tests::each_refusal_of_a_stored_caller_writes_its_one_record",
@@ -2834,8 +2834,8 @@ shard = "matrix"
 id = "audit.function.replay"
 file = "crates/fraiseql-server/src/function_dispatch.rs"
 function = "replayed_caller"
-anchor = "crate::admission::audit::FUNCTION,\n        tenant,"
-mutant = "crate::admission::audit::ASYNC_WORKER,\n        tenant,"
+anchor = "crate::admission::audit::Work::Function,\n        tenant,"
+mutant = "crate::admission::audit::Work::AsyncWorker,\n        tenant,"
 killers = [
   "function_dispatch::tests::refusal_records::a_replayed_caller_whose_token_expired_is_recorded_from_the_function",
 ]

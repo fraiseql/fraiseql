@@ -52,6 +52,7 @@ fn compiled_schema(controls_enabled: Option<bool>) -> String {
             }),
             enterprise: Some(fraiseql_core::schema::EnterpriseSecurityConfig {
                 audit_logging_enabled: enabled,
+                ..fraiseql_core::schema::EnterpriseSecurityConfig::default()
             }),
             error_sanitization: Some(fraiseql_core::schema::ErrorSanitizationConfig {
                 enabled,

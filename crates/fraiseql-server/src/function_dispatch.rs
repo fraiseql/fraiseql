@@ -193,7 +193,7 @@ pub(crate) async fn replayed_caller(
         #[cfg(feature = "auth")]
         &replay.identity,
         fraiseql_time::Timestamp::now(),
-        crate::admission::audit::FUNCTION,
+        crate::admission::audit::Work::Function,
         tenant,
     )
     .await

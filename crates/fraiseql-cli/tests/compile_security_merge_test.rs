@@ -247,7 +247,14 @@ fn sdk_enterprise_is_not_declared_by_the_rate_limiting_table() {
     let security = json!({"enterprise": {"audit_logging_enabled": false}});
     let dir = project(Workflow::Sdk, Some(toml), &document(Some(security), false));
     let schema = compiled(Workflow::Sdk, &dir);
-    assert_eq!(schema["security"]["enterprise"], json!({"audit_logging_enabled": false}));
+    assert_eq!(
+        schema["security"]["enterprise"],
+        json!({
+            "audit_logging_enabled": false,
+            "audit_refusals_per_window": 20,
+            "audit_refusal_window_seconds": 60,
+        })
+    );
 }
 
 // ── The row-tenancy check reads the merged result ───────────────────────────────────
@@ -296,8 +303,9 @@ fn types_a_document_without_security_takes_the_toml_section() {
 // Captured from the compiler before the merge rule existed: these three paths carry no
 // document `security` block next to a TOML, so the rule must leave them unchanged. The two
 // TOML ones were recaptured when `enterprise` lost its nine unread keys and an unwritten
-// `error_sanitization` / `rate_limiting` stopped being emitted by a project config,
-// and are one since both roles of a `fraiseql.toml` lower `[security]` alike: an unwritten
-// `state_encryption` is emitted by neither.
+// `error_sanitization` / `rate_limiting` stopped being emitted by a project config, and
+// again when `enterprise` gained the two refusal-record keys, written at the values in
+// force; they are one since both roles of a `fraiseql.toml` lower `[security]` alike: an
+// unwritten `state_encryption` is emitted by neither.
 const SDK_NO_TOML_SECURITY: &str = r#"{"multi_tenant":true,"rls":{"enabled":true},"tenancy":{"mode":"row","tenant_claim":"org_id"},"cost_budget":{"per_request_max":100}}"#;
-const SETTINGS_ONLY_SECURITY: &str = r#"{"enterprise":{"audit_logging_enabled":true}}"#;
+const SETTINGS_ONLY_SECURITY: &str = r#"{"enterprise":{"audit_logging_enabled":true,"audit_refusals_per_window":20,"audit_refusal_window_seconds":60}}"#;

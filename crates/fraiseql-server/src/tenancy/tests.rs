@@ -309,6 +309,36 @@ mod pool_factory_tests {
         assert_eq!(executor.public_schema().types.len(), 0);
     }
 
+    /// A tenant whose schema leaves `[security.enterprise]` at its defaults loads under a
+    /// server whose schema sets other values, and the server's stay in force: refused
+    /// requests are recorded as the server's schema says, for the whole process.
+    #[cfg(feature = "auth")]
+    #[tokio::test]
+    async fn a_default_tenant_loads_under_a_server_with_its_own_refusal_records() {
+        use crate::admission::audit::limiter::{RefusalRecords, configure, settings};
+        let server = RefusalRecords {
+            enabled:    true,
+            per_window: std::num::NonZeroU32::new(5).unwrap(),
+            window:     std::time::Duration::from_secs(10),
+        };
+        configure(server);
+        let mut schema = CompiledSchema::default();
+        schema.security = Some(fraiseql_core::schema::SecurityConfig {
+            enterprise: Some(fraiseql_core::schema::EnterpriseSecurityConfig::default()),
+            ..fraiseql_core::schema::SecurityConfig::default()
+        });
+        let schema_json = serde_json::to_string(&schema).unwrap();
+        create_tenant_executor::<StubPoolAdapter>(
+            "acme",
+            &schema_json,
+            &test_pool_config(),
+            &fraiseql_core::runtime::RuntimeConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settings(), server);
+    }
+
     /// A schema-mode registration whose pool does not carry the tenant's search path is
     /// refused before the tenant's schema is provisioned: no DDL reaches the database.
     #[tokio::test]

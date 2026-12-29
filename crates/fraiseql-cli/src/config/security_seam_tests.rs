@@ -16,8 +16,8 @@ fn compiled(settings: &SecuritySettings) -> serde_json::Value {
 // A default config serializes exactly these sections: the typed
 // `SecurityConfig` (#977) skips fields carrying no information
 // (`multi_tenant = false`, a default `rls`, empty lists, `None`s, an unwritten
-// `error_sanitization` or `rate_limiting`), and `enterprise` carries
-// `audit_logging_enabled`, which defaults on.
+// `error_sanitization` or `rate_limiting`), and `enterprise` carries each of its keys at
+// the value in force.
 const EXPECTED_SECTIONS: &[&str] = &["enterprise"];
 
 /// #983 — the server has consumed `security.service_accounts` since #977, but no

@@ -2426,6 +2426,11 @@ func (m *FraiseqlCi) integrationServer(ctx context.Context, source *dagger.Direc
 		// and behind a trusted proxy the client the address budget charges.
 		"echo '### cargo test -p fraiseql-server --test flight_refusal_audit_e2e_pg'",
 		"cargo test -p fraiseql-server " + serverLegFeatures + " --test flight_refusal_audit_e2e_pg -- --test-threads=1",
+		// One client's refused requests are recorded up to its schema's count per window; the
+		// sweep and a graceful shutdown write the summary of the rest. Its own process: the
+		// limiter is the process's.
+		"echo '### cargo test -p fraiseql-server --test audit_refusal_limit_e2e_pg'",
+		"cargo test -p fraiseql-server " + serverLegFeatures + " --test audit_refusal_limit_e2e_pg",
 		// #368 P26 — social login through the shipped mount, against a stub IdP:
 		// Google OIDC full loop, the GitHub /user/emails second hop (email-keyed
 		// linking), the auth_start path bucket on /auth/v1/authorize (#788), and
