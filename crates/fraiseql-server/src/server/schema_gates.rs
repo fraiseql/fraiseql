@@ -92,6 +92,15 @@ pub fn check_static(schema: &CompiledSchema, ctx: &GateContext) -> crate::Result
     // At-rest field encryption: the write path does not encrypt (H12), so a field marked
     // for it would be stored in plaintext.
     initialization::field_encryption_unsupported_check(schema)?;
+    // A relay query that does not return a Relay type: the loader refuses one, and a schema
+    // built in memory reaches the server without passing it.
+    let violations = schema.relay_query_type_violations();
+    if !violations.is_empty() {
+        return Err(crate::ServerError::ConfigError(format!(
+            "a relay query does not return a Relay type:\n  - {}",
+            violations.join("\n  - ")
+        )));
+    }
     // A relay query keyed on a restricted field: the loader refuses one, and a schema built
     // in memory reaches the server without passing it.
     let violations = schema.relay_cursor_field_violations();

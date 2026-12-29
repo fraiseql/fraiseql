@@ -41,7 +41,7 @@ const TENANT: &str = "p2521";
 fn schema() -> CompiledSchema {
     let intermediate: IntermediateSchema = serde_json::from_value(json!({
         "types": [{
-            "name": "Gadget", "sql_source": "v_p2521_gadget", "is_input": false,
+            "name": "Gadget", "sql_source": "v_p2521_gadget", "is_input": false, "relay": true,
             "fields": [{ "name": "id", "type": "ID", "nullable": false },
                        { "name": "label", "type": "String", "nullable": false }]
         }, {

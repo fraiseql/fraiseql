@@ -6705,3 +6705,90 @@ anchor = "!fraiseql_core::compiler::relay::is_relay_surface_type(schema, t.name.
 mutant = "true"
 killers = ["the_compilers_relay_surface_is_declared_once"]
 shard = "codegen-lib-relay-surface"
+
+[[shard]]
+name = "core-lib-relay-query-type"
+crate = "crates/fraiseql-core"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-core --lib -- schema::compiled::relay_query_type_tests"
+
+[[site]]
+id = "relay-query-type.relay-only"
+file = "crates/fraiseql-core/src/schema/compiled/relay_query_type.rs"
+function = "relay_query_type_violation"
+anchor = "if !query.relay {"
+mutant = "if false {"
+killers = ["a_list_query_over_a_type_not_marked_relay_loads"]
+shard = "core-lib-relay-query-type"
+
+[[site]]
+id = "relay-query-type.marked"
+file = "crates/fraiseql-core/src/schema/compiled/relay_query_type.rs"
+function = "relay_query_type_violation"
+anchor = "Some(type_def) if type_def.relay => return None,"
+mutant = "Some(_) => return None,"
+killers = ["a_relay_query_over_a_type_not_marked_relay_is_refused"]
+shard = "core-lib-relay-query-type"
+
+[[site]]
+id = "relay-query-type.interface"
+file = "crates/fraiseql-core/src/schema/compiled/relay_query_type.rs"
+function = "relay_query_type_violation"
+anchor = "None if self.find_interface(ty).is_some() => not_an_object(\"an interface\"),"
+mutant = "None if self.find_interface(ty).is_some() => return None,"
+killers = ["a_relay_query_over_an_interface_is_refused"]
+shard = "core-lib-relay-query-type"
+
+[[site]]
+id = "relay-query-type.union"
+file = "crates/fraiseql-core/src/schema/compiled/relay_query_type.rs"
+function = "relay_query_type_violation"
+anchor = "None if self.find_union(ty).is_some() => not_an_object(\"a union\"),"
+mutant = "None if self.find_union(ty).is_some() => return None,"
+killers = ["a_relay_query_over_a_union_is_refused"]
+shard = "core-lib-relay-query-type"
+
+[[site]]
+id = "relay-query-type.undeclared"
+file = "crates/fraiseql-core/src/schema/compiled/relay_query_type.rs"
+function = "relay_query_type_violation"
+anchor = "None => format!(\"the schema declares no type `{ty}`\"),"
+mutant = "None => return None,"
+killers = ["a_relay_query_over_an_undeclared_type_is_refused"]
+shard = "core-lib-relay-query-type"
+
+[[site]]
+id = "relay-query-type.load"
+file = "crates/fraiseql-core/src/schema/compiled/schema_serde.rs"
+function = "finish_load"
+anchor = "let violations = self.relay_query_type_violations();"
+mutant = "let violations: Vec<String> = Vec::new();"
+killers = [
+  "a_relay_query_over_a_type_not_marked_relay_is_refused",
+  "a_relay_query_over_an_interface_is_refused",
+  "a_relay_query_over_a_union_is_refused",
+  "a_relay_query_over_an_undeclared_type_is_refused",
+]
+shard = "core-lib-relay-query-type"
+
+[[site]]
+id = "relay-query-type.boot"
+file = "crates/fraiseql-server/src/server/schema_gates.rs"
+function = "check_static"
+anchor = "let violations = schema.relay_query_type_violations();"
+mutant = "let violations: Vec<String> = Vec::new();"
+killers = ["a_relay_query_over_a_type_that_is_not_a_relay_type_is_refused"]
+shard = "server-lib-schema-gates"
+
+[[shard]]
+name = "cli-lib-relay-query-type"
+crate = "crates/fraiseql-cli"
+command = "FRAISEQL_TEST_REQUIRE_POSTGRES=1 cargo test -p fraiseql-cli --lib -- a_relay_query_over_a"
+
+[[site]]
+id = "relay-query-type.compile"
+file = "crates/fraiseql-cli/src/schema/converter/mod.rs"
+function = "validate"
+anchor = "} else if let Some(message) = schema.relay_query_type_violation(query) {"
+mutant = "} else if let Some(message) = None::<String> {"
+killers = ["a_relay_query_over_a_type_that_is_not_a_relay_type_is_refused"]
+shard = "cli-lib-relay-query-type"

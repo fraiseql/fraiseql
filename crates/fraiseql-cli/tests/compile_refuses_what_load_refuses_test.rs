@@ -101,14 +101,16 @@ const NOT_GRAPHQL_NAMES: &str = r#"{
   }]
 }"#;
 
-/// `Item` with a `pk` field named `field` carrying `restriction`, paged by the relay query
-/// `items`, which the compiler keys on `pk_item`. The `reader` role grants `read:pk`.
+/// `Item`, a Relay type, with a `pk` field named `field` carrying `restriction`, paged by the
+/// relay query `items`, which the compiler keys on `pk_item`. The `reader` role grants
+/// `read:pk`.
 fn relay_item(field: &str, restriction: &str) -> String {
     format!(
         r#"{{
   "types": [{{
     "name": "Item",
     "sql_source": "v_item",
+    "relay": true,
     "fields": [
       {{"name": "id", "type": "ID", "nullable": false}},
       {{"name": "{field}", "type": "Int", "nullable": false, {restriction}}}
@@ -293,6 +295,17 @@ async fn compile_refuses_what_the_server_would_refuse_to_load() {
     compile(&relay_item("pk_item", r#""description": "the row's key""#))
         .await
         .expect("a relay query keyed on an unrestricted field compiles");
+    // A relay query over a type not marked `relay`: its connection would not be generated.
+    let unmarked =
+        relay_item("pk_item", r#""description": "the row's key""#).replace(r#""relay": true,"#, "");
+    let err = compile(&unmarked)
+        .await
+        .expect_err("a relay query over a type not marked `relay` must not compile");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("relay query `items` returns `Item`") && msg.contains("Mark `Item` `relay`"),
+        "names the query, the type and the fix: {msg}"
+    );
 
     // Control: the complete link compiles.
     let complete =

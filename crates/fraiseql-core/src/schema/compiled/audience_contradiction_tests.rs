@@ -86,6 +86,8 @@ fn a_function_only_mutation_with_a_rest_route_is_refused() {
 #[test]
 fn a_function_only_relay_query_is_refused() {
     let refused = refusal(|d| {
+        // A relay query returns a Relay type, so the refusal is the audience's alone.
+        d["types"][1]["relay"] = json!(true);
         query(d).insert("relay".into(), json!(true));
         query(d).insert("returns_list".into(), json!(true));
         query(d).insert("relay_cursor_column".into(), json!("pk_hidden"));

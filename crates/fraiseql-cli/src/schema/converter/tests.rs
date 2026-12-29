@@ -3007,6 +3007,104 @@ mod tenancy_tests {
         assert!(msg.contains("`OrderEdge` is generated for the Relay type `Order`"), "{msg}");
     }
 
+    /// A relay query is answered through the connection generated for its type, and that
+    /// surface is generated for Relay types only: a relay query over any other known type is
+    /// refused at the query's `relay`, naming the query and the type, whether or not the
+    /// schema has another Relay type.
+    #[test]
+    fn a_relay_query_over_a_type_that_is_not_a_relay_type_is_refused() {
+        use crate::schema::{
+            SchemaConverter,
+            intermediate::{IntermediateInterface, IntermediateUnion},
+        };
+        let relay_query = |name: &str, return_type: &str| IntermediateQuery {
+            returns_list: true,
+            sql_source: Some("v_order".to_string()),
+            relay: true,
+            ..make_query(name, return_type)
+        };
+        let refusal = |schema: IntermediateSchema| {
+            format!("{:#}", SchemaConverter::convert(schema).expect_err("must be refused"))
+        };
+
+        // No Relay type at all, then another type marked `relay`.
+        for others in [
+            vec![],
+            vec![IntermediateType {
+                relay: true,
+                ..entity_with_id("Item", "ID")
+            }],
+        ] {
+            let mut types = vec![entity_with_id("Order", "ID")];
+            types.extend(others);
+            let msg = refusal(make_schema(types, vec![relay_query("orders", "Order")], vec![]));
+            assert!(
+                msg.contains(
+                    "relay query `orders` returns `Order`, and its connection is generated only \
+                     for a Relay type: `Order` is not marked `relay`. Mark `Order` `relay`, or \
+                     remove `relay` from the query (queries[0].relay)"
+                ),
+                "{msg}"
+            );
+        }
+
+        // An interface and a union: a Relay type is an object type.
+        let mut schema = make_schema(
+            vec![IntermediateType {
+                relay: true,
+                ..entity_with_id("Order", "ID")
+            }],
+            vec![relay_query("named", "Named"), relay_query("hits", "Hit")],
+            vec![],
+        );
+        schema.interfaces.push(IntermediateInterface {
+            name:        "Named".to_string(),
+            fields:      vec![make_field("id", "ID")],
+            description: None,
+        });
+        schema.unions.push(IntermediateUnion {
+            name:         "Hit".to_string(),
+            member_types: vec!["Order".to_string()],
+            description:  None,
+        });
+        let msg = refusal(schema);
+        for (query, ty, kind, place) in [
+            ("named", "Named", "an interface", 0),
+            ("hits", "Hit", "a union", 1),
+        ] {
+            assert!(
+                msg.contains(&format!(
+                    "relay query `{query}` returns `{ty}`, and its connection is generated only \
+                     for a Relay type: `{ty}` is {kind}, and a Relay type is an object type. \
+                     Return an object type marked `relay`, or remove `relay` from the query \
+                     (queries[{place}].relay)"
+                )),
+                "{msg}"
+            );
+        }
+    }
+
+    /// Control: a relay query over a Relay type compiles, with its connection generated.
+    #[test]
+    fn a_relay_query_over_a_relay_type_compiles() {
+        use crate::schema::SchemaConverter;
+        let schema = make_schema(
+            vec![IntermediateType {
+                relay: true,
+                ..entity_with_id("Order", "ID")
+            }],
+            vec![IntermediateQuery {
+                returns_list: true,
+                sql_source: Some("v_order".to_string()),
+                relay: true,
+                ..make_query("orders", "Order")
+            }],
+            vec![],
+        );
+        let compiled = SchemaConverter::convert(schema).expect("a relay query over a Relay type");
+        assert!(compiled.find_type("OrderConnection").is_some());
+    }
+
     /// Phase-2 soundness invariant: no synthesis pass may emit IR that `validate()`
     /// rejects with a swallowed bail. Across id types × interface-forcing features,
     /// `convert()` must either succeed or fail with a *legible* synthesis error
@@ -4441,22 +4539,32 @@ mod auto_params_parity_tests {
             auth:              None,
             version:           "2.0.0".to_string(),
             types:             vec![IntermediateType {
-                subscription_policy:    None,
-                periods:                Vec::new(),
-                name:                   "Item".to_string(),
-                sql_source:             Some("v_item".to_string()),
-                fields:                 vec![],
-                description:            None,
-                implements:             vec![],
-                requires_role:          None,
-                is_error:               false,
-                is_input:               false,
-                relay:                  false,
-                embedded:               false,
-                subscribable_tables:    None,
+                subscription_policy: None,
+                periods: Vec::new(),
+                name: "Item".to_string(),
+                sql_source: Some("v_item".to_string()),
+                // A relay query returns a Relay type, which backs `id: ID!`.
+                fields: if relay {
+                    vec![
+                        serde_json::from_value(serde_json::json!(
+                            {"name": "id", "type": "ID", "nullable": false}
+                        ))
+                        .unwrap(),
+                    ]
+                } else {
+                    vec![]
+                },
+                description: None,
+                implements: vec![],
+                requires_role: None,
+                is_error: false,
+                is_input: false,
+                relay,
+                embedded: false,
+                subscribable_tables: None,
                 subscribable_pre_image: false,
-                inject_params:          IndexMap::new(),
-                relationships:          Vec::new(),
+                inject_params: IndexMap::new(),
+                relationships: Vec::new(),
             }],
             enums:             vec![],
             input_types:       vec![],

@@ -33,13 +33,23 @@ fn base_schema_with_query(
             periods:                Vec::new(),
             name:                   query.return_type.clone(),
             sql_source:             None,
-            fields:                 vec![],
+            // A relay query returns a Relay type, which backs `id: ID!`.
+            fields:                 if query.relay {
+                vec![
+                    serde_json::from_value(serde_json::json!(
+                        {"name": "id", "type": "ID", "nullable": false}
+                    ))
+                    .unwrap(),
+                ]
+            } else {
+                vec![]
+            },
             description:            None,
             implements:             vec![],
             requires_role:          None,
             is_error:               false,
             is_input:               false,
-            relay:                  false,
+            relay:                  query.relay,
             embedded:               false,
             subscribable_tables:    None,
             subscribable_pre_image: false,
@@ -585,7 +595,12 @@ offset = false
 
     // schema.json: list query + single query + relay query
     let schema_json = serde_json::json!({
-        "types": [{"name": "Post", "fields": [], "sql_source": "v_post"}],
+        "types": [{
+            "name": "Post",
+            "fields": [{"name": "id", "type": "ID", "nullable": false}],
+            "sql_source": "v_post",
+            "relay": true
+        }],
         "queries": [
             {
                 "name": "posts",

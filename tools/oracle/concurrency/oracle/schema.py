@@ -57,6 +57,8 @@ TYPES: list[dict[str, Any]] = [
     {
         "name": "Item",
         "sql_source": "v_item",
+        # `itemsConn` is a relay query, and a relay query returns a Relay type.
+        "relay": True,
         "fields": [
             _field("id", "ID"),
             _field("tenantId", "String"),

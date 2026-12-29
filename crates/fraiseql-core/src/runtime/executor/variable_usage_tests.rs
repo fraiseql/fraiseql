@@ -28,7 +28,7 @@ use crate::{
 /// taking a `NoteInput`, one a `String!`, one an `Int!`.
 fn schema() -> CompiledSchema {
     let doc = json!({
-        "types": [{"name": "Item", "sql_source": "v_item", "fields": [
+        "types": [{"name": "Item", "sql_source": "v_item", "relay": true, "fields": [
             {"name": "id", "field_type": "ID", "nullable": false},
             {"name": "n", "field_type": "Int", "nullable": true},
             {"name": "label", "field_type": "String", "nullable": true}

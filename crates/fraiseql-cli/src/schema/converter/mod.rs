@@ -1011,6 +1011,10 @@ impl SchemaConverter {
                         describe(&query.return_type)
                     ),
                 );
+            } else if let Some(message) = schema.relay_query_type_violation(query) {
+                // The relay surface is generated for Relay types only, so a relay query
+                // over any other known type would publish a connection nothing defines.
+                problem(format!("{at}.relay"), message);
             }
 
             for arg in &query.arguments {

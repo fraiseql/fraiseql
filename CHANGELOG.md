@@ -42,6 +42,13 @@ disagreed, and the promise was the part that was wrong.
   (`Result<(), Vec<GeneratedNameTaken>>`) and gives such a schema nothing.
   **Migration:** rename the declared type, or remove `relay = true` from its Relay type.
 
+- **A relay query returns a Relay type.** A query with `relay = true` is answered through
+  the `<T>Connection` and `<T>Edge` generated for its type `T`, and those are generated
+  only for a type with `relay = true`. A schema whose relay query returns any other type
+  (an object type without `relay = true`, an interface or a union) is refused by
+  `fraiseql compile`, by the loader and at server boot, naming the query and the type.
+  **Migration:** mark the type `relay = true`, or remove `relay` from the query.
+
 - **The executor runs as an `AdmittedCaller`; embedders only.** Every `Executor` entry
   point that runs a document, a row read, a mutation, a stream or a subscription plan
   under a principal (`execute_with_security`, `execute_operation_with_security`,

@@ -873,6 +873,18 @@ impl CompiledSchema {
                 path:    Some("queries.orderBy".to_string()),
             });
         }
+        // A relay query is answered through the connection generated for its type, so its
+        // type is a Relay type.
+        let violations = self.relay_query_type_violations();
+        if !violations.is_empty() {
+            return Err(FraiseQLError::Validation {
+                message: format!(
+                    "a relay query does not return a Relay type:\n  - {}",
+                    violations.join("\n  - ")
+                ),
+                path:    Some("queries.relay".to_string()),
+            });
+        }
         // Every cursor a relay query serves carries the value of the column it pages by, so
         // the field that reads that value cannot be restricted.
         let violations = self.relay_cursor_field_violations();

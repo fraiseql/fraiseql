@@ -9,13 +9,14 @@ use crate::{
     },
 };
 
-/// `User: Node { id name partner: Node friends: [User] }`, the union `Hit = User`, and the
-/// queries `users` (a list of them), `usersConnection` (a Relay connection) and `userCount`
+/// `User: Node { id name partner: Node friends: [User] }`, a Relay type, the union `Hit = User`,
+/// and the queries `users` (a list of them), `usersConnection` (a Relay connection) and `userCount`
 /// (a count).
 fn schema() -> CompiledSchema {
     let mut s = CompiledSchema::new();
     let mut user = TypeDefinition::new("User", "v_user");
     user.implements = vec!["Node".into()];
+    user.relay = true;
     user.fields = vec![
         FieldDefinition::new("id", FieldType::Id),
         FieldDefinition::nullable("name", FieldType::String),

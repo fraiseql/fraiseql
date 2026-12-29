@@ -11,8 +11,8 @@ use crate::schema::{
     TypeDefinition,
 };
 
-/// `Item`, read from `v_item`, with `id`, `name` and `pk`; `itemConnection` pages it as a
-/// relay query keyed on `pk_item`. The `reader` role grants `read:pk`.
+/// `Item`, a Relay type read from `v_item`, with `id`, `name` and `pk`; `itemConnection`
+/// pages it as a relay query keyed on `pk_item`. The `reader` role grants `read:pk`.
 fn artifact(pk: FieldDefinition) -> String {
     let mut schema = CompiledSchema::new();
     schema.types.push(TypeDefinition {
@@ -21,6 +21,7 @@ fn artifact(pk: FieldDefinition) -> String {
             FieldDefinition::new("name", FieldType::String),
             pk,
         ],
+        relay: true,
         ..TypeDefinition::new("Item", "v_item")
     });
     let mut query = QueryDefinition::new("items", "Item");

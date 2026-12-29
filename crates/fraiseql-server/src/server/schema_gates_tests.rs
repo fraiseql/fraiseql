@@ -91,6 +91,7 @@ fn a_field_marked_for_encryption_is_refused() {
 fn a_relay_query_keyed_on_a_restricted_field_is_refused() {
     let mut schema = CompiledSchema::new();
     let mut item = TypeDefinition::new("Item", "v_item");
+    item.relay = true;
     let mut pk = FieldDefinition::new("pk_item", FieldType::Int);
     pk.authorize = true;
     item.fields.push(pk);
@@ -101,6 +102,20 @@ fn a_relay_query_keyed_on_a_restricted_field_is_refused() {
     schema.queries.push(items);
     let err = refusal(check_static(&schema, &ctx(false)));
     assert!(err.contains("Item.pk_item"), "{err}");
+}
+
+/// A relay query over a type not marked `relay`, handed over in memory (past the loader).
+#[test]
+fn a_relay_query_over_a_type_that_is_not_a_relay_type_is_refused() {
+    let mut schema = CompiledSchema::new();
+    schema.types.push(TypeDefinition::new("Item", "v_item"));
+    let mut items = QueryDefinition::new("items", "Item");
+    items.relay = true;
+    items.relay_cursor_column = Some("pk_item".to_string());
+    schema.queries.push(items);
+    let err = refusal(check_static(&schema, &ctx(false)));
+    assert!(err.contains("relay query `items` returns `Item`"), "{err}");
+    assert!(err.contains("`Item` is not marked `relay`"), "{err}");
 }
 
 /// A schema reading an enriched field, with nothing to resolve it.

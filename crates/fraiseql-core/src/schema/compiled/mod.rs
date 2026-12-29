@@ -20,6 +20,7 @@ mod otp_allowed_query;
 mod public_view;
 pub mod query;
 mod relay_cursor_field;
+mod relay_query_type;
 pub mod schema;
 mod schema_domain;
 mod schema_lookup;
@@ -60,6 +61,8 @@ mod period_tests;
 mod public_view_tests;
 #[cfg(test)]
 mod relay_cursor_field_tests;
+#[cfg(test)]
+mod relay_query_type_tests;
 #[cfg(test)]
 mod role_names_read_tests;
 #[cfg(test)]

@@ -74,11 +74,13 @@ fn security() -> SecurityConfig {
     security
 }
 
-/// `Item` with `pk` as its key field, paged by the relay query `items` on `pk_item`.
+/// `Item`, a Relay type with `pk` as its key field, paged by the relay query `items` on
+/// `pk_item`.
 fn item_schema(pk: FieldDefinition) -> CompiledSchema {
     let mut schema = CompiledSchema::new();
     let mut item = TypeDefinition::new("Item", format!("{SCHEMA}.v_item"));
     item.fields = vec![FieldDefinition::new("name", FieldType::String), pk];
+    item.relay = true;
     schema.types.push(item);
     let mut items = QueryDefinition::new("items", "Item")
         .returning_list()
@@ -90,8 +92,9 @@ fn item_schema(pk: FieldDefinition) -> CompiledSchema {
     schema
 }
 
-/// `Order`, whose `ownerId` refuses a caller without `read:owner`, read by the relay query
-/// `orders` (paged on `pk_order`) and the list `orderList`; both map the column `owner_id`.
+/// `Order`, a Relay type whose `ownerId` refuses a caller without `read:owner`, read by the
+/// relay query `orders` (paged on `pk_order`) and the list `orderList`; both map the column
+/// `owner_id`.
 fn order_schema() -> CompiledSchema {
     let mut schema = CompiledSchema::new();
     let mut order = TypeDefinition::new("Order", format!("{SCHEMA}.v_order"));
@@ -103,6 +106,7 @@ fn order_schema() -> CompiledSchema {
         FieldDefinition::new("label", FieldType::String),
         owner,
     ];
+    order.relay = true;
     schema.types.push(order);
     for (name, relay) in [("orders", true), ("orderList", false)] {
         let mut query = QueryDefinition::new(name, "Order")

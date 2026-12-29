@@ -97,6 +97,7 @@ fn schema() -> CompiledSchema {
         // `RegionProbe` stays on `regionProbes`.
         .with_type(
             TestTypeBuilder::new("RelayProbe", VIEW)
+                .relay_node()
                 .with_field(TestFieldBuilder::new("id", FieldType::Int).build())
                 .with_field(TestFieldBuilder::nullable("region", FieldType::String).build())
                 .with_field(TestFieldBuilder::nullable("flavor", FieldType::String).build())

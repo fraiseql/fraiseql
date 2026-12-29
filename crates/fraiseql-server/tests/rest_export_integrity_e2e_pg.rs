@@ -167,6 +167,7 @@ fn build_schema() -> CompiledSchema {
         )
         .with_type(
             TestTypeBuilder::new("P13Relay", VIEW)
+                .relay_node()
                 .with_field(TestFieldBuilder::new("id", FieldType::Int).build())
                 .with_field(TestFieldBuilder::new("label", FieldType::String).build())
                 .build(),
