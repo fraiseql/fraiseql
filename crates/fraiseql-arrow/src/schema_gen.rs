@@ -1,7 +1,8 @@
 //! Arrow schemas for the rows a Flight read returns.
 //!
-//! A read is typed from what it returned: from PostgreSQL's column descriptions where the
-//! read carries them, and otherwise from the JSON values of its rows.
+//! A read is typed by PostgreSQL's description of its columns where the read carries one,
+//! whatever its rows hold and whether or not it has any; a read with no description is typed
+//! from the JSON values of its rows.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -9,7 +10,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use serde_json::Value;
 
 use crate::{
-    db::{DescribedRows, NumericType},
+    db::{DescribedRows, DescribedType, NumericType},
     error::ArrowFlightError,
 };
 
@@ -111,25 +112,66 @@ pub fn infer_schema_from_rows(
 
 /// The Arrow schema of a raw read's rows.
 ///
-/// Each column is typed as [`infer_schema_from_rows`] types it, except a column the read
-/// describes as a `numeric`, which is typed by its description ([`numeric_arrow_type`]):
-/// its cells hold the digits the database printed, and a value cannot say what it is.
+/// A described read is typed by its description alone ([`described_arrow_type`]): a column's
+/// type is its PostgreSQL type's, never a value's, so a read with no rows is typed too, and a
+/// column that is `null` in every row keeps its type. The fields are the described columns',
+/// sorted by name and all nullable; of two columns of one name, the later is the one a row
+/// holds, and the one typed.
+///
+/// A read with no description (an adapter that does not describe its reads) is typed by
+/// [`infer_schema_from_rows`].
 ///
 /// # Errors
 ///
-/// Returns error if the read has no rows.
+/// A described column of a type whose cells are not decoded; an undescribed read with no
+/// rows.
 pub fn schema_for_read(read: &DescribedRows) -> Result<Arc<Schema>, ArrowFlightError> {
-    let inferred = infer_schema_from_rows(&read.rows)?;
-    let numerics: HashMap<&str, NumericType> = read.numeric_columns().collect();
-    let fields: Vec<Field> = inferred
-        .fields()
-        .iter()
-        .map(|field| match numerics.get(field.name().as_str()) {
-            Some(numeric) => field.as_ref().clone().with_data_type(numeric_arrow_type(*numeric)),
-            None => field.as_ref().clone(),
-        })
-        .collect();
-    Ok(Arc::new(Schema::new(fields)))
+    if read.columns.is_empty() {
+        return infer_schema_from_rows(&read.rows);
+    }
+    let mut typed: Vec<(&str, DataType)> = Vec::with_capacity(read.columns.len());
+    for column in &read.columns {
+        let data_type = described_arrow_type(&column.kind).map_err(|e| match e {
+            ArrowFlightError::Conversion(message) => {
+                ArrowFlightError::Conversion(format!("column `{}`: {message}", column.name))
+            },
+            other => other,
+        })?;
+        typed.retain(|(name, _)| *name != column.name.as_str());
+        typed.push((column.name.as_str(), data_type));
+    }
+    typed.sort_unstable_by_key(|(name, _)| *name);
+    Ok(Arc::new(Schema::new(
+        typed
+            .into_iter()
+            .map(|(name, data_type)| Field::new(name, data_type, true))
+            .collect::<Vec<_>>(),
+    )))
+}
+
+/// The Arrow type a described column travels as, decided by the column's PostgreSQL type.
+///
+/// An integer is `Int64`, a float `Float64`, a `bool` `Boolean`, a `numeric`
+/// [`numeric_arrow_type`]'s; a JSON value and any other decoded type, the date and time types
+/// among them, `Utf8`.
+///
+/// # Errors
+///
+/// [`ArrowFlightError::Conversion`] for a type whose cells are not decoded, naming it and
+/// the cast that gives the column a decoded type.
+pub fn described_arrow_type(kind: &DescribedType) -> Result<DataType, ArrowFlightError> {
+    Ok(match kind {
+        DescribedType::Int2 | DescribedType::Int4 | DescribedType::Int8 => DataType::Int64,
+        DescribedType::Float4 | DescribedType::Float8 => DataType::Float64,
+        DescribedType::Bool => DataType::Boolean,
+        DescribedType::Numeric(numeric) => numeric_arrow_type(*numeric),
+        DescribedType::Json | DescribedType::Text => DataType::Utf8,
+        DescribedType::Undecodable { pg_type, reason } => {
+            return Err(ArrowFlightError::Conversion(format!(
+                "PostgreSQL type `{pg_type}` is not decoded: {reason}"
+            )));
+        },
+    })
 }
 
 /// The Arrow type a `numeric` column travels as.

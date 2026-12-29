@@ -132,8 +132,8 @@ impl FlightParts {
     /// transport (#954). Do **not** attach a bare executor instead.
     ///
     /// The library pre-fills its `OptimizedView` registry with demo names; the service
-    /// serves none of them, only the declared views, each typed by sampling one row. A
-    /// declared view with no row is not served until restart (logged).
+    /// serves none of them, only the declared views, each typed by its columns' PostgreSQL
+    /// types, so a declared view with no rows is served too.
     ///
     /// # Errors
     ///

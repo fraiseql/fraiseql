@@ -15,7 +15,7 @@ pub use db_types::QueryParam;
 pub use db_types::as_sql_param_refs;
 pub use db_types::{DatabaseType, JsonbValue, PoolMetrics};
 // Re-export a raw read's described rows
-pub use described_rows::{DescribedColumn, DescribedRows, NumericType};
+pub use described_rows::{DescribedColumn, DescribedRows, DescribedType, NumericType};
 // Re-export sql hint types
 pub use nulls_order::{NullsOrder, SORT_DIRECTIONS};
 // Re-export query stats types

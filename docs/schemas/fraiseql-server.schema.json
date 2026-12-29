@@ -55,7 +55,7 @@
       "x-fraiseql-feature": "arrow"
     },
     "flight_views": {
-      "description": "Views the Arrow Flight `OptimizedView` ticket may serve (default: none).\n\nThat ticket reads a view **whole**, with no row policy, field gate or authorizer\n(#716): every Flight-authenticated principal can read every row and column of a\nview named here. Name only views whose entire contents every such principal may\nread. Plain identifiers (resolved through the connection's `search_path`); each is\ntyped from one of its rows when Flight starts. A view with no row then is not served\nuntil restart (a warning names it); one that cannot be read, or whose row cannot be\ntyped, stops the start, naming the view and the reason.\n\n```toml\nflight_views = [\"va_public_metrics\"]\n```",
+      "description": "Views the Arrow Flight `OptimizedView` ticket may serve (default: none).\n\nThat ticket reads a view **whole**, with no row policy, field gate or authorizer\n(#716): every Flight-authenticated principal can read every row and column of a\nview named here. Name only views whose entire contents every such principal may\nread. Plain identifiers (resolved through the connection's `search_path`); each is\ntyped from its columns' PostgreSQL types when Flight starts, so a view with no rows is\nserved too. One that cannot be read, or that has a column of a type Flight does not\ndecode, stops the start, naming the view, the column and the reason.\n\n```toml\nflight_views = [\"va_public_metrics\"]\n```",
       "type": "array",
       "items": {
         "type": "string"

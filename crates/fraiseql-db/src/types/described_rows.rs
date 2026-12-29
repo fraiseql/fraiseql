@@ -28,19 +28,67 @@ impl DescribedRows {
 
     /// The `numeric` columns, by name.
     pub fn numeric_columns(&self) -> impl Iterator<Item = (&str, NumericType)> {
-        self.columns
-            .iter()
-            .filter_map(|column| column.numeric.map(|numeric| (column.name.as_str(), numeric)))
+        self.columns.iter().filter_map(|column| match column.kind {
+            DescribedType::Numeric(numeric) => Some((column.name.as_str(), numeric)),
+            _ => None,
+        })
     }
 }
 
 /// One column of a [`DescribedRows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DescribedColumn {
     /// The column's name.
-    pub name:    String,
-    /// Its precision and scale when it is a `numeric`; `None` for any other type.
-    pub numeric: Option<NumericType>,
+    pub name: String,
+    /// What a cell of the column decodes to, from its PostgreSQL type alone.
+    pub kind: DescribedType,
+}
+
+impl DescribedColumn {
+    /// A column named `name` whose cells decode as `kind` says.
+    #[must_use]
+    pub fn new(name: impl Into<String>, kind: DescribedType) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+        }
+    }
+}
+
+/// What a described column's cells decode to, decided by its PostgreSQL type alone, so a
+/// result with no rows is described as fully as one with rows.
+///
+/// A present cell decodes to the JSON this names; a SQL `NULL` of any type is `null`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescribedType {
+    /// `int2`: a JSON integer.
+    Int2,
+    /// `int4`: a JSON integer.
+    Int4,
+    /// `int8`: a JSON integer.
+    Int8,
+    /// `float4`: a JSON number, or the string `NaN`, `Infinity` or `-Infinity`.
+    Float4,
+    /// `float8`: a JSON number, or the string `NaN`, `Infinity` or `-Infinity`.
+    Float8,
+    /// `bool`: a JSON boolean.
+    Bool,
+    /// `numeric`, with what it declares: in a described read, a string of the digits
+    /// PostgreSQL printed.
+    Numeric(NumericType),
+    /// `json`, `jsonb` or an array: any JSON value.
+    Json,
+    /// Any other decoded type (text, `uuid`, an enum, the date and time types, ...): a JSON
+    /// string.
+    Text,
+    /// A type whose cells are not decoded: a present cell fails the read.
+    Undecodable {
+        /// The type, as a view's author writes it.
+        pg_type: String,
+        /// Why it is not decoded, and the cast that gives the column a decoded type.
+        reason:  String,
+    },
 }
 
 /// What a `numeric` column declares.

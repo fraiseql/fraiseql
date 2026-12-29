@@ -178,6 +178,68 @@ fn test_float64_from_non_number_returns_error() {
     );
 }
 
+/// A float's `NaN` and infinities arrive as the strings a `float4`/`float8` cell decodes them
+/// to, and are served as those floats.
+#[test]
+fn a_float64_reads_the_nan_and_infinity_strings_as_floats() {
+    let schema = Arc::new(Schema::new(vec![Field::new("val", DataType::Float64, true)]));
+    let rows: Vec<_> = ["NaN", "Infinity", "-Infinity"]
+        .into_iter()
+        .map(|text| HashMap::from([("val".to_string(), json!(text))]))
+        .collect();
+    let converted = convert_db_rows_to_arrow(&rows, &schema).unwrap();
+    let floats: Vec<f64> = converted
+        .iter()
+        .map(|row| match row[0] {
+            Some(Value::Float(v)) => v,
+            ref other => panic!("expected a float, got {other:?}"),
+        })
+        .collect();
+    assert!(floats[0].is_nan());
+    assert!(floats[1].is_infinite() && floats[1].is_sign_positive());
+    assert!(floats[2].is_infinite() && floats[2].is_sign_negative());
+}
+
+/// A whole double beyond an integer's exactness arrives as the JSON integer or long digit
+/// text its shortest form is, and converts to the same bits.
+#[test]
+fn a_float64_converts_a_large_whole_double_to_the_same_bits() {
+    let schema = Arc::new(Schema::new(vec![Field::new("val", DataType::Float64, true)]));
+    for v in [1e20, 9_007_199_254_740_994.0, f64::MAX] {
+        let cell: serde_json::Value = serde_json::from_str(&v.to_string()).unwrap();
+        let rows = vec![HashMap::from([("val".to_string(), cell.clone())])];
+        let converted = convert_db_rows_to_arrow(&rows, &schema).unwrap();
+        match converted[0][0] {
+            Some(Value::Float(got)) => assert_eq!(got.to_bits(), v.to_bits(), "{cell}"),
+            ref other => panic!("{cell}: expected a float, got {other:?}"),
+        }
+    }
+}
+
+/// No other string is a float: the three spellings exactly, in their case.
+#[test]
+fn a_float64_refuses_any_other_spelling_of_nan_or_infinity() {
+    let schema = Arc::new(Schema::new(vec![Field::new("val", DataType::Float64, true)]));
+    for text in [
+        "nan",
+        "inf",
+        "-inf",
+        "infinity",
+        "+Infinity",
+        " NaN",
+        "NaN ",
+    ] {
+        let rows = vec![HashMap::from([("val".to_string(), json!(text))])];
+        assert!(
+            matches!(
+                convert_db_rows_to_arrow(&rows, &schema),
+                Err(ArrowFlightError::Conversion(_))
+            ),
+            "{text}"
+        );
+    }
+}
+
 // --- Boolean conversion ---
 
 #[test]

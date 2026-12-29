@@ -17,7 +17,7 @@ use fraiseql_db::{
     WhereClause, WhereOperator, Writer as _,
     postgres::*,
     traits::{DatabaseAdapter, ProjectionRequest},
-    types::{DatabaseType, ReadRouting},
+    types::{DatabaseType, DescribedType, ReadRouting},
 };
 use fraiseql_error::FraiseQLError;
 use serde_json::json;
@@ -1175,6 +1175,245 @@ async fn a_cell_decodes_to_what_to_jsonb_writes_for_it() {
             .await
             .unwrap_or_else(|e| panic!("{value}: {e}"));
         assert_eq!(rows[0]["cell"], rows[0]["oracle"], "{value}");
+    }
+}
+
+/// Domains over a scalar decoded by each kind of decoder, an enum, pgvector's `vector`, an
+/// array and another domain, and one over `interval`, which is not decoded.
+async fn create_domains(adapter: &PostgresAdapter) {
+    for statement in [
+        "CREATE EXTENSION IF NOT EXISTS vector",
+        "DO $$ BEGIN CREATE TYPE p_domain_mood AS ENUM ('ok', 'sad'); \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_int AS int4; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_numeric AS numeric; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_inet AS inet; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_of_mood AS p_domain_mood; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_vector AS vector(3); \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_texts AS text[]; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_of_domain AS p_domain_int; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_domain_span AS interval; \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+    ] {
+        adapter.execute_raw_query(statement).await.expect(statement);
+    }
+}
+
+/// An array of a domain decodes to what `to_jsonb` writes for it, as an array of the domain's
+/// base type does: PostgreSQL describes a domain column by its base type, but an array of a
+/// domain by the domain. Each array is cast whole: an element of the base type beside one of
+/// the domain makes the array the base type's.
+#[tokio::test]
+async fn an_array_of_a_domain_decodes_to_what_to_jsonb_writes_for_it() {
+    let adapter = create_test_adapter().await;
+    create_domains(&adapter).await;
+    for value in [
+        "ARRAY[5, -7]::p_domain_int[]",
+        "ARRAY[1.25, 10]::p_domain_numeric[]",
+        "ARRAY['10.0.0.1', '2001:db8::/32']::p_domain_inet[]",
+        "ARRAY['sad', 'ok']::p_domain_of_mood[]",
+        "ARRAY['[1,2,3]']::p_domain_vector[]",
+        // `ARRAY[...]` cannot build an array of a domain over an array; its literal can.
+        r#"'{"{a,b}","{c}"}'::p_domain_texts[]"#,
+        "ARRAY[7, 8]::p_domain_of_domain[]",
+    ] {
+        let rows = adapter
+            .execute_raw_query(&format!(
+                "SELECT x AS cell, to_jsonb(x) AS oracle FROM (SELECT {value} AS x) AS v"
+            ))
+            .await
+            .unwrap_or_else(|e| panic!("{value}: {e}"));
+        assert_eq!(rows[0]["cell"], rows[0]["oracle"], "{value}");
+    }
+}
+
+/// An array of a domain over `interval` is refused as an array of `interval` is, for the
+/// interval's reason, on a read and on a described read; the type is named as written.
+#[tokio::test]
+async fn an_array_of_a_domain_over_a_type_not_decoded_is_refused_for_the_types_reason() {
+    let adapter = create_test_adapter().await;
+    create_domains(&adapter).await;
+    let sql = "SELECT ARRAY['1 day']::p_domain_span[] AS c_span";
+    let refused = adapter.execute_raw_query(sql).await;
+    let Err(FraiseQLError::Database { message, .. }) = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert!(message.contains("p_domain_span[]"), "{message}");
+    assert!(message.contains("IntervalStyle"), "{message}");
+    let read = adapter
+        .execute_described_query(&format!("SELECT c_span FROM ({sql}) AS v WHERE false"))
+        .await
+        .expect("a read with no rows is described");
+    match &read.columns[0].kind {
+        DescribedType::Undecodable { pg_type, reason } => {
+            assert!(pg_type.contains("p_domain_span[]"), "{pg_type}");
+            assert!(reason.contains("IntervalStyle"), "{reason}");
+        },
+        other => panic!("described as {other:?}"),
+    }
+}
+
+/// The scalar types every read decodes, beyond [`DECODED`]'s: the ones a document's columns
+/// most often hold.
+const DECODED_SCALARS: &[&str] = &[
+    "7::int2",
+    "1::int4",
+    "9000000000::int8",
+    "1.5::float8",
+    "true",
+    "'hi'::text",
+    "'hi'::varchar",
+    "'h'::char(1)",
+    "'hi'::name",
+    "42.42::numeric",
+    "'11111111-2222-3333-4444-555555555555'::uuid",
+    "'2030-06-13T08:00:00Z'::timestamptz",
+    "'2030-06-13 08:00:00'::timestamp",
+    "'2030-06-13'::date",
+    "'08:00:00.25'::time",
+    "'08:00:00+02'::timetz",
+    "'{\"k\":1}'::jsonb",
+    "'{\"k\":1}'::json",
+];
+
+/// Exactly one scalar decoder accepts the type of each value a read decodes, an array's
+/// element type included, and an enum's, a domain's and pgvector's: the decoders are tried
+/// in turn, so their order must decide no value.
+#[tokio::test]
+async fn exactly_one_scalar_decoder_accepts_each_decoded_type() {
+    let adapter = create_test_adapter().await;
+    for statement in [
+        "CREATE EXTENSION IF NOT EXISTS vector",
+        "DO $$ BEGIN CREATE TYPE p_decoder_mood AS ENUM ('ok', 'sad'); \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN p_decoder_posint AS int4 CHECK (VALUE > 0); \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+    ] {
+        adapter.execute_raw_query(statement).await.expect(statement);
+    }
+    let named = [
+        "'ok'::p_decoder_mood",
+        "ARRAY['sad'::p_decoder_mood]",
+        "5::p_decoder_posint",
+        "ARRAY[5::p_decoder_posint]",
+    ];
+    let values = DECODED_SCALARS
+        .iter()
+        .chain(DECODED)
+        .chain(&named)
+        .map(ToString::to_string)
+        .chain(pgvector_values());
+    for value in values {
+        let columns =
+            test_hooks::scalar_decoders_per_column(&adapter, &format!("SELECT {value} AS x"))
+                .await
+                .unwrap_or_else(|e| panic!("{value}: {e}"));
+        let (pg_type, decoders) = &columns[0];
+        assert_eq!(decoders.len(), 1, "{value} ({pg_type}): accepted by {decoders:?}");
+    }
+}
+
+/// A `NULL` of a type that is not decoded is `null` on a read that does not describe its
+/// columns, an array's included: no value is refused. Described, the same column is
+/// `Undecodable`, by its type alone.
+#[tokio::test]
+async fn a_null_of_a_type_not_decoded_reads_as_null_and_is_described_as_undecodable() {
+    let adapter = create_test_adapter().await;
+    let sql = "SELECT NULL::interval AS a, NULL::interval[] AS b, NULL::bytea AS c";
+    let rows = adapter.execute_raw_query(sql).await.expect("a NULL is never refused");
+    for column in ["a", "b", "c"] {
+        assert_eq!(rows[0][column], serde_json::Value::Null, "{column}");
+    }
+    let read = adapter.execute_described_query(sql).await.expect("a NULL is never refused");
+    assert_eq!(read.rows[0].get("a"), Some(&serde_json::Value::Null));
+    for column in &read.columns {
+        assert!(
+            matches!(column.kind, DescribedType::Undecodable { .. }),
+            "{}: {:?}",
+            column.name,
+            column.kind
+        );
+    }
+}
+
+/// An array whose element type is not decoded is refused though it holds no element: the
+/// type decides, not the value.
+#[tokio::test]
+async fn an_empty_array_of_a_type_not_decoded_is_refused() {
+    let adapter = create_test_adapter().await;
+    let refused = adapter.execute_raw_query("SELECT '{}'::interval[] AS c_stored").await;
+    let Err(FraiseQLError::Database { message, .. }) = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert!(
+        message.starts_with("column `c_stored` of PostgreSQL type `interval[]` is not decoded: "),
+        "{message}"
+    );
+}
+
+/// A read with no rows is described by its columns' types alone, by the same table that
+/// decodes their cells: each type of [`DECODED`] is described as decoded, and each type of
+/// [`REFUSED`] as undecodable, naming its type and the reason its cells are refused.
+#[tokio::test]
+async fn a_read_with_no_rows_is_described_as_its_cells_are_decoded() {
+    let adapter = create_test_adapter().await;
+    adapter
+        .execute_raw_query("CREATE EXTENSION IF NOT EXISTS vector")
+        .await
+        .expect("CREATE EXTENSION vector (the rig image ships pgvector)");
+    let describe = |value: String| {
+        let adapter = &adapter;
+        async move {
+            let read = adapter
+                .execute_described_query(&format!(
+                    "SELECT x FROM (SELECT {value} AS x) AS v WHERE false"
+                ))
+                .await
+                .unwrap_or_else(|e| panic!("{value}: {e}"));
+            assert!(read.rows.is_empty(), "{value}");
+            read.columns
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{value}: no column"))
+                .kind
+        }
+    };
+    for value in DECODED.iter().map(ToString::to_string).chain(pgvector_values()) {
+        let kind = describe(value.clone()).await;
+        assert!(!matches!(kind, DescribedType::Undecodable { .. }), "{value}: {kind:?}");
+    }
+    for (value, pg_type, reason, _) in REFUSED {
+        match describe((*value).to_string()).await {
+            DescribedType::Undecodable {
+                pg_type: described,
+                reason: why,
+            } => {
+                assert_eq!(described, *pg_type, "{value}");
+                assert!(why.contains(reason), "{value}: {why}");
+            },
+            other => panic!("{value}: described as {other:?}"),
+        }
+    }
+    for (value, expected) in [
+        ("1::int2", DescribedType::Int2),
+        ("1::int4", DescribedType::Int4),
+        ("1::int8", DescribedType::Int8),
+        ("1::float4", DescribedType::Float4),
+        ("1::float8", DescribedType::Float8),
+        ("true", DescribedType::Bool),
+        ("'{}'::jsonb", DescribedType::Json),
+        ("ARRAY[1]", DescribedType::Json),
+        ("'a'::text", DescribedType::Text),
+        ("'2030-06-13'::date", DescribedType::Text),
+    ] {
+        assert_eq!(describe(value.to_string()).await, expected, "{value}");
     }
 }
 

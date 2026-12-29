@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
 use super::*;
+use crate::db::DescribedColumn;
 
 #[test]
 fn test_infer_schema_from_empty_rows_returns_error() {
@@ -387,33 +388,140 @@ fn a_numeric_is_decimal128_where_it_fits_and_text_elsewhere() {
     }
 }
 
-/// A read's `numeric` column is typed by its description even when every sampled value is
-/// a number or null, and a column it does not describe is inferred as before.
+/// A described read is typed by its description, never its values: a `numeric` null in every
+/// row, an integer, a `bool` null in every row, a JSON number and a whole `float8`.
 #[test]
-fn a_reads_numeric_column_is_typed_by_its_description() {
+fn a_described_read_is_typed_by_its_description_never_its_values() {
     let read = DescribedRows {
         columns: vec![
-            crate::db::DescribedColumn {
-                name:    "amount".to_string(),
-                numeric: Some(NumericType::Declared {
+            DescribedColumn::new(
+                "amount",
+                DescribedType::Numeric(NumericType::Declared {
                     precision: 20,
                     scale:     2,
                 }),
-            },
-            crate::db::DescribedColumn {
-                name:    "count".to_string(),
-                numeric: None,
-            },
+            ),
+            DescribedColumn::new("count", DescribedType::Int4),
+            DescribedColumn::new("active", DescribedType::Bool),
+            DescribedColumn::new("doc", DescribedType::Json),
+            DescribedColumn::new("score", DescribedType::Float8),
         ],
         rows:    vec![HashMap::from([
             ("amount".to_string(), Value::Null),
             ("count".to_string(), serde_json::json!(3)),
+            ("active".to_string(), Value::Null),
+            ("doc".to_string(), serde_json::json!(5)),
+            ("score".to_string(), serde_json::json!(47)),
         ])],
     };
     let schema = schema_for_read(&read).unwrap();
+    let typed = |name: &str| schema.field_with_name(name).unwrap().data_type().clone();
+    assert_eq!(typed("amount"), DataType::Decimal128(20, 2));
+    assert_eq!(typed("count"), DataType::Int64);
+    assert_eq!(typed("active"), DataType::Boolean);
+    assert_eq!(typed("doc"), DataType::Utf8);
+    assert_eq!(typed("score"), DataType::Float64);
+}
+
+/// A described read with no rows is typed: its fields are its columns, sorted, nullable.
+#[test]
+fn a_described_read_with_no_rows_is_typed_by_its_columns() {
+    let read = DescribedRows {
+        columns: vec![
+            DescribedColumn::new("name", DescribedType::Text),
+            DescribedColumn::new("id", DescribedType::Int8),
+        ],
+        rows:    Vec::new(),
+    };
+    let schema = schema_for_read(&read).unwrap();
+    let fields: Vec<(&str, &DataType, bool)> = schema
+        .fields()
+        .iter()
+        .map(|f| (f.name().as_str(), f.data_type(), f.is_nullable()))
+        .collect();
     assert_eq!(
-        schema.field_with_name("amount").unwrap().data_type(),
-        &DataType::Decimal128(20, 2)
+        fields,
+        vec![
+            ("id", &DataType::Int64, true),
+            ("name", &DataType::Utf8, true)
+        ]
     );
-    assert_eq!(schema.field_with_name("count").unwrap().data_type(), &DataType::Int64);
+}
+
+/// A read with no description is typed by its values, as `infer_schema_from_rows` types them.
+#[test]
+fn an_undescribed_read_is_typed_by_its_values() {
+    let rows = vec![HashMap::from([
+        ("count".to_string(), serde_json::json!(3)),
+        ("active".to_string(), Value::Null),
+        ("doc".to_string(), serde_json::json!(5)),
+    ])];
+    let schema = schema_for_read(&DescribedRows::undescribed(rows.clone())).unwrap();
+    assert_eq!(schema, infer_schema_from_rows(&rows).unwrap());
+    assert_eq!(schema.field_with_name("doc").unwrap().data_type(), &DataType::Int64);
+    assert_eq!(schema.field_with_name("active").unwrap().data_type(), &DataType::Utf8);
+    assert!(schema_for_read(&DescribedRows::undescribed(Vec::new())).is_err());
+}
+
+/// A described column of a type that is not decoded refuses the schema, naming the column,
+/// its type and the reason.
+#[test]
+fn an_undecodable_column_refuses_the_schema_naming_it() {
+    let read = DescribedRows {
+        columns: vec![
+            DescribedColumn::new("id", DescribedType::Int8),
+            DescribedColumn::new(
+                "span",
+                DescribedType::Undecodable {
+                    pg_type: "interval".to_string(),
+                    reason:  "its text depends on IntervalStyle; cast it in the view".to_string(),
+                },
+            ),
+        ],
+        rows:    Vec::new(),
+    };
+    let message = schema_for_read(&read).unwrap_err().to_string();
+    assert!(message.contains("column `span`"), "{message}");
+    assert!(message.contains("`interval`"), "{message}");
+    assert!(message.contains("IntervalStyle"), "{message}");
+}
+
+/// Of two described columns of one name, the later is typed: it is the one each row holds.
+#[test]
+fn of_two_columns_of_one_name_the_later_is_typed() {
+    let read = DescribedRows {
+        columns: vec![
+            DescribedColumn::new("a", DescribedType::Int4),
+            DescribedColumn::new("a", DescribedType::Text),
+        ],
+        rows:    Vec::new(),
+    };
+    let schema = schema_for_read(&read).unwrap();
+    assert_eq!(schema.fields().len(), 1);
+    assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
+}
+
+/// Each described type travels as the type its values were typed as before it was described.
+#[test]
+fn each_described_type_travels_as_its_values_did() {
+    for (kind, expected) in [
+        (DescribedType::Int2, DataType::Int64),
+        (DescribedType::Int4, DataType::Int64),
+        (DescribedType::Int8, DataType::Int64),
+        (DescribedType::Float4, DataType::Float64),
+        (DescribedType::Float8, DataType::Float64),
+        (DescribedType::Bool, DataType::Boolean),
+        (DescribedType::Numeric(NumericType::Unconstrained), DataType::Utf8),
+        (
+            DescribedType::Numeric(NumericType::Declared {
+                precision: 10,
+                scale:     2,
+            }),
+            DataType::Decimal128(10, 2),
+        ),
+        (DescribedType::Json, DataType::Utf8),
+        (DescribedType::Text, DataType::Utf8),
+    ] {
+        assert_eq!(described_arrow_type(&kind).unwrap(), expected, "{kind:?}");
+    }
 }

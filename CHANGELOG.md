@@ -18,11 +18,26 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **Flight types each column of a read by its PostgreSQL type (embedders, Flight
+  clients).** A described read is typed by its columns' types alone, whatever its rows
+  hold: an integer column is `Int64`, a float `Float64`, a `bool` `Boolean`, a `numeric`
+  as before, and every other column, `json`/`jsonb` and arrays included, `Utf8`. A column
+  that is `null` in every row keeps its type, a `json` column is `Utf8` whatever its
+  values, and a declared view with no rows is registered and served. A declared view with
+  a column of a type Flight does not decode stops the start, naming the view, the column,
+  its type and the cast, whatever its rows hold: the column's type decides, so a column
+  that is `NULL` in every row, or a view with no rows, is refused as well. A `Float64`
+  column serves the `NaN`, `Infinity` and `-Infinity` of a `float4` or `float8`. Every
+  read refuses an array whose element type is not decoded, even an empty one; a `NULL`
+  array reads as `null`. Arrays of a domain are decoded as arrays of its base type.
+  `DescribedColumn` (`fraiseql-db`, re-exported by
+  `fraiseql_arrow::db`) carries a `kind: DescribedType` in place of `numeric`, and is
+  built with `DescribedColumn::new`.
+
 - **A declared Flight view the server cannot serve stops its start; a Flight service is
   built with its caller admission (embedders).** Each `flight_views` entry is read when
-  Flight starts, before any listener binds. A view that cannot be read, or whose row
-  cannot be typed, stops the start with an error naming the view and the reason. A view
-  with no row is not served until restart, and a warning names it.
+  Flight starts, before any listener binds. A view that cannot be read, or that cannot be
+  typed, stops the start with an error naming the view and the reason.
   `FraiseQLFlightService::new`, `new_with_db`, `new_with_cache` and `new_with_auth` take
   an `Arc<dyn CallerAdmission>`; `set_caller_admission` and the `Default` impl are
   removed. `SchemaRegistry::preload_views` and `FraiseQLFlightService::preload_views`

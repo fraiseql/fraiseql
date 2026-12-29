@@ -27,8 +27,8 @@ use crate::{
         RawRows, Writer,
     },
     types::{
-        DatabaseType, DescribedColumn, DescribedRows, JsonbValue, NumericType, PoolMetrics,
-        QueryParam, ReadRouting,
+        DatabaseType, DescribedColumn, DescribedRows, DescribedType, JsonbValue, NumericType,
+        PoolMetrics, QueryParam, ReadRouting,
         sql_hints::{OrderByClause, SqlProjectionHint},
     },
     where_clause::WhereClause,
@@ -1236,9 +1236,21 @@ fn refused_by_name(ty: &Type) -> Option<Refusal> {
         .map(|(_, refusal)| *refusal)
 }
 
+/// The type a value of `ty` is decoded as: a domain's base type, through any number of
+/// domains. A domain's values are its base type's, so they are decoded and refused as that
+/// type's are; [`type_name`] keeps the domain's own name.
+pub(super) fn base_type(ty: &Type) -> &Type {
+    let mut ty = ty;
+    while let Kind::Domain(base) = ty.kind() {
+        ty = base;
+    }
+    ty
+}
+
 /// Why [`decode_cell`] does not decode a cell of `ty`, consulted only for a cell no rung
-/// decoded. An array is refused for its element's reason.
+/// decoded. An array is refused for its element's reason, a domain for its base type's.
 pub(super) fn refusal(ty: &Type) -> Refusal {
+    let ty = base_type(ty);
     if let Some(refusal) = refused_by_name(ty) {
         return refusal;
     }
@@ -1430,90 +1442,206 @@ fn read<'a, T: FromSql<'a>>(ty: &Type, raw: &'a [u8]) -> Option<T> {
     }
 }
 
+/// How a present value of one PostgreSQL type is decoded: the one table [`decode_value`]
+/// decodes a cell by and [`described_type`] describes a column by, so a column is described
+/// as decoded exactly when its cells are.
+///
+/// Each decoder is chosen by `FromSql::accepts` alone, in turn; every `FromSql` here accepts
+/// only its own types, so their order decides no value, only how soon a common type is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decoder {
+    Int2,
+    Int4,
+    Int8,
+    Float8,
+    Text,
+    Bool,
+    Numeric,
+    Uuid,
+    Timestamptz,
+    Timestamp,
+    Date,
+    Time,
+    TimeTz,
+    Enum,
+    Json,
+    Float4,
+    Oid,
+    Char,
+    PgText,
+    Array,
+    Vector,
+}
+
+/// The decoders of one present value, each with the `FromSql::accepts` that chooses it, in
+/// the order they are tried. Every `FromSql` here accepts only its own types, so exactly one
+/// accepts any decoded scalar type (the PostgreSQL suite asserts it for each type it
+/// decodes), and the order decides no value, only how soon a common type is found.
+const SCALAR_DECODERS: &[(Decoder, fn(&Type) -> bool)] = &[
+    // SMALLINT/int2 columns (e.g. `app.mutation_response.http_status`): `i32` does not read
+    // an int2, which once dropped `MutationError`'s `httpStatus` to absent.
+    (Decoder::Int2, <i16 as FromSql<'static>>::accepts),
+    (Decoder::Int4, <i32 as FromSql<'static>>::accepts),
+    (Decoder::Int8, <i64 as FromSql<'static>>::accepts),
+    (Decoder::Float8, <f64 as FromSql<'static>>::accepts),
+    (Decoder::Text, <String as FromSql<'static>>::accepts),
+    (Decoder::Bool, <bool as FromSql<'static>>::accepts),
+    (Decoder::Numeric, <PgNumericText as FromSql<'static>>::accepts),
+    (Decoder::Uuid, <uuid::Uuid as FromSql<'static>>::accepts),
+    (Decoder::Timestamptz, <PgTimestamptzText as FromSql<'static>>::accepts),
+    (Decoder::Timestamp, <PgTimestampText as FromSql<'static>>::accepts),
+    (Decoder::Date, <PgDateText as FromSql<'static>>::accepts),
+    (Decoder::Time, <PgTimeText as FromSql<'static>>::accepts),
+    (Decoder::TimeTz, <PgTimeTzText as FromSql<'static>>::accepts),
+    // ENUM columns (e.g. `app.mutation_response.error_class`): `String` does not read a
+    // custom enum OID, which once dropped `error_class` to absent and left a failed
+    // mutation's typed error arm unreachable (#472).
+    (Decoder::Enum, <PgEnumLabel as FromSql<'static>>::accepts),
+    (Decoder::Json, <serde_json::Value as FromSql<'static>>::accepts),
+    (Decoder::Float4, <f32 as FromSql<'static>>::accepts),
+    (Decoder::Oid, <u32 as FromSql<'static>>::accepts),
+    (Decoder::Char, <i8 as FromSql<'static>>::accepts),
+    (Decoder::PgText, <PgText as FromSql<'static>>::accepts),
+    // pgvector's `vector`, `halfvec`, `sparsevec`, by name. Last, so no other type pays for
+    // the names.
+    (Decoder::Vector, <PgVectorText as FromSql<'static>>::accepts),
+];
+
+/// The scalar decoders that accept `ty`: exactly one for a decoded scalar type, none for an
+/// array or a type that is not decoded.
+#[cfg(feature = "test-postgres")]
+pub(super) fn scalar_decoders_accepting(ty: &Type) -> Vec<Decoder> {
+    SCALAR_DECODERS
+        .iter()
+        .filter(|(_, accepts)| accepts(ty))
+        .map(|(decoder, _)| *decoder)
+        .collect()
+}
+
+/// The decoder of `ty`'s values, or why they are not decoded: the first of
+/// [`SCALAR_DECODERS`] that accepts it, else an array's. An array is decoded when its
+/// element type is, and refused for its element's reason otherwise, whether or not a value
+/// holds any element. A domain is decoded as its [`base_type`].
+fn decoder_for(ty: &Type) -> std::result::Result<Decoder, Refusal> {
+    let ty = base_type(ty);
+    if let Some((decoder, _)) = SCALAR_DECODERS.iter().find(|(_, accepts)| accepts(ty)) {
+        return Ok(*decoder);
+    }
+    match ty.kind() {
+        // An array, not `int2vector` or `oidvector`: those are arrays to the driver, and
+        // refused as system types.
+        Kind::Array(element) if ty.name().starts_with('_') => {
+            decoder_for(element).map(|_| Decoder::Array)
+        },
+        _ => Err(refusal(ty)),
+    }
+}
+
+/// What a column of `ty` is described as: the decoder its cells are decoded by, and a
+/// `numeric`'s precision and scale from `type_modifier`.
+pub(super) fn described_type(ty: &Type, type_modifier: i32) -> DescribedType {
+    match decoder_for(ty) {
+        Ok(Decoder::Int2) => DescribedType::Int2,
+        Ok(Decoder::Int4) => DescribedType::Int4,
+        Ok(Decoder::Int8) => DescribedType::Int8,
+        Ok(Decoder::Float4) => DescribedType::Float4,
+        Ok(Decoder::Float8) => DescribedType::Float8,
+        Ok(Decoder::Bool) => DescribedType::Bool,
+        Ok(Decoder::Numeric) => {
+            DescribedType::Numeric(NumericType::from_type_modifier(type_modifier))
+        },
+        Ok(Decoder::Json | Decoder::Array) => DescribedType::Json,
+        Ok(
+            Decoder::Text
+            | Decoder::Uuid
+            | Decoder::Timestamptz
+            | Decoder::Timestamp
+            | Decoder::Date
+            | Decoder::Time
+            | Decoder::TimeTz
+            | Decoder::Enum
+            | Decoder::Oid
+            | Decoder::Char
+            | Decoder::PgText
+            | Decoder::Vector,
+        ) => DescribedType::Text,
+        Err(refusal) => DescribedType::Undecodable {
+            pg_type: type_name(ty),
+            reason:  refusal.to_string(),
+        },
+    }
+}
+
 /// One present value of `ty`, from its binary form, rendered as `to_jsonb` renders it where
 /// that rendering does not depend on a session setting. A cell and each element of an array
-/// are decoded alike.
-///
-/// Each type is tried in turn; every `FromSql` here accepts only its own types, so their
-/// order decides no value, only how soon a common type is found.
+/// are decoded alike, by [`decoder_for`]'s decoder, a domain's as its [`base_type`]'s.
 ///
 /// # Errors
 ///
-/// The [`refusal`] for a type that is not decoded; for an array, its element's.
+/// The [`refusal`] for a type that is not decoded, or a value its decoder does not read; for
+/// an array, its element's.
 fn decode_value(ty: &Type, raw: &[u8]) -> std::result::Result<serde_json::Value, Refusal> {
-    let value = if let Some(v) = read::<i16>(ty, raw) {
-        // SMALLINT/int2 columns (e.g. `app.mutation_response.http_status`): `i32` does not
-        // read an int2, which once dropped `MutationError`'s `httpStatus` to absent.
-        serde_json::json!(v)
-    } else if let Some(v) = read::<i32>(ty, raw) {
-        serde_json::json!(v)
-    } else if let Some(v) = read::<i64>(ty, raw) {
-        serde_json::json!(v)
-    } else if let Some(v) = read::<f64>(ty, raw) {
-        float_json(v.to_string())
-    } else if let Some(v) = read::<String>(ty, raw) {
-        serde_json::Value::String(v)
-    } else if let Some(v) = read::<bool>(ty, raw) {
-        serde_json::json!(v)
-    } else if let Some(v) = read::<PgNumericText>(ty, raw) {
-        // NUMERIC/DECIMAL — PostgreSQL's exact text (#980), re-parsed as a JSON number so
-        // the value is not forced through an f64 at construction (H35). NaN, Infinity and
+    let ty = base_type(ty);
+    let value = match decoder_for(ty)? {
+        Decoder::Int2 => read::<i16>(ty, raw).map(|v| serde_json::json!(v)),
+        Decoder::Int4 => read::<i32>(ty, raw).map(|v| serde_json::json!(v)),
+        Decoder::Int8 => read::<i64>(ty, raw).map(|v| serde_json::json!(v)),
+        Decoder::Float8 => read::<f64>(ty, raw).map(|v| float_json(v.to_string())),
+        Decoder::Text => read::<String>(ty, raw).map(serde_json::Value::String),
+        Decoder::Bool => read::<bool>(ty, raw).map(serde_json::Value::Bool),
+        // NUMERIC/DECIMAL — PostgreSQL's exact text (#980), re-parsed as a JSON number so the
+        // value is not forced through an f64 at construction (H35). NaN, Infinity and
         // -Infinity are not JSON numbers, and stay strings.
-        let s = v.0;
-        serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::String(s))
-    } else if let Some(v) = read::<uuid::Uuid>(ty, raw) {
+        Decoder::Numeric => read::<PgNumericText>(ty, raw).map(|PgNumericText(s)| {
+            serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::String(s))
+        }),
         // UUID columns (e.g. `app.mutation_response.entity_id`): the hyphenated text (H35).
-        serde_json::Value::String(v.to_string())
-    } else if let Some(PgTimestamptzText(v)) = read::<PgTimestamptzText>(ty, raw) {
+        Decoder::Uuid => {
+            read::<uuid::Uuid>(ty, raw).map(|v| serde_json::Value::String(v.to_string()))
+        },
         // `timestamptz` → RFC 3339 / ISO 8601 text with `+00:00` (H35).
-        serde_json::Value::String(v)
-    } else if let Some(PgTimestampText(v)) = read::<PgTimestampText>(ty, raw) {
-        // `timestamp` (no tz) → a local date-time: `T`, no offset, the fraction in 3, 6 or
-        // 9 digits as the `timestamptz` one. A space before the time is accepted by no
+        Decoder::Timestamptz => read::<PgTimestamptzText>(ty, raw)
+            .map(|PgTimestamptzText(v)| serde_json::Value::String(v)),
+        // `timestamp` (no tz) → a local date-time: `T`, no offset, the fraction in 3, 6 or 9
+        // digits as the `timestamptz` one. A space before the time is accepted by no
         // date-time reader.
-        serde_json::Value::String(v)
-    } else if let Some(PgDateText(v)) = read::<PgDateText>(ty, raw) {
+        Decoder::Timestamp => {
+            read::<PgTimestampText>(ty, raw).map(|PgTimestampText(v)| serde_json::Value::String(v))
+        },
         // `date` → ISO 8601 date text (H35).
-        serde_json::Value::String(v)
-    } else if let Some(v) = read::<PgTimeText>(ty, raw) {
+        Decoder::Date => {
+            read::<PgDateText>(ty, raw).map(|PgDateText(v)| serde_json::Value::String(v))
+        },
         // `time` → PostgreSQL's own text, as the document path carries it.
-        serde_json::Value::String(v.0)
-    } else if let Some(v) = read::<PgTimeTzText>(ty, raw) {
+        Decoder::Time => read::<PgTimeText>(ty, raw).map(|v| serde_json::Value::String(v.0)),
         // `timetz` → PostgreSQL's own text, its zone included.
-        serde_json::Value::String(v.0)
-    } else if let Some(v) = read::<PgEnumLabel>(ty, raw) {
-        // ENUM columns (e.g. `app.mutation_response.error_class`) → their label. `String`
-        // does not read a custom enum OID, which once dropped `error_class` to absent and
-        // left a failed mutation's typed error arm unreachable (#472).
-        serde_json::Value::String(v.0)
-    } else if let Some(v) = read::<serde_json::Value>(ty, raw) {
-        v
-    } else if let Some(v) = read::<f32>(ty, raw) {
-        float_json(v.to_string())
-    } else if let Some(v) = read::<u32>(ty, raw) {
+        Decoder::TimeTz => read::<PgTimeTzText>(ty, raw).map(|v| serde_json::Value::String(v.0)),
+        // ENUM → its label.
+        Decoder::Enum => read::<PgEnumLabel>(ty, raw).map(|v| serde_json::Value::String(v.0)),
+        Decoder::Json => read::<serde_json::Value>(ty, raw),
+        Decoder::Float4 => read::<f32>(ty, raw).map(|v| float_json(v.to_string())),
         // `oid` → its decimal text, a string as `to_jsonb` writes it.
-        serde_json::Value::String(v.to_string())
-    } else if let Some(v) = read::<i8>(ty, raw) {
+        Decoder::Oid => read::<u32>(ty, raw).map(|v| serde_json::Value::String(v.to_string())),
         // `"char"` → its one byte.
-        serde_json::Value::String(char_text(v.to_ne_bytes()[0]))
-    } else if let Some(PgText(v)) = read::<PgText>(ty, raw) {
+        Decoder::Char => {
+            read::<i8>(ty, raw).map(|v| serde_json::Value::String(char_text(v.to_ne_bytes()[0])))
+        },
         // `inet`, `cidr`, `macaddr`, `macaddr8`, `bit`, `varbit`, `pg_lsn`, `xml` → the text
         // PostgreSQL writes.
-        serde_json::Value::String(v)
-    } else {
-        return match ty.kind() {
-            // An array, not `int2vector` or `oidvector`: those are arrays to the driver,
-            // and refused as system types.
-            Kind::Array(element) if ty.name().starts_with('_') => decode_array(element, raw),
-            // pgvector's `vector`, `halfvec`, `sparsevec` → their text, a string as `to_jsonb`
-            // writes it and as a document carrying `embedding::text` holds it. Last, so no
-            // other cell pays for the names.
-            _ => read::<PgVectorText>(ty, raw)
-                .map(|PgVectorText(v)| serde_json::Value::String(v))
-                .ok_or_else(|| refusal(ty)),
-        };
+        Decoder::PgText => read::<PgText>(ty, raw).map(|PgText(v)| serde_json::Value::String(v)),
+        Decoder::Array => {
+            let Kind::Array(element) = ty.kind() else {
+                return Err(refusal(ty));
+            };
+            return decode_array(element, raw);
+        },
+        // pgvector's `vector`, `halfvec`, `sparsevec` → their text, a string as `to_jsonb`
+        // writes it and as a document carrying `embedding::text` holds it.
+        Decoder::Vector => {
+            read::<PgVectorText>(ty, raw).map(|PgVectorText(v)| serde_json::Value::String(v))
+        },
     };
-    Ok(value)
+    value.ok_or_else(|| refusal(ty))
 }
 
 /// A `float4` or `float8` as `to_jsonb` writes it, from Rust's text for it (`v.to_string()`):
@@ -2180,15 +2308,16 @@ impl PostgresAdapter {
         let columns: Vec<DescribedColumn> = statement
             .columns()
             .iter()
-            .map(|column| DescribedColumn {
-                name:    column.name().to_string(),
-                numeric: (*column.type_() == Type::NUMERIC)
-                    .then(|| NumericType::from_type_modifier(column.type_modifier())),
+            .map(|column| {
+                DescribedColumn::new(
+                    column.name(),
+                    described_type(column.type_(), column.type_modifier()),
+                )
             })
             .collect();
         let numerics: Vec<&str> = columns
             .iter()
-            .filter(|column| column.numeric.is_some())
+            .filter(|column| matches!(column.kind, DescribedType::Numeric(_)))
             .map(|column| column.name.as_str())
             .collect();
         let rows =
@@ -2952,3 +3081,7 @@ mod temporal_text_tests;
 #[cfg(test)]
 #[path = "database_float_text_tests.rs"]
 mod float_text_tests;
+
+#[cfg(test)]
+#[path = "database_described_type_tests.rs"]
+mod described_type_tests;

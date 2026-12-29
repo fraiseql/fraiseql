@@ -11,7 +11,7 @@
 
 use async_trait::async_trait;
 /// A raw read's rows and the description of its columns, as an adapter returns them.
-pub use fraiseql_core::db::types::{DescribedColumn, DescribedRows, NumericType};
+pub use fraiseql_core::db::types::{DescribedColumn, DescribedRows, DescribedType, NumericType};
 
 /// Error type for database operations.
 ///
@@ -83,9 +83,10 @@ pub trait ArrowDatabaseAdapter: Send + Sync {
     /// Execute a raw SQL query and return its rows as JSON objects, with each column as the
     /// database described it.
     ///
-    /// A `numeric` column is described with its precision and scale, and each of its cells
-    /// is a JSON string of the digits the database printed: Flight types the column from
-    /// the description, never from a value, so a `numeric` is never a float.
+    /// Flight types each described column from its description, never from a value, so a
+    /// result with no rows is typed too ([`crate::schema_gen::schema_for_read`]). A
+    /// `numeric` column is described with its precision and scale, and each of its cells is
+    /// a JSON string of the digits the database printed, so a `numeric` is never a float.
     /// [`DescribedRows::undescribed`] returns rows typed by their values alone.
     ///
     /// # Errors

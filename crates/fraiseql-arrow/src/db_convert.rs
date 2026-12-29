@@ -130,6 +130,11 @@ fn json_to_arrow_value(json_val: &serde_json::Value, data_type: &DataType) -> Re
             JsonValue::Number(n) => n.as_f64().map(Value::Float).ok_or_else(|| {
                 ArrowFlightError::Conversion(format!("Cannot convert {n} to Float64"))
             }),
+            // A float's NaN and infinities, which a JSON number cannot hold: the strings a
+            // `float4` or `float8` cell decodes to for them, and no other string.
+            JsonValue::String(s) if s == "NaN" => Ok(Value::Float(f64::NAN)),
+            JsonValue::String(s) if s == "Infinity" => Ok(Value::Float(f64::INFINITY)),
+            JsonValue::String(s) if s == "-Infinity" => Ok(Value::Float(f64::NEG_INFINITY)),
             _ => Err(ArrowFlightError::Conversion(format!(
                 "Expected number for Float64, got {json_val}"
             ))),

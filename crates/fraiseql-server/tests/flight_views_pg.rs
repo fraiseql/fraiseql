@@ -12,7 +12,7 @@
 //! --ignored --test-threads=1`.
 
 #![cfg(feature = "arrow")]
-#![allow(clippy::unwrap_used, clippy::expect_used)] // Reason: test code, panics acceptable
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Reason: test code, panics acceptable
 
 use std::sync::Arc;
 
@@ -110,6 +110,9 @@ async fn started_server(
         "CREATE OR REPLACE VIEW p_flight_started_row AS SELECT 1::bigint AS id",
         "CREATE OR REPLACE VIEW p_flight_started_empty AS \
          SELECT 1::bigint AS id WHERE false",
+        // No rows, and a column of a type Flight does not decode.
+        "CREATE OR REPLACE VIEW p_flight_started_undecodable AS \
+         SELECT 1::bigint AS id, '1 day'::interval AS span WHERE false",
         // One row, and no column to type it by.
         "CREATE OR REPLACE VIEW p_flight_started_no_column AS SELECT",
         "DROP VIEW IF EXISTS p_flight_started_absent",
@@ -157,14 +160,29 @@ async fn a_declared_view_the_server_cannot_read_stops_start_before_anything_list
     assert!(bound.flight().is_none(), "Flight does not listen");
 }
 
-/// A declared view whose row cannot be typed stops start, naming the view, before either
-/// listener binds.
+/// A declared view that cannot be typed (it has no column) stops start, naming the view,
+/// before either listener binds.
 #[tokio::test]
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
-async fn a_declared_view_whose_row_cannot_be_typed_stops_start_before_anything_listens() {
+async fn a_declared_view_that_cannot_be_typed_stops_start_before_anything_listens() {
     let (server, bound) = started_server(&["p_flight_started_no_column"]).await;
     let refused = start_outcome(server).await.expect("start stops; it does not serve on");
     assert!(refused.contains("p_flight_started_no_column"), "names the view: {refused}");
+    assert!(bound.http().is_none(), "HTTP does not listen");
+    assert!(bound.flight().is_none(), "Flight does not listen");
+}
+
+/// A declared view with a column of a type Flight does not decode stops start, though it has
+/// no rows: the refusal names the view, the column and its type, before either listener
+/// binds.
+#[tokio::test]
+#[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
+async fn a_declared_view_with_a_column_flight_does_not_decode_stops_start_though_empty() {
+    let (server, bound) = started_server(&["p_flight_started_undecodable"]).await;
+    let refused = start_outcome(server).await.expect("start stops; it does not serve on");
+    assert!(refused.contains("p_flight_started_undecodable"), "names the view: {refused}");
+    assert!(refused.contains("column `span`"), "names the column: {refused}");
+    assert!(refused.contains("`interval`"), "names the type: {refused}");
     assert!(bound.http().is_none(), "HTTP does not listen");
     assert!(bound.flight().is_none(), "Flight does not listen");
 }
@@ -219,15 +237,194 @@ async fn listed_over(flight: std::net::SocketAddr) -> Vec<String> {
 }
 
 /// The declared views are registered before Flight binds its port: its first answer lists
-/// them. A declared view with no row is not served, and start goes on.
+/// them, a declared view with no rows among them.
 #[tokio::test]
 #[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
-async fn flights_first_answer_lists_the_declared_views_and_an_empty_one_is_not_served() {
+async fn flights_first_answer_lists_the_declared_views_an_empty_one_among_them() {
     let (server, bound) = started_server(&["p_flight_started_row", "p_flight_started_empty"]).await;
     let serving = tokio::spawn(server.serve_with_shutdown(std::future::pending()));
     let within = std::time::Duration::from_secs(20);
     let flight = bound.flight_within(within).await.expect("Flight binds its port");
-    assert_eq!(listed_over(flight).await, ["p_flight_started_row"]);
+    let mut listed = listed_over(flight).await;
+    listed.sort_unstable();
+    assert_eq!(listed, ["p_flight_started_empty", "p_flight_started_row"]);
     assert!(bound.http_within(within).await.is_some(), "HTTP listens");
     serving.abort();
+}
+
+/// The Arrow type of each field of `view`'s registered schema, by name.
+fn registered_types(
+    service: &fraiseql_arrow::FraiseQLFlightService,
+    view: &str,
+) -> Vec<(String, fraiseql_arrow::arrow::datatypes::DataType)> {
+    let schema = service.schema_registry().get(view).expect("the view is registered");
+    schema
+        .fields()
+        .iter()
+        .map(|f| (f.name().clone(), f.data_type().clone()))
+        .collect()
+}
+
+/// A declared view is typed by its columns' PostgreSQL types, never by its sampled row: a
+/// view with no rows is registered with its columns, an integer and a `bool` that are null
+/// in the sampled row keep their types, and a `jsonb` column whose sampled value is a
+/// number is `Utf8`.
+#[tokio::test]
+#[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
+async fn a_declared_view_is_typed_by_its_columns_types_never_its_sampled_row() {
+    use fraiseql_arrow::arrow::datatypes::DataType;
+    let pg = adapter().await;
+    for statement in [
+        "CREATE OR REPLACE VIEW p_flight_typed_empty AS \
+         SELECT 1::int4 AS id, 'a'::text AS label WHERE false",
+        "CREATE OR REPLACE VIEW p_flight_typed_nulls AS \
+         SELECT NULL::int4 AS n, NULL::bool AS b, '5'::jsonb AS doc, 47::float8 AS score",
+    ] {
+        pg.execute_raw_query(statement).await.unwrap();
+    }
+    let service =
+        server_service(Arc::clone(&pg), &["p_flight_typed_empty", "p_flight_typed_nulls"])
+            .await
+            .unwrap();
+    for statement in [
+        "DROP VIEW p_flight_typed_empty",
+        "DROP VIEW p_flight_typed_nulls",
+    ] {
+        pg.execute_raw_query(statement).await.unwrap();
+    }
+    assert_eq!(
+        registered_types(&service, "p_flight_typed_empty"),
+        [
+            ("id".to_string(), DataType::Int64),
+            ("label".to_string(), DataType::Utf8)
+        ]
+    );
+    assert_eq!(
+        registered_types(&service, "p_flight_typed_nulls"),
+        [
+            ("b".to_string(), DataType::Boolean),
+            ("doc".to_string(), DataType::Utf8),
+            ("n".to_string(), DataType::Int64),
+            ("score".to_string(), DataType::Float64),
+        ]
+    );
+}
+
+/// A registered view that is emptied reloads: its columns still type it.
+#[tokio::test]
+#[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
+async fn an_emptied_view_reloads_by_its_columns() {
+    let pg = adapter().await;
+    pg.execute_raw_query("CREATE OR REPLACE VIEW p_flight_reload AS SELECT 1::int8 AS id")
+        .await
+        .unwrap();
+    let service = server_service(Arc::clone(&pg), &["p_flight_reload"]).await.unwrap();
+    pg.execute_raw_query(
+        "CREATE OR REPLACE VIEW p_flight_reload AS SELECT 1::int8 AS id WHERE false",
+    )
+    .await
+    .unwrap();
+    let reader = fraiseql_server::arrow::FlightDatabaseAdapter::from_arc(Arc::clone(&pg));
+    let reloaded = service.schema_registry().reload_schema("p_flight_reload", &reader).await;
+    pg.execute_raw_query("DROP VIEW p_flight_reload").await.unwrap();
+    reloaded.expect("an empty view reloads");
+}
+
+/// A `float4` and a `float8` column's `NaN`, `Infinity` and `-Infinity`, read from
+/// PostgreSQL, are typed `Float64` by the description and converted as those floats.
+#[tokio::test]
+#[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
+async fn a_float_columns_nan_and_infinities_are_served_as_floats() {
+    use fraiseql_arrow::{
+        ArrowDatabaseAdapter as _, arrow::datatypes::DataType, convert::Value,
+        db_convert::convert_db_rows_to_arrow, schema_gen::schema_for_read,
+    };
+    let reader = fraiseql_server::arrow::FlightDatabaseAdapter::from_arc(adapter().await);
+    let read = reader
+        .execute_described_query(
+            "SELECT f4, f8 FROM (VALUES ('NaN'::float4, 'NaN'::float8), \
+             ('Infinity', 'Infinity'), ('-Infinity', '-Infinity')) AS v (f4, f8)",
+        )
+        .await
+        .unwrap();
+    let schema = schema_for_read(&read).unwrap();
+    for name in ["f4", "f8"] {
+        assert_eq!(schema.field_with_name(name).unwrap().data_type(), &DataType::Float64);
+    }
+    let rows = convert_db_rows_to_arrow(&read.rows, &schema).unwrap();
+    let floats: Vec<f64> = rows
+        .iter()
+        .flatten()
+        .map(|cell| match cell {
+            Some(Value::Float(v)) => *v,
+            other => panic!("expected a float, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(floats.len(), 6);
+    assert!(floats[0].is_nan() && floats[1].is_nan());
+    assert!(floats[2..4].iter().all(|v| v.is_infinite() && v.is_sign_positive()));
+    assert!(floats[4..6].iter().all(|v| v.is_infinite() && v.is_sign_negative()));
+}
+
+/// A `float8` column holding a whole value beyond an integer's exactness, read from
+/// PostgreSQL, is typed `Float64` and converted to the same bits.
+#[tokio::test]
+#[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
+async fn a_large_whole_float8_is_served_with_the_same_bits() {
+    use fraiseql_arrow::{
+        ArrowDatabaseAdapter as _, arrow::datatypes::DataType, convert::Value,
+        db_convert::convert_db_rows_to_arrow, schema_gen::schema_for_read,
+    };
+    let expected = [1e20, 9_007_199_254_740_994.0, f64::MAX];
+    let reader = fraiseql_server::arrow::FlightDatabaseAdapter::from_arc(adapter().await);
+    let read = reader
+        .execute_described_query(
+            "SELECT f8 FROM (VALUES (1, '1e20'::float8), (2, '9007199254740994'::float8), \
+             (3, '1.7976931348623157e308'::float8)) AS v (n, f8) ORDER BY n",
+        )
+        .await
+        .unwrap();
+    let schema = schema_for_read(&read).unwrap();
+    assert_eq!(schema.field_with_name("f8").unwrap().data_type(), &DataType::Float64);
+    let rows = convert_db_rows_to_arrow(&read.rows, &schema).unwrap();
+    for (row, v) in rows.iter().zip(expected) {
+        match row[0] {
+            Some(Value::Float(got)) => assert_eq!(got.to_bits(), v.to_bits(), "{v}"),
+            ref other => panic!("{v}: expected a float, got {other:?}"),
+        }
+    }
+    assert_eq!(rows.len(), expected.len());
+}
+
+/// A declared view with a column that is an array of a domain starts Flight, and its row is
+/// read and converted as an array of the domain's base type is.
+#[tokio::test]
+#[ignore = "needs DATABASE_URL; run by the Dagger integration leg"]
+async fn a_declared_view_with_an_array_of_a_domain_starts_and_serves_its_row() {
+    use fraiseql_arrow::{
+        ArrowDatabaseAdapter as _, db_convert::convert_db_rows_to_arrow,
+        schema_gen::schema_for_read,
+    };
+    let pg = adapter().await;
+    for statement in [
+        "DO $$ BEGIN CREATE DOMAIN p_flight_posint AS int4 CHECK (VALUE > 0); \
+         EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "CREATE OR REPLACE VIEW p_flight_domain_array AS \
+         SELECT 1::bigint AS id, ARRAY[5, 7]::p_flight_posint[] AS ns",
+    ] {
+        pg.execute_raw_query(statement).await.unwrap();
+    }
+    let service = server_service(Arc::clone(&pg), &["p_flight_domain_array"]).await;
+    let reader = fraiseql_server::arrow::FlightDatabaseAdapter::from_arc(Arc::clone(&pg));
+    let read = reader.execute_described_query("SELECT id, ns FROM p_flight_domain_array").await;
+    pg.execute_raw_query("DROP VIEW p_flight_domain_array").await.unwrap();
+
+    let service = service.expect("a view with an array of a domain starts Flight");
+    let registered = registered_types(&service, "p_flight_domain_array");
+    assert!(registered.iter().any(|(name, _)| name == "ns"), "{registered:?}");
+    let read = read.expect("the row is read");
+    assert_eq!(read.rows[0].get("ns"), Some(&serde_json::json!([5, 7])));
+    let schema = schema_for_read(&read).unwrap();
+    let rows = convert_db_rows_to_arrow(&read.rows, &schema).unwrap();
+    assert_eq!(rows.len(), 1, "the row is served");
 }

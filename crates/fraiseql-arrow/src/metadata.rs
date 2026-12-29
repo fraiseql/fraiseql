@@ -46,11 +46,11 @@ struct VersionedSchema {
     created_at: Timestamp,
 }
 
-/// Infer a view's Arrow schema from a sample of its rows.
+/// A view's Arrow schema, from a sample read of it.
 ///
-/// Typed by the one inference [`crate::schema_gen::schema_for_read`] the `do_get` paths use,
-/// so the schema a view is registered with cannot drift from them (H37): a `numeric` column
-/// is typed by its description, never by a sampled value.
+/// Typed by the one function [`crate::schema_gen::schema_for_read`] the `do_get` paths use,
+/// so the schema a view is registered with cannot drift from them (H37): each described
+/// column by its PostgreSQL type, never by a sampled value, so an empty view is typed too.
 fn infer_schema_from_sample(view_name: &str, sample: &DescribedRows) -> Result<Arc<Schema>> {
     let schema = crate::schema_gen::schema_for_read(sample)?;
     if schema.fields().is_empty() {
@@ -212,7 +212,8 @@ impl SchemaRegistry {
     /// # Errors
     ///
     /// Returns [`ArrowFlightError::SchemaNotFound`] if the sample query fails or returns no
-    /// columns.
+    /// columns, and an error if a column cannot be typed (a type that is not decoded, or, from
+    /// an adapter that does not describe its reads, a view with no rows).
     ///
     /// # Copy-on-Write Safety
     ///
@@ -234,32 +235,26 @@ impl SchemaRegistry {
             ))
         })?;
 
-        if !sample.rows.is_empty() {
-            let new_schema = infer_schema_from_sample(view_name, &sample)?;
+        // Typed by its description, so an empty view reloads too.
+        let new_schema = infer_schema_from_sample(view_name, &sample)?;
 
-            // Atomically update with new version
-            let new_version = self.version_counter.fetch_add(1, AtomicOrdering::SeqCst);
-            let versioned = VersionedSchema {
-                schema:     new_schema,
-                version:    new_version,
-                created_at: Timestamp::now(),
-            };
+        // Atomically update with new version
+        let new_version = self.version_counter.fetch_add(1, AtomicOrdering::SeqCst);
+        let versioned = VersionedSchema {
+            schema:     new_schema,
+            version:    new_version,
+            created_at: Timestamp::now(),
+        };
 
-            self.schemas.insert(view_name.to_string(), versioned);
+        self.schemas.insert(view_name.to_string(), versioned);
 
-            info!(
-                view = %view_name,
-                version = new_version,
-                "Schema reloaded successfully"
-            );
+        info!(
+            view = %view_name,
+            version = new_version,
+            "Schema reloaded successfully"
+        );
 
-            Ok(new_version)
-        } else {
-            Err(ArrowFlightError::SchemaNotFound(format!(
-                "View {} is empty, cannot infer schema",
-                view_name
-            )))
-        }
+        Ok(new_version)
     }
 
     /// Reload every **registered** schema from the database (safe for running queries).
@@ -404,18 +399,18 @@ impl SchemaRegistry {
         self.register("ta_users", ta_users_schema);
     }
 
-    /// Register exactly `views`, each typed by sampling one of its rows.
+    /// Register exactly `views`, each typed by its columns' description.
     ///
-    /// The sample reads the view by the same quoted name the `OptimizedView` ticket reads
-    /// it by, so a registered name is one that ticket can serve. A view with no row to type
-    /// it from is not registered, and is not served until the registry is filled again (on
-    /// `fraiseql-server`, until restart); it is logged. Returns the names registered, in
-    /// `views` order.
+    /// Each view is read by the same quoted name the `OptimizedView` ticket reads it by, so a
+    /// registered name is one that ticket can serve. Its columns are typed by their
+    /// PostgreSQL types ([`crate::schema_gen::schema_for_read`]), so a view with no rows is
+    /// registered and served too. Returns the names registered, in `views` order.
     ///
     /// # Errors
     ///
-    /// [`ArrowFlightError::UnservableView`], naming the first view that cannot be read or
-    /// whose row cannot be typed. Nothing after it is registered.
+    /// [`ArrowFlightError::UnservableView`], naming the first view that cannot be read, or
+    /// that has a column whose type is not decoded (naming the column, its type and the
+    /// cast), or that cannot otherwise be typed. Nothing after it is registered.
     pub async fn preload_views(
         &self,
         db_adapter: &dyn ArrowDatabaseAdapter,
@@ -433,15 +428,8 @@ impl SchemaRegistry {
                 .execute_described_query(&sample)
                 .await
                 .map_err(|e| unservable(view, format!("cannot read it: {e}")))?;
-            if read.rows.is_empty() {
-                tracing::warn!(
-                    view = %view,
-                    "flight_views: the view has no row to type it from; not served until restart"
-                );
-                continue;
-            }
             let schema = infer_schema_from_sample(view, &read)
-                .map_err(|e| unservable(view, format!("cannot type its row: {e}")))?;
+                .map_err(|e| unservable(view, format!("cannot type it: {e}")))?;
             self.register(view.clone(), schema);
             registered.push(view.clone());
         }
