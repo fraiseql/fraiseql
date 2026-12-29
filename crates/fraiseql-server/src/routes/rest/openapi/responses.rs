@@ -42,13 +42,10 @@ impl OpenApiGenerator<'_> {
                                         }
                                     }
                                     // #873.3: no `links` object here. `build_query_response`
-                                    // emits `data` + `meta` and nothing else — the
-                                    // `build_offset_links`/`build_cursor_links` helpers that
-                                    // would populate it belong to `RestResponseFormatter`,
-                                    // which has no production caller. Documenting a member
-                                    // that is never present is what sent clients looking for
-                                    // it. A relay route's page does carry them: see
-                                    // `relay_page::envelope`.
+                                    // emits `data` + `meta` and nothing else, and documenting
+                                    // a member that is never present is what sent clients
+                                    // looking for it. A relay route's page does carry links:
+                                    // see `relay_page::envelope`.
                                 }
                     });
                     let envelope = if is_relay {

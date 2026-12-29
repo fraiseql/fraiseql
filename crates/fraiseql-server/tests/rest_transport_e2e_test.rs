@@ -14,7 +14,10 @@ use axum::body::Body;
 use fraiseql_core::{
     db::types::JsonbValue,
     runtime::Executor,
-    schema::{ArgumentDefinition, FieldType, MutationDefinition, MutationOperation, RestConfig},
+    schema::{
+        ArgumentDefinition, DeleteResponse, FieldType, MutationDefinition, MutationOperation,
+        RestConfig,
+    },
 };
 use fraiseql_server::routes::{
     graphql::AppState,
@@ -1503,5 +1506,64 @@ mod cache_visibility {
         )
         .await;
         assert_eq!(value, "no-store");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The response semantics a served route answers with
+// ---------------------------------------------------------------------------
+
+/// A read carries an `ETag` while `[rest] etag` is on, its default, and none once it is off.
+#[tokio::test]
+async fn a_read_carries_an_etag_only_while_etag_is_on() {
+    let user = json!({"pk_user_id": 42, "name": "Alice", "email": "alice@test.com"});
+    for etag in [true, false] {
+        let adapter =
+            FailingAdapter::new().with_response("v_user", vec![JsonbValue::new(user.clone())]);
+        let mut schema = build_rest_schema();
+        schema.rest_config.as_mut().unwrap().etag = etag;
+        let router = build_router(adapter, schema);
+
+        let (status, headers, _json) = send_get(&router, "/rest/v1/users/42").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers.contains_key("etag"), etag, "etag = {etag}: {headers:?}");
+    }
+}
+
+/// With `delete_response = "entity"`, a DELETE sent without `Prefer` answers `200` with the
+/// deleted entity, and applies no preference.
+#[tokio::test]
+async fn a_delete_answers_its_entity_when_the_config_asks_for_it() {
+    let entity = json!({"pk_user_id": 42, "name": "Alice", "email": "alice@test.com"});
+    let adapter = FailingAdapter::new().with_function_response(
+        "fn_delete_user",
+        mutation_success_row_with_id(entity, "00000000-0000-0000-0000-000000000042"),
+    );
+    let mut schema = build_rest_schema();
+    schema.rest_config.as_mut().unwrap().delete_response = DeleteResponse::Entity;
+    let router = build_router(adapter, schema);
+
+    let (status, headers, body) = send_delete(&router, "/rest/v1/users/42").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key("preference-applied"), "{headers:?}");
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["name"], "Alice");
+}
+
+/// A method a resource does not serve is answered `405`, with `Allow` naming the methods it
+/// does.
+#[tokio::test]
+async fn a_method_a_resource_does_not_serve_is_405_with_allow() {
+    let router = build_router(FailingAdapter::new(), build_rest_schema());
+
+    let (status, headers, _body) = send_post(&router, "/rest/v1/users/42", json!({})).await;
+
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let allow = headers.get("allow").map(|v| v.to_str().unwrap().to_string());
+    let allow = allow.unwrap_or_default();
+    for method in ["GET", "DELETE"] {
+        assert!(allow.contains(method), "Allow: {allow:?}");
     }
 }

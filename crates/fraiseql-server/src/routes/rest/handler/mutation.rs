@@ -191,8 +191,7 @@ impl RestHandler<'_> {
             StatusCode::from_u16(resolved.route.success_status).unwrap_or(StatusCode::CREATED);
 
         // #873.3: `Location` on a 201, which the served OpenAPI documents as a response
-        // header on every POST and which no live path emitted. `RestResponseFormatter`
-        // built it correctly and had no production caller.
+        // header on every POST.
         //
         // Emitted only when the created entity actually carries an id: a `Location`
         // pointing at a URL that does not resolve is worse than none at all.

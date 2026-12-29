@@ -878,15 +878,10 @@ impl RestHandler<'_> {
             &["Accept", "Prefer"],
         );
 
-        // #873.3: `RestConfig::etag` finally has a consumer on the live path.
-        //
-        // It defaults to `true` and is documented as enabling "`ETag` / `If-None-Match`
+        // #873.3: `RestConfig::etag`, `true` by default, enables "`ETag` / `If-None-Match`
         // conditional response support", and the served OpenAPI documents a `304` on
-        // single-resource GET — but `RestResponseFormatter`, which implements all of it,
-        // had no production caller. No `ETag` was ever emitted, so a client following
-        // the published contract had nothing to store and re-transferred the full body
-        // on every poll; and an operator setting `etag = false` to turn the feature off
-        // observed no change, because it had never been on.
+        // single-resource GET: a client stores the `ETag` and revalidates with it instead
+        // of re-transferring the body, and `etag = false` turns both off.
         //
         // Computed over the final body — after embeddings — so two responses share an
         // `ETag` only when they are byte-identical.

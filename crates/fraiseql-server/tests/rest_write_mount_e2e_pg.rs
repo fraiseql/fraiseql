@@ -762,11 +762,9 @@ async fn a_lenient_handling_preference_does_not_excuse_a_malformed_parameter() {
 }
 
 /// #873.3: `RestConfig::etag` defaults to `true`, and the served document promises a
-/// `304` on GET — so an `ETag` must be emitted and `If-None-Match` must be honoured.
-///
-/// `RestResponseFormatter` implemented all of it and had no production caller, so no
-/// `ETag` was ever returned: a client implementing the documented conditional-GET cache
-/// had nothing to store and re-transferred the whole payload on every poll.
+/// `304` on GET — so an `ETag` must be emitted and `If-None-Match` must be honoured: a
+/// client implementing the documented conditional-GET cache stores the `ETag` and
+/// revalidates with it instead of re-transferring the whole payload.
 #[tokio::test]
 async fn a_get_emits_an_etag_and_honours_if_none_match() {
     let Some(rig) = rig_with_writes().await else {

@@ -34,6 +34,12 @@ disagreed, and the promise was the part that was wrong.
   `fraiseql_arrow::db`) carries a `kind: DescribedType` in place of `numeric`, and is
   built with `DescribedColumn::new`.
 
+- **`RestResponseFormatter` is removed (embedders).** No route used it: the REST
+  handlers answer their own status codes, `ETag`, `Location`, `Prefer` and pagination
+  `meta`. `fraiseql_server::routes::rest::response::RestResponseFormatter` and
+  `RestError::method_not_allowed` are gone; a method a route does not serve is answered
+  `405` with `Allow` by the router.
+
 - **A declared Flight view the server cannot serve stops its start; a Flight service is
   built with its caller admission (embedders).** Each `flight_views` entry is read when
   Flight starts, before any listener binds. A view that cannot be read, or that cannot be
