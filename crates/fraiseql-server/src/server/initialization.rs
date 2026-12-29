@@ -1585,9 +1585,8 @@ pub fn tenant_isolation_declaration_check(
 /// The adapter is unwrapped from its `Arc` when this is its only handle and cloned
 /// otherwise. A `DatabaseAdapter + Clone` is a pool handle — `PostgresAdapter` clones
 /// share one `deadpool` `Pool` — so the clone costs a refcount bump, and the arrow
-/// path genuinely holds a second handle: `main.rs` passes the same adapter to
-/// `create_flight_service`. The previous `Arc::into_inner(...).expect(...)` would have
-/// panicked at boot there.
+/// path genuinely holds a second handle: `boot.rs` passes the same adapter to
+/// `FlightParts`, so `Arc::into_inner(...).expect(...)` would panic at boot there.
 ///
 /// # Errors
 ///

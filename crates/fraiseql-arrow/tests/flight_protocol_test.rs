@@ -153,7 +153,8 @@ fn listed_view(path: &str) -> String {
 /// `list_flights` enumerates the four built-in views to a caller with a session.
 #[tokio::test]
 async fn test_list_flights_enumerates_four_default_views() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let result = service
         .list_flights(authorized(Criteria {
             expression: vec![].into(),
@@ -183,7 +184,8 @@ async fn test_list_flights_enumerates_four_default_views() {
 /// Without a session, every metadata call is refused `Unauthenticated`, as `do_get` is.
 #[tokio::test]
 async fn test_metadata_calls_without_a_session_are_refused() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "va_orders".to_string(),
         filter:   None,
@@ -234,7 +236,8 @@ async fn test_metadata_calls_without_a_session_are_refused() {
 /// a shape the data stream never emits. It certified the defect.
 #[tokio::test]
 async fn test_get_schema_for_graphql_query_is_unimplemented() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::GraphQLQuery {
         query:     "{ users { id name } }".to_string(),
         variables: None,
@@ -253,7 +256,8 @@ async fn test_get_schema_for_graphql_query_is_unimplemented() {
 /// concrete 8-field schema for a stream the server cannot produce.
 #[tokio::test]
 async fn test_get_schema_for_observer_events_is_unimplemented() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::ObserverEvents {
         entity_type: "Order".to_string(),
         start_date:  None,
@@ -273,7 +277,8 @@ async fn test_get_schema_for_observer_events_is_unimplemented() {
 /// `get_schema` for an `OptimizedView` ticket returns the registered Arrow schema.
 #[tokio::test]
 async fn test_get_schema_for_optimized_view_returns_schema() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "va_orders".to_string(),
         filter:   None,
@@ -289,7 +294,8 @@ async fn test_get_schema_for_optimized_view_returns_schema() {
 /// `get_schema` for a `BulkExport` ticket returns `Unimplemented` naming `do_get`.
 #[tokio::test]
 async fn test_get_schema_bulk_export_returns_informative_error() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::BulkExport {
         table:  "ta_orders".to_string(),
         filter: None,
@@ -315,7 +321,8 @@ async fn test_get_schema_bulk_export_returns_informative_error() {
 /// `get_flight_info` for `BulkExport` must return the exact same message as `get_schema`.
 #[tokio::test]
 async fn test_get_flight_info_bulk_export_message_matches_get_schema() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::BulkExport {
         table:  "ta_orders".to_string(),
         filter: None,
@@ -348,7 +355,8 @@ async fn test_get_flight_info_bulk_export_message_matches_get_schema() {
 /// `PollInfo`: `flight_descriptor = None` (signals done) and `progress = 1.0`.
 #[tokio::test]
 async fn test_poll_flight_info_returns_completed_poll_info() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "va_orders".to_string(),
         filter:   None,
@@ -379,7 +387,8 @@ async fn test_poll_flight_info_returns_completed_poll_info() {
 /// `poll_flight_info` for an unknown view must propagate `NotFound`.
 #[tokio::test]
 async fn test_poll_flight_info_unknown_view_returns_not_found() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "no_such_view".to_string(),
         filter:   None,
@@ -403,7 +412,7 @@ async fn test_poll_flight_info_unknown_view_returns_not_found() {
 /// `list_actions` advertises all four documented admin actions.
 #[tokio::test]
 async fn test_list_actions_includes_all_admin_actions() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
     let mut stream = service.list_actions(Request::new(Empty {})).await.unwrap().into_inner();
 
     let mut types: Vec<String> = Vec::new();
@@ -432,9 +441,9 @@ async fn test_list_actions_includes_all_admin_actions() {
 /// Targets `ta_users` (all-Utf8 schema) to avoid unsupported timestamp conversion.
 #[tokio::test]
 async fn test_do_get_optimized_view_streams_arrow_data() {
-    let mut service =
-        FraiseQLFlightService::new_with_db(Arc::new(MockAdapter)).with_session_secret(TEST_SECRET);
-    service.set_caller_admission(Arc::new(ClaimsAdmission));
+    let service =
+        FraiseQLFlightService::new_with_db(Arc::new(MockAdapter), Arc::new(ClaimsAdmission))
+            .with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "ta_users".to_string(),
         filter:   None,
@@ -460,8 +469,8 @@ async fn test_do_get_optimized_view_streams_arrow_data() {
 /// `do_get` with an unknown view name must return `Status::not_found`.
 #[tokio::test]
 async fn test_do_get_unknown_view_returns_not_found() {
-    let mut service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
-    service.set_caller_admission(Arc::new(ClaimsAdmission));
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "does_not_exist".to_string(),
         filter:   None,
@@ -486,7 +495,8 @@ async fn test_do_get_unknown_view_returns_not_found() {
 /// `do_get` without an Authorization header must return an authentication error.
 #[tokio::test]
 async fn test_do_get_without_auth_returns_error() {
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let ticket = FlightTicket::OptimizedView {
         view:     "va_orders".to_string(),
         filter:   None,
@@ -523,7 +533,8 @@ async fn test_do_get_without_auth_returns_error() {
 async fn every_metadata_call_sends_a_schema_the_reference_decoder_reads() {
     use fraiseql_arrow::arrow::datatypes::Schema;
 
-    let service = FraiseQLFlightService::new().with_session_secret(TEST_SECRET);
+    let service =
+        FraiseQLFlightService::new(Arc::new(ClaimsAdmission)).with_session_secret(TEST_SECRET);
     let registered = service.schema_registry().get("va_orders").unwrap();
     let descriptor = || {
         descriptor_for_ticket(&FlightTicket::OptimizedView {

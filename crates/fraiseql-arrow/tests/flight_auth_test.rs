@@ -6,13 +6,15 @@
 //! These tests verify that all RPC methods require valid session tokens
 //! from the handshake phase, and that scope-based access control works.
 
+use std::sync::Arc;
+
 use arrow_flight::{Action, Ticket, flight_service_server::FlightService};
 use fraiseql_arrow::{
     flight_server::FraiseQLFlightService,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
     ticket::FlightTicket,
 };
-use fraiseql_core::security::auth_middleware::AuthenticatedUser;
+use fraiseql_core::security::{ClaimsAdmission, auth_middleware::AuthenticatedUser};
 use tonic::Request;
 
 /// Create a test authenticated user for testing.
@@ -76,28 +78,28 @@ fn create_test_session_token(user: &AuthenticatedUser) -> String {
 /// Test basic service setup
 #[test]
 fn test_service_with_auth_validator_configured() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
     assert!(!service.has_executor());
 }
 
 /// Test dev mode without validator
 #[tokio::test]
 async fn test_handshake_without_validator_allows_dev_mode() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
     assert!(service.executor().is_none());
 }
 
 /// Test service can be created with auth
 #[test]
 fn test_service_oidc_validator_setter() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
     assert!(!service.is_authenticated());
 }
 
 /// Test `do_get` requires authorization header.
 #[tokio::test]
 async fn test_do_get_without_authorization_header() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     // Create a valid ticket
     let ticket = FlightTicket::OptimizedView {
@@ -134,7 +136,7 @@ async fn test_do_get_without_authorization_header() {
 #[tokio::test]
 async fn test_do_get_with_invalid_session_token() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         // Create a valid ticket
         let ticket = FlightTicket::OptimizedView {
@@ -178,7 +180,7 @@ async fn test_do_get_with_expired_session_token() {
     use serde::{Deserialize, Serialize};
 
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         // Create an EXPIRED token
         #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,7 +252,7 @@ async fn test_do_get_with_expired_session_token() {
 #[tokio::test]
 async fn test_authenticated_do_get_with_valid_session_token() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         // Create a valid test user and session token
         let user = create_test_user("user-123", vec!["user", "read"]);
@@ -298,7 +300,7 @@ async fn test_authenticated_do_get_with_valid_session_token() {
 /// Test `do_action` `HealthCheck` requires auth.
 #[tokio::test]
 async fn test_do_action_health_check_without_auth() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     let action = Action {
         r#type: "HealthCheck".to_string(),
@@ -321,7 +323,7 @@ async fn test_do_action_health_check_without_auth() {
 #[tokio::test]
 async fn test_do_action_health_check_with_valid_token() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         let user = create_test_user("user-123", vec!["user"]);
         let session_token = create_test_session_token(&user);
@@ -350,7 +352,7 @@ async fn test_do_action_health_check_with_valid_token() {
 #[tokio::test]
 async fn test_do_action_clear_cache_without_admin_scope() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         let user = create_test_user("user-123", vec!["user", "read"]); // NO "admin" scope
         let session_token = create_test_session_token(&user);
@@ -383,7 +385,7 @@ async fn test_do_action_clear_cache_without_admin_scope() {
 #[tokio::test]
 async fn test_do_action_clear_cache_with_admin_scope() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         let user = create_test_user("user-123", vec!["user", "admin"]); // Has "admin" scope
         let session_token = create_test_session_token(&user);
@@ -412,7 +414,7 @@ async fn test_do_action_clear_cache_with_admin_scope() {
 #[tokio::test]
 async fn test_do_action_refresh_schema_registry_without_admin_scope() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         let user = create_test_user("user-123", vec!["user"]); // NO "admin" scope
         let session_token = create_test_session_token(&user);
@@ -444,7 +446,7 @@ async fn test_do_action_refresh_schema_registry_without_admin_scope() {
 #[tokio::test]
 async fn test_do_action_refresh_schema_registry_with_admin_scope() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         let user = create_test_user("user-123", vec!["admin"]); // Has "admin" scope
         let session_token = create_test_session_token(&user);
@@ -475,7 +477,7 @@ async fn test_security_context_created_for_authenticated_query() {
     use arrow_flight::flight_service_server::FlightService;
 
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         let user = create_test_user("user-789", vec!["user", "read"]);
         let session_token = create_test_session_token(&user);
@@ -539,7 +541,7 @@ async fn test_multiple_users_have_separate_contexts() {
     use arrow_flight::flight_service_server::FlightService;
 
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
         // User 1: Regular user
         let user1 = create_test_user("user-1", vec!["user"]);

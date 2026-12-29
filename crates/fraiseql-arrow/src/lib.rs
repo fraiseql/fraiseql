@@ -48,7 +48,8 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let service = FraiseQLFlightService::new();
+//!     let admission = std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission);
+//!     let service = FraiseQLFlightService::new(admission);
 //!     let addr = "0.0.0.0:50051".parse()?;
 //!
 //!     Server::builder()

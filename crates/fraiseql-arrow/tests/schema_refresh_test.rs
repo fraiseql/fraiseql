@@ -4,15 +4,18 @@
 //! safe runtime schema reloading without disrupting running queries.
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
+use std::sync::Arc;
+
 use arrow_flight::{Action, flight_service_client::FlightServiceClient};
 use fraiseql_arrow::flight_server::FraiseQLFlightService;
+use fraiseql_core::security::ClaimsAdmission;
 use tonic::transport::{Endpoint, Server};
 
 /// Start a test Flight server on a random available port.
 ///
 /// Returns the server address (e.g., "<http://127.0.0.1:12345>").
 async fn start_test_server() -> Result<String, Box<dyn std::error::Error>> {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;

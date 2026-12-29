@@ -7,6 +7,8 @@
 //! separate test files with feature gates.
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::print_stderr)] // Reason: test code, panics are acceptable
 
+use std::sync::Arc;
+
 use arrow::datatypes::Schema;
 use arrow_flight::{FlightDescriptor, Ticket, flight_service_client::FlightServiceClient};
 use fraiseql_arrow::{
@@ -14,6 +16,7 @@ use fraiseql_arrow::{
     flight_server::FraiseQLFlightService,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use tonic::transport::{Endpoint, Server};
 
 const TEST_FLIGHT_SECRET: &str = "flight-test-session-secret-for-integration-tests";
@@ -60,7 +63,7 @@ fn create_test_session_token() -> String {
 ///
 /// Must be called within a `temp_env::async_with_vars` block that sets `FLIGHT_SESSION_SECRET`.
 async fn start_test_server() -> Result<String, Box<dyn std::error::Error>> {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     // Use port 0 to get a random available port
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -297,7 +300,7 @@ async fn test_do_get_ta_users_returns_data() {
 
 #[tokio::test]
 async fn test_ta_orders_schema_has_correct_fields() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     // Verify ta_orders schema is registered
     let schema = service.schema_registry().get("ta_orders").expect("ta_orders schema not found");
@@ -313,7 +316,7 @@ async fn test_ta_orders_schema_has_correct_fields() {
 
 #[tokio::test]
 async fn test_ta_users_schema_has_correct_fields() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     // Verify ta_users schema is registered
     let schema = service.schema_registry().get("ta_users").expect("ta_users schema not found");

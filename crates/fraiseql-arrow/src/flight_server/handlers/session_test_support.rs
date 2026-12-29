@@ -10,9 +10,17 @@ use crate::flight_server::FraiseQLFlightService;
 /// The session secret every test service holds.
 pub const SECRET: &str = "flight-test-session-secret";
 
-/// A service holding [`SECRET`], with the library's default views.
+/// A service holding [`SECRET`], with the library's default views, whose sessions' users
+/// are admitted by their token's claims alone.
 pub fn service() -> FraiseQLFlightService {
-    FraiseQLFlightService::new().with_session_secret(SECRET)
+    service_admitting(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission))
+}
+
+/// [`service`], its sessions' users admitted by `admission`.
+pub fn service_admitting(
+    admission: std::sync::Arc<dyn fraiseql_core::security::CallerAdmission>,
+) -> FraiseQLFlightService {
+    FraiseQLFlightService::new(admission).with_session_secret(SECRET)
 }
 
 /// A session token signed with [`SECRET`], valid for five minutes.

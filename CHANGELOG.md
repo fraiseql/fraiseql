@@ -18,6 +18,24 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A declared Flight view the server cannot serve stops its start; a Flight service is
+  built with its caller admission (embedders).** Each `flight_views` entry is read when
+  Flight starts, before any listener binds. A view that cannot be read, or whose row
+  cannot be typed, stops the start with an error naming the view and the reason. A view
+  with no row is not served until restart, and a warning names it.
+  `FraiseQLFlightService::new`, `new_with_db`, `new_with_cache` and `new_with_auth` take
+  an `Arc<dyn CallerAdmission>`; `set_caller_admission` and the `Default` impl are
+  removed. `SchemaRegistry::preload_views` and `FraiseQLFlightService::preload_views`
+  return a `Result`, refusing with the new `ArrowFlightError::UnservableView`. On
+  `fraiseql-server`, `arrow::FlightParts` replaces `arrow::create_flight_service` and
+  `arrow::register_flight_views`: the server builds its Flight service when Flight starts,
+  with the server's admission, and registers `flight_views` there.
+  **Migration:** fix or remove the view; start names it. An embedder passes the admission
+  to the constructor (`fraiseql_core::security::ClaimsAdmission` for a service that
+  resolves no identity). Where `create_flight_service` and `register_flight_views` were
+  called, build `FlightParts::over_postgres(adapter, secret, upload_tables, views)` and
+  call `into_service(admission)`.
+
 - **Fact-table result caching is removed, with a mutation's `invalidates_fact_tables`.**
   The compiler refuses a mutation that lists fact tables in `invalidates_fact_tables`
   (`E-SCHEMA-RETIRED`, naming the mutation); an empty list is taken. The compiled schema

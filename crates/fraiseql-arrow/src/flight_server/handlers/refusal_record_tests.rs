@@ -14,7 +14,7 @@ use tonic::Request;
 
 use super::{
     SessionGate,
-    session_test_support::{SECRET, authorized, service, session_token},
+    session_test_support::{SECRET, authorized, service, service_admitting, session_token},
 };
 use crate::flight_server::{CallRefusal, CallerAddress, Credential, FraiseQLFlightService};
 
@@ -184,8 +184,7 @@ async fn a_session_whose_source_has_ended_is_recorded_as_its_principal() {
 
 #[tokio::test]
 async fn a_denied_identity_is_recorded_as_its_principal() {
-    let mut svc = service();
-    svc.set_caller_admission(Arc::new(Resolves(Some(Unresolved::Denied))));
+    let svc = service_admitting(Arc::new(Resolves(Some(Unresolved::Denied))));
     let (svc, recorded) = recording(svc);
     let request = from(authorized(()), "192.0.2.66");
     let gate = SessionGate::for_call(&svc, &request);
@@ -202,8 +201,7 @@ async fn a_denied_identity_is_recorded_as_its_principal() {
 
 #[tokio::test]
 async fn an_identity_that_cannot_be_resolved_is_recorded_as_its_principal() {
-    let mut svc = service();
-    svc.set_caller_admission(Arc::new(Resolves(Some(Unresolved::Unavailable))));
+    let svc = service_admitting(Arc::new(Resolves(Some(Unresolved::Unavailable))));
     let (svc, recorded) = recording(svc);
     let request = from(authorized(()), "192.0.2.67");
     let gate = SessionGate::for_call(&svc, &request);
@@ -221,32 +219,12 @@ async fn an_identity_that_cannot_be_resolved_is_recorded_as_its_principal() {
 /// The control: an admitted call, resolved, records nothing.
 #[tokio::test]
 async fn an_admitted_call_records_nothing() {
-    let mut svc = service();
-    svc.set_caller_admission(Arc::new(Resolves(None)));
+    let svc = service_admitting(Arc::new(Resolves(None)));
     let (svc, recorded) = recording(svc);
     let request = from(authorized(()), "192.0.2.68");
     let gate = SessionGate::for_call(&svc, &request);
     gate.admit_principal(&session_token()).await.unwrap();
     assert_eq!(taken(&recorded), []);
-}
-
-/// A service the server gave no admission runs no session-authenticated call: refused as
-/// an identity that cannot be resolved, recorded as its user's.
-#[tokio::test]
-async fn a_service_without_admission_refuses_the_call_as_its_user() {
-    let (svc, recorded) = recording(service());
-    let request = from(authorized(()), "192.0.2.69");
-    let gate = SessionGate::for_call(&svc, &request);
-    let refusal = gate.admit_principal(&session_token()).await.unwrap_err();
-    assert_eq!(refusal.code(), tonic::Code::Unavailable);
-    assert_eq!(
-        taken(&recorded),
-        [(
-            CallRefusal::IdentityUnavailable,
-            "192.0.2.69".to_string(),
-            Some("flight-test".to_string())
-        )]
-    );
 }
 
 /// Without the server's address, a call comes from its transport peer, and from `unknown`

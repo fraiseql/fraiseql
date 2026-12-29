@@ -108,12 +108,12 @@ async fn two_principals_do_not_share_one_flight_cache_entry() {
     let adapter = Arc::new(CountingAdapter {
         calls: AtomicUsize::new(0),
     });
-    let mut service = FraiseQLFlightService::new_with_cache(
+    let service = FraiseQLFlightService::new_with_cache(
         Arc::clone(&adapter) as Arc<dyn ArrowDatabaseAdapter>,
         60,
+        Arc::new(ClaimsAdmission),
     )
     .with_session_secret(TEST_SECRET.to_string());
-    service.set_caller_admission(Arc::new(ClaimsAdmission));
 
     read_as(&service, "alice").await;
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1, "alice's read hits the database");

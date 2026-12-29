@@ -7,6 +7,8 @@
 #![allow(clippy::items_after_statements)] // Reason: test helper closures defined near use site
 #![allow(clippy::default_trait_access)] // Reason: Default::default() for struct field initialization
 
+use std::sync::Arc;
+
 use arrow_flight::{
     Criteria, FlightDescriptor, Ticket, flight_service_client::FlightServiceClient,
 };
@@ -15,6 +17,7 @@ use fraiseql_arrow::{
     flight_server::FraiseQLFlightService,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use tonic::transport::{Endpoint, Server};
 
 const TEST_FLIGHT_SECRET: &str = "flight-test-session-secret-for-integration-tests";
@@ -51,7 +54,7 @@ fn authorized<T>(message: T) -> tonic::Request<T> {
 ///
 /// Must be called within a `temp_env::async_with_vars` block that sets `FLIGHT_SESSION_SECRET`.
 async fn start_test_server() -> Result<String, Box<dyn std::error::Error>> {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(ClaimsAdmission));
 
     // Use port 0 to get a random available port
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

@@ -212,8 +212,8 @@ async fn without_a_trusted_document_store_the_query_reaches_execution() {
 
 /// The seam is what a service ends up holding — the wiring, not just the type.
 ///
-/// `create_flight_service` deliberately builds the service with no executor; the
-/// policy seam is attached at serve time, when `AppState` first exists. This pins
+/// A Flight service is built with no executor; the policy seam is attached when Flight
+/// starts, where `AppState` exists. This pins
 /// that the attach is possible and observable, so "Flight executes GraphQL" and
 /// "Flight enforces policy" cannot come apart silently.
 #[tokio::test]
@@ -221,7 +221,9 @@ async fn the_policy_seam_attaches_to_a_flight_service() {
     let dir = tempfile::tempdir().unwrap();
     let server = persisted_only_server(&dir).await;
 
-    let mut service = fraiseql_arrow::FraiseQLFlightService::new();
+    let mut service = fraiseql_arrow::FraiseQLFlightService::new(Arc::new(
+        fraiseql_core::security::ClaimsAdmission,
+    ));
     assert!(
         !service.has_executor(),
         "precondition: a freshly built Flight service refuses GraphQL for want of an executor"

@@ -20,7 +20,10 @@ async fn refresh_body(svc: &FraiseQLFlightService) -> serde_json::Value {
 /// With no adapter nothing can reload, so the response must not claim success.
 #[tokio::test]
 async fn no_adapter_reports_failure_rather_than_a_started_reload() {
-    let body = refresh_body(&FraiseQLFlightService::new()).await;
+    let body = refresh_body(&FraiseQLFlightService::new(Arc::new(
+        fraiseql_core::security::ClaimsAdmission,
+    )))
+    .await;
 
     assert_eq!(body["success"], serde_json::json!(false), "body: {body}");
     assert_eq!(body["reloaded_count"], serde_json::json!(0), "body: {body}");
@@ -37,7 +40,10 @@ async fn no_adapter_reports_failure_rather_than_a_started_reload() {
 async fn successful_reload_covers_every_registered_view() {
     use arrow::datatypes::{DataType, Field, Schema};
 
-    let svc = FraiseQLFlightService::new_with_db(Arc::new(RowsAdapter { rows: 1 }));
+    let svc = FraiseQLFlightService::new_with_db(
+        Arc::new(RowsAdapter { rows: 1 }),
+        Arc::new(fraiseql_core::security::ClaimsAdmission),
+    );
 
     let defaults = svc.schema_registry.len();
     assert!(defaults > 0, "the fixture needs registered views");
@@ -63,7 +69,10 @@ async fn successful_reload_covers_every_registered_view() {
 /// and reported as success.
 #[tokio::test]
 async fn a_failing_reload_is_reported_not_swallowed() {
-    let svc = FraiseQLFlightService::new_with_db(Arc::new(RowsAdapter { rows: 0 }));
+    let svc = FraiseQLFlightService::new_with_db(
+        Arc::new(RowsAdapter { rows: 0 }),
+        Arc::new(fraiseql_core::security::ClaimsAdmission),
+    );
 
     let body = refresh_body(&svc).await;
 

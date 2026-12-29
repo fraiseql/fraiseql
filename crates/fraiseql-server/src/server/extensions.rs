@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "arrow")]
-use fraiseql_arrow::FraiseQLFlightService;
 use fraiseql_core::{
     db::traits::{RelayDatabaseAdapter, Writer},
     runtime::Executor,
@@ -78,9 +76,10 @@ impl Server {
 
 #[cfg(feature = "arrow")]
 impl Server {
-    /// Create new server with pre-configured Arrow Flight service.
+    /// Create a new server that serves Arrow Flight.
     ///
-    /// Use this constructor when you want to provide a Flight service with a real database adapter.
+    /// Use this constructor when the server serves Arrow Flight: `flight_parts` is what it
+    /// builds the Flight service from when Flight starts.
     ///
     /// The GraphQL side is wrapped in a
     /// [`CachedDatabaseAdapter`](fraiseql_core::cache::CachedDatabaseAdapter) exactly as
@@ -98,7 +97,8 @@ impl Server {
     /// * `schema` - Compiled GraphQL schema
     /// * `adapter` - Database adapter
     /// * `pools` - The PostgreSQL pools; see `Server::new`
-    /// * `flight_service` - Pre-configured Flight service (only available with arrow feature)
+    /// * `flight_parts` - What Flight is built from when it starts. `None` starts no Flight: the
+    ///   server logs why and `/health` reports it not started
     ///
     /// # Errors
     ///
@@ -116,7 +116,7 @@ impl Server {
         artifact: impl Into<Artifact>,
         adapter: Arc<A>,
         pools: impl Into<super::pools::ServerPools>,
-        flight_service: Option<FraiseQLFlightService>,
+        flight_parts: Option<crate::arrow::FlightParts>,
     ) -> Result<Self> {
         // The one combination the cache cannot be made honest for. Everything else on
         // this path caches exactly like `Server::new`; an allow-listed Upload writes
@@ -156,7 +156,7 @@ impl Server {
             pools.into(),
             Deployment::current(),
             Executor::with_config_and_relay,
-            flight_service,
+            flight_parts,
         ))
         .await
     }

@@ -191,10 +191,7 @@ async fn server_configuring_every_in_process_capability(
         artifact,
         Arc::new(FailingAdapter::new()),
         Some(pool),
-        Some(
-            fraiseql_arrow::FraiseQLFlightService::new()
-                .with_session_secret("entry-point-parity-session-secret"),
-        ),
+        Some(crate::arrow::test_parts("entry-point-parity-session-secret")),
     ))
     .await
     .unwrap();

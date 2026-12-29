@@ -2822,9 +2822,9 @@ shard = "server-lib-flight-admission"
 [[site]]
 id = "identity.flight.wired"
 file = "crates/fraiseql-server/src/server/capabilities/arrow_flight.rs"
-function = "wire_policy"
-anchor = "        app_state.identity.clone(),\n    ));"
-mutant = "        { let _ = &app_state.identity; crate::identity::RequestIdentity::default() },\n    ));"
+function = "start"
+anchor = "                cx.app.identity.clone(),\n            ))"
+mutant = "                { let _ = &cx.app.identity; crate::identity::RequestIdentity::default() },\n            ))"
 killers = [
   "case_7_a_subject_the_resolver_cannot_resolve_is_refused_on_every_transport",
 ]
@@ -5752,18 +5752,6 @@ anchor = """Unresolved::Unavailable => {
 mutant = """Unresolved::Unavailable => {
                     let _ = user;"""
 killers = ["an_identity_that_cannot_be_resolved_is_recorded_as_its_principal"]
-shard = "arrow-lib-refusal-records"
-
-# A service the server gave no admission refuses a session's call, recorded.
-[[site]]
-id = "audit.flight.no_admission"
-file = "crates/fraiseql-arrow/src/flight_server/handlers.rs"
-function = "admit_user"
-anchor = """self.record(super::CallRefusal::IdentityUnavailable, Some(user));
-            return Err("""
-mutant = """let _ = user;
-            return Err("""
-killers = ["a_service_without_admission_refuses_the_call_as_its_user"]
 shard = "arrow-lib-refusal-records"
 
 [[site]]

@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "arrow")]
-use fraiseql_arrow::FraiseQLFlightService;
 use fraiseql_core::{
     cache::CachedDatabaseAdapter,
     db::traits::DatabaseAdapter,
@@ -224,7 +222,7 @@ impl Server {
             Arc<CachedDatabaseAdapter<A>>,
             fraiseql_core::runtime::RuntimeConfig,
         ) -> Executor,
-        #[cfg(feature = "arrow")] flight_service: Option<FraiseQLFlightService>,
+        #[cfg(feature = "arrow")] flight_parts: Option<crate::arrow::FlightParts>,
     ) -> Result<Self> {
         let Artifact { schema, functions } = artifact;
         // A build without the functions runtime refuses an artifact that declares
@@ -292,7 +290,7 @@ impl Server {
             subsystems,
             pools,
             #[cfg(feature = "arrow")]
-            flight_service,
+            flight_parts,
         ))
         .await?;
 
@@ -478,10 +476,10 @@ impl Server {
     /// constructors can supply the appropriate variant without duplicating
     /// auth/rate-limiter/observer setup.
     ///
-    /// `flight_service` is the caller-supplied Arrow Flight service (`None` to
-    /// build a fresh one). Whichever it is, the OIDC validator built here is
-    /// installed into it — the single place that wiring happens, so a service
-    /// handed in by `main.rs` cannot be mounted without authentication (#783).
+    /// `flight_parts` is what the server builds its Arrow Flight service from when Flight
+    /// starts (`None`: no session secret, so no Flight). The OIDC validator built here is
+    /// installed into that service when it is built, so no Flight service is mounted
+    /// without authentication (#783).
     #[allow(clippy::cognitive_complexity)] // Reason: internal constructor that assembles server from pre-built subsystems
     pub(super) async fn from_executor(
         config: ServerConfig,
@@ -491,7 +489,7 @@ impl Server {
         // The application pool every pool-backed capability runs against, and the
         // observer runtime's own.
         pools: super::pools::ServerPools,
-        #[cfg(feature = "arrow")] flight_service: Option<FraiseQLFlightService>,
+        #[cfg(feature = "arrow")] flight_parts: Option<crate::arrow::FlightParts>,
     ) -> Result<Self> {
         // #874: every entry point — the binary, `fraiseql run`, and the
         // documented library embedding (`from_file` + `Server::new`) — faces the
@@ -756,42 +754,26 @@ impl Server {
             None => None,
         };
 
-        // Install the OIDC validator into the Flight service — the caller's when
-        // one was supplied, otherwise a fresh one. The Flight handshake is
-        // fail-closed on a missing validator, so skipping this leaves the whole
-        // Arrow Flight surface unreachable no matter how `[auth]` is set (#783).
-        //
-        // Flight signs its session tokens with its session secret. Without a non-empty one it
-        // can open no session, so it is not kept: the server serves on without Flight and
-        // `/health` reports it not started.
+        // Flight signs its session tokens with its session secret. Without one it can open no
+        // session, so it has no parts: the server serves on without Flight and `/health`
+        // reports it not started. The service is built, with the OIDC validator built here
+        // (#783), when Flight starts.
         #[cfg(feature = "arrow")]
-        let (flight_service, flight_without_secret) = {
-            let mut service = flight_service.unwrap_or_default();
-            if service.has_session_secret() {
-                if let Some(ref validator) = oidc_validator {
-                    info!("Enabling OIDC authentication for Arrow Flight");
-                    service.set_bearer_admission(crate::admission::flight::bearer_admission(
-                        Arc::clone(validator),
-                    ));
-                } else {
-                    info!("Arrow Flight initialized without authentication (dev mode)");
-                }
-                (Some(service), false)
-            } else {
-                let why = fraiseql_arrow::FlightSessionSecret::from_env().err().map_or_else(
-                    || "its service was built without a session secret".to_string(),
-                    |missing| missing.to_string(),
-                );
-                tracing::error!(
-                    variable = fraiseql_arrow::FLIGHT_SESSION_SECRET,
-                    "Arrow Flight is not started: {why}, and Flight session tokens are signed \
-                     with it. Set {} to a non-empty secret. {}",
-                    fraiseql_arrow::FLIGHT_SESSION_SECRET,
-                    fraiseql_arrow::GENERATE_A_SECRET,
-                );
-                (None, true)
-            }
-        };
+        let flight_without_secret = flight_parts.is_none();
+        #[cfg(feature = "arrow")]
+        if flight_without_secret {
+            let why = fraiseql_arrow::FlightSessionSecret::from_env().err().map_or_else(
+                || "the server was given no Flight parts to build it from".to_string(),
+                |missing| missing.to_string(),
+            );
+            tracing::error!(
+                variable = fraiseql_arrow::FLIGHT_SESSION_SECRET,
+                "Arrow Flight is not started: {why}, and Flight session tokens are signed \
+                 with it. Set {} to a non-empty secret. {}",
+                fraiseql_arrow::FLIGHT_SESSION_SECRET,
+                fraiseql_arrow::GENERATE_A_SECRET,
+            );
+        }
 
         // Social-login state (#368): built here, where the pool is in scope.
         // The compiled `[auth.social]` block declares the providers; every
@@ -1283,7 +1265,7 @@ impl Server {
             #[cfg(feature = "rest")]
             rest_router_builder: None,
             #[cfg(feature = "arrow")]
-            flight_service,
+            flight_parts,
             #[cfg(feature = "arrow")]
             flight_without_secret,
             http_bound_addr: Arc::default(),
@@ -2136,7 +2118,7 @@ impl Server {
     #[must_use]
     pub fn starting_message(&self) -> String {
         #[cfg(feature = "arrow")]
-        let flight = self.flight_service.is_some();
+        let flight = self.flight_parts.is_some();
         #[cfg(not(feature = "arrow"))]
         let flight = false;
         let listeners = if flight {

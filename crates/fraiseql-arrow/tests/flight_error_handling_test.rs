@@ -28,6 +28,7 @@ use fraiseql_arrow::{
     flight_server::FraiseQLFlightService,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use sqlx::postgres::PgPoolOptions;
 use tonic::{
     Code,
@@ -196,10 +197,7 @@ fn session_token() -> String {
     .unwrap()
 }
 
-async fn serve(mut service: FraiseQLFlightService) -> String {
-    // The stand-in for the server's admission, installed as the server installs its own
-    // before it serves Flight.
-    service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
+async fn serve(service: FraiseQLFlightService) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -254,8 +252,11 @@ async fn an_unknown_view_is_refused_and_the_service_survives_it() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let status = do_get(&addr, &view_ticket("nonexistent_view", None))
@@ -282,8 +283,11 @@ async fn a_failing_database_surfaces_as_an_error_not_an_empty_success() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     // Take the table away underneath the running service.
@@ -309,8 +313,11 @@ async fn a_zero_limit_is_refused_before_it_reaches_the_chunker() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let status = do_get(&addr, &view_ticket("ta_users", Some(0)))
@@ -333,9 +340,12 @@ async fn an_empty_batched_queries_ticket_is_refused() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET)
-        .with_raw_sql_enabled();
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET)
+    .with_raw_sql_enabled();
     let addr = serve(service).await;
 
     let status = do_get(&addr, &FlightTicket::BatchedQueries { queries: vec![] })
@@ -359,9 +369,12 @@ async fn one_bad_query_fails_the_whole_batch_rather_than_returning_part_of_it() 
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET)
-        .with_raw_sql_enabled();
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET)
+    .with_raw_sql_enabled();
     let addr = serve(service).await;
 
     let ticket = FlightTicket::BatchedQueries {

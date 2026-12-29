@@ -216,7 +216,7 @@ impl FlightService for FraiseQLFlightService {
 #[derive(Clone)]
 pub(super) struct SessionGate {
     revocation_check: Option<Arc<dyn fraiseql_core::security::TokenRevocationCheck>>,
-    caller_admission: Option<Arc<dyn fraiseql_core::security::CallerAdmission>>,
+    caller_admission: Arc<dyn fraiseql_core::security::CallerAdmission>,
     tenant_claim:     Option<String>,
     call_limit:       Option<Arc<dyn super::SessionCallLimit>>,
     recorder:         Option<Arc<dyn super::RefusalRecorder>>,
@@ -373,28 +373,23 @@ impl SessionGate {
     ///
     /// `[identity.enrichment]`'s contract is that when enrichment is enabled, **every**
     /// authenticated request resolves and fail-closes — whether or not the operation reads
-    /// an enriched field. The server's admission runs it; without that admission the
-    /// service runs no session-authenticated call.
+    /// an enriched field. The server's admission runs it.
     ///
     /// The two refusals use the shared bodies, so a Flight client cannot learn from the
     /// wording anything a GraphQL client could not.
     ///
     /// # Errors
     ///
-    /// `PERMISSION_DENIED` on a denial, `UNAVAILABLE` on a transient resolver failure or
-    /// with no admission configured, each recorded as the user's.
+    /// `PERMISSION_DENIED` on a denial, `UNAVAILABLE` on a transient resolver failure, each
+    /// recorded as the user's.
     pub(super) async fn admit_user(
         &self,
         user: &fraiseql_core::security::AuthenticatedUser,
     ) -> std::result::Result<fraiseql_core::security::AdmittedCaller, Status> {
         use fraiseql_core::security::{EnrichmentOutcome, Unresolved};
 
-        let Some(admission) = self.caller_admission.as_ref() else {
-            self.record(super::CallRefusal::IdentityUnavailable, Some(user));
-            return Err(Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE));
-        };
-        admission.admit(user, self.tenant_claim.as_deref()).await.map_err(|unresolved| {
-            match unresolved {
+        self.caller_admission.admit(user, self.tenant_claim.as_deref()).await.map_err(
+            |unresolved| match unresolved {
                 Unresolved::Denied => {
                     self.record(super::CallRefusal::IdentityDenied, Some(user));
                     Status::permission_denied(EnrichmentOutcome::DENIED_MESSAGE)
@@ -403,8 +398,8 @@ impl SessionGate {
                     self.record(super::CallRefusal::IdentityUnavailable, Some(user));
                     Status::unavailable(EnrichmentOutcome::UNAVAILABLE_MESSAGE)
                 },
-            }
-        })
+            },
+        )
     }
 
     /// The session's principal, admitted ([`admit_session`](Self::admit_session)) and

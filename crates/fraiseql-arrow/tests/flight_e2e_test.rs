@@ -30,6 +30,7 @@ use fraiseql_arrow::{
     flight_server::FraiseQLFlightService,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use sqlx::postgres::PgPoolOptions;
 use tonic::transport::{Endpoint, Server};
 
@@ -236,10 +237,7 @@ fn session_token() -> String {
 }
 
 /// Serve `service` on an ephemeral port; returns the endpoint URL.
-async fn serve(mut service: FraiseQLFlightService) -> String {
-    // The stand-in for the server's admission, installed as the server installs its own
-    // before it serves Flight.
-    service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
+async fn serve(service: FraiseQLFlightService) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -325,8 +323,11 @@ async fn do_get_optimized_view_returns_the_rows_in_the_table() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let batches = do_get(&addr, &view_ticket("ta_users", None)).await.unwrap();
@@ -353,9 +354,12 @@ async fn do_get_serves_a_repeat_request_from_cache() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service =
-        FraiseQLFlightService::new_with_cache(flight_adapter(&db.connection_string()).await, 60)
-            .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_cache(
+        flight_adapter(&db.connection_string()).await,
+        60,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
     let ticket = view_ticket("ta_users", None);
 
@@ -383,9 +387,12 @@ async fn a_differently_keyed_request_misses_the_cache_and_reads_the_database() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service =
-        FraiseQLFlightService::new_with_cache(flight_adapter(&db.connection_string()).await, 60)
-            .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_cache(
+        flight_adapter(&db.connection_string()).await,
+        60,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let warm = do_get(&addr, &view_ticket("ta_users", Some(5))).await.unwrap();
@@ -424,9 +431,12 @@ async fn batched_queries_stream_every_query_in_one_response() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET)
-        .with_raw_sql_enabled();
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET)
+    .with_raw_sql_enabled();
     let addr = serve(service).await;
 
     let ticket = FlightTicket::BatchedQueries {
@@ -466,8 +476,11 @@ async fn a_large_result_set_streams_every_row() {
     .await
     .unwrap();
 
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let batches = do_get(&addr, &view_ticket("ta_users", None)).await.unwrap();
@@ -483,8 +496,11 @@ async fn concurrent_do_get_requests_each_return_the_full_result() {
     let Some(db) = TestDb::setup().await.unwrap() else {
         return;
     };
-    let service = FraiseQLFlightService::new_with_db(flight_adapter(&db.connection_string()).await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service = FraiseQLFlightService::new_with_db(
+        flight_adapter(&db.connection_string()).await,
+        Arc::new(ClaimsAdmission),
+    )
+    .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let handles: Vec<_> = (0..10)

@@ -26,7 +26,11 @@ fn a_missing_secret_names_the_variable() {
 
 #[test]
 fn a_service_given_an_empty_secret_has_none() {
-    let service = crate::FraiseQLFlightService::new;
+    let service = || {
+        crate::FraiseQLFlightService::new(std::sync::Arc::new(
+            fraiseql_core::security::ClaimsAdmission,
+        ))
+    };
     assert!(!service().with_session_secret("").has_session_secret(), "empty is no secret");
     assert!(service().with_session_secret("k").has_session_secret());
 }

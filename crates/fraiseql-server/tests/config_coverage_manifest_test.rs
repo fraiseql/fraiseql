@@ -284,13 +284,13 @@ const MANIFEST: &[(&str, &str)] = &[
     ("flight_bind_addr", "Arrow Flight gRPC listener (lifecycle.rs, `arrow` feature)"),
     (
         "flight_upload_tables",
-        "Arrow Flight `Upload` allow-list — main.rs → create_flight_service → \
-         with_upload_tables (#953); empty leaves Upload disabled",
+        "Arrow Flight `Upload` allow-list — boot.rs → FlightParts → with_upload_tables \
+         (#953); empty leaves Upload disabled",
     ),
     (
         "flight_views",
-        "Arrow Flight `OptimizedView` registry — main.rs → register_flight_views; empty serves \
-         no view",
+        "Arrow Flight `OptimizedView` registry — boot.rs → FlightParts::into_service, at \
+         Flight's start; empty serves no view",
     ),
     ("mailbox", "inbound email IMAP pollers + startup probes (lifecycle.rs)"),
     (

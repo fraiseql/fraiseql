@@ -635,14 +635,11 @@ async fn locale_collations_check_refuses_through_every_constructor() {
     .await;
 }
 
-// ── #783: the Flight service must receive the OIDC validator ─────────────────
+// ── #783: the Flight service is built with the OIDC validator ─────────────────
 //
-// `create_flight_service` builds the service with `oidc_validator: None` and
-// `main.rs` hands it to `with_flight_service`, which stored it without wiring
-// the validator it had just constructed. The Flight handshake is fail-closed on
-// a missing validator, so the entire Arrow Flight surface was dead in every
-// arrow binary — `Status::internal("Authentication not configured")` regardless
-// of `[auth]`.
+// The server builds its Flight service when Flight starts, from the parts it kept, and
+// installs the validator it built from `[auth]` into it. The handshake through it is driven
+// over a socket in `capabilities::arrow_flight::tests`.
 
 /// An `[auth]` block with the JWKS URI pinned, so `OidcValidator::new` performs
 /// no `OIDC` discovery and the test needs no network.
@@ -658,47 +655,29 @@ fn offline_oidc_config() -> fraiseql_core::security::OidcConfig {
 
 #[cfg(all(feature = "arrow", feature = "auth"))]
 #[tokio::test]
-async fn with_flight_service_wires_the_oidc_validator_into_the_passed_service() {
+async fn with_flight_service_keeps_flight_and_the_oidc_validator_it_is_built_with() {
     under_the_env_lock(Box::pin(async {
-        use fraiseql_arrow::FraiseQLFlightService;
-
         let config = ServerConfig {
             auth: Some(offline_oidc_config()),
             ..fully_configured_server_config()
         };
-        // Exactly what `main.rs` does: build the service with its session secret (validator
-        // `None`) and pass it in.
-        let flight_service =
-            FraiseQLFlightService::new().with_session_secret("parity-flight-session-secret");
-        assert!(
-            !flight_service.has_bearer_admission(),
-            "precondition: create_flight_service builds the service without a validator"
-        );
-
         let server = Server::with_flight_service(
             config,
             fully_configured_schema(),
             Arc::new(NoopRelayAdapter::default()),
             None,
-            Some(flight_service),
+            Some(crate::arrow::test_parts("parity-flight-session-secret")),
         )
         .await
         .expect("with_flight_service must boot with [auth] configured");
 
         assert!(
             server.oidc_validator.is_some(),
-            "precondition: [auth] must produce an OIDC validator on the server"
+            "[auth] must produce the OIDC validator Flight is built with"
         );
+        assert!(server.flight_parts.is_some(), "Flight's parts are kept for its start");
         let starting = server.starting_message();
         assert!(starting.contains("(HTTP + Arrow Flight)"), "a kept Flight is named: {starting}");
-        assert!(
-            server
-                .flight_service
-                .as_ref()
-                .is_some_and(FraiseQLFlightService::has_bearer_admission),
-            "#783: with_flight_service must install the OIDC validator into the Flight service; \
-             without it every Flight handshake fails closed with 'Authentication not configured'"
-        );
     }))
     .await;
 }

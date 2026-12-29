@@ -13,7 +13,9 @@ fn a_served_flight_service_builds_principals_with_the_schemas_tenant_claim() {
     let schema = CompiledSchema::default();
     let tenant_claim = schema.tenant_claim().to_string();
     let app = AppState::new(Arc::new(Executor::new(schema, Arc::new(FailingAdapter::new()))));
-    let mut service = fraiseql_arrow::FraiseQLFlightService::new();
+    let mut service = fraiseql_arrow::FraiseQLFlightService::new(Arc::new(
+        fraiseql_core::security::ClaimsAdmission,
+    ));
     wire_policy(&mut service, app);
     assert_eq!(service.tenant_claim(), Some(tenant_claim.as_str()));
 }
@@ -70,17 +72,16 @@ mod revocation_e2e {
             cors_enabled: false,
             bind_addr: any_port,
             flight_bind_addr: any_port,
+            // The validator Flight's handshake admits a bearer by, installed when it starts.
+            auth: Some(idp.oidc_config(false)),
             ..ServerConfig::default()
         };
-        let mut service = fraiseql_arrow::FraiseQLFlightService::new().with_session_secret(SECRET);
-        service
-            .set_bearer_admission(crate::admission::flight::bearer_admission(idp.validator(false)));
         let server = Box::pin(Server::with_flight_service(
             config,
             fraiseql_core::schema::CompiledSchema::new(),
             Arc::new(fraiseql_test_utils::failing_adapter::FailingAdapter::new()),
             None,
-            Some(service),
+            Some(crate::arrow::test_parts(SECRET)),
         ))
         .await
         .unwrap()
@@ -313,15 +314,12 @@ mod limits_e2e {
             ..ServerConfig::default()
         };
         adjust(&mut config);
-        let mut service = fraiseql_arrow::FraiseQLFlightService::new().with_session_secret(SECRET);
-        service
-            .set_bearer_admission(crate::admission::flight::bearer_admission(idp.validator(false)));
         let server = Box::pin(Server::with_flight_service(
             config,
             schema(),
             Arc::new(adapter),
             None,
-            Some(service),
+            Some(crate::arrow::test_parts(SECRET)),
         ))
         .await
         .unwrap();

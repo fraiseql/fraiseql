@@ -206,12 +206,11 @@ fn session_token() -> String {
 
 /// Serve a Flight service that allows uploads into `tables`; returns the endpoint URL.
 async fn serve(tables: &[&str]) -> String {
-    let mut service = FraiseQLFlightService::new_with_db(flight_adapter().await)
+    // The stand-in for the server's admission.
+    let admission = Arc::new(fraiseql_core::security::ClaimsAdmission);
+    let service = FraiseQLFlightService::new_with_db(flight_adapter().await, admission)
         .with_session_secret(TEST_FLIGHT_SECRET)
         .with_upload_tables(tables.iter().copied());
-    // The stand-in for the server's admission, installed as the server installs its own
-    // before it serves Flight.
-    service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

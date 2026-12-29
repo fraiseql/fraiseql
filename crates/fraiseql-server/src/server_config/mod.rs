@@ -276,7 +276,9 @@ pub struct ServerConfig {
     /// (#716): every Flight-authenticated principal can read every row and column of a
     /// view named here. Name only views whose entire contents every such principal may
     /// read. Plain identifiers (resolved through the connection's `search_path`); each is
-    /// typed from one of its rows at boot, so a view empty at boot is not served.
+    /// typed from one of its rows when Flight starts. A view with no row then is not served
+    /// until restart (a warning names it); one that cannot be read, or whose row cannot be
+    /// typed, stops the start, naming the view and the reason.
     ///
     /// ```toml
     /// flight_views = ["va_public_metrics"]

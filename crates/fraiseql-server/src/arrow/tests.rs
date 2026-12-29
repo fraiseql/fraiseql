@@ -28,6 +28,11 @@ mod upload_allow_list_config {
     use fraiseql_arrow::FraiseQLFlightService;
 
     use super::super::apply_upload_allow_list;
+
+    /// A service with no allow-list applied yet.
+    fn service() -> FraiseQLFlightService {
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission))
+    }
     use crate::server_config::ServerConfig;
 
     /// The default configuration leaves Upload **disabled**, not merely empty.
@@ -43,7 +48,7 @@ mod upload_allow_list_config {
             "Upload must be off by default — it is a raw client-directed INSERT"
         );
 
-        let service = apply_upload_allow_list(FraiseQLFlightService::new(), &[]);
+        let service = apply_upload_allow_list(service(), &[]);
         assert!(
             service.upload_allowed_tables().is_none(),
             "an empty config must leave the service's allow-list None (disabled), not Some(empty)"
@@ -60,8 +65,7 @@ mod upload_allow_list_config {
         let config: ServerConfig = toml::from_str(toml).expect("config must parse");
         assert_eq!(config.flight_upload_tables, ["ta_measurements", "ta_events"]);
 
-        let service =
-            apply_upload_allow_list(FraiseQLFlightService::new(), &config.flight_upload_tables);
+        let service = apply_upload_allow_list(service(), &config.flight_upload_tables);
         let allowed = service.upload_allowed_tables().expect("the allow-list must be set");
 
         assert!(allowed.contains("ta_measurements"));

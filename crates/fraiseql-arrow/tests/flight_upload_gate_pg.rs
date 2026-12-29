@@ -11,7 +11,7 @@
 //!
 //! These tests drive the **real** service over a **real** socket with a **real**
 //! session token — not the handler in isolation — because the defect is reachable
-//! in the shipped binary (`create_flight_service` passes the live adapter) and only
+//! in the shipped binary (the server's `FlightParts` pass the live adapter) and only
 //! the mounted path proves it.
 //!
 //! `#[ignore]` — needs `DATABASE_URL` (a real Postgres). Named explicitly by the
@@ -38,6 +38,7 @@ use fraiseql_arrow::{
     flight_server::FraiseQLFlightService,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use sqlx::{
     Row,
     postgres::{PgPool, PgPoolOptions},
@@ -168,10 +169,7 @@ fn session_token() -> String {
 }
 
 /// Serve `service` on an ephemeral port; returns the endpoint URL.
-async fn serve(mut service: FraiseQLFlightService) -> String {
-    // The stand-in for the server's admission, installed as the server installs its own
-    // before it serves Flight.
-    service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
+async fn serve(service: FraiseQLFlightService) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
@@ -239,8 +237,9 @@ async fn upload_into_a_non_allow_listed_table_is_refused_and_writes_nothing() {
     let forbidden = unique_table("forbidden");
     create_table(&pool, &forbidden).await;
 
-    let service = FraiseQLFlightService::new_with_db(flight_adapter().await)
-        .with_session_secret(TEST_FLIGHT_SECRET);
+    let service =
+        FraiseQLFlightService::new_with_db(flight_adapter().await, Arc::new(ClaimsAdmission))
+            .with_session_secret(TEST_FLIGHT_SECRET);
     let addr = serve(service).await;
 
     let result = upload(&addr, &forbidden, &one_row_batch()).await;
@@ -280,9 +279,10 @@ async fn an_allow_listed_upload_is_still_refused_by_an_adapter_that_cannot_write
     let allowed = unique_table("allowed");
     create_table(&pool, &allowed).await;
 
-    let service = FraiseQLFlightService::new_with_db(flight_adapter().await)
-        .with_session_secret(TEST_FLIGHT_SECRET)
-        .with_upload_tables([allowed.clone()]);
+    let service =
+        FraiseQLFlightService::new_with_db(flight_adapter().await, Arc::new(ClaimsAdmission))
+            .with_session_secret(TEST_FLIGHT_SECRET)
+            .with_upload_tables([allowed.clone()]);
     let addr = serve(service).await;
 
     let result = upload(&addr, &allowed, &one_row_batch()).await;
@@ -313,9 +313,10 @@ async fn an_allow_list_admits_only_the_tables_it_names() {
     create_table(&pool, &allowed).await;
     create_table(&pool, &other).await;
 
-    let service = FraiseQLFlightService::new_with_db(flight_adapter().await)
-        .with_session_secret(TEST_FLIGHT_SECRET)
-        .with_upload_tables([allowed.clone()]);
+    let service =
+        FraiseQLFlightService::new_with_db(flight_adapter().await, Arc::new(ClaimsAdmission))
+            .with_session_secret(TEST_FLIGHT_SECRET)
+            .with_upload_tables([allowed.clone()]);
     let addr = serve(service).await;
 
     let result = upload(&addr, &other, &one_row_batch()).await;

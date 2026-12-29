@@ -274,7 +274,8 @@ pub(crate) type ActionTypeStream =
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     let service = FraiseQLFlightService::new();
+///     let admission = std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission);
+///     let service = FraiseQLFlightService::new(admission);
 ///     let addr = "0.0.0.0:50051".parse()?;
 ///
 ///     Server::builder()
@@ -299,10 +300,9 @@ pub struct FraiseQLFlightService {
     /// Admits a session's user: the principal it runs as, built and resolved by the
     /// server's admission.
     ///
-    /// Admission lives in `fraiseql-server`, so this crate holds the object-safe seam and
-    /// the server installs it at serve time — the same wiring point, and the same reason,
-    /// as `set_executor`. `None`: no session-authenticated call runs.
-    pub(crate) caller_admission: Option<Arc<dyn fraiseql_core::security::CallerAdmission>>,
+    /// Admission lives in `fraiseql-server`, so this crate holds the object-safe seam; every
+    /// constructor takes it, so no service is built without it.
+    pub(crate) caller_admission: Arc<dyn fraiseql_core::security::CallerAdmission>,
     /// The token revocation check, installed at serve time when the server has a
     /// revocation store: the handshake and every session-authenticated call consult it,
     /// as `/graphql` does. `None`: no store, nothing to consult.

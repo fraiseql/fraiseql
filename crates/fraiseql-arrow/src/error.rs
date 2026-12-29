@@ -37,6 +37,15 @@ pub enum ArrowFlightError {
     /// External service error (`ClickHouse`, network, etc.)
     #[error("External error: {0}")]
     External(String),
+
+    /// A declared view that cannot be served: it cannot be read, or its row cannot be typed.
+    #[error("flight_views: view `{view}` cannot be served: {reason}")]
+    UnservableView {
+        /// The declared view.
+        view:   String,
+        /// Why it cannot be served.
+        reason: String,
+    },
 }
 
 /// Result type for Arrow Flight operations

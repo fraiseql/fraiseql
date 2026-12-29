@@ -45,14 +45,14 @@ fn flight_secret_vars() -> [(&'static str, Option<&'static str>); 1] {
 /// Tests service initialization without database adapter
 #[test]
 fn test_new_creates_service_without_db_adapter() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     assert!(service.db_adapter.is_none());
 }
 
 /// Tests that service registers default views on creation
 #[test]
 fn test_new_registers_defaults() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     assert!(service.schema_registry.contains("va_orders"));
     assert!(service.schema_registry.contains("va_users"));
     assert!(service.schema_registry.contains("ta_orders"));
@@ -62,7 +62,7 @@ fn test_new_registers_defaults() {
 /// Tests service initialization with executor
 #[test]
 fn test_new_with_executor_stores_reference() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     // Executor field exists and can be set
     assert!(service.executor.is_none());
 }
@@ -70,14 +70,15 @@ fn test_new_with_executor_stores_reference() {
 /// Tests that executor accessor works
 #[test]
 fn test_executor_accessor_returns_none_initially() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     assert!(service.executor().is_none());
 }
 
 /// Tests that executor can be set and retrieved
 #[test]
 fn test_executor_can_be_set_and_retrieved() {
-    let mut service = FraiseQLFlightService::new();
+    let mut service =
+        FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
 
     // Create a dummy executor that implements QueryExecutor trait
     let dummy: Arc<dyn QueryExecutor> = Arc::new(DummyExecutor);
@@ -105,10 +106,11 @@ fn test_fraiseql_core_types_accessible() {
 /// Tests that `has_executor()` returns correct status
 #[test]
 fn test_has_executor_status() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     assert!(!service.has_executor());
 
-    let mut service = FraiseQLFlightService::new();
+    let mut service =
+        FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     let dummy: Arc<dyn QueryExecutor> = Arc::new(DummyExecutor);
     service.set_executor(dummy);
 
@@ -153,7 +155,7 @@ fn test_security_context_creation() {
 /// Tests that security context can be set on service.
 #[test]
 fn test_service_with_security_context() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     assert!(service.security_context.is_none());
 
     // Set security context after successful handshake
@@ -236,7 +238,7 @@ async fn test_get_flight_info_invalid_view() {
 /// Tests that `list_actions` returns available actions.
 #[tokio::test]
 async fn test_list_actions_returns_action_types() {
-    let service = FraiseQLFlightService::new();
+    let service = FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
     let request = Request::new(Empty {});
     let result = service.list_actions(request).await;
 
@@ -267,7 +269,8 @@ async fn test_list_actions_returns_action_types() {
 #[tokio::test]
 async fn test_do_action_health_check() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service =
+            FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
         let action = Action {
             r#type: "HealthCheck".to_string(),
             body:   vec![].into(),
@@ -321,7 +324,8 @@ async fn test_do_action_health_check() {
 #[tokio::test]
 async fn test_do_action_unknown_action() {
     temp_env::async_with_vars(flight_secret_vars(), async {
-        let service = FraiseQLFlightService::new();
+        let service =
+            FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission));
         let action = Action {
             r#type: "UnknownAction".to_string(),
             body:   vec![].into(),
@@ -635,12 +639,8 @@ mod caller_admission {
         }
     }
 
-    fn service(admission: Option<Canned>) -> FraiseQLFlightService {
-        let mut svc = FraiseQLFlightService::new();
-        if let Some(admission) = admission {
-            svc.set_caller_admission(Arc::new(admission));
-        }
-        svc
+    fn service(admission: Canned) -> FraiseQLFlightService {
+        FraiseQLFlightService::new(Arc::new(admission))
     }
 
     fn user() -> AuthenticatedUser {
@@ -660,7 +660,7 @@ mod caller_admission {
     async fn an_admitted_user_runs_as_the_caller_admission_answers() {
         // The positive twin, and the one that matters most: without it, a gate that
         // refused unconditionally would satisfy both refusal cases below.
-        let svc = service(Some(Canned(None)));
+        let svc = service(Canned(None));
 
         let caller = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
             .admit_user(&user())
@@ -678,7 +678,7 @@ mod caller_admission {
 
     #[tokio::test]
     async fn an_unknown_subject_is_permission_denied() {
-        let svc = service(Some(Canned(Some(Unresolved::Denied))));
+        let svc = service(Canned(Some(Unresolved::Denied)));
 
         let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
             .admit_user(&user())
@@ -702,7 +702,7 @@ mod caller_admission {
     async fn a_resolver_outage_is_unavailable_not_denied() {
         // The two must not collapse: a denial is final and must not be retried, an outage
         // is transient and should be.
-        let svc = service(Some(Canned(Some(Unresolved::Unavailable))));
+        let svc = service(Canned(Some(Unresolved::Unavailable)));
 
         let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
             .admit_user(&user())
@@ -711,20 +711,6 @@ mod caller_admission {
 
         assert_eq!(status.code(), tonic::Code::Unavailable);
         assert_eq!(status.message(), EnrichmentOutcome::UNAVAILABLE_MESSAGE);
-    }
-
-    #[tokio::test]
-    async fn a_service_without_admission_runs_no_call() {
-        // A service the server did not wire: nothing produces the caller a call runs as,
-        // so the call is refused, never run as a principal this crate built itself.
-        let svc = service(None);
-
-        let status = handlers::SessionGate::for_call(&svc, &tonic::Request::new(()))
-            .admit_user(&user())
-            .await
-            .expect_err("no admission, no call");
-
-        assert_eq!(status.code(), tonic::Code::Unavailable);
     }
 }
 
@@ -832,9 +818,10 @@ mod principal_parity {
     #[tokio::test]
     async fn a_flight_principal_is_the_one_graphql_builds_from_the_same_token() {
         let executor = Arc::new(Capturing::default());
-        let mut svc = FraiseQLFlightService::new().with_session_secret(SECRET);
+        let mut svc =
+            FraiseQLFlightService::new(Arc::new(fraiseql_core::security::ClaimsAdmission))
+                .with_session_secret(SECRET);
         svc.set_tenant_claim("tenant_id");
-        svc.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
         svc.set_executor(Arc::clone(&executor) as Arc<dyn QueryExecutor>);
 
         let session =

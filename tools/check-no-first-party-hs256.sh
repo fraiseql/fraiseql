@@ -27,6 +27,7 @@ EXEMPT='
 crates/fraiseql-arrow/
 crates/fraiseql-server/tests/flight_decimal_pg.rs
 crates/fraiseql-server/tests/flight_do_put_outbox_pg.rs
+crates/fraiseql-server/tests/flight_views_pg.rs
 crates/fraiseql-core/src/security/oidc/tests.rs
 crates/fraiseql-server/tests/first_party_issuer_e2e_pg.rs
 crates/fraiseql-server/src/server_config/methods.rs

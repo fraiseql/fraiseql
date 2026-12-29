@@ -33,6 +33,7 @@ use fraiseql_arrow::{
     flight_server::build_insert_query,
     fraiseql_time::{Timestamp, jiff::SignedDuration},
 };
+use fraiseql_core::security::ClaimsAdmission;
 use sqlx::{
     Row,
     postgres::{PgPool, PgPoolOptions},
@@ -384,10 +385,10 @@ async fn batched_queries_with_heterogeneous_schemas_error_loudly() {
         let pg = fraiseql_core::db::PostgresAdapter::new(&url).await.unwrap();
         let adapter: std::sync::Arc<dyn fraiseql_arrow::ArrowDatabaseAdapter> =
             std::sync::Arc::new(TestFlightAdapter { inner: pg });
-        let mut service =
-            fraiseql_arrow::FraiseQLFlightService::new_with_db(adapter).with_raw_sql_enabled();
-        // The stand-in for the server's admission, installed as the server installs its own.
-        service.set_caller_admission(Arc::new(fraiseql_core::security::ClaimsAdmission));
+        // The stand-in for the server's admission.
+        let service =
+            fraiseql_arrow::FraiseQLFlightService::new_with_db(adapter, Arc::new(ClaimsAdmission))
+                .with_raw_sql_enabled();
 
         let ticket = fraiseql_arrow::ticket::FlightTicket::BatchedQueries {
             queries: vec![

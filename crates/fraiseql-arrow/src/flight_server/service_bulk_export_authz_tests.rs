@@ -21,7 +21,11 @@ fn test_security_context() -> fraiseql_core::security::SecurityContext {
 
 #[test]
 fn bulk_export_disabled_by_default() {
-    assert!(FraiseQLFlightService::new().bulk_export_allowed_tables.is_none());
+    assert!(
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission))
+            .bulk_export_allowed_tables
+            .is_none()
+    );
 }
 
 /// `Response<FlightDataStream>` is not `Debug`, so `unwrap_err()` is unavailable;
@@ -35,7 +39,8 @@ async fn export_err_code(svc: &FraiseQLFlightService, table: &str) -> Code {
 
 #[tokio::test]
 async fn bulk_export_rejected_when_disabled() {
-    let svc = FraiseQLFlightService::new();
+    let svc =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission));
     assert_eq!(
         export_err_code(&svc, "orders").await,
         Code::PermissionDenied,
@@ -45,7 +50,9 @@ async fn bulk_export_rejected_when_disabled() {
 
 #[tokio::test]
 async fn bulk_export_rejected_for_non_allowlisted_table() {
-    let svc = FraiseQLFlightService::new().with_bulk_export_tables(["orders"]);
+    let svc =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission))
+            .with_bulk_export_tables(["orders"]);
     assert_eq!(
         export_err_code(&svc, "users").await,
         Code::PermissionDenied,
@@ -58,7 +65,9 @@ async fn bulk_export_allowlisted_table_passes_authz_gate() {
     // An allow-listed table passes the authz gate; with no db adapter configured the
     // call then fails at the adapter check (failed_precondition) — proving the gate
     // itself did NOT deny (it would otherwise be permission_denied).
-    let svc = FraiseQLFlightService::new().with_bulk_export_tables(["orders"]);
+    let svc =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission))
+            .with_bulk_export_tables(["orders"]);
     assert_eq!(
         export_err_code(&svc, "orders").await,
         Code::FailedPrecondition,

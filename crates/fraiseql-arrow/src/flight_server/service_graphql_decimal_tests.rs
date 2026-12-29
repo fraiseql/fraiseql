@@ -12,7 +12,10 @@ fn a_graphql_decimal_arrives_as_its_digits() {
     let result = serde_json::json!({
         "data": { "orders": [{ "total": "12345678901234567.89" }, { "total": "1.50" }] }
     });
-    let batches = FraiseQLFlightService::new().convert_json_to_arrow_batches(&result).unwrap();
+    let batches =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission))
+            .convert_json_to_arrow_batches(&result)
+            .unwrap();
     let total = batches[0].column_by_name("total").unwrap();
     assert_eq!(total.data_type(), &DataType::Utf8);
     let total = total.as_any().downcast_ref::<StringArray>().unwrap();

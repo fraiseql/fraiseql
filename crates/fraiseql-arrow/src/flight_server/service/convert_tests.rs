@@ -8,7 +8,8 @@ use super::*;
 /// A flat JSON array of objects converts to a non-empty batch.
 #[test]
 fn test_flat_array_produces_batches() {
-    let service = FraiseQLFlightService::new();
+    let service =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission));
     let json = serde_json::json!([
         {"id": 1, "name": "Alice"},
         {"id": 2, "name": "Bob"},
@@ -22,7 +23,8 @@ fn test_flat_array_produces_batches() {
 /// Standard GraphQL response envelope: first array field in `data` is extracted.
 #[test]
 fn test_graphql_envelope_finds_array() {
-    let service = FraiseQLFlightService::new();
+    let service =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission));
     let json = serde_json::json!({
         "data": {
             "users": [
@@ -40,7 +42,8 @@ fn test_graphql_envelope_finds_array() {
 /// A scalar (non-array) response falls back to a single `result` string column.
 #[test]
 fn test_scalar_falls_back_to_string_column() {
-    let service = FraiseQLFlightService::new();
+    let service =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission));
     let json = serde_json::json!({"data": {"ok": true}});
     let batches = service.convert_json_to_arrow_batches(&json).unwrap();
     assert!(!batches.is_empty(), "Must produce the fallback batch");
@@ -50,7 +53,8 @@ fn test_scalar_falls_back_to_string_column() {
 /// An empty JSON object produces the fallback batch.
 #[test]
 fn test_empty_object_produces_fallback() {
-    let service = FraiseQLFlightService::new();
+    let service =
+        FraiseQLFlightService::new(std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission));
     let json = serde_json::json!({});
     let batches = service.convert_json_to_arrow_batches(&json).unwrap();
     assert!(!batches.is_empty(), "expected batches, found none");

@@ -26,6 +26,7 @@
 
 use std::sync::Arc;
 
+use fraiseql_core::security::ClaimsAdmission;
 use sqlx::postgres::PgPoolOptions;
 
 /// Cache mechanics under a single principal; cross-principal separation is
@@ -294,7 +295,10 @@ mod tests {
         let flight_adapter = create_flight_adapter(&conn_string).await?;
 
         // Create Flight service with real adapter
-        let service = fraiseql_arrow::FraiseQLFlightService::new_with_db(flight_adapter);
+        let service = fraiseql_arrow::FraiseQLFlightService::new_with_db(
+            flight_adapter,
+            Arc::new(ClaimsAdmission),
+        );
 
         // Verify service has schema registered
         assert!(
@@ -319,7 +323,10 @@ mod tests {
         let flight_adapter = create_flight_adapter(&conn_string).await?;
 
         // Create Flight service
-        let service = fraiseql_arrow::FraiseQLFlightService::new_with_db(flight_adapter);
+        let service = fraiseql_arrow::FraiseQLFlightService::new_with_db(
+            flight_adapter,
+            Arc::new(ClaimsAdmission),
+        );
 
         // Verify service has schema registered
         assert!(
@@ -629,7 +636,11 @@ mod tests {
         // Create adapter with cache (60-second TTL)
         let flight_adapter = create_flight_adapter(&conn_string).await?;
 
-        let service = FraiseQLFlightService::new_with_cache(flight_adapter.clone(), 60);
+        let service = FraiseQLFlightService::new_with_cache(
+            flight_adapter.clone(),
+            60,
+            Arc::new(ClaimsAdmission),
+        );
 
         // Verify service is created
         assert!(

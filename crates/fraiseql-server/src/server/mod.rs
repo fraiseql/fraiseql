@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "arrow")]
-use fraiseql_arrow::FraiseQLFlightService;
 use fraiseql_core::{
     runtime::{Executor, SubscriptionManager},
     security::OidcValidator,
@@ -345,8 +343,9 @@ pub struct Server {
     #[cfg(feature = "auth")]
     pub(crate) auth_pool: Option<sqlx::PgPool>,
 
+    /// What Flight is built from when it starts; `None` when there is no session secret.
     #[cfg(feature = "arrow")]
-    pub(super) flight_service: Option<FraiseQLFlightService>,
+    pub(super) flight_parts: Option<crate::arrow::FlightParts>,
 
     /// Flight was not kept for want of a non-empty session secret: it is still a
     /// capability this server runs, reported not started.

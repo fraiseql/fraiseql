@@ -21,13 +21,13 @@ pub struct ArrowFlight;
 impl Capability for ArrowFlight {
     #[cfg(feature = "arrow")]
     fn configured(&self, cx: &ServeCx<'_>) -> bool {
-        cx.server.flight_service.is_some() || cx.server.flight_without_secret
+        cx.server.flight_parts.is_some() || cx.server.flight_without_secret
     }
 
     #[cfg(feature = "arrow")]
     async fn start(&self, cx: &mut RunCx<'_>) -> crate::Result<Started> {
         let server = &mut *cx.server;
-        let Some(mut flight_service) = server.flight_service.take() else {
+        let Some(parts) = server.flight_parts.take() else {
             // Not kept for want of a session secret, which the builder logged.
             return Ok(if server.flight_without_secret {
                 Started::Degraded
@@ -35,6 +35,41 @@ impl Capability for ArrowFlight {
                 Started::Running
             });
         };
+        let uploads = parts.uploads();
+        // Built here, where the server's state exists: a session's user runs as the
+        // principal the server's admission builds from its claims and resolves, as every
+        // other transport's caller does. The declared views are read here too, before
+        // either listener binds, so a view that cannot be served stops the start, naming it.
+        let mut flight_service = parts
+            .into_service(crate::admission::flight::caller_admission(
+                #[cfg(feature = "auth")]
+                cx.app.identity.clone(),
+            ))
+            .await
+            .map_err(|e| crate::ServerError::ConfigError(e.to_string()))?;
+        #[cfg(feature = "auth")]
+        if !cx.app.identity.is_empty() {
+            info!("Arrow Flight resolves identity before dispatch (#1349)");
+        }
+        // The Flight handshake is fail-closed on a missing validator: without the server's,
+        // no session opens however `[auth]` is set.
+        if let Some(validator) = server.oidc_validator.as_ref() {
+            info!("Enabling OIDC authentication for Arrow Flight");
+            flight_service.set_bearer_admission(crate::admission::flight::bearer_admission(
+                Arc::clone(validator),
+            ));
+        } else {
+            info!("Arrow Flight initialized without authentication (dev mode)");
+        }
+        if uploads {
+            tracing::warn!(
+                tables = ?server.config.flight_upload_tables,
+                "Arrow Flight Upload is ENABLED for these tables: clients may INSERT into them \
+                 without passing the mutation pipeline's authorizer or field RBAC"
+            );
+        } else {
+            info!("Arrow Flight Upload disabled: flight_upload_tables is empty");
+        }
         // Bound here, before the start is reported, so the report is what happened: a port
         // another socket holds leaves the server serving without Flight, reported not started
         // (`/health`), where it was reported running while a background task logged that it
@@ -96,45 +131,23 @@ impl Capability for ArrowFlight {
     }
 }
 
-/// Attach what the server enforces to a Flight service, at serve time: the identity
-/// admission of a session's user, the token revocation check, the tenant claim its principals are
-/// built with, and the policy seam its GraphQL tickets execute through.
+/// Attach what the server enforces to a Flight service, at serve time: the token revocation
+/// check, the tenant claim its principals are built with, the refusal record, and the policy
+/// seam its GraphQL tickets execute through.
 #[cfg(feature = "arrow")]
 fn wire_policy(
     flight_service: &mut fraiseql_arrow::FraiseQLFlightService,
     app_state: crate::routes::graphql::AppState,
 ) {
-    // #954: attach the policy seam, never a bare executor. This is the
-    // first point where both halves exist — `create_flight_service` builds
-    // the service before there is any `AppState` to enforce policy from —
-    // so the wiring lives here rather than in the constructor. Without it
-    // Flight is the one transport that skips tenant resolution, the
-    // suspended-tenant gate, per-tenant quotas and trusted documents.
-
-    // #1349: the same wiring point, for the same reason. Flight builds its own
-    // principal from a session token and, until now, dispatched it unresolved —
-    // so `[identity.enrichment]`'s "every authenticated request resolves and
-    // fail-closes" was true of six transports out of seven, and this one was
-    // refused outright by the engine's backstop on any enrichment-declaring
-    // deployment.
+    // #954: attach the policy seam, never a bare executor, here where the `AppState` it
+    // enforces policy from exists. Without it Flight is the one transport that skips tenant
+    // resolution, the suspended-tenant gate, per-tenant quotas and trusted documents.
     // Every refusal of a Flight call is recorded in the server's audit trail, as HTTP's are:
     // the server never serves Flight without its recorder.
     let tenant_claim = app_state.executor().public_schema().tenant_claim().to_string();
     flight_service.set_refusal_recorder(Arc::new(refusals::AuditTrail {
         tenant_claim: tenant_claim.clone(),
     }));
-
-    // A session's user runs as the principal admission builds from its claims and
-    // resolves, as every other transport's caller does; without it Flight runs no
-    // session-authenticated call.
-    flight_service.set_caller_admission(crate::admission::flight::caller_admission(
-        #[cfg(feature = "auth")]
-        app_state.identity.clone(),
-    ));
-    #[cfg(feature = "auth")]
-    if !app_state.identity.is_empty() {
-        info!("Arrow Flight resolves identity before dispatch (#1349)");
-    }
 
     // The handshake and every session-authenticated call consult the revocation store, as
     // `/graphql` does: a revoked token opens no session, and a session ends at its next

@@ -25,7 +25,7 @@ const QUERY_RESULT_CACHE: &str = "query_result";
 #[cfg(feature = "arrow")]
 const ARROW_FLIGHT_CACHE: &str = "arrow_flight";
 
-/// The TTL `create_flight_service` builds its `QueryCache` with.
+/// The TTL the cache report gives Arrow Flight's `QueryCache`.
 #[cfg(feature = "arrow")]
 const ARROW_FLIGHT_CACHE_TTL_SECS: u64 = 60;
 

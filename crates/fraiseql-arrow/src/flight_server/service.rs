@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::array::RecordBatch;
 use arrow_flight::{FlightData, flight_service_server::FlightServiceServer};
-use fraiseql_core::security::BearerAdmission;
+use fraiseql_core::security::{BearerAdmission, CallerAdmission};
 use futures::Stream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -128,9 +128,10 @@ where
 }
 
 impl FraiseQLFlightService {
-    /// Create a new Flight service with placeholder data (for testing/development).
+    /// Create a new Flight service with placeholder data (for testing/development), whose
+    /// sessions' users run as `caller_admission` admits them.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(caller_admission: Arc<dyn CallerAdmission>) -> Self {
         let schema_registry = Arc::new(SchemaRegistry::new());
         schema_registry.register_defaults(); // Register va_orders, va_users, ta_orders, ta_users, etc.
 
@@ -139,7 +140,7 @@ impl FraiseQLFlightService {
             db_adapter: None,
             executor: None,
             cache: None,
-            caller_admission: None,
+            caller_admission,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -161,6 +162,7 @@ impl FraiseQLFlightService {
     /// # Arguments
     ///
     /// * `db_adapter` - Database adapter for executing real queries
+    /// * `caller_admission` - the admission a session's user runs through
     ///
     /// # Example
     ///
@@ -180,12 +182,16 @@ impl FraiseQLFlightService {
     /// // and wrap it to implement the local ArrowDatabaseAdapter trait
     /// let db_adapter: Arc<dyn ArrowDatabaseAdapter> = Arc::new(MyAdapter);
     ///
-    /// let service = FraiseQLFlightService::new_with_db(db_adapter);
+    /// let admission = Arc::new(fraiseql_core::security::ClaimsAdmission);
+    /// let service = FraiseQLFlightService::new_with_db(db_adapter, admission);
     /// # Ok(())
     /// # }
     /// ```
     #[must_use]
-    pub fn new_with_db(db_adapter: Arc<dyn ArrowDatabaseAdapter>) -> Self {
+    pub fn new_with_db(
+        db_adapter: Arc<dyn ArrowDatabaseAdapter>,
+        caller_admission: Arc<dyn CallerAdmission>,
+    ) -> Self {
         let schema_registry = Arc::new(SchemaRegistry::new());
         schema_registry.register_defaults(); // Register va_orders, va_users, ta_orders, ta_users, etc.
 
@@ -194,7 +200,7 @@ impl FraiseQLFlightService {
             db_adapter: Some(db_adapter),
             executor: None,
             cache: None,
-            caller_admission: None,
+            caller_admission,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -217,6 +223,7 @@ impl FraiseQLFlightService {
     ///
     /// * `db_adapter` - Database adapter for executing real queries
     /// * `cache_ttl_secs` - Query result cache TTL in seconds
+    /// * `caller_admission` - the admission a session's user runs through
     ///
     /// # Example
     ///
@@ -233,12 +240,17 @@ impl FraiseQLFlightService {
     /// #     async fn execute_described_query(&self, _sql: &str) -> fraiseql_arrow::db::DatabaseResult<fraiseql_arrow::db::DescribedRows> { panic!("example stub") }
     /// # }
     /// let db_adapter: Arc<dyn ArrowDatabaseAdapter> = Arc::new(MyAdapter);
-    /// let service = FraiseQLFlightService::new_with_cache(db_adapter, 60); // 60-second cache
+    /// let admission = Arc::new(fraiseql_core::security::ClaimsAdmission);
+    /// let service = FraiseQLFlightService::new_with_cache(db_adapter, 60, admission); // 60-second cache
     /// # Ok(())
     /// # }
     /// ```
     #[must_use]
-    pub fn new_with_cache(db_adapter: Arc<dyn ArrowDatabaseAdapter>, cache_ttl_secs: u64) -> Self {
+    pub fn new_with_cache(
+        db_adapter: Arc<dyn ArrowDatabaseAdapter>,
+        cache_ttl_secs: u64,
+        caller_admission: Arc<dyn CallerAdmission>,
+    ) -> Self {
         let schema_registry = Arc::new(SchemaRegistry::new());
         schema_registry.register_defaults();
 
@@ -247,7 +259,7 @@ impl FraiseQLFlightService {
             db_adapter: Some(db_adapter),
             executor: None,
             cache: Some(Arc::new(QueryCache::new(cache_ttl_secs))),
-            caller_admission: None,
+            caller_admission,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -271,6 +283,7 @@ impl FraiseQLFlightService {
     /// * `db_adapter` - Database adapter for executing real queries
     /// * `cache_ttl_secs` - Query result cache TTL in seconds (optional)
     /// * `bearer_admission` - the validation the handshake admits a bearer token by
+    /// * `caller_admission` - the admission a session's user runs through
     ///
     /// # Panics
     ///
@@ -297,6 +310,7 @@ impl FraiseQLFlightService {
     ///     db_adapter,
     ///     Some(60),
     ///     bearer_admission,
+    ///     Arc::new(fraiseql_core::security::ClaimsAdmission),
     /// );
     /// # }
     /// ```
@@ -305,6 +319,7 @@ impl FraiseQLFlightService {
         db_adapter: Arc<dyn ArrowDatabaseAdapter>,
         cache_ttl_secs: Option<u64>,
         bearer_admission: Arc<dyn BearerAdmission>,
+        caller_admission: Arc<dyn CallerAdmission>,
     ) -> Self {
         let schema_registry = Arc::new(SchemaRegistry::new());
         schema_registry.register_defaults();
@@ -332,7 +347,7 @@ impl FraiseQLFlightService {
             db_adapter: Some(db_adapter),
             executor: None,
             cache,
-            caller_admission: None,
+            caller_admission,
             revocation_check: None,
             session_call_limit: None,
             refusal_recorder: None,
@@ -375,7 +390,8 @@ impl FraiseQLFlightService {
     /// #     async fn execute_described_query(&self, _sql: &str) -> fraiseql_arrow::db::DatabaseResult<fraiseql_arrow::db::DescribedRows> { panic!("example stub") }
     /// # }
     /// let db_adapter: Arc<dyn ArrowDatabaseAdapter> = Arc::new(MyAdapter);
-    /// let mut service = FraiseQLFlightService::new_with_db(db_adapter.clone());
+    /// let admission = Arc::new(fraiseql_core::security::ClaimsAdmission);
+    /// let service = FraiseQLFlightService::new_with_db(db_adapter, admission);
     ///
     /// // Pre-load schemas from database at startup
     /// let preloaded = service.preload_schemas_from_db().await?;
@@ -397,12 +413,25 @@ impl FraiseQLFlightService {
     }
 
     /// Register exactly `views` for `OptimizedView`, typed from the database (see
-    /// [`crate::metadata::SchemaRegistry::preload_views`]). Returns the names registered; none
-    /// without a database adapter.
-    pub async fn preload_views(&self, views: &[String]) -> Vec<String> {
+    /// [`crate::metadata::SchemaRegistry::preload_views`]). Returns the names registered.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::ArrowFlightError::UnservableView`] for the first view that cannot be read or
+    /// whose row cannot be typed, and for any view when the service has no database adapter
+    /// to read it from.
+    pub async fn preload_views(&self, views: &[String]) -> crate::error::Result<Vec<String>> {
         match self.db_adapter {
             Some(ref db_adapter) => self.schema_registry.preload_views(&**db_adapter, views).await,
-            None => Vec::new(),
+            None => views.first().map_or_else(
+                || Ok(Vec::new()),
+                |view| {
+                    Err(crate::ArrowFlightError::UnservableView {
+                        view:   view.clone(),
+                        reason: "the service has no database to read it from".to_string(),
+                    })
+                },
+            ),
         }
     }
 
@@ -552,22 +581,8 @@ impl FraiseQLFlightService {
         self.tenant_claim.as_deref()
     }
 
-    /// Install the admission a session's user is admitted through.
-    ///
-    /// Set at serve time, beside [`set_executor`](Self::set_executor) and for the same
-    /// reason: `create_flight_service` builds the service before there is any server
-    /// state to read a resolver from, so anything captured in the constructor would be
-    /// whatever existed then rather than what the server ends up with.
-    pub fn set_caller_admission(
-        &mut self,
-        admission: Arc<dyn fraiseql_core::security::CallerAdmission>,
-    ) {
-        self.caller_admission = Some(admission);
-    }
-
-    /// Install the token revocation check, for the same reason and at the same point as
-    /// [`set_caller_admission`](Self::set_caller_admission): the server's store exists
-    /// only at serve time.
+    /// Install the token revocation check, at serve time: the server's store exists only
+    /// then.
     pub fn set_revocation_check(
         &mut self,
         check: Arc<dyn fraiseql_core::security::TokenRevocationCheck>,
@@ -1562,12 +1577,6 @@ impl FraiseQLFlightService {
 
         let stream = futures::stream::iter(vec![result]);
         Box::pin(stream)
-    }
-}
-
-impl Default for FraiseQLFlightService {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

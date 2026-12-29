@@ -1459,9 +1459,29 @@ async fn rig(shape: Shape) -> Option<Rig> {
         // application pool. `build_server` always opens one, so this rig is built here, in
         // the crate, over an adapter of its own.
         let adapter = Arc::new(PostgresAdapter::new(&served_url).await.unwrap());
-        Box::pin(Server::new(config, schema, adapter, None))
-            .await
-            .expect("the RLS rig builds")
+        // The engine is the one `Server::new` builds. Flight is built from parts over this
+        // adapter, from the same inputs `build_server` passes; a server given no parts starts
+        // no Flight.
+        #[cfg(feature = "arrow")]
+        let parts = crate::arrow::FlightParts::over_postgres(
+            Arc::clone(&adapter),
+            fraiseql_arrow::FlightSessionSecret::from_env()
+                .expect("the rig sets the Flight session secret"),
+            config.flight_upload_tables.clone(),
+            config.flight_views.clone(),
+        );
+        Box::pin(Server::new_inner(
+            config,
+            schema.into(),
+            adapter,
+            None::<sqlx::PgPool>.into(),
+            fraiseql_guard::deployment::Deployment::current(),
+            fraiseql_core::runtime::Executor::with_config,
+            #[cfg(feature = "arrow")]
+            Some(parts),
+        ))
+        .await
+        .expect("the RLS rig builds")
     } else {
         // Storage, async operations and the tenant executor factory come from `config`.
         Box::pin(crate::build_server(config, schema.into()))

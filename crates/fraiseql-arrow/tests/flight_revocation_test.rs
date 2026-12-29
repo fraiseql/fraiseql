@@ -62,9 +62,7 @@ impl CallerAdmission for Actors {
 
 /// A service holding the test secret and an admission that admits every user.
 fn admitting_service() -> FraiseQLFlightService {
-    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
-    service.set_caller_admission(Arc::new(Actors::default()));
-    service
+    FraiseQLFlightService::new(Arc::new(Actors::default())).with_session_secret(SECRET)
 }
 const SUBJECT: &str = "revocation-subject";
 const REVOKED: &str = "jti-revoked";
@@ -423,8 +421,7 @@ async fn an_open_exchange_refuses_its_next_request_once_its_subject_is_logged_ou
 #[tokio::test]
 async fn an_open_exchange_refuses_its_next_request_once_its_subject_no_longer_resolves() {
     let actors = Arc::new(Actors::default());
-    let mut service = FraiseQLFlightService::new().with_session_secret(SECRET);
-    service.set_caller_admission(actors.clone());
+    let service = FraiseQLFlightService::new(actors.clone()).with_session_secret(SECRET);
     let answer = second_answer(service, || actors.denying.store(true, Ordering::SeqCst)).await;
     assert_refused(answer, Code::PermissionDenied, "the subject no longer resolves");
 }

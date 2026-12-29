@@ -54,8 +54,11 @@ fn test_security_context() -> fraiseql_core::security::SecurityContext {
 /// Reassemble the export the way a consumer must: concatenate every message's
 /// `data_body` in stream order.
 async fn exported_csv_document(rows: usize) -> String {
-    let svc = FraiseQLFlightService::new_with_db(Arc::new(RowsAdapter { rows }))
-        .with_bulk_export_tables(["orders"]);
+    let svc = FraiseQLFlightService::new_with_db(
+        Arc::new(RowsAdapter { rows }),
+        std::sync::Arc::new(fraiseql_core::security::ClaimsAdmission),
+    )
+    .with_bulk_export_tables(["orders"]);
 
     let response = svc
         .execute_bulk_export(

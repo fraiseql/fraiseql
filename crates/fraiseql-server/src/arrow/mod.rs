@@ -24,8 +24,7 @@
 //!
 //! - [`FlightDatabaseAdapter`]: Wraps fraiseql-core adapters (Postgres, Wire) to implement
 //!   `fraiseql_arrow::ArrowDatabaseAdapter`
-//! - [`create_flight_service`]: Factory that assembles a configured `FraiseQLFlightService` from
-//!   core adapters
+//! - [`FlightParts`]: what the server builds its `FraiseQLFlightService` from when Flight starts
 //!
 //! # Usage
 //!
@@ -55,94 +54,109 @@ use fraiseql_core::db::postgres::PostgresAdapter;
 #[cfg(feature = "arrow")]
 pub use policy_seam::PolicyGatedExecutor;
 
-/// Create an Arrow Flight service with a real database adapter.
+/// What the server builds its Arrow Flight service from when Flight starts: the database
+/// it reads, the key its session tokens are signed with, the operator's
+/// `flight_upload_tables` and `flight_views`.
 ///
-/// **No `QueryExecutor` is attached here** — the service is built before there is
-/// an `AppState` to enforce policy from. The server attaches
-/// [`PolicyGatedExecutor`] at serve time (`server::lifecycle`), so the Flight
-/// GraphQL paths run through tenant resolution, the suspended-tenant gate,
-/// per-tenant quotas and trusted documents like every other transport (#954).
-/// A service that never reaches `serve()` keeps refusing GraphQL fail-closed
-/// ("no executor configured"). Do **not** attach a bare executor instead: that
-/// is precisely the shape that makes Flight the one transport skipping all of
-/// the above.
-///
-/// `upload_tables` is the operator's `flight_upload_tables` allow-list (#953). An
-/// empty slice leaves `Upload` **disabled**, which is the default and the only safe
-/// one: the target table is named by the client and the write skips the mutation
-/// pipeline. This is the config seam — without it `with_upload_tables` would be a
-/// library-only setter with no caller, and no operator could reach the feature.
-///
-/// # Arguments
-///
-/// * `adapter` - The PostgreSQL adapter from fraiseql-core
-/// * `upload_tables` - Tables an authenticated client may `Upload` into; empty disables Upload
-/// * `secret` - The key its session tokens are signed with: a service is not built without one
-///
-/// # Returns
-///
-/// `FraiseQLFlightService` configured with the real database adapter
-///
-/// # Example
-///
-/// ```text
-/// let pg_adapter = PostgresAdapter::new(&db_url).await?;
-/// let secret = FlightSessionSecret::from_env()?;
-/// let flight_service =
-///     create_flight_service(Arc::new(pg_adapter), &config.flight_upload_tables, secret);
-/// ```
+/// The service itself is built by [`into_service`](Self::into_service), with the admission
+/// a session's user runs through, which exists only once the server's state does. Every
+/// other enforcement the server attaches (the policy seam, the revocation check, the
+/// refusal record, the rate limit) is attached at the same point.
 #[cfg(feature = "arrow")]
-#[must_use]
-pub fn create_flight_service(
-    adapter: Arc<PostgresAdapter>,
-    upload_tables: &[String],
-    secret: fraiseql_arrow::FlightSessionSecret,
-) -> FraiseQLFlightService {
-    let flight_adapter = FlightDatabaseAdapter::from_arc(adapter);
-
-    // Create Flight service with PostgreSQL adapter
-    let service = FraiseQLFlightService::new_with_db(Arc::new(flight_adapter))
-        .with_flight_session_secret(secret);
-    serve_no_undeclared_view(&service);
-    apply_upload_allow_list(service, upload_tables)
+pub struct FlightParts {
+    adapter:       Arc<dyn fraiseql_arrow::ArrowDatabaseAdapter>,
+    secret:        fraiseql_arrow::FlightSessionSecret,
+    upload_tables: Vec<String>,
+    views:         Vec<String>,
 }
 
-/// Empty the `OptimizedView` registry the library pre-fills.
-///
-/// `new_with_db` registers four demo names (`va_orders`, `va_users`, `ta_orders`,
-/// `ta_users`) for its tests. The `OptimizedView` ticket reads a registered view with no
-/// row scoping (#716), so a database that happened to have such a view served it to every
-/// Flight principal. The server serves exactly what its operator declares in
-/// `flight_views` ([`register_flight_views`]), and nothing by default.
 #[cfg(feature = "arrow")]
-fn serve_no_undeclared_view(service: &FraiseQLFlightService) {
-    service.schema_registry().clear();
+impl std::fmt::Debug for FlightParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlightParts")
+            .field("upload_tables", &self.upload_tables)
+            .field("views", &self.views)
+            .finish_non_exhaustive()
+    }
 }
 
-/// Register the operator's `flight_views` for the `OptimizedView` ticket.
-///
-/// Every Flight-authenticated principal can read a registered view **whole**: the path
-/// applies no row policy, field gate or authorizer (#716). Declare only views whose
-/// entire contents every such principal may read. Each is typed by sampling one row; a
-/// view that cannot be read or is empty at boot is not served (logged). Returns the views
-/// served.
 #[cfg(feature = "arrow")]
-pub async fn register_flight_views(
-    service: &FraiseQLFlightService,
-    views: &[String],
-) -> Vec<String> {
-    let served = service.preload_views(views).await;
-    for view in views.iter().filter(|v| !served.contains(v)) {
-        tracing::warn!(view = %view, "flight_views: not served (unreadable, or no row to type it)");
+impl FlightParts {
+    /// The parts of a Flight service reading `adapter`, its sessions signed with `secret`.
+    ///
+    /// `upload_tables` is the operator's `flight_upload_tables` allow-list (#953). An empty
+    /// list leaves `Upload` **disabled**, which is the default and the only safe one: the
+    /// target table is named by the client and the write skips the mutation pipeline.
+    ///
+    /// `views` is the operator's `flight_views`: every Flight-authenticated principal can
+    /// read a registered view **whole**, as the `OptimizedView` path applies no row policy,
+    /// field gate or authorizer (#716).
+    #[must_use]
+    pub fn new(
+        adapter: Arc<dyn fraiseql_arrow::ArrowDatabaseAdapter>,
+        secret: fraiseql_arrow::FlightSessionSecret,
+        upload_tables: Vec<String>,
+        views: Vec<String>,
+    ) -> Self {
+        Self {
+            adapter,
+            secret,
+            upload_tables,
+            views,
+        }
     }
-    if !served.is_empty() {
-        tracing::warn!(
-            views = ?served,
-            "Arrow Flight OptimizedView serves these views WHOLE to every Flight principal: \
-             no row policy, field gate or authorizer applies on that path"
-        );
+
+    /// The parts of the server's Flight service over its PostgreSQL adapter.
+    #[must_use]
+    pub fn over_postgres(
+        adapter: Arc<PostgresAdapter>,
+        secret: fraiseql_arrow::FlightSessionSecret,
+        upload_tables: Vec<String>,
+        views: Vec<String>,
+    ) -> Self {
+        Self::new(Arc::new(FlightDatabaseAdapter::from_arc(adapter)), secret, upload_tables, views)
     }
-    served
+
+    /// Whether an `Upload` allow-list was given.
+    #[must_use]
+    pub const fn uploads(&self) -> bool {
+        !self.upload_tables.is_empty()
+    }
+
+    /// The Flight service, its sessions' users admitted by `admission`, serving exactly the
+    /// declared views.
+    ///
+    /// **No `QueryExecutor` is attached here**: the server attaches [`PolicyGatedExecutor`]
+    /// when Flight starts, so the Flight GraphQL paths run through tenant resolution, the
+    /// suspended-tenant gate, per-tenant quotas and trusted documents like every other
+    /// transport (#954). Do **not** attach a bare executor instead.
+    ///
+    /// The library pre-fills its `OptimizedView` registry with demo names; the service
+    /// serves none of them, only the declared views, each typed by sampling one row. A
+    /// declared view with no row is not served until restart (logged).
+    ///
+    /// # Errors
+    ///
+    /// [`fraiseql_arrow::ArrowFlightError::UnservableView`], naming the first declared view
+    /// that cannot be read or whose row cannot be typed.
+    pub async fn into_service(
+        self,
+        admission: Arc<dyn fraiseql_core::security::CallerAdmission>,
+    ) -> fraiseql_arrow::Result<FraiseQLFlightService> {
+        let service = FraiseQLFlightService::new_with_db(self.adapter, admission)
+            .with_flight_session_secret(self.secret);
+        service.schema_registry().clear();
+        let service = apply_upload_allow_list(service, &self.upload_tables);
+        let served = service.preload_views(&self.views).await?;
+        if !served.is_empty() {
+            tracing::warn!(
+                views = ?served,
+                "Arrow Flight OptimizedView serves these views WHOLE to every Flight principal: \
+                 no row policy, field gate or authorizer applies on that path"
+            );
+        }
+        Ok(service)
+    }
 }
 
 /// Apply the operator's Upload allow-list, leaving `Upload` disabled when empty.
@@ -161,4 +175,29 @@ fn apply_upload_allow_list(
     } else {
         service.with_upload_tables(upload_tables.iter().cloned())
     }
+}
+
+/// Flight parts for the crate's tests: a database that refuses every read, sessions signed
+/// with `secret`, no upload and no declared view. Read by the in-crate suites that serve
+/// Flight, which build with `auth` or `observers`.
+#[cfg(all(test, feature = "arrow", any(feature = "auth", feature = "observers")))]
+pub(crate) fn test_parts(secret: &str) -> FlightParts {
+    struct NoDatabase;
+
+    #[async_trait::async_trait]
+    impl fraiseql_arrow::ArrowDatabaseAdapter for NoDatabase {
+        async fn execute_described_query(
+            &self,
+            _sql: &str,
+        ) -> fraiseql_arrow::db::DatabaseResult<fraiseql_arrow::db::DescribedRows> {
+            Err(fraiseql_arrow::db::DatabaseError::new("a test service reads no database"))
+        }
+    }
+
+    FlightParts::new(
+        Arc::new(NoDatabase),
+        fraiseql_arrow::FlightSessionSecret::new(secret).expect("a non-empty test secret"),
+        Vec::new(),
+        Vec::new(),
+    )
 }
