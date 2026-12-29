@@ -341,7 +341,7 @@ const ROWS: &[Row] = &[
             Status(429, ""),
             Status(403, ""),
             NotApplicable("a submission answers an id; the rows come back through the lookup"),
-            PendingHeld,
+            Status(403, DENIED),
             Status(403, DENIED),
             Status(503, UNAVAILABLE),
             Status(401, MALFORMED),
@@ -355,7 +355,7 @@ const ROWS: &[Row] = &[
             RATE_LIMITED,
             ADMISSION_REFUSED,
             Audit::None("a submission answers an id; the rows come back through the lookup"),
-            Audit::Held,
+            AUTHORIZATION_DENIED,
             AUTH_FAILURE,
             ADMISSION_REFUSED,
             AUTH_FAILURE,
@@ -761,7 +761,8 @@ const GRPC_CODES: &[&str] = &[
     "NotFound",
 ];
 
-/// What a refusal of case 7a and 7b says, where the door says it in words.
+/// What a refusal of case 7a and 7b says, and the async submission's of case 6, where the
+/// door says it in words.
 const DENIED: &str = "Access denied";
 /// What a refusal of case 6 says, where the door says it in words.
 const FIELD_NOT_GRANTED: &str = "requires a scope you do not have";
@@ -2342,7 +2343,10 @@ async fn case_6_a_field_the_scope_does_not_grant_is_refused() {
         check_audit(row, 6, &[], &mut failures);
         checked += 1;
     }
-    assert!(checked >= 4, "GraphQL, its stream, REST and the MCP call select: {checked}");
+    assert!(
+        checked >= 5,
+        "GraphQL, its stream, REST, the async submission and the MCP call select: {checked}"
+    );
     #[cfg(feature = "arrow")]
     {
         let row = flight_row();

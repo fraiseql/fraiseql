@@ -1553,20 +1553,22 @@ pub(in super::super) async fn execute_mutation_impl(
     Ok(prepared.execution(adjudicated))
 }
 
-/// Steps 1–4 of a write, everything asked before its transaction: the gates that do not
-/// need the written row, the arguments bound, the selection settled, the session variables
-/// and the change-log stamp resolved.
-async fn prepare_write<'a>(
+/// The gates of a write that read no row and run no application code: the storage quota,
+/// the enrichment backstop, the definition, the operation authorizer, `requires_role`,
+/// `requires_actor`, and the payload's selection and the arguments checked against the
+/// schema. The mutation's definition.
+///
+/// # Errors
+///
+/// Each gate's refusal.
+fn static_write_gates<'a>(
     ctx: &'a Arc<ExecutorContext>,
-    mutation_name: &'a str,
-    response_key: &str,
+    mutation_name: &str,
     variables: Option<&serde_json::Value>,
-    security_ctx: Option<&'a SecurityContext>,
-    selections: WriteSelections<'_>,
+    security_ctx: Option<&SecurityContext>,
+    selections: &[FieldSelection],
     arguments: WriteArguments<'_>,
-) -> Result<Prepared<'a>> {
-    let selections = selections.as_slice();
-
+) -> Result<&'a crate::schema::MutationDefinition> {
     // #633: a tenant over its storage quota writes nothing, whatever the transport. Asked
     // before anything of the write runs, so a refused write executes no hook and no
     // statement.
@@ -1717,6 +1719,50 @@ async fn prepare_write<'a>(
         arguments.written(),
         ctx.config.suggestions,
     )?;
+
+    Ok(mutation_def)
+}
+
+/// What a write would be refused before its transaction for, decided without running it:
+/// [`static_write_gates`], then the read gates of its payload's selection, as
+/// [`execute_mutation_impl`] meets them. Its `before:mutation` chain, which runs
+/// application code and may read, and every decision over the written row, are left to
+/// the write.
+///
+/// # Errors
+///
+/// The refusals of [`static_write_gates`] and of the payload's read gates.
+pub(in super::super) fn authorize_write(
+    ctx: &Arc<ExecutorContext>,
+    mutation_name: &str,
+    variables: Option<&serde_json::Value>,
+    security_ctx: Option<&SecurityContext>,
+    selections: WriteSelections<'_>,
+    arguments: WriteArguments<'_>,
+) -> Result<()> {
+    let selections = selections.as_slice();
+    let mutation_def =
+        static_write_gates(ctx, mutation_name, variables, security_ctx, selections, arguments)?;
+    // A document's selection set references the request's variables; a payload
+    // transport's, its argument object: either way, the variables as given.
+    payload_selection(ctx, security_ctx, mutation_def, selections, variables).map(|_| ())
+}
+
+/// Steps 1–4 of a write, everything asked before its transaction: the gates that do not
+/// need the written row, the arguments bound, the selection settled, the session variables
+/// and the change-log stamp resolved.
+async fn prepare_write<'a>(
+    ctx: &'a Arc<ExecutorContext>,
+    mutation_name: &'a str,
+    response_key: &str,
+    variables: Option<&serde_json::Value>,
+    security_ctx: Option<&'a SecurityContext>,
+    selections: WriteSelections<'_>,
+    arguments: WriteArguments<'_>,
+) -> Result<Prepared<'a>> {
+    let selections = selections.as_slice();
+    let mutation_def =
+        static_write_gates(ctx, mutation_name, variables, security_ctx, selections, arguments)?;
 
     // 3. Build positional args Vec from variables in ArgumentDefinition order. Validate that every
     //    required (non-nullable, no default) argument is present.

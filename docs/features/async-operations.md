@@ -47,6 +47,16 @@ DELETE /operations/v1/{op_id}
 
 - The document's root field must equal the `{operation}` path segment and be on
   the allowlist; subscriptions are refused (nothing to poll).
+- What the operation's own checks would refuse the submitter before it reads is refused
+  at submission, by the tenant's schema, with the status and message `/graphql` answers:
+  a field the principal's scope does not grant (`403`, recorded as
+  `authorization_denied`), an operation behind a role it does not hold, a mutation
+  payload it may not read. Nothing is stored, replayed or charged. This covers a single
+  regular query root and a mutation's roots. A document of several roots, an aggregate,
+  window, node or federation root, a check that reads rows, and a `before:mutation` hook
+  are decided when the operation runs, which asks every check again. A configured
+  operation authorizer is asked at submission and again at the run, so one that counts
+  or logs its decisions sees both.
 - `Idempotency-Key` on submission deduplicates: the same key with the same body
   replays the same `op_id`; a different body under the same key is a 422. A key is the
   submitting principal's own: another principal sending the same key gets an operation

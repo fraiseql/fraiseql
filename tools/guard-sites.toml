@@ -2926,6 +2926,15 @@ shard = "observers-nats"
 # hands the check no principal, which it admits.
 
 [[site]]
+id = "enrichment.authorize_operation"
+file = "crates/fraiseql-core/src/runtime/executor/execution.rs"
+function = "Executor::authorize_operation"
+anchor = "enforce_enrichment_resolved(\n            &self.ctx.schema,\n            security_context,"
+mutant = "enforce_enrichment_resolved(\n            &self.ctx.schema,\n            { let _ = &security_context; None },"
+killers = ["authorizing_an_operation_refuses_an_unresolved_principal"]
+shard = "core-lib-enrichment"
+
+[[site]]
 id = "enrichment.count_rows"
 file = "crates/fraiseql-core/src/runtime/executor/core.rs"
 function = "Executor::count_rows"
@@ -3157,7 +3166,7 @@ shard = "core-lib-enrichment"
 [[site]]
 id = "enrichment.prepare_write"
 file = "crates/fraiseql-core/src/runtime/executor/runners/mutation/mod.rs"
-function = "prepare_write"
+function = "static_write_gates"
 anchor = "enforce_enrichment_resolved(\n        &ctx.schema,\n        security_ctx,"
 mutant = "enforce_enrichment_resolved(\n        &ctx.schema,\n        { let _ = &security_ctx; None },"
 killers = ["the_mutation_chokepoint_refuses_an_unresolved_principal"]
@@ -3169,7 +3178,7 @@ shard = "core-lib-enrichment"
 [[site]]
 id = "role-actor.mutation.role"
 file = "crates/fraiseql-core/src/runtime/executor/runners/mutation/mod.rs"
-function = "prepare_write"
+function = "static_write_gates"
 anchor = "crate::security::role_gate::enforce_requires_role(\n        \"Mutation\",\n        mutation_name,\n        mutation_def.requires_role.as_deref(),\n        security_ctx,\n    )"
 mutant = "crate::security::role_gate::enforce_requires_role(\n        \"Mutation\",\n        mutation_name,\n        None,\n        security_ctx,\n    )"
 killers = ["mutation_denied_without_role_reports_not_found"]
@@ -3178,7 +3187,7 @@ shard = "core-lib-gates"
 [[site]]
 id = "role-actor.mutation.actor"
 file = "crates/fraiseql-core/src/runtime/executor/runners/mutation/mod.rs"
-function = "prepare_write"
+function = "static_write_gates"
 anchor = "crate::security::actor_type::enforce_requires_actor(\n        \"Mutation\",\n        mutation_name,\n        &mutation_def.requires_actor,\n        security_ctx,\n    )"
 mutant = "crate::security::actor_type::enforce_requires_actor(\n        \"Mutation\",\n        mutation_name,\n        &[],\n        security_ctx,\n    )"
 killers = ["graphql_refuses_a_restricted_mutation_to_an_agent"]
@@ -5414,7 +5423,7 @@ shard = "server-lib-tenant-admin"
 [[site]]
 id = "audience.write.selection-check.executor"
 file = "crates/fraiseql-core/src/runtime/executor/mutation.rs"
-function = "execute_mutation_query"
+function = "document_write_selections"
 anchor = "if let Some(def) = self.ctx.schema.find_mutation(mutation_name) {"
 mutant = "if let Some(def) = self.public_schema().find_mutation(mutation_name) {"
 killers = ["the_functions_view_validates_a_function_only_writes_selections"]
@@ -5424,7 +5433,7 @@ joint = "audience-write-selection-check"
 [[site]]
 id = "audience.write.selection-check.runner"
 file = "crates/fraiseql-core/src/runtime/executor/runners/mutation/mod.rs"
-function = "prepare_write"
+function = "static_write_gates"
 anchor = "    crate::graphql::validate_leaf_field_selections(\n        &ctx.schema,\n        &mutation_def.return_type,\n        selections,\n    )?;"
 mutant = "    let _ = (&ctx.schema, &mutation_def.return_type, selections);"
 killers = ["the_functions_view_validates_a_function_only_writes_selections"]

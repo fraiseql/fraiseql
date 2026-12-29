@@ -309,6 +309,29 @@ impl Executor {
         // *validation* answer and must not depend on write capability to be given. The
         // check that used to stand here was the document path's own copy of a decision the
         // typed entries were meanwhile not making at all; there is one copy now.
+        self.execute_mutation_detailed(
+            mutation_name,
+            response_key,
+            variables,
+            security_context,
+            self.document_write_selections(mutation_name, selections)?,
+            runners::mutation::WriteArguments::Document(inline_arguments),
+        )
+        .await
+    }
+
+    /// A client document's payload selection for the mutation `mutation_name`, as a
+    /// write's.
+    ///
+    /// # Errors
+    ///
+    /// GraphQL § 5.3.3's refusal of a composite field selected without a selection set,
+    /// and [`WriteSelections::new`]'s.
+    pub(super) fn document_write_selections<'s>(
+        &self,
+        mutation_name: &str,
+        selections: &'s [FieldSelection],
+    ) -> Result<WriteSelections<'s>> {
         // The one place a *client document's* selection set becomes a write's.
         //
         // § 5.3.3 (#1357) runs **here, before the conversion**, not only at step 1e
@@ -334,15 +357,7 @@ impl Executor {
         // Both of those are compiler- and validator-side, though, and
         // `schema.compiled.json` can be hand-authored — so this is where a schema
         // that skipped them fails closed rather than projecting the entity whole.
-        self.execute_mutation_detailed(
-            mutation_name,
-            response_key,
-            variables,
-            security_context,
-            WriteSelections::new(selections)?,
-            runners::mutation::WriteArguments::Document(inline_arguments),
-        )
-        .await
+        WriteSelections::new(selections)
     }
 
     /// [`execute_mutation_query`](Self::execute_mutation_query), keeping the parsed

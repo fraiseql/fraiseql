@@ -3279,6 +3279,14 @@ disagreed, and the promise was the part that was wrong.
 
 ### Changed
 
+- **An async submission is refused when its operation's own checks would refuse the
+  submitter.** For a single regular query root or a mutation's roots, a field the
+  submitter's scope does not grant, an operation behind a role it does not hold, or a
+  mutation payload it may not read is answered at submission, by the tenant's schema,
+  with the status and message `/graphql` answers (`403` and an `authorization_denied`
+  record for a field), before a replay is answered or the cost is charged. The operation
+  is checked again when it runs.
+
 - **`audit_logging_enabled` switches refused requests' records too.** `false` in
   `[security.enterprise]` stops every `auth_failure`, `admission_refused` and
   `authorization_denied` record, on every transport, as well as mutation records. Refused

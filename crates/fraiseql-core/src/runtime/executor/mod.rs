@@ -244,6 +244,8 @@ mod selection_types_tests;
 mod undeclared_variable_tests;
 
 #[cfg(test)]
+mod authorize_operation_tests;
+#[cfg(test)]
 mod function_view_tests;
 #[cfg(test)]
 mod hidden_root_tests;

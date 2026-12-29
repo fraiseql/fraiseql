@@ -84,6 +84,82 @@ impl Executor {
         .await
     }
 
+    /// Whether `security_context` would be refused the operation `query` defines before
+    /// any of it reads or writes, decided without running it: for a caller that runs the
+    /// operation later, such as an async submission.
+    ///
+    /// The document meets what execution meets before it is routed (its classification,
+    /// its variables, GATE-1 and the operation authorizer), then its root's own gates as
+    /// the runner applies them: a query root's operation gate, row scope and field-level
+    /// RBAC at every level of its selection; a mutation root's gates before its
+    /// transaction and its payload's read gates. Nothing reads the database. The configured
+    /// operation `Authorizer` is asked here and again when the operation runs, so one that
+    /// counts or logs its decisions sees both. A mutation's `before:mutation` chain, a
+    /// field authorizer's decision over a served document and row security over the rows
+    /// are decided only when the operation runs; so are a document of several roots and
+    /// an aggregate, window, node, federation or introspection root.
+    ///
+    /// # Errors
+    ///
+    /// The error execution would refuse the operation with, before reading:
+    /// [`FraiseQLError::Authorization`] for a principal its gates deny.
+    pub fn authorize_operation(
+        &self,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        security_context: Option<&SecurityContext>,
+    ) -> Result<()> {
+        crate::runtime::executor::support::security::enforce_enrichment_resolved(
+            &self.ctx.schema,
+            security_context,
+        )?;
+        let (entry, defaulted) = self.admit_document(query, variables, security_context, None)?;
+        let (query_type, maybe_parsed, _, completion, document_variables, roots) =
+            &entry.classification;
+        let variables = defaulted.as_ref().or(variables);
+        match query_type {
+            QueryType::Regular => {
+                let (Some(parsed), Some(completion)) = (maybe_parsed, completion) else {
+                    return Ok(());
+                };
+                if pipeline::is_multi_root(parsed) {
+                    return Ok(());
+                }
+                let query_match = self.ctx.matcher.match_resolved_for(
+                    Arc::clone(parsed),
+                    &completion.selections,
+                    variables,
+                    security_context,
+                )?;
+                self.query_runner()
+                    .plan_regular_match(query_match, variables, security_context)
+                    .map(|_| ())
+            },
+            QueryType::Mutation {
+                roots: mutation_roots,
+            } => {
+                self.check_mutation_variable_positions(
+                    mutation_roots,
+                    document_variables,
+                    security_context,
+                )?;
+                let kept = roots.kept(variables)?;
+                for root in mutation_roots.iter().filter(|root| kept.contains(&root.response_key)) {
+                    super::runners::mutation::authorize_write(
+                        &self.ctx,
+                        &root.name,
+                        variables,
+                        security_context,
+                        self.document_write_selections(&root.name, &root.selections)?,
+                        super::runners::mutation::WriteArguments::Document(&root.arguments),
+                    )?;
+                }
+                Ok(())
+            },
+            _ => Ok(()),
+        }
+    }
+
     /// Apply the configured query timeout (if any) around `execute_dispatch`.
     ///
     /// Shared by the anonymous [`execute`](Self::execute) and the authenticated
@@ -190,6 +266,66 @@ impl Executor {
             response.into_value()?,
             &notices,
         )))
+    }
+
+    /// What a document meets before it is routed to a runner, on every path that executes
+    /// one and on [`authorize_operation`](Self::authorize_operation): its classification
+    /// (cached), its variables checked and defaulted, GATE-1 and the operation authorizer.
+    /// The classification, and the variables with their declared defaults when the request
+    /// omitted any.
+    ///
+    /// # Errors
+    ///
+    /// The classification's, the variables' checks', GATE-1's and the authorizer's.
+    fn admit_document(
+        &self,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        security_context: Option<&SecurityContext>,
+        operation_name: Option<&str>,
+    ) -> Result<(Arc<support::classify::CachedClassification>, Option<serde_json::Value>)> {
+        let entry = self.classify_cached(query, operation_name, security_context)?;
+        let (query_type, maybe_parsed, variable_defaults, _, document_variables, _) =
+            &entry.classification;
+
+        // GraphQL § 5.8.2 and § 5.8.4, per request: a declared type resolves against the
+        // schema this caller may see, which the shared classification cannot know.
+        self.check_variables(document_variables, security_context)?;
+        // § 6.1.2: each supplied value is of its declared type, once per operation and for
+        // every operation type, on the variables as the request sent them.
+        self.check_variable_values(document_variables, variables)?;
+
+        // GraphQL § 6.4.1 (#1504): a variable the request omits takes its declared
+        // default, before anything reads the variables — GATE-1, the authorizer and
+        // every runner — so `$l: Int = 1` limits the read and a defaulted `where`
+        // filters it. The defaults belong to the document, so they are cached with
+        // its classification and merged here, per request.
+        let defaulted =
+            crate::graphql::value_json::with_variable_defaults(variable_defaults, variables);
+        let variables = defaulted.as_ref().or(variables);
+
+        // GATE 1: query-structure validation (DoS protection for direct embedders).
+        // Runs on BOTH the anonymous and authenticated paths (L-gate1-skip).
+        self.run_gate1(query, variables)?;
+
+        // 1b. Operation-level authorization (#422). Runs before single- AND
+        //     multi-root dispatch so a deny short-circuits the parallel pipeline.
+        //     Mutations are gated downstream at `execute_mutation_impl`.
+        //     Fail-closed: a `Deny` or any policy error → 403.
+        if let Some(authorizer) = self.ctx.config.authorizer.as_ref() {
+            let ops = support::authz::collect_authz_ops(
+                query_type,
+                maybe_parsed.as_deref(),
+                &self.ctx.schema,
+            );
+            crate::security::authorizer::enforce_authz(
+                authorizer.as_ref(),
+                security_context,
+                &ops,
+                variables,
+            )?;
+        }
+        Ok((entry, defaulted))
     }
 
     /// GATE 1: query-structure validation (depth/complexity/size `DoS` limits).
@@ -658,47 +794,11 @@ impl Executor {
         // GATE-1 itself parses with (`validate_with_variables`, and
         // `parse_graphql_document` again for `max_operation_cost`), so the
         // parser sees nothing it was not already going to see.
-        let entry = self.classify_cached(query, operation_name, security_context)?;
-        let (query_type, maybe_parsed, variable_defaults, completion, document_variables, roots) =
+        let (entry, defaulted) =
+            self.admit_document(query, variables, security_context, operation_name)?;
+        let (query_type, maybe_parsed, _, completion, document_variables, roots) =
             &entry.classification;
-
-        // GraphQL § 5.8.2 and § 5.8.4, per request: a declared type resolves against the
-        // schema this caller may see, which the shared classification cannot know.
-        self.check_variables(document_variables, security_context)?;
-        // § 6.1.2: each supplied value is of its declared type, once per operation and for
-        // every operation type, on the variables as the request sent them.
-        self.check_variable_values(document_variables, variables)?;
-
-        // GraphQL § 6.4.1 (#1504): a variable the request omits takes its declared
-        // default, before anything reads the variables — GATE-1, the authorizer and
-        // every runner — so `$l: Int = 1` limits the read and a defaulted `where`
-        // filters it. The defaults belong to the document, so they are cached with
-        // its classification and merged here, per request.
-        let defaulted =
-            crate::graphql::value_json::with_variable_defaults(variable_defaults, variables);
         let variables = defaulted.as_ref().or(variables);
-
-        // GATE 1: query-structure validation (DoS protection for direct embedders).
-        // Runs on BOTH the anonymous and authenticated paths (L-gate1-skip).
-        self.run_gate1(query, variables)?;
-
-        // 1b. Operation-level authorization (#422). Runs before single- AND
-        //     multi-root dispatch so a deny short-circuits the parallel pipeline.
-        //     Mutations are gated downstream at `execute_mutation_impl`.
-        //     Fail-closed: a `Deny` or any policy error → 403.
-        if let Some(authorizer) = self.ctx.config.authorizer.as_ref() {
-            let ops = support::authz::collect_authz_ops(
-                query_type,
-                maybe_parsed.as_deref(),
-                &self.ctx.schema,
-            );
-            crate::security::authorizer::enforce_authz(
-                authorizer.as_ref(),
-                security_context,
-                &ops,
-                variables,
-            )?;
-        }
 
         // 2. Route to appropriate handler, threading the (optional) principal. The meta-field
         //    answers (`__schema`, `__type`, a root `__typename`) are the schema's own description

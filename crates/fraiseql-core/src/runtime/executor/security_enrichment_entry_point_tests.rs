@@ -322,3 +322,21 @@ async fn the_bounded_composed_and_row_read_entries_refuse_an_unresolved_principa
         "stream_row_read must refuse an unresolved principal"
     );
 }
+
+/// The check an async submission asks before it stores work refuses a principal no
+/// transport resolved, as running the operation would, and lets a resolved one past.
+/// A query document, so no write's own check can answer for it.
+#[test]
+fn authorizing_an_operation_refuses_an_unresolved_principal() {
+    let executor = executor();
+    let refused = executor.authorize_operation("{ orders { id } }", None, Some(&unresolved()));
+    assert!(
+        refused.as_ref().err().is_some_and(is_refusal),
+        "authorize_operation must refuse; got: {refused:?}"
+    );
+    let resolved = executor.authorize_operation("{ orders { id } }", None, Some(&resolved()));
+    assert!(
+        resolved.as_ref().err().is_none_or(|e| !is_refusal(e)),
+        "a resolved principal must get past this guard; got: {resolved:?}"
+    );
+}

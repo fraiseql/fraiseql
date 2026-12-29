@@ -193,13 +193,21 @@ async fn submit(
         return error_response(StatusCode::BAD_REQUEST, &refusal.message);
     }
     let cost = dispatch::estimate_request_cost(&query, body.variables.as_ref(), &scored_by);
-    drop(scored_by);
     let Some(ctx) = identified
         .into_caller()
         .map(fraiseql_core::security::AdmittedCaller::into_context)
     else {
         return error_response(StatusCode::UNAUTHORIZED, UNAUTHENTICATED_SUBMISSION);
     };
+    // What the operation's own gates would refuse this principal before it reads, it is
+    // refused now, by the tenant's schema, before a replay is answered or the cost is
+    // charged: a caller who may not run the operation stores no work, and is answered and
+    // recorded as `/graphql` would answer and record it. The worker asks again when the
+    // operation runs.
+    if let Err(error) = scored_by.authorize_operation(&query, body.variables.as_ref(), Some(&ctx)) {
+        return operation_refusal_response(&state.app, &tenant, &operation, &error);
+    }
+    drop(scored_by);
 
     // Idempotent submission (#747): the same Idempotency-Key with the same body
     // replays the original response — the same op_id, not a duplicate
@@ -486,6 +494,25 @@ fn refusal_response(refusal: &Refusal) -> Response {
             error_response(StatusCode::UNAUTHORIZED, refusal.message().unwrap_or_default())
         },
     }
+}
+
+/// The answer to an operation its gates refuse at submission: the status and the sanitized
+/// message `/graphql` serves the error with, and a denial recorded as `/graphql` records it.
+fn operation_refusal_response(
+    app: &AppState,
+    tenant: &admission::Tenant,
+    operation: &str,
+    error: &fraiseql_error::FraiseQLError,
+) -> Response {
+    if let fraiseql_error::FraiseQLError::Authorization { resource, .. } = error {
+        tenant.record_denied(resource.as_deref().unwrap_or(operation), operation);
+    }
+    let served = app
+        .error_sanitizer
+        .sanitize(crate::error::GraphQLError::from_fraiseql_error(error));
+    let status =
+        StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    error_response(status, &served.message)
 }
 
 /// The answer to a document refusal: a refused or unknown document is the client's (403,
