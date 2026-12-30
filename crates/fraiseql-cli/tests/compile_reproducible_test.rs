@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+#![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
 //! `fraiseql compile` writes the same bytes for the same input, run after run.
 //!
 //! Each run is its own process, so each gets its own hash seed: a map the compiled schema
@@ -7,17 +7,41 @@
 //! checks that before it compares, so a map that came out empty or with one key cannot
 //! make the runs agree.
 //!
+//! The probe test compiles the same input in-process [`PROBE_RUNS`] times, each on a new
+//! thread (the standard hasher takes its seed once per thread), and serialises each
+//! artifact through a recording `Serializer`. In every run, every map must have two keys
+//! or more, the maps the process test compares must be seen as maps, and every map must
+//! arrive sorted; a fault in any run is named by its path.
+//!
+//! Neither test is certain: a two-key map in hash order can arrive in one order up to
+//! about 5/8 of the time, which leaves it about one chance in 3.4 million of passing the
+//! process test and one in 10^13 of passing the probe.
+//!
 //! **Execution engine:** none · **Infrastructure:** none · **Parallelism:** safe
 
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
+use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+#[path = "compile_reproducible_test/map_probe.rs"]
+mod map_probe;
 
 /// Separate compiler processes. A two-key map in hash order is not a fair coin: it can
 /// arrive in one order up to about 5/8 of the time, so 32 runs leave it about one chance
 /// in 3.4 million of coming out in one order every time.
 const PROCESS_RUNS: usize = 32;
+
+/// In-process compiles for the probe, each on a new thread: a two-key map in hash order
+/// arrives sorted in all 64 about one time in 10^13.
+const PROBE_RUNS: usize = 64;
 
 /// A fact table whose two mapped dimensions read declared columns.
 fn fact_table(name: &str) -> Value {
@@ -204,4 +228,89 @@ fn compiling_the_same_input_in_separate_processes_writes_the_same_bytes() {
         "{PROCESS_RUNS} compiles of one input wrote {} artifacts",
         distinct.len()
     );
+}
+
+/// The compiled artifact as the writer assembles it: the schema, and the platform sections
+/// beside it.
+#[derive(Serialize)]
+struct Artifact<'a, S, F> {
+    schema:    &'a S,
+    functions: &'a F,
+}
+
+/// Compile `input` and serialise the artifact through the probe, on a thread of its own:
+/// the standard hasher takes its seed once per thread and only steps it for each new map,
+/// so compiles on one thread draw correlated orders. A panic in the thread, a compile
+/// error included, is raised again here with its own message.
+fn probe_on_a_new_thread(input: &Path) -> map_probe::Probe {
+    let input = input.to_str().unwrap().to_owned();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (artifact, _) = runtime
+            .block_on(compile_to_schema(CompileOptions::new(&input)))
+            .unwrap_or_else(|error| panic!("compile failed: {error}"));
+        map_probe::record(&Artifact {
+            schema:    &artifact.schema,
+            functions: &artifact.functions,
+        })
+    })
+    .join()
+    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[test]
+fn every_map_in_the_compiled_artifact_arrives_sorted_with_two_keys_or_more() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("schema.json"), schema_document().to_string()).unwrap();
+    fs::write(dir.path().join("fraiseql.toml"), PROJECT_TOML).unwrap();
+    let input = dir.path().join("schema.json");
+
+    // The faults of every run, one per path: each run draws every map's order again.
+    let mut faults = BTreeMap::new();
+    for _ in 0..PROBE_RUNS {
+        for (path, fault) in faults_of(&probe_on_a_new_thread(&input)) {
+            faults.entry(path).or_insert(fault);
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "the compiled artifact's maps over {PROBE_RUNS} compiles:\n{}",
+        faults.into_values().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// The faults of one run, as `(path, fault)`.
+fn faults_of(probe: &map_probe::Probe) -> Vec<(String, String)> {
+    // Every map, by path: two keys or more (fewer has one order only, so it proves
+    // nothing), arriving sorted.
+    let mut faults = Vec::new();
+    for map in &probe.maps {
+        if map.keys.len() < 2 {
+            faults.push((
+                map.path.clone(),
+                format!("{}: <2 keys ({}): fill it in the input", map.path, map.keys.len()),
+            ));
+        } else if map.keys.windows(2).any(|pair| pair[0] >= pair[1]) {
+            faults.push((
+                map.path.clone(),
+                format!("{}: keys arrive unsorted: {:?}", map.path, map.keys),
+            ));
+        }
+    }
+    // Non-vacuity: the maps the process test compares are among those the probe saw, and
+    // the struct with a flattened field (a session variable) was walked as a struct.
+    for pointer in MAPS {
+        let path = format!("/schema{pointer}");
+        if !probe.maps.iter().any(|map| map.path == path) {
+            faults.push((path.clone(), format!("{path}: not seen as a map")));
+        }
+    }
+    let flattened = "/schema/session_variables/variables/0";
+    if !probe.flattened.iter().any(|path| path == flattened) {
+        faults.push((
+            flattened.to_owned(),
+            format!("{flattened}: not seen as a struct with a flattened field"),
+        ));
+    }
+    faults
 }
