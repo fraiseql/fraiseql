@@ -15,7 +15,7 @@
 //! (and `nulls_order` its own `tf_window_nulls`, `aggregate_nulls_order` its own
 //! `tf_aggregate_nulls`, `lag_lead_default` its own `tf_window_default`).
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use fraiseql_core::{
     compiler::fact_table::{
@@ -88,7 +88,7 @@ fn metadata() -> FactTableMetadata {
         ],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::from([("shelf".to_string(), "n".to_string())]),
+        native_dimension_mapping: BTreeMap::from([("shelf".to_string(), "n".to_string())]),
     }
 }
 
@@ -128,7 +128,7 @@ async fn executor() -> Option<Executor> {
         adapter.execute_raw_query(&ddl).await.unwrap();
     }
     let mut schema = CompiledSchema::new();
-    schema.hierarchies_config = Some(HashMap::from([(
+    schema.hierarchies_config = Some(BTreeMap::from([(
         "node".to_string(),
         HierarchyDefinition {
             table:       NODES.to_string(),

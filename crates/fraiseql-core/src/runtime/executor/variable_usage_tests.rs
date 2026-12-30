@@ -8,7 +8,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics are acceptable
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use serde_json::{Value, json};
 
@@ -69,7 +72,7 @@ fn schema() -> CompiledSchema {
         crate::schema::LocaleConfig::new(
             "en-US",
             ["en-US", "fr-FR"].map(String::from).to_vec(),
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             Vec::new(),
         )
         .unwrap(),
@@ -103,7 +106,7 @@ fn sales() -> FactTableMetadata {
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     }
 }
 

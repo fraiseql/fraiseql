@@ -123,7 +123,7 @@ fn fact_table(table: &str, bucket: GrainBucket, edges_from: Option<&str>) -> Fac
             bucket,
             edges_from: edges_from.map(str::to_string),
         }),
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

@@ -11,6 +11,8 @@
 //!
 //! [`docs/testing.md`]: ../../../../docs/testing.md
 
+use std::collections::BTreeMap;
+
 use fraiseql_core::db::{
     PostgresDialect,
     postgres::PostgresWhereGenerator,
@@ -314,7 +316,7 @@ fn aggregate_sum_produces_correct_sql() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let request = AggregationRequest {
@@ -389,7 +391,7 @@ fn aggregate_group_by_produces_correct_sql() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let request = AggregationRequest {

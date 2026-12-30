@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::{
@@ -28,7 +28,7 @@ fn an_unknown_sort_field_is_refused() {
         clause("totallyBogusField"),
         &schema_with_order(),
         "Order",
-        &HashMap::new(),
+        &BTreeMap::new(),
         None,
         true,
     )
@@ -44,7 +44,7 @@ fn a_near_miss_sort_field_gets_a_did_you_mean_hint() {
         clause("referense"),
         &schema_with_order(),
         "Order",
-        &HashMap::new(),
+        &BTreeMap::new(),
         None,
         true,
     )
@@ -58,7 +58,7 @@ fn a_declared_sort_field_passes_and_keeps_its_cast() {
         clause("total"),
         &schema_with_order(),
         "Order",
-        &HashMap::new(),
+        &BTreeMap::new(),
         None,
         true,
     )
@@ -75,7 +75,7 @@ fn a_declared_sort_field_passes_and_keeps_its_cast() {
 /// Rejecting on "not a type field" alone would break those deployments.
 #[test]
 fn a_native_column_that_is_not_a_type_field_passes() {
-    let mut native = HashMap::new();
+    let mut native = BTreeMap::new();
     native.insert("pk_order".to_string(), crate::schema::NativeColumn::nullable("int4"));
     let enriched = enrich_order_by_clauses(
         clause("pk_order"),
@@ -98,7 +98,7 @@ fn a_native_column_that_is_not_a_type_field_passes() {
 #[test]
 fn a_native_columns_not_null_proof_reaches_the_clause() {
     for not_null in [true, false] {
-        let mut native = HashMap::new();
+        let mut native = BTreeMap::new();
         native.insert(
             "pk_order".to_string(),
             crate::schema::NativeColumn {
@@ -125,7 +125,7 @@ fn an_unknown_type_cannot_adjudicate_and_passes() {
         clause("anything"),
         &schema_with_order(),
         "NoSuchType",
-        &HashMap::new(),
+        &BTreeMap::new(),
         None,
         true,
     )
@@ -136,13 +136,13 @@ fn an_unknown_type_cannot_adjudicate_and_passes() {
 fn a_type_with_no_fields_cannot_adjudicate_and_passes() {
     let mut schema = CompiledSchema::default();
     schema.types.push(TypeDefinition::new("Order", "v_order"));
-    enrich_order_by_clauses(clause("anything"), &schema, "Order", &HashMap::new(), None, true)
+    enrich_order_by_clauses(clause("anything"), &schema, "Order", &BTreeMap::new(), None, true)
         .expect("an empty field list is absence of evidence, not evidence of absence");
 }
 
 /// `Order` whose `ownerId` refuses a caller without `read:owner`, granted by `reader`; the
 /// query maps the column `owner_id`, the field's storage key, so `owner_id` is a sort key.
-fn scoped_owner() -> (CompiledSchema, HashMap<String, crate::schema::NativeColumn>) {
+fn scoped_owner() -> (CompiledSchema, BTreeMap<String, crate::schema::NativeColumn>) {
     let mut schema = CompiledSchema::default();
     let mut order = TypeDefinition::new("Order", "v_order");
     order.fields.push(FieldDefinition::new("label", FieldType::String));
@@ -155,7 +155,7 @@ fn scoped_owner() -> (CompiledSchema, HashMap<String, crate::schema::NativeColum
     let mut security = crate::schema::SecurityConfig::default();
     security.add_role(crate::schema::RoleDefinition::new("reader", vec!["read:owner".into()]));
     schema.security = Some(security);
-    let mut native = HashMap::new();
+    let mut native = BTreeMap::new();
     native.insert("owner_id".to_string(), crate::schema::NativeColumn::nullable("text"));
     (schema, native)
 }

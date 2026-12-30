@@ -591,7 +591,8 @@ impl SchemaConverter {
             |d| Self::convert_directive(d, &declared),
         )?;
 
-        // Convert fact tables from Vec<IntermediateFactTable> to HashMap<String, FactTableMetadata>
+        // Convert fact tables from Vec<IntermediateFactTable> to BTreeMap<String,
+        // FactTableMetadata>
         let fact_tables = found::each(
             &mut found,
             "fact_tables",

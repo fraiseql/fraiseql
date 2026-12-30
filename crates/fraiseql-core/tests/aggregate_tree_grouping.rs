@@ -99,7 +99,7 @@ fn metadata() -> FactTableMetadata {
         ],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 
@@ -108,7 +108,7 @@ async fn executor() -> Executor {
     let adapter = Arc::new(PostgresAdapter::new(&container.connection_string()).await.unwrap());
     provision(&adapter).await;
     let mut schema = CompiledSchema::new();
-    schema.hierarchies_config = Some(HashMap::from([(
+    schema.hierarchies_config = Some(std::collections::BTreeMap::from([(
         "node".to_string(),
         HierarchyDefinition {
             table:       NODES.to_string(),

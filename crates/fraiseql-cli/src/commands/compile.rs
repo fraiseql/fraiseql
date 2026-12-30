@@ -2,7 +2,7 @@
 //!
 //! Compiles schema.json (from Python/TypeScript/etc.) into optimized schema.compiled.json
 
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use anyhow::{Context, Result};
 use fraiseql_core::schema::{
@@ -487,7 +487,7 @@ pub async fn compile_to_schema(
     // the runtime per-tenant cost-budget check can apply them. Non-clobbering: only
     // overwrite when configured, leaving any value a future merger path may set.
     if !operation_cost_weights.is_empty() {
-        schema.operation_cost_weights = operation_cost_weights;
+        schema.operation_cost_weights = operation_cost_weights.into_iter().collect();
     }
 
     // 5. Optimize schema and generate SQL hints (mutates schema in place, report for display)
@@ -558,8 +558,7 @@ pub async fn compile_to_schema(
         drift_errors.extend(validate_function_roots(&schema, &catalog).await?);
 
         let contract = validate_mutation_contract(&schema, &catalog).await?;
-        let mut caused_by_default: std::collections::BTreeMap<String, Vec<String>> =
-            std::collections::BTreeMap::new();
+        let mut caused_by_default: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for m in &contract.mutations {
             let added = default_args.get(&m.mutation).map_or(&[][..], Vec::as_slice);
             for v in &m.violations {
@@ -1298,8 +1297,7 @@ pub const EMIT_DDL_FORMAT: u32 = 2;
 /// nothing.
 pub fn emit_ddl_to_dir(schema: &CompiledSchema, output_dir: &str) -> Result<()> {
     // Every file built before any is written, so a refusal leaves the directory as it was.
-    let mut files: std::collections::BTreeMap<String, (&str, String)> =
-        std::collections::BTreeMap::new();
+    let mut files: BTreeMap<String, (&str, String)> = BTreeMap::new();
     for type_def in &schema.types {
         let table_name = to_snake_case(type_def.name.as_str());
         let ddl = build_create_table_ddl(&table_name, type_def)?;

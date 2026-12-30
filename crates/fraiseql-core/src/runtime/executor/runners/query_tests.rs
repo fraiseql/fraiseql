@@ -64,7 +64,7 @@ mod sourceless {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      std::collections::BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });
@@ -125,7 +125,7 @@ mod routing {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      std::collections::BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });
@@ -176,7 +176,7 @@ mod auto_params {
             rest_path: None,
             rest_method: None,
             rest_stream: false,
-            native_columns: HashMap::new(),
+            native_columns: std::collections::BTreeMap::new(),
             pagination_order: None,
             where_bound: Vec::new(),
         });
@@ -403,6 +403,8 @@ mod auto_params {
 // ── mod rls_composition: C13+C19 — WHERE composition through executor ────
 
 mod rls_composition {
+    use std::collections::BTreeMap;
+
     use indexmap::IndexMap;
 
     use super::*;
@@ -442,7 +444,7 @@ mod rls_composition {
             rest_path: None,
             rest_method: None,
             rest_stream: false,
-            native_columns: HashMap::new(),
+            native_columns: BTreeMap::new(),
             pagination_order: None,
             where_bound: Vec::new(),
         });
@@ -700,7 +702,7 @@ mod rls_composition {
         let mut inject = IndexMap::new();
         inject.insert("tenant_id".to_string(), InjectedParamSource::Jwt("tenant_id".to_string()));
         let mut schema = CompiledSchema::new();
-        let mut native_cols = HashMap::new();
+        let mut native_cols = BTreeMap::new();
         native_cols.insert("tenant_id".to_string(), crate::schema::NativeColumn::nullable("uuid"));
         schema.queries.push(QueryDefinition {
             function: None,
@@ -1122,6 +1124,8 @@ mod session_variables {
 // ---------------------------------------------------------------------------
 
 mod pg_type_cast_tests {
+    use std::collections::BTreeMap;
+
     use super::super::*;
     use crate::graphql::FieldSelection;
 
@@ -1289,7 +1293,7 @@ mod pg_type_cast_tests {
             existing.clone(),
             &[],
             &std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
+            &BTreeMap::new(),
         );
         assert_eq!(result, existing);
     }
@@ -1300,8 +1304,7 @@ mod pg_type_cast_tests {
         let mut provided = std::collections::HashMap::new();
         provided.insert("id".into(), serde_json::json!("uuid-123"));
 
-        let result =
-            combine_explicit_arg_where(None, &args, &provided, &std::collections::HashMap::new());
+        let result = combine_explicit_arg_where(None, &args, &provided, &BTreeMap::new());
         assert!(result.is_some(), "explicit id arg should produce a WHERE clause");
         match result.expect("just asserted Some") {
             WhereClause::Field {
@@ -1337,8 +1340,7 @@ mod pg_type_cast_tests {
             provided.insert((*name).to_string(), serde_json::json!("value"));
         }
 
-        let result =
-            combine_explicit_arg_where(None, &args, &provided, &std::collections::HashMap::new());
+        let result = combine_explicit_arg_where(None, &args, &provided, &BTreeMap::new());
         // Only "id" should produce a WHERE — all auto-param names are skipped
         match result.expect("id arg should produce WHERE") {
             WhereClause::Field { path, .. } => {
@@ -1359,12 +1361,7 @@ mod pg_type_cast_tests {
         let mut provided = std::collections::HashMap::new();
         provided.insert("id".into(), serde_json::json!("uuid-456"));
 
-        let result = combine_explicit_arg_where(
-            Some(existing),
-            &args,
-            &provided,
-            &std::collections::HashMap::new(),
-        );
+        let result = combine_explicit_arg_where(Some(existing), &args, &provided, &BTreeMap::new());
         match result.expect("should produce combined WHERE") {
             WhereClause::And(conditions) => {
                 assert_eq!(conditions.len(), 2, "should AND existing + explicit");
@@ -1380,8 +1377,7 @@ mod pg_type_cast_tests {
         // Only provide "id", not "slug"
         provided.insert("id".into(), serde_json::json!("uuid-789"));
 
-        let result =
-            combine_explicit_arg_where(None, &args, &provided, &std::collections::HashMap::new());
+        let result = combine_explicit_arg_where(None, &args, &provided, &BTreeMap::new());
         match result.expect("id arg should produce WHERE") {
             WhereClause::Field { path, .. } => {
                 assert_eq!(path, vec!["id".to_string()]);
@@ -1489,7 +1485,7 @@ mod node_authz {
             rest_path: None,
             rest_method: None,
             rest_stream: false,
-            native_columns: HashMap::new(),
+            native_columns: std::collections::BTreeMap::new(),
             pagination_order: None,
             where_bound: Vec::new(),
         });
@@ -1710,7 +1706,7 @@ mod explicit_arg_recasing {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      std::collections::BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });

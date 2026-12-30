@@ -3,7 +3,10 @@
 //! D1 ("caller, bounded", #1628): a recorded dispatch acts for its caller again only while
 //! that caller could still act, by the rule of the authenticator it came from.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use fraiseql_core::{
     fraiseql_time::jiff::SignedDuration,
@@ -284,14 +287,14 @@ fn account(roles: &[&str]) -> ServiceAccountConfig {
         roles:           roles.iter().map(|r| (*r).to_string()).collect(),
         scopes:          vec!["write:order".into()],
         tenant:          Some("acme".into()),
-        static_enriched: HashMap::from([("team".to_string(), json!("ops"))]),
+        static_enriched: BTreeMap::from([("team".to_string(), json!("ops"))]),
     }
 }
 
 fn accounts(config: ServiceAccountConfig, secret: &str) -> Arc<ServiceAccountAuthenticator> {
     let secret = secret.to_string();
     ServiceAccountAuthenticator::from_config(
-        &HashMap::from([("svc".to_string(), config)]),
+        &BTreeMap::from([("svc".to_string(), config)]),
         move |_| Some(secret.clone()),
     )
     .unwrap()
@@ -342,7 +345,7 @@ async fn an_unchanged_service_account_is_acted_for() {
 async fn a_service_account_no_longer_configured_is_not_acted_for() {
     let recorded = recorded_service_account(&accounts(account(&["writer"]), SECRET));
     let renamed = ServiceAccountAuthenticator::from_config(
-        &HashMap::from([("other".to_string(), account(&["writer"]))]),
+        &BTreeMap::from([("other".to_string(), account(&["writer"]))]),
         |_| Some(SECRET.to_string()),
     )
     .unwrap();
@@ -361,7 +364,7 @@ async fn a_service_account_whose_ceiling_changed_is_not_acted_for() {
     tenant.tenant = Some("globex".into());
     changes.push(tenant);
     let mut enriched = account(&["writer"]);
-    enriched.static_enriched = HashMap::from([("team".to_string(), json!("finance"))]);
+    enriched.static_enriched = BTreeMap::from([("team".to_string(), json!("finance"))]);
     changes.push(enriched);
     for changed in changes {
         let now = accounts(changed.clone(), SECRET);
@@ -412,7 +415,7 @@ fn a_token_claim_cannot_set_the_provenance() {
 #[test]
 fn a_service_accounts_static_enriched_field_cannot_set_the_provenance() {
     let mut config = account(&["writer"]);
-    config.static_enriched = HashMap::from([("provenance".to_string(), json!("bearer_token"))]);
+    config.static_enriched = BTreeMap::from([("provenance".to_string(), json!("bearer_token"))]);
     let authenticator = accounts(config, SECRET);
     let mut headers = HeaderMap::new();
     headers.insert("x-api-key", HeaderValue::from_static(SECRET));

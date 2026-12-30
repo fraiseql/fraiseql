@@ -4,7 +4,7 @@
 // fragment spreads, and aliases (which a character-scan approach cannot
 // distinguish from field names).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::graphql::{
     document::{Document, Operation},
@@ -917,10 +917,10 @@ impl<'a> DocumentAnalyzer<'a> {
     /// whose name carries an `@cost` weight contributes exactly that weight (its
     /// subtree is not walked). Root inline fragments/spreads fall back to the
     /// normal complexity contribution.
-    fn document_cost<S: std::hash::BuildHasher>(
+    fn document_cost(
         &mut self,
         document: &'a Document,
-        root_weights: &HashMap<String, usize, S>,
+        root_weights: &BTreeMap<String, usize>,
     ) -> usize {
         document.operations.iter().fold(0usize, |cost, op: &'a Operation| {
             let root = self.root_of(op);
@@ -928,11 +928,11 @@ impl<'a> DocumentAnalyzer<'a> {
         })
     }
 
-    fn root_cost<S: std::hash::BuildHasher>(
+    fn root_cost(
         &mut self,
         selection_set: &'a [FieldSelection],
         root: Option<&'a str>,
-        root_weights: &HashMap<String, usize, S>,
+        root_weights: &BTreeMap<String, usize>,
     ) -> usize {
         let mut cost = 0usize;
         for sel in selection_set {
@@ -989,9 +989,9 @@ impl<'a> Kind<'a> {
 /// walked subtree. With an empty map the result equals
 /// [`RequestValidator::analyze`]'s `complexity`.
 #[must_use]
-pub fn estimate_query_cost<'a, S: std::hash::BuildHasher>(
+pub fn estimate_query_cost<'a>(
     document: &'a Document,
-    root_cost_weights: &HashMap<String, usize, S>,
+    root_cost_weights: &BTreeMap<String, usize>,
     variables: Option<&'a serde_json::Value>,
     shapes: &'a ListShapes,
 ) -> usize {
@@ -1004,17 +1004,17 @@ pub fn estimate_query_cost<'a, S: std::hash::BuildHasher>(
 /// For tests and schema-less tooling only, held to those call sites by
 /// `tools/check-schema-less-scoring.sh`.
 #[must_use]
-pub fn estimate_query_cost_without_schema<'a, S: std::hash::BuildHasher>(
+pub fn estimate_query_cost_without_schema<'a>(
     document: &'a Document,
-    root_cost_weights: &HashMap<String, usize, S>,
+    root_cost_weights: &BTreeMap<String, usize>,
     variables: Option<&'a serde_json::Value>,
 ) -> usize {
     document_cost(document, root_cost_weights, variables, None)
 }
 
-fn document_cost<'a, S: std::hash::BuildHasher>(
+fn document_cost<'a>(
     document: &'a Document,
-    root_cost_weights: &HashMap<String, usize, S>,
+    root_cost_weights: &BTreeMap<String, usize>,
     variables: Option<&'a serde_json::Value>,
     shapes: Option<&'a ListShapes>,
 ) -> usize {
@@ -1136,9 +1136,9 @@ impl DirectReadProjection {
 /// `the_composed_score_is_the_document_paths_score` pins it against
 /// [`estimate_query_cost`] itself rather than against a restatement of it.
 #[must_use]
-pub fn estimate_direct_read_cost<S: std::hash::BuildHasher>(
+pub fn estimate_direct_read_cost(
     query_name: &str,
-    root_cost_weights: &HashMap<String, usize, S>,
+    root_cost_weights: &BTreeMap<String, usize>,
     projection: &DirectReadProjection,
 ) -> usize {
     if let Some(weight) = root_cost_weights.get(query_name) {

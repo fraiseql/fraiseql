@@ -58,7 +58,7 @@ pub struct SubscriptionFilter {
     /// Mapping of argument names to JSONB paths in event data.
     /// The path uses JSON pointer syntax (e.g., "/id", "/user/name").
     #[serde(default)]
-    pub argument_paths: std::collections::HashMap<String, String>,
+    pub argument_paths: std::collections::BTreeMap<String, String>,
 
     /// Static filter conditions that must always match.
     /// Each entry is a path and expected value.
@@ -190,7 +190,7 @@ impl SubscriptionDefinition {
     ///     ArgumentDefinition, FieldType, SubscriptionDefinition, SubscriptionFilter,
     /// };
     ///
-    /// let mut paths = std::collections::HashMap::new();
+    /// let mut paths = std::collections::BTreeMap::new();
     /// paths.insert("order_id".to_string(), "/id".to_string());
     /// let sub = SubscriptionDefinition::new("orderUpdated", "Order")
     ///     .with_argument(ArgumentDefinition::optional("orderId", FieldType::Id))
@@ -204,8 +204,8 @@ impl SubscriptionDefinition {
         let declared: std::collections::HashSet<&str> =
             self.arguments.iter().map(|a| a.name.as_str()).collect();
 
-        // Sorted and deduplicated: `argument_paths` is a HashMap, so a message built from
-        // its iteration order would differ between runs on the same schema.
+        // Sorted and deduplicated: one name can come from several filters and from
+        // `filter_fields`, and the message lists each once, in a stable order.
         let mut dangling: Vec<&str> = self
             .filter
             .iter()

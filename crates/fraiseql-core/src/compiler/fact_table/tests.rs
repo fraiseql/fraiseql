@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
-use std::collections::HashMap;
+
+use std::collections::BTreeMap;
 
 use super::*;
 
@@ -35,7 +36,7 @@ fn test_validate_valid_fact_table() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     FactTableDetector::validate(&metadata)
@@ -57,7 +58,7 @@ fn test_validate_missing_measures() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let result = FactTableDetector::validate(&metadata);
@@ -86,7 +87,7 @@ fn test_validate_non_numeric_measure() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let result = FactTableDetector::validate(&metadata);
@@ -819,7 +820,7 @@ fn a_measure_column_roundtrips() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let json = serde_json::to_string(&ft).unwrap();
@@ -914,7 +915,7 @@ fn test_native_dimension_mapping_roundtrip() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::from([(
+        native_dimension_mapping: BTreeMap::from([(
             "dimensions.category.id".to_string(),
             "category_id".to_string(),
         )]),

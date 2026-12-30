@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
 mod aggregate_parser_tests {
     #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
+    use std::collections::BTreeMap;
 
     use serde_json::json;
 
@@ -66,7 +67,7 @@ mod aggregate_parser_tests {
             }],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: BTreeMap::new(),
         }
     }
 
@@ -451,7 +452,7 @@ mod aggregate_parser_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: BTreeMap::new(),
         };
         let parse = |key: &str| {
             AggregateQueryParser::parse(
@@ -491,7 +492,7 @@ mod aggregate_parser_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::from([(
+            native_dimension_mapping: BTreeMap::from([(
                 "dimensions.category.id".to_string(),
                 "category_id".to_string(),
             )]),
@@ -536,7 +537,7 @@ mod aggregate_parser_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::from([(
+            native_dimension_mapping: BTreeMap::from([(
                 "dimensions.category.id".to_string(),
                 "category_id".to_string(),
             )]),
@@ -607,7 +608,7 @@ mod aggregate_projector_tests {
             }],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         };
 
         let request = AggregationRequest {
@@ -1388,7 +1389,7 @@ mod jsonb_strategy_tests {
 
 mod matcher_tests {
     #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     use fraiseql_db::utils::levenshtein;
     use indexmap::IndexMap;
@@ -1429,7 +1430,7 @@ mod matcher_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });
@@ -1852,7 +1853,7 @@ mod matcher_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });
@@ -1896,7 +1897,7 @@ mod matcher_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });
@@ -2447,7 +2448,7 @@ mod planner_tests {
                 rest_path:           None,
                 rest_method:         None,
                 rest_stream:         false,
-                native_columns:      HashMap::new(),
+                native_columns:      std::collections::BTreeMap::new(),
                 pagination_order:    None,
                 where_bound:         Vec::new(),
             }),
@@ -4024,7 +4025,7 @@ mod window_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 
@@ -4386,7 +4387,7 @@ mod window_parser_tests {
             ],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 
@@ -5016,7 +5017,7 @@ mod aggregate_argument_forms {
             ],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 
@@ -5138,8 +5139,6 @@ mod aggregate_argument_forms {
 /// A window `orderBy` item's `direction` is the published `SortDirection` (#1800): absent it
 /// is `ASC`, and a value other than `ASC` or `DESC` is refused rather than read as `ASC`.
 mod window_argument_forms {
-    use std::collections::HashMap;
-
     use serde_json::json;
 
     use crate::{
@@ -5165,7 +5164,7 @@ mod window_argument_forms {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 

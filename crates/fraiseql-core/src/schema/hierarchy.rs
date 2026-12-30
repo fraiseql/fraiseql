@@ -4,7 +4,7 @@
 //! a strongly-typed [`HierarchiesConfig`] map, giving compile-time field access
 //! and eliminating manual JSON traversal at runtime.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,4 +24,4 @@ pub struct HierarchyDefinition {
 }
 
 /// Maps hierarchy names to their [`HierarchyDefinition`].
-pub type HierarchiesConfig = HashMap<String, HierarchyDefinition>;
+pub type HierarchiesConfig = BTreeMap<String, HierarchyDefinition>;

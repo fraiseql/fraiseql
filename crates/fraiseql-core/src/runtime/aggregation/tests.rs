@@ -1,4 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::compiler::{
     aggregate_types::HavingOperator,
@@ -46,7 +48,7 @@ fn create_aggregation_test_metadata() -> crate::compiler::fact_table::FactTableM
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     }
 }
 
@@ -86,7 +88,7 @@ fn create_test_plan() -> AggregationPlan {
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let request = AggregationRequest {
@@ -720,7 +722,7 @@ fn make_where_plan(clause: WhereClause) -> AggregationPlan {
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let request = AggregationRequest {
@@ -846,7 +848,7 @@ fn test_parameterized_postgres_placeholder_numbering() {
         ],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let request = AggregationRequest {
@@ -928,7 +930,7 @@ fn test_parameterized_in_array_expands_to_multiple_placeholders() {
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
     let request = AggregationRequest {
         table_name:   "tf_sales".to_string(),
@@ -1027,7 +1029,7 @@ fn status_and_category_metadata() -> FactTableMetadata {
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     }
 }
 
@@ -1065,7 +1067,7 @@ fn column_mapped_metadata() -> FactTableMetadata {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     }
 }
 
@@ -1189,7 +1191,7 @@ fn test_non_native_measure_unchanged() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let request = AggregationRequest {
@@ -1253,7 +1255,7 @@ fn test_native_dimension_mapping_sql_output() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::from([(
+        native_dimension_mapping: BTreeMap::from([(
             "dimensions.category.id".to_string(),
             "category_id".to_string(),
         )]),

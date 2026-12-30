@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)] // Reason: test code
 
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
@@ -35,13 +35,8 @@ fn refusal(result: crate::Result<()>) -> String {
 fn with_locale(sources: Vec<LocaleSource>) -> CompiledSchema {
     CompiledSchema {
         locale: Some(
-            LocaleConfig::new(
-                "en-US",
-                vec!["en-US".to_string()],
-                std::collections::BTreeMap::new(),
-                sources,
-            )
-            .unwrap(),
+            LocaleConfig::new("en-US", vec!["en-US".to_string()], BTreeMap::new(), sources)
+                .unwrap(),
         ),
         ..CompiledSchema::new()
     }
@@ -163,14 +158,14 @@ fn a_locale_source_reading_a_field_enrichment_does_not_produce_is_refused() {
 fn a_static_enriched_field_nothing_reads_is_refused() {
     let mut schema = CompiledSchema::new();
     schema.security.get_or_insert_with(SecurityConfig::default).service_accounts =
-        Some(HashMap::from([(
+        Some(BTreeMap::from([(
             "sidecar".to_string(),
             ServiceAccountConfig {
                 secret_env:      "SIDECAR_SECRET".to_string(),
                 roles:           vec!["manager".to_string()],
                 scopes:          Vec::new(),
                 tenant:          None,
-                static_enriched: HashMap::from([(
+                static_enriched: BTreeMap::from([(
                     "agent_role".to_string(),
                     serde_json::json!("manager"),
                 )]),

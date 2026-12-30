@@ -543,6 +543,8 @@ mod classify {
 // RLS-/inject-backed types under the documented trusted-gateway assumption.
 #[cfg(feature = "federation")]
 mod entities_authz {
+    use std::collections::BTreeMap;
+
     use super::*;
     #[allow(clippy::disallowed_types)]
     // Reason: the test builds the policy it passes in, which is the assertion, not a
@@ -597,7 +599,7 @@ mod entities_authz {
             rest_path: None,
             rest_method: None,
             rest_stream: false,
-            native_columns: HashMap::new(),
+            native_columns: BTreeMap::new(),
             pagination_order: None,
             where_bound: Vec::new(),
         });
@@ -1106,7 +1108,7 @@ mod entities_authz {
                 rest_path:           None,
                 rest_method:         None,
                 rest_stream:         false,
-                native_columns:      HashMap::new(),
+                native_columns:      BTreeMap::new(),
                 pagination_order:    None,
                 where_bound:         Vec::new(),
             });
@@ -1817,7 +1819,7 @@ mod inject {
             rest_path: None,
             rest_method: None,
             rest_stream: false,
-            native_columns: HashMap::new(),
+            native_columns: std::collections::BTreeMap::new(),
             pagination_order: None,
             where_bound: Vec::new(),
         });
@@ -2275,7 +2277,7 @@ mod field_rbac {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      std::collections::BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         });
@@ -3152,7 +3154,7 @@ mod field_authz {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      std::collections::BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         }

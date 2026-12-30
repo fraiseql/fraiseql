@@ -145,7 +145,7 @@ fn function_backed_query() -> QueryDefinition {
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,
-        native_columns:      HashMap::new(),
+        native_columns:      std::collections::BTreeMap::new(),
         pagination_order:    None,
         where_bound:         Vec::new(),
     }

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{
     CalendarBucket, CalendarDimension, CalendarGranularity, DatabaseIntrospector, DatabaseType,
     DimensionColumn, DimensionPath, FactTableMetadata, FilterColumn, MeasureColumn, SqlType,
@@ -208,7 +210,7 @@ impl FactTableDetector {
             denormalized_filters: filters,
             calendar_dimensions,
             grain: None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: BTreeMap::new(),
         };
 
         Self::validate(&metadata)?;
@@ -687,7 +689,7 @@ impl FactTableDetector {
             denormalized_filters: filters,
             calendar_dimensions: Vec::new(), // No calendar detection in test helper
             grain: None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: BTreeMap::new(),
         };
 
         Self::validate(&metadata)?;

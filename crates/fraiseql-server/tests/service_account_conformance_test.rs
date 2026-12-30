@@ -18,7 +18,7 @@
 
 #![allow(clippy::unwrap_used, clippy::missing_panics_doc)] // Reason: test code
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use fraiseql_core::{
     runtime::subscription::{SubscriptionEvent, SubscriptionManager, SubscriptionOperation},
@@ -73,14 +73,14 @@ fn policy_schema() -> CompiledSchema {
 /// The `reconciler` service account, secret = [`SECRET`], enriched `user_id` =
 /// `svc-reconciler`.
 fn sa_authenticator() -> Arc<ServiceAccountAuthenticator> {
-    let config = HashMap::from([(
+    let config = BTreeMap::from([(
         "reconciler".to_string(),
         ServiceAccountConfig {
             secret_env:      "SA_RECONCILER".to_string(),
             roles:           vec!["ledger:read".to_string()],
             scopes:          vec![],
             tenant:          None,
-            static_enriched: HashMap::from([("user_id".to_string(), json!("svc-reconciler"))]),
+            static_enriched: BTreeMap::from([("user_id".to_string(), json!("svc-reconciler"))]),
         },
     )]);
     ServiceAccountAuthenticator::from_config(&config, |_| Some(SECRET.to_string())).unwrap()

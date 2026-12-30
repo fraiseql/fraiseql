@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 #[test]
@@ -43,7 +45,7 @@ fn explicit_arg_path(arg_name: &str) -> Vec<String> {
     let args = [ArgumentDefinition::new(arg_name, FieldType::String)];
     let mut provided = HashMap::new();
     provided.insert(arg_name.to_string(), serde_json::json!("x"));
-    let native = HashMap::new();
+    let native = BTreeMap::new();
     let clause = combine_explicit_arg_where(None, &args, &provided, &native)
         .expect("single explicit arg yields a clause");
     match clause {
@@ -74,7 +76,7 @@ fn explicit_arg_single_word_is_unchanged() {
 fn inject_param_recasing_is_idempotent_on_snake() {
     // Inject params arrive snake_case from config; recasing must be a no-op so the
     // class is closed once without disturbing the common case.
-    let native = HashMap::new();
+    let native = BTreeMap::new();
     let clause = inject_param_where_clause("tenant_id", serde_json::json!("t"), &native);
     match clause {
         WhereClause::Field { path, .. } => assert_eq!(path, vec!["tenant_id".to_string()]),
@@ -187,7 +189,7 @@ fn explicit_native_arg_column(arg_name: &str) -> String {
     let args = [ArgumentDefinition::new(arg_name, FieldType::Id)];
     let mut provided = HashMap::new();
     provided.insert(arg_name.to_string(), serde_json::json!("x"));
-    let mut native = HashMap::new();
+    let mut native = BTreeMap::new();
     native.insert(arg_name.to_string(), crate::schema::NativeColumn::nullable("uuid"));
     let clause = combine_explicit_arg_where(None, &args, &provided, &native)
         .expect("single explicit arg yields a clause");
@@ -217,7 +219,7 @@ fn explicit_native_arg_snake_is_unchanged() {
 
 #[test]
 fn inject_param_native_camel_is_recased_to_snake_column() {
-    let mut native = HashMap::new();
+    let mut native = BTreeMap::new();
     native.insert("tenantId".to_string(), crate::schema::NativeColumn::nullable("uuid"));
     let clause = inject_param_where_clause("tenantId", serde_json::json!("t"), &native);
     match clause {

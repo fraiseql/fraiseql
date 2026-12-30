@@ -83,7 +83,7 @@ fn fact_table(table: &str, grain: Option<GrainBucket>) -> FactTableMetadata {
             bucket,
             edges_from: None,
         }),
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

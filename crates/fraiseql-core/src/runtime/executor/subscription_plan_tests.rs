@@ -3,7 +3,10 @@
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use serde_json::json;
 
@@ -175,7 +178,7 @@ fn a_masked_field_is_null_in_every_event_and_served_to_its_scopes_holder() {
 fn a_static_filter_on_a_field_the_subscriber_may_not_read_refuses_the_plan() {
     let mut schema = schema();
     schema.subscriptions[0].filter = Some(SubscriptionFilter {
-        argument_paths: HashMap::new(),
+        argument_paths: BTreeMap::new(),
         static_filters: vec![StaticFilterCondition {
             path:     "/secret".to_string(),
             operator: crate::schema::FilterOperator::Eq,
@@ -195,7 +198,7 @@ fn schema_filtering_by_secret() -> CompiledSchema {
         .arguments
         .push(crate::schema::ArgumentDefinition::optional("secret", FieldType::String));
     schema.subscriptions[0].filter = Some(SubscriptionFilter {
-        argument_paths: HashMap::from([("secret".to_string(), "/secret".to_string())]),
+        argument_paths: BTreeMap::from([("secret".to_string(), "/secret".to_string())]),
         static_filters: vec![],
     });
     schema
@@ -864,7 +867,7 @@ fn a_masked_localized_fields_translations_are_empty_without_its_scope() {
         crate::schema::LocaleConfig::new(
             "en-US",
             vec!["en-US".into(), "fr-FR".into()],
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             vec![],
         )
         .unwrap(),

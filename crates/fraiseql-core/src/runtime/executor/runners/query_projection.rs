@@ -3,7 +3,7 @@
 //! These pure functions transform GraphQL selection sets into SQL projection
 //! hints and enrich ORDER BY clauses with schema-derived type information.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::query_params::NestedPages;
 use crate::{
@@ -335,7 +335,7 @@ pub fn projects_decimals_as_text(
 /// closed on every schema without field metadata.
 #[must_use]
 pub fn where_field_types(schema: &CompiledSchema, return_type: &str) -> WhereFieldSchema {
-    where_field_types_reading(schema, return_type, &std::collections::HashMap::new())
+    where_field_types_reading(schema, return_type, &BTreeMap::new())
 }
 
 /// [`where_field_types`], for a query whose relation carries `native_columns` (#1561).
@@ -348,7 +348,7 @@ pub fn where_field_types(schema: &CompiledSchema, return_type: &str) -> WhereFie
 pub fn where_field_types_reading(
     schema: &CompiledSchema,
     return_type: &str,
-    native_columns: &std::collections::HashMap<String, crate::schema::NativeColumn>,
+    native_columns: &BTreeMap<String, crate::schema::NativeColumn>,
 ) -> WhereFieldSchema {
     let Some(type_def) = schema.find_type(return_type) else {
         return WhereFieldSchema::default();
@@ -434,7 +434,7 @@ pub fn where_field_types_reading(
 /// field compares the request locale's label, which no column holds.
 fn where_native_column(
     field: &crate::schema::FieldDefinition,
-    native_columns: &std::collections::HashMap<String, crate::schema::NativeColumn>,
+    native_columns: &BTreeMap<String, crate::schema::NativeColumn>,
 ) -> Option<String> {
     use crate::schema::FieldType as FT;
     if field.localized {
@@ -572,7 +572,7 @@ pub fn enrich_order_by_clauses(
     mut clauses: Vec<OrderByClause>,
     schema: &CompiledSchema,
     return_type: &str,
-    native_columns: &std::collections::HashMap<String, crate::schema::NativeColumn>,
+    native_columns: &BTreeMap<String, crate::schema::NativeColumn>,
     security_context: Option<&crate::security::SecurityContext>,
     suggestions: bool,
 ) -> crate::error::Result<Vec<OrderByClause>> {
@@ -644,7 +644,7 @@ pub fn enrich_order_by_clauses(
 /// field name, so it is looked up as given first and as its storage key second, the spelling
 /// a `snake_case` argument has.
 fn native_column_of<'a>(
-    native_columns: &'a std::collections::HashMap<String, crate::schema::NativeColumn>,
+    native_columns: &'a BTreeMap<String, crate::schema::NativeColumn>,
     clause: &OrderByClause,
 ) -> Option<&'a crate::schema::NativeColumn> {
     native_columns

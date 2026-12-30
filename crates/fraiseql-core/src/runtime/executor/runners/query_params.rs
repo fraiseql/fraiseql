@@ -3,6 +3,8 @@
 //! Pure functions that build `WhereClause` values from inject params and
 //! explicit query arguments.
 
+use std::collections::BTreeMap;
+
 pub use crate::schema::AUTO_PARAM_NAMES;
 use crate::{
     backend::{WhereClause, WhereOperator},
@@ -407,7 +409,7 @@ const fn is_vector_field(field: &crate::schema::FieldDefinition) -> bool {
 pub fn inject_param_where_clause(
     col: &str,
     value: serde_json::Value,
-    native_columns: &std::collections::HashMap<String, crate::schema::NativeColumn>,
+    native_columns: &BTreeMap<String, crate::schema::NativeColumn>,
 ) -> WhereClause {
     if let Some(native) = native_columns.get(col) {
         WhereClause::NativeField {
@@ -584,7 +586,7 @@ pub fn combine_explicit_arg_where(
     existing: Option<WhereClause>,
     defined_args: &[crate::schema::ArgumentDefinition],
     provided_args: &std::collections::HashMap<String, serde_json::Value>,
-    native_columns: &std::collections::HashMap<String, crate::schema::NativeColumn>,
+    native_columns: &BTreeMap<String, crate::schema::NativeColumn>,
 ) -> Option<WhereClause> {
     let explicit_conditions: Vec<WhereClause> = defined_args
         .iter()

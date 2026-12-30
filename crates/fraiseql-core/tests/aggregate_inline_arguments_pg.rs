@@ -10,7 +10,7 @@
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** creates and drops its own `tf_inline_sale` table.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use fraiseql_core::{
     compiler::fact_table::{
@@ -48,7 +48,7 @@ fn fact_table() -> FactTableMetadata {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

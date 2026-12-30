@@ -1948,6 +1948,8 @@ mod recheck_scoping {
 /// `authenticate`, from the client's address.
 #[cfg(feature = "auth")]
 mod unauthenticated_upgrades {
+    use std::collections::BTreeMap;
+
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
     use super::*;
@@ -1983,14 +1985,14 @@ mod unauthenticated_upgrades {
 
     /// One account, whose secret is `s3cret`, read from `x-api-key`.
     fn service_accounts() -> Option<Arc<ServiceAccountAuthenticator>> {
-        let accounts = HashMap::from([(
+        let accounts = BTreeMap::from([(
             "reconciler".to_string(),
             ServiceAccountConfig {
                 secret_env:      "SA_SECRET".to_string(),
                 roles:           vec![],
                 scopes:          vec![],
                 tenant:          None,
-                static_enriched: HashMap::new(),
+                static_enriched: BTreeMap::new(),
             },
         )]);
         ServiceAccountAuthenticator::from_config(&accounts, |env| {

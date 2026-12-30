@@ -13,7 +13,7 @@
 //! This enables the Axum server to handle requests without any
 //! interaction with the authoring-language runtime.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[path = "stored_keys.rs"]
 pub mod stored_keys;
@@ -207,8 +207,8 @@ pub struct CompiledSchema {
 
     /// Fact table metadata (for analytics queries).
     /// Key: table name (e.g., `tf_sales`)
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub fact_tables: HashMap<String, FactTableMetadata>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fact_tables: BTreeMap<String, FactTableMetadata>,
 
     /// Observer definitions (database change event listeners).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -242,8 +242,8 @@ pub struct CompiledSchema {
     /// each operation's `@cost` annotation. Empty (and omitted from the compiled
     /// JSON) when no operation carries `@cost` — so a schema that predates this
     /// field deserializes and re-serializes byte-for-byte unchanged.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub operation_cost_weights: HashMap<String, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_cost_weights: BTreeMap<String, usize>,
 
     /// Federation metadata for Apollo Federation v2 support.
     #[serde(default, skip_serializing_if = "Option::is_none")]

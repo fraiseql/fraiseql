@@ -140,7 +140,7 @@ fn create_schema_with_scoped_fields() -> CompiledSchema {
         subscriptions: vec![],
         directives: vec![],
         observers: vec![],
-        fact_tables: HashMap::default(),
+        fact_tables: std::collections::BTreeMap::default(),
         federation: None,
         security: Some(security_config),
         observers_config: None,

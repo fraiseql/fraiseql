@@ -592,7 +592,7 @@ async fn doctor_names_a_carried_forward_measure_no_index_serves() {
             ],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         },
     );
     let tls = fraiseql_db::postgres::PostgresTlsConfig::default();

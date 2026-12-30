@@ -11,7 +11,7 @@
 //! findings are always advisory.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
 };
 
@@ -39,7 +39,7 @@ pub struct DatabaseValidationReport {
     ///
     /// Only contains entries for queries that have at least one direct argument
     /// with a matching native column on their `sql_source`.
-    pub native_columns:    HashMap<String, HashMap<String, fraiseql_core::schema::NativeColumn>>,
+    pub native_columns:    HashMap<String, BTreeMap<String, fraiseql_core::schema::NativeColumn>>,
     /// Cheaper page orderings discovered per query during L2 validation (#1303).
     ///
     /// Key: query name. Value: the ordering to replace the compiler's offline
@@ -1181,7 +1181,7 @@ pub async fn validate_schema_against_database(
     ];
 
     let mut warnings = Vec::new();
-    let mut native_columns: HashMap<String, HashMap<String, fraiseql_core::schema::NativeColumn>> =
+    let mut native_columns: HashMap<String, BTreeMap<String, fraiseql_core::schema::NativeColumn>> =
         HashMap::new();
     let mut pagination_orders: HashMap<String, PaginationOrder> = HashMap::new();
     let db_type = introspector.database_type();
@@ -1667,7 +1667,7 @@ fn temporal_keys_in_document(
     schema: &CompiledSchema,
     query: &fraiseql_core::schema::QueryDefinition,
     source: &str,
-    query_native: &HashMap<String, fraiseql_core::schema::NativeColumn>,
+    query_native: &BTreeMap<String, fraiseql_core::schema::NativeColumn>,
     column_map: &HashMap<String, String>,
     backing: TemporalBacking,
 ) -> Vec<DatabaseWarning> {
@@ -2213,7 +2213,7 @@ async fn check_native_keys_agree(
     schema: &fraiseql_core::schema::CompiledSchema,
     query: &fraiseql_core::schema::QueryDefinition,
     source: &str,
-    query_native: &HashMap<String, fraiseql_core::schema::NativeColumn>,
+    query_native: &BTreeMap<String, fraiseql_core::schema::NativeColumn>,
     introspector: &impl DatabaseIntrospector,
     warnings: &mut Vec<DatabaseWarning>,
 ) -> fraiseql_core::Result<()> {
@@ -2630,12 +2630,12 @@ fn detect_query_native_columns<'a>(
     inject_param_names: impl Iterator<Item = &'a str>,
     column_map: &HashMap<String, String>,
     not_null: &std::collections::HashSet<String>,
-) -> (HashMap<String, fraiseql_core::schema::NativeColumn>, Vec<String>) {
+) -> (BTreeMap<String, fraiseql_core::schema::NativeColumn>, Vec<String>) {
     let native_column = |column: &str, col_type: &String| fraiseql_core::schema::NativeColumn {
         pg_type:  col_type.clone(),
         not_null: not_null.contains(column),
     };
-    let mut native: HashMap<String, fraiseql_core::schema::NativeColumn> = HashMap::new();
+    let mut native: BTreeMap<String, fraiseql_core::schema::NativeColumn> = BTreeMap::new();
     let mut arg_fallbacks: Vec<String> = Vec::new();
 
     for arg in direct_arg_names {

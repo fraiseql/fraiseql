@@ -120,7 +120,7 @@ async fn an_argument_path_compares_the_label_in_the_subscribers_locale() {
 #[tokio::test]
 async fn a_static_filter_compares_the_label_in_the_subscribers_locale() {
     let definition = subscription().with_filter(SubscriptionFilter {
-        argument_paths: std::collections::HashMap::new(),
+        argument_paths: BTreeMap::new(),
         static_filters: vec![StaticFilterCondition {
             path:     "/name".to_string(),
             operator: FilterOperator::Eq,

@@ -7,7 +7,7 @@
 //!
 //! **Parallelism:** creates and drops its own `tf_window_nulls`.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use fraiseql_core::{
     compiler::fact_table::{
@@ -60,7 +60,7 @@ fn metadata() -> FactTableMetadata {
         denormalized_filters:     vec![filter("id"), filter("score")],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

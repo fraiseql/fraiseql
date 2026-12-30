@@ -86,7 +86,7 @@ fn ledger() -> FactTableMetadata {
         }],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

@@ -830,7 +830,7 @@ pub fn test_schema() -> CompiledSchema {
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,
-        native_columns:      HashMap::new(),
+        native_columns:      std::collections::BTreeMap::new(),
         // #1303: what `SchemaConverter::resolve_pagination_order` gives this exact
         // shape — a paginating list query with no authored override — from a compile
         // with no `--database`. Left at `None` this fixture would describe a route

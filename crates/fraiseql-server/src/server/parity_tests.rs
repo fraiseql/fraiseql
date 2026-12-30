@@ -27,7 +27,10 @@ mod constructor_gate_tests;
 mod no_auth_enrichment_tests;
 mod reload_session_variables_tests;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use fraiseql_core::{
@@ -466,7 +469,7 @@ fn schema_with_locale(sources: Vec<fraiseql_core::schema::LocaleSource>) -> Comp
             fraiseql_core::schema::LocaleConfig::new(
                 "en-US",
                 vec!["en-US".to_string()],
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 sources,
             )
             .expect("a valid [locale]"),
@@ -538,14 +541,14 @@ async fn locale_enrichment_fields_check_refuses_through_every_constructor() {
 async fn static_enriched_fields_check_refuses_through_every_constructor() {
     let mut schema = fully_configured_schema();
     schema.security.get_or_insert_with(SecurityConfig::default).service_accounts =
-        Some(HashMap::from([(
+        Some(BTreeMap::from([(
             "sidecar".to_string(),
             fraiseql_core::schema::ServiceAccountConfig {
                 secret_env:      "SIDECAR_SECRET".to_string(),
                 roles:           vec!["manager".to_string()],
                 scopes:          Vec::new(),
                 tenant:          None,
-                static_enriched: HashMap::from([(
+                static_enriched: BTreeMap::from([(
                     "agent_role".to_string(),
                     serde_json::json!("manager"),
                 )]),
@@ -1493,14 +1496,14 @@ async fn server_new_is_silent_when_a_caller_can_authenticate() {
             "service account",
             anonymous(),
             with_security(&|security| {
-                security.service_accounts = Some(HashMap::from([(
+                security.service_accounts = Some(BTreeMap::from([(
                     "gateway".to_string(),
                     fraiseql_core::schema::ServiceAccountConfig {
                         secret_env:      SECRET_ENV.to_string(),
                         roles:           Vec::new(),
                         scopes:          Vec::new(),
                         tenant:          None,
-                        static_enriched: HashMap::new(),
+                        static_enriched: BTreeMap::new(),
                     },
                 )]));
             }),

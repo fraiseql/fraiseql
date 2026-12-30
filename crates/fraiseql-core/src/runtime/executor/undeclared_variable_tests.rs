@@ -54,7 +54,7 @@ fn schema() -> CompiledSchema {
             }],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         },
     );
     schema.build_indexes();

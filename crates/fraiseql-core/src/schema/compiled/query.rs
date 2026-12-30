@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -427,8 +427,8 @@ pub struct QueryDefinition {
     ///
     /// Only populated when `fraiseql compile --database <url>` is used. Schemas compiled
     /// without a database URL omit this field and fall back to JSONB extraction.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub native_columns: HashMap<String, NativeColumn>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub native_columns: BTreeMap<String, NativeColumn>,
 
     /// A function root's parameters filled from the request's `where`, each at
     /// its [`position`](WhereBoundParameter::position) among the function's parameters.
@@ -515,7 +515,7 @@ impl QueryDefinition {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             where_bound:         Vec::new(),
         }
     }

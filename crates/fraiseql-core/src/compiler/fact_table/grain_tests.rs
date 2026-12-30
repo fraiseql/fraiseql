@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
-use std::collections::HashMap;
 
 use fraiseql_time::jiff::civil::Date;
 use serde_json::json;
@@ -177,7 +176,7 @@ fn table(grain: Option<FactGrain>, filters: &[(&str, SqlType)]) -> FactTableMeta
             .collect(),
         calendar_dimensions: vec![],
         grain,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

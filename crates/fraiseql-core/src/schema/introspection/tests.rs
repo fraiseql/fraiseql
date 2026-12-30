@@ -2,7 +2,10 @@
 
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use indexmap::IndexMap;
 
@@ -52,7 +55,7 @@ fn test_schema() -> crate::schema::CompiledSchema {
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,
-        native_columns:      HashMap::new(),
+        native_columns:      BTreeMap::new(),
         pagination_order:    None,
         where_bound:         Vec::new(),
     });
@@ -94,7 +97,7 @@ fn test_schema() -> crate::schema::CompiledSchema {
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,
-        native_columns:      HashMap::new(),
+        native_columns:      BTreeMap::new(),
         pagination_order:    None,
         where_bound:         Vec::new(),
     });
@@ -841,7 +844,7 @@ fn test_deprecated_query_introspection() {
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,
-        native_columns:      HashMap::new(),
+        native_columns:      BTreeMap::new(),
         pagination_order:    None,
         where_bound:         Vec::new(),
     });
@@ -896,7 +899,7 @@ fn test_deprecated_query_introspection() {
         rest_path:           None,
         rest_method:         None,
         rest_stream:         false,
-        native_columns:      HashMap::new(),
+        native_columns:      BTreeMap::new(),
         pagination_order:    None,
         where_bound:         Vec::new(),
     });

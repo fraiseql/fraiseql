@@ -287,10 +287,10 @@ pub fn order_by_field_enum_name(owner: &str) -> String {
 ///
 /// `None` when the schema cannot adjudicate the type (#939): absent, or carrying no fields.
 #[must_use]
-pub fn sortable_keys<S: std::hash::BuildHasher>(
+pub fn sortable_keys(
     schema: &CompiledSchema,
     return_type: &str,
-    native_columns: &HashMap<String, crate::schema::NativeColumn, S>,
+    native_columns: &std::collections::BTreeMap<String, crate::schema::NativeColumn>,
 ) -> Option<Vec<String>> {
     let type_def = adjudicable_type(schema, return_type)?;
     let mut keys: Vec<String> = type_def

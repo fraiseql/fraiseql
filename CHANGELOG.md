@@ -40,6 +40,27 @@ disagreed, and the promise was the part that was wrong.
   `RestError::method_not_allowed` are gone; a method a route does not serve is answered
   `405` with `Allow` by the router.
 
+- **The compiled schema's keyed maps are `BTreeMap`s (embedders).** In `fraiseql-core`,
+  `CompiledSchema::fact_tables`, `CompiledSchema::operation_cost_weights`,
+  `QueryDefinition::native_columns`, `FactTableMetadata::native_dimension_mapping`,
+  `SecurityConfig::service_accounts`, `ServiceAccountConfig::static_enriched` and
+  `SubscriptionFilter::argument_paths` change from `HashMap` to `BTreeMap`, and
+  `schema::HierarchiesConfig` (`CompiledSchema::hierarchies_config`) is an alias of a
+  `BTreeMap`.
+  `graphql::estimate_query_cost`, `estimate_query_cost_without_schema` and
+  `estimate_direct_read_cost` take `&BTreeMap<String, usize>`,
+  `compiler::fact_table::linked_grain_violations` takes
+  `&BTreeMap<String, FactTableMetadata>` and `schema::derived_inputs::sortable_keys` takes
+  `&BTreeMap<String, NativeColumn>`; none of them is generic over a hasher any more. In
+  `fraiseql-server`, `ServiceAccountAuthenticator::from_config` takes
+  `&BTreeMap<String, ServiceAccountConfig>`. In `fraiseql-cli`,
+  `config::toml_schema::security::SecuritySettings::service_accounts` and
+  `SharedSections::service_accounts`,
+  `schema::intermediate::IntermediateFactTable::native_dimension_mapping` and the inner
+  per-query map of `schema::database_validator::DatabaseValidationReport::native_columns`
+  are `BTreeMap`s. The compiled schema's JSON is unchanged but for key order.
+  **Migration:** build these maps as `BTreeMap`s, or `collect()` an existing map into one.
+
 - **A declared Flight view the server cannot serve stops its start; a Flight service is
   built with its caller admission (embedders).** Each `flight_views` entry is read when
   Flight starts, before any listener binds. A view that cannot be read, or that cannot be
@@ -3982,6 +4003,14 @@ disagreed, and the promise was the part that was wrong.
 - **A whole `float8` value is a JSON integer.** On the same paths, a `float8` cell
   holding a whole value is the JSON integer `to_jsonb` writes for it (`47`); any other
   value is its shortest JSON number that reads back as the same double.
+
+- **`fraiseql compile` writes the same bytes for the same input.** The compiled schema's
+  keyed maps (a query's `native_columns`, `fact_tables` and a table's
+  `native_dimension_mapping`, `operation_cost_weights`, `security.service_accounts` and
+  their `static_enriched`, a subscription filter's `argument_paths`, `hierarchies_config`)
+  are written sorted by key. They were written in an order that changed from one run to
+  the next, so two compiles of one schema could differ, and a checked-in artifact could
+  not be compared with a fresh compile byte for byte.
 
 - **A typed client generated from a schema with a Relay type declares its connection
   types once.** `fraiseql generate-client` gives each client one `PageInfo`, `Edge` and

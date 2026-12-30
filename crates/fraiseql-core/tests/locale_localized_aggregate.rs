@@ -10,10 +10,7 @@
 //! **Execution engine:** `PostgreSQL` · **Infrastructure:** `DATABASE_URL` ·
 //! **Parallelism:** creates and drops its own `tf_localized_sale` table.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use fraiseql_core::{
     compiler::fact_table::{
@@ -52,7 +49,7 @@ fn fact_table() -> FactTableMetadata {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     }
 }
 

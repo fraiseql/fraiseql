@@ -29,7 +29,7 @@ mod compiler_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         };
 
         schema.add_fact_table("tf_sales".to_string(), metadata.clone());
@@ -97,7 +97,7 @@ mod dimension_resolution_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 
@@ -244,7 +244,7 @@ mod aggregation_tests {
             ],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 
@@ -606,6 +606,8 @@ mod aggregation_tests {
 /// | in-window, inside `OVER (…)` | before the window functions produce anything | measures, filter columns, dimension paths |
 /// | the final ORDER BY | after the window functions | the above **plus** every window and select alias |
 mod window_order_by_allowlist_tests {
+    use std::collections::BTreeMap;
+
     use crate::compiler::{
         aggregation::OrderDirection,
         fact_table::{
@@ -646,7 +648,7 @@ mod window_order_by_allowlist_tests {
             }],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: BTreeMap::new(),
         }
     }
 
@@ -788,7 +790,7 @@ mod window_order_by_allowlist_tests {
             denormalized_filters:     vec![],
             calendar_dimensions:      vec![],
             grain:                    None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: BTreeMap::new(),
         };
         let mut request = request_ordering_by("anythingAtAll");
         request.select = vec![];

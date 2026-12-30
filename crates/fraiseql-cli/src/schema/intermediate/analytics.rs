@@ -2,8 +2,6 @@
 //! `IntermediateDimensions`, `IntermediateDimensionPath`, `IntermediateFilter`,
 //! `IntermediateAggregateQuery`.
 
-use std::collections::HashMap;
-
 use fraiseql_core::compiler::fact_table::FactRowScope;
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +47,7 @@ pub struct IntermediateFactTable {
     pub native_measures:          Option<serde_json::Value>,
     /// Maps deep JSONB dimension paths to flat SQL column names for GROUP BY
     #[serde(default)]
-    pub native_dimension_mapping: HashMap<String, String>,
+    pub native_dimension_mapping: std::collections::BTreeMap<String, String>,
     /// The period each row stands for, when the table is rolled up:
     /// `{"column": "day", "bucket": "month"}`. An unknown bucket or key is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]

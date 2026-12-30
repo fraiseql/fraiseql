@@ -5,7 +5,10 @@
 //! 2. Each key is a valid SHA-256 hex string matching its query body
 //! 3. Exits 0 on success, 2 on validation failure
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 
 use anyhow::{Context, Result};
 use fraiseql_core::graphql::list_shapes::ListShapes;
@@ -85,7 +88,7 @@ pub fn run(
 
     // #379: load the cost weights once when cost enforcement is requested, and the
     // shapes a document is scored against: a list without a page scores its default page.
-    let (cost_weights, shapes): (HashMap<String, usize>, Option<ListShapes>) =
+    let (cost_weights, shapes): (BTreeMap<String, usize>, Option<ListShapes>) =
         match (max_cost, schema_path) {
             (Some(_), Some(path)) => {
                 let json = std::fs::read_to_string(path)
@@ -97,7 +100,7 @@ pub fn run(
                 let shapes = ListShapes::of_schema(&schema, page);
                 (schema.operation_cost_weights, Some(shapes))
             },
-            _ => (HashMap::new(), None),
+            _ => (BTreeMap::new(), None),
         };
 
     let total = manifest.documents.len();

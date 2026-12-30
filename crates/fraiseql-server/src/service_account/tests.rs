@@ -2,22 +2,22 @@
 //! indistinguishability, ceiling, and the `static_enriched` injection.
 #![allow(clippy::unwrap_used)] // Reason: test code
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use axum::http::{HeaderMap, HeaderValue};
 use fraiseql_core::security::{ActorType, ENRICHED_NAMESPACE_PREFIX};
 
 use super::{SaAuth, ServiceAccountAuthenticator, ServiceAccountConfig};
 
-fn config(secret_env: &str) -> HashMap<String, ServiceAccountConfig> {
-    HashMap::from([(
+fn config(secret_env: &str) -> BTreeMap<String, ServiceAccountConfig> {
+    BTreeMap::from([(
         "reconciler".to_string(),
         ServiceAccountConfig {
             secret_env:      secret_env.to_string(),
             roles:           vec!["ledger:read".to_string()],
             scopes:          vec![],
             tenant:          Some("acme".to_string()),
-            static_enriched: HashMap::from([(
+            static_enriched: BTreeMap::from([(
                 "user_id".to_string(),
                 serde_json::json!("svc-reconciler"),
             )]),
@@ -120,14 +120,14 @@ fn resolve_passes_through_when_no_secret_header_regardless_of_jwt() {
 
 #[test]
 fn a_ceilingless_account_authenticates_with_no_authority() {
-    let cfg = HashMap::from([(
+    let cfg = BTreeMap::from([(
         "bare".to_string(),
         ServiceAccountConfig {
             secret_env:      "BARE_SECRET".to_string(),
             roles:           vec![],
             scopes:          vec![],
             tenant:          None,
-            static_enriched: HashMap::new(),
+            static_enriched: BTreeMap::new(),
         },
     )]);
     let auth =

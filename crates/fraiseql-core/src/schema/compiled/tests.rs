@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
+use std::collections::BTreeMap;
+
 use super::{
     query::QueryDefinition,
     schema::{CompiledSchema, SubscribableEntity},
@@ -925,7 +927,7 @@ fn fact_table_add_and_get() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
     schema.add_fact_table("tf_sales".to_string(), meta);
 
@@ -951,7 +953,7 @@ fn list_fact_tables_returns_all_names() {
         denormalized_filters:     vec![],
         calendar_dimensions:      vec![],
         grain:                    None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: BTreeMap::new(),
     };
 
     let mut schema = CompiledSchema::new();
@@ -2668,7 +2670,7 @@ fn an_unlinked_or_completely_linked_fact_table_loads() {
 // ── #1498: a fact-table path column's hierarchy is checked at load ─────────────
 
 mod fact_table_hierarchy {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use crate::{
         compiler::fact_table::{DimensionColumn, FactTableMetadata, FilterColumn, SqlType},
@@ -2697,11 +2699,11 @@ mod fact_table_hierarchy {
                 }],
                 calendar_dimensions:      vec![],
                 grain:                    None,
-                native_dimension_mapping: HashMap::new(),
+                native_dimension_mapping: std::collections::BTreeMap::new(),
             },
         );
         if declared {
-            schema.hierarchies_config = Some(HashMap::from([(
+            schema.hierarchies_config = Some(BTreeMap::from([(
                 "org".to_string(),
                 HierarchyDefinition {
                     table:       "tb_org_unit".to_string(),

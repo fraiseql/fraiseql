@@ -314,7 +314,7 @@ mod entity_key_tests {
 }
 
 mod key_tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashSet};
 
     use indexmap::IndexMap;
     use serde_json::{Value as JsonValue, json};
@@ -607,7 +607,7 @@ mod key_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         };
@@ -653,7 +653,7 @@ mod key_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         };
@@ -694,7 +694,7 @@ mod key_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         };

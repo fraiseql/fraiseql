@@ -35,7 +35,7 @@
 //! - The secret plaintext is read once at startup and discarded — only its SHA-256 hash lives in
 //!   process memory; the compiled schema/config holds only the env-var *name*.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     body::Body,
@@ -86,7 +86,7 @@ struct ResolvedServiceAccount {
     roles:           Vec<String>,
     scopes:          Vec<String>,
     tenant:          Option<String>,
-    static_enriched: HashMap<String, serde_json::Value>,
+    static_enriched: BTreeMap<String, serde_json::Value>,
 }
 
 /// Authenticates service-account secrets presented on the api-key header.
@@ -113,7 +113,7 @@ impl ServiceAccountAuthenticator {
     /// no account resolves.
     #[must_use]
     pub fn from_config(
-        accounts: &HashMap<String, ServiceAccountConfig>,
+        accounts: &BTreeMap<String, ServiceAccountConfig>,
         resolve_secret: impl Fn(&str) -> Option<String>,
     ) -> Option<Arc<Self>> {
         let mut resolved = Vec::new();
@@ -347,14 +347,14 @@ pub(crate) fn admit(
 #[cfg(test)]
 pub(crate) fn one_account_authenticator(secret: &str) -> Arc<ServiceAccountAuthenticator> {
     ServiceAccountAuthenticator::from_config(
-        &HashMap::from([(
+        &BTreeMap::from([(
             "svc".to_string(),
             ServiceAccountConfig {
                 secret_env:      "TEST_SERVICE_ACCOUNT_SECRET".into(),
                 roles:           Vec::new(),
                 scopes:          Vec::new(),
                 tenant:          None,
-                static_enriched: HashMap::new(),
+                static_enriched: BTreeMap::new(),
             },
         )]),
         |_| Some(secret.to_string()),

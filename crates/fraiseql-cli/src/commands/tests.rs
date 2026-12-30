@@ -82,7 +82,7 @@ mod cost_tests {
 }
 
 mod compile_tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     use fraiseql_core::schema::{
         ArgumentDefinition, AutoParams, CompiledSchema, FieldDefinition, FieldDenyPolicy,
@@ -381,7 +381,7 @@ mod compile_tests {
         sql_source: Option<&str>,
         jsonb_column: &str,
         args: Vec<(&str, FieldType)>,
-        native_columns: std::collections::HashMap<String, fraiseql_core::schema::NativeColumn>,
+        native_columns: BTreeMap<String, fraiseql_core::schema::NativeColumn>,
     ) -> QueryDefinition {
         QueryDefinition {
             name: name.to_string(),
@@ -411,7 +411,7 @@ mod compile_tests {
         let mut schema = CompiledSchema {
             queries: vec![QueryDefinition {
                 pagination_order: Some(PaginationOrder::Identity),
-                ..make_query("users", Some("v_user"), "data", vec![], HashMap::new())
+                ..make_query("users", Some("v_user"), "data", vec![], BTreeMap::new())
             }],
             ..Default::default()
         };
@@ -440,7 +440,7 @@ mod compile_tests {
         let mut schema = CompiledSchema {
             queries: vec![QueryDefinition {
                 pagination_order: Some(PaginationOrder::Identity),
-                ..make_query("users", Some("v_user"), "data", vec![], HashMap::new())
+                ..make_query("users", Some("v_user"), "data", vec![], BTreeMap::new())
             }],
             ..Default::default()
         };
@@ -466,7 +466,7 @@ mod compile_tests {
                 Some("tv_user"),
                 "data",
                 vec![("id", FieldType::Id)],
-                std::collections::HashMap::new(),
+                BTreeMap::new(),
             )],
             ..Default::default()
         };
@@ -486,7 +486,7 @@ mod compile_tests {
             Some("fn_line_items"),
             "data",
             vec![("assetId", FieldType::Id)],
-            std::collections::HashMap::new(),
+            BTreeMap::new(),
         );
         root.sql_source_kind = fraiseql_core::schema::SourceKind::Function;
         let mut schema = CompiledSchema {
@@ -505,7 +505,7 @@ mod compile_tests {
                 Some("tv_user"),
                 "data",
                 vec![("userId", FieldType::Uuid)],
-                std::collections::HashMap::new(),
+                BTreeMap::new(),
             )],
             ..Default::default()
         };
@@ -518,7 +518,7 @@ mod compile_tests {
 
     #[test]
     fn test_infer_does_not_override_explicit_declaration() {
-        let mut explicit = std::collections::HashMap::new();
+        let mut explicit = BTreeMap::new();
         explicit.insert("id".to_string(), fraiseql_core::schema::NativeColumn::nullable("text"));
         let mut schema = CompiledSchema {
             queries: vec![make_query(
@@ -546,7 +546,7 @@ mod compile_tests {
                 None,
                 "data",
                 vec![("id", FieldType::Id)],
-                std::collections::HashMap::new(),
+                BTreeMap::new(),
             )],
             ..Default::default()
         };
@@ -565,7 +565,7 @@ mod compile_tests {
                 Some("v_user"),
                 "",
                 vec![("id", FieldType::Id)],
-                std::collections::HashMap::new(),
+                BTreeMap::new(),
             )],
             ..Default::default()
         };
@@ -584,7 +584,7 @@ mod compile_tests {
                 Some("tv_user"),
                 "data",
                 vec![("username", FieldType::String), ("age", FieldType::Int)],
-                std::collections::HashMap::new(),
+                BTreeMap::new(),
             )],
             ..Default::default()
         };
@@ -607,7 +607,7 @@ mod compile_tests {
                     ("limit", FieldType::Id),
                     ("orderBy", FieldType::Id),
                 ],
-                std::collections::HashMap::new(),
+                BTreeMap::new(),
             )],
             ..Default::default()
         };
@@ -776,7 +776,7 @@ mod compile_tests {
     }
 
     /// Every file of an emitted directory, by name.
-    fn emitted(types: Vec<TypeDefinition>) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn emitted(types: Vec<TypeDefinition>) -> BTreeMap<String, Vec<u8>> {
         emitted_from(&CompiledSchema {
             types,
             ..Default::default()
@@ -784,7 +784,7 @@ mod compile_tests {
     }
 
     /// The files `--emit-ddl` writes for `schema`, by name.
-    fn emitted_from(schema: &CompiledSchema) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn emitted_from(schema: &CompiledSchema) -> BTreeMap<String, Vec<u8>> {
         let tmp = tempfile::tempdir().unwrap();
         emit_ddl_to_dir(schema, tmp.path().to_str().unwrap()).unwrap();
         std::fs::read_dir(tmp.path())
@@ -2617,7 +2617,7 @@ mod introspect_facts_tests {
                 }],
             }],
             grain: None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 
@@ -4682,7 +4682,7 @@ mod validate_facts_tests {
             denormalized_filters: filters,
             calendar_dimensions: vec![],
             grain: None,
-            native_dimension_mapping: std::collections::HashMap::new(),
+            native_dimension_mapping: std::collections::BTreeMap::new(),
         }
     }
 

@@ -1,5 +1,7 @@
 //! Security configuration types for `[security.*]` and `[auth]` TOML sections.
 
+use std::collections::BTreeMap;
+
 use anyhow::Context as _;
 use fraiseql_core::security::oidc::MeEndpointConfig;
 use serde::{Deserialize, Serialize};
@@ -81,9 +83,8 @@ pub struct SecuritySettings {
     ///
     /// The secret is never inlined: `secret_env` names the environment variable holding
     /// it (ADR-0018).
-    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub service_accounts:
-        std::collections::HashMap<String, fraiseql_core::schema::ServiceAccountConfig>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_accounts:       BTreeMap<String, fraiseql_core::schema::ServiceAccountConfig>,
 }
 
 // The `[security.*]` section shapes are owned by `fraiseql_core::schema` (#977):
@@ -114,8 +115,7 @@ pub struct SharedSections {
     /// `rls`
     pub rls:                    fraiseql_core::schema::RlsConfig,
     /// `service_accounts`; absent when none is declared.
-    pub service_accounts:
-        Option<std::collections::HashMap<String, fraiseql_core::schema::ServiceAccountConfig>>,
+    pub service_accounts: Option<BTreeMap<String, fraiseql_core::schema::ServiceAccountConfig>>,
     /// `enterprise`, always emitted, each key at the value in force: audit logging on, and
     /// refusal records counted 20 per 60-second window, unless written otherwise.
     pub enterprise:             EnterpriseSecurityConfig,

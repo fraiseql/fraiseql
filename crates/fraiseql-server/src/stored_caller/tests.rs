@@ -4,7 +4,10 @@
 
 #![allow(clippy::unwrap_used)] // Reason: test code, a panic is the failure report
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use fraiseql_core::{
     fraiseql_time::jiff::SignedDuration,
@@ -163,14 +166,14 @@ fn account() -> ServiceAccountConfig {
         roles:           vec!["writer".into()],
         scopes:          vec!["write:order".into()],
         tenant:          Some("acme".into()),
-        static_enriched: HashMap::from([("team".to_string(), json!("ops"))]),
+        static_enriched: BTreeMap::from([("team".to_string(), json!("ops"))]),
     }
 }
 
 fn accounts(secret: &str) -> Arc<ServiceAccountAuthenticator> {
     let secret = secret.to_string();
     ServiceAccountAuthenticator::from_config(
-        &HashMap::from([("svc".to_string(), account())]),
+        &BTreeMap::from([("svc".to_string(), account())]),
         move |_| Some(secret.clone()),
     )
     .unwrap()

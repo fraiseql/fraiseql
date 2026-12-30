@@ -1201,7 +1201,7 @@ mod complexity_tests {
 
     fn cost(query: &str, weights: &[(&str, usize)]) -> usize {
         let doc = parse_graphql_document(query).expect("valid query");
-        let map: std::collections::HashMap<String, usize> =
+        let map: std::collections::BTreeMap<String, usize> =
             weights.iter().map(|(k, v)| ((*k).to_string(), *v)).collect();
         estimate_query_cost_without_schema(&doc, &map, None)
     }

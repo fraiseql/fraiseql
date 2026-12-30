@@ -1,6 +1,8 @@
 //! Tests for compiled schema types.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
+use std::collections::BTreeMap;
+
 use field_type::{DistanceMetric, VectorConfig, VectorIndexType};
 
 use super::*;
@@ -201,7 +203,7 @@ fn test_schema_to_json_roundtrip() {
         mutations: vec![],
         subscriptions: vec![],
         directives: vec![],
-        fact_tables: std::collections::HashMap::new(),
+        fact_tables: BTreeMap::new(),
         observers: Vec::new(),
         federation: None,
         security: None,
@@ -340,7 +342,7 @@ fn test_operation_count() {
         mutations: vec![MutationDefinition::new("createUser", "User")],
         subscriptions: vec![SubscriptionDefinition::new("userCreated", "User")],
         directives: vec![],
-        fact_tables: std::collections::HashMap::new(),
+        fact_tables: BTreeMap::new(),
         observers: Vec::new(),
         federation: None,
         security: None,
@@ -869,7 +871,7 @@ fn test_vector_field_roundtrip() {
         mutations: vec![],
         subscriptions: vec![],
         directives: vec![],
-        fact_tables: std::collections::HashMap::new(),
+        fact_tables: BTreeMap::new(),
         observers: Vec::new(),
         federation: None,
         security: None,
@@ -1642,10 +1644,7 @@ fn test_roundtrip_serialization() {
             ..Default::default()
         }],
         circuit_breaker:     Some(CircuitBreakerConfig::default()),
-        inaccessible_fields: std::collections::BTreeMap::from([(
-            "User".to_string(),
-            vec!["ssn".to_string()],
-        )]),
+        inaccessible_fields: BTreeMap::from([("User".to_string(), vec!["ssn".to_string()])]),
     };
 
     let json = serde_json::to_string(&config).unwrap();

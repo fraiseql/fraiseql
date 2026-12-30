@@ -320,7 +320,7 @@ pub(in super::super) fn row_predicate(
     if let (false, true, Some(principal)) =
         (read.inject_params.is_empty(), read.sql_source_kind.is_relation(), principal)
     {
-        let in_documents = std::collections::HashMap::new();
+        let in_documents = std::collections::BTreeMap::new();
         let native_columns = match over {
             Over::Rows => &read.native_columns,
             Over::Documents => &in_documents,

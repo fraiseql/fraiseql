@@ -601,7 +601,7 @@ fn two_users_with_orders() -> DirectReadProjection {
 async fn the_statement_is_charged_once_for_the_tree_before_it_is_sent() {
     let predicted = estimate_direct_read_cost(
         "users",
-        &std::collections::HashMap::<String, usize>::new(),
+        &std::collections::BTreeMap::<String, usize>::new(),
         &two_users_with_orders(),
     ) as u64;
     assert_eq!(predicted, 405);

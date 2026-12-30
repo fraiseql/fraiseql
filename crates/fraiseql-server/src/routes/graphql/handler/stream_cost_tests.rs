@@ -76,7 +76,7 @@ fn executor_with(config: fraiseql_core::runtime::RuntimeConfig) -> Arc<Executor>
 fn cost(document: &str) -> u64 {
     fraiseql_core::graphql::estimate_query_cost(
         &fraiseql_core::graphql::parse_graphql_document(document).unwrap(),
-        &std::collections::HashMap::new(),
+        &std::collections::BTreeMap::new(),
         None,
         &executor().list_shapes(),
     ) as u64

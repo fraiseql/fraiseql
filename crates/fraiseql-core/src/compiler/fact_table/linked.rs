@@ -6,15 +6,13 @@
 //! measures, dimensions and filters, read under the same gates, the finer grain's rows
 //! nesting in the coarser's. Each is checked here, when the schema is compiled or loaded.
 
-use std::{collections::HashMap, hash::BuildHasher};
+use std::collections::BTreeMap;
 
 use super::{FactGrain, FactTableMetadata};
 
 /// One message per fault in a fact table's `grain.edges_from`, tables in name order.
 #[must_use]
-pub fn linked_grain_violations<S: BuildHasher>(
-    fact_tables: &HashMap<String, FactTableMetadata, S>,
-) -> Vec<String> {
+pub fn linked_grain_violations(fact_tables: &BTreeMap<String, FactTableMetadata>) -> Vec<String> {
     let mut linked: Vec<(&FactTableMetadata, &FactGrain, &str)> = fact_tables
         .values()
         .filter_map(|table| {

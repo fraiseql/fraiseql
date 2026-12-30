@@ -45,7 +45,7 @@
 #![cfg(feature = "rest")]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)] // Reason: test code
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::body::Body;
 use fraiseql_cli::commands::compile::{CompileOptions, compile_to_schema};
@@ -440,7 +440,7 @@ async fn the_composed_statement_is_charged_what_the_fan_out_was() {
     };
     let predicted = u64::try_from(estimate_direct_read_cost(
         "users",
-        &HashMap::<String, usize>::new(),
+        &std::collections::BTreeMap::<String, usize>::new(),
         &composed,
     ))
     .expect("a cost fits in u64");

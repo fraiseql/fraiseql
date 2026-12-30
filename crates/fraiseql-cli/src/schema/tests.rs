@@ -2,7 +2,7 @@
 #![allow(clippy::wildcard_imports)] // Reason: test modules use wildcard imports for conciseness
 
 mod database_validator_tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     use fraiseql_core::{
         db::{
@@ -192,7 +192,7 @@ mod database_validator_tests {
             rest_path:           None,
             rest_method:         None,
             rest_stream:         false,
-            native_columns:      HashMap::new(),
+            native_columns:      BTreeMap::new(),
             pagination_order:    None,
             where_bound:         Vec::new(),
         }
@@ -233,7 +233,7 @@ mod database_validator_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,
@@ -2314,7 +2314,7 @@ mod multi_file_loader_tests {
 }
 
 mod optimizer_tests {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use fraiseql_core::{
         db::types::DatabaseType,
@@ -2340,7 +2340,7 @@ mod optimizer_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,
@@ -2400,7 +2400,7 @@ mod optimizer_tests {
                 rest_path:           None,
                 rest_method:         None,
                 rest_stream:         false,
-                native_columns:      HashMap::new(),
+                native_columns:      BTreeMap::new(),
                 pagination_order:    None,
                 where_bound:         Vec::new(),
             }],
@@ -2408,7 +2408,7 @@ mod optimizer_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,
@@ -2467,7 +2467,7 @@ mod optimizer_tests {
                 rest_path:           None,
                 rest_method:         None,
                 rest_stream:         false,
-                native_columns:      HashMap::new(),
+                native_columns:      BTreeMap::new(),
                 pagination_order:    None,
                 where_bound:         Vec::new(),
             }],
@@ -2475,7 +2475,7 @@ mod optimizer_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,
@@ -2541,7 +2541,7 @@ mod optimizer_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,
@@ -2607,7 +2607,7 @@ mod optimizer_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,
@@ -2683,7 +2683,7 @@ mod optimizer_tests {
             subscriptions: vec![],
             directives: vec![],
             observers: Vec::new(),
-            fact_tables: HashMap::default(),
+            fact_tables: BTreeMap::default(),
             federation: None,
             security: None,
             observers_config: None,

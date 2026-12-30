@@ -236,7 +236,7 @@ fn order_fact_table(dimension: FactDimension) -> FactTableMetadata {
             hierarchy: None,
         }],
         calendar_dimensions:      vec![],
-        native_dimension_mapping: HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
         grain:                    None,
     }
 }

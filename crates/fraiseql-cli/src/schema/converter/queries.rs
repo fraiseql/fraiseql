@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use fraiseql_core::{
@@ -393,7 +393,7 @@ impl SchemaConverter {
             rest_path,
             rest_method,
             rest_stream: intermediate.rest_stream,
-            native_columns: HashMap::new(),
+            native_columns: std::collections::BTreeMap::new(),
             where_bound,
         })
     }

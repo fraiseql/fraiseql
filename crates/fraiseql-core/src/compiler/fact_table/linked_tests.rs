@@ -2,8 +2,6 @@
 //! cannot all express: checked on the metadata directly.
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
 
-use std::collections::HashMap;
-
 use serde_json::{Value, json};
 
 use super::linked_grain_violations;
@@ -28,7 +26,7 @@ fn violations(edit: impl FnOnce(&mut Value, &mut Value)) -> Vec<String> {
         table("tf_m", &json!({"column": "day", "bucket": "month", "edges_from": "tf_d"}));
     let mut day = table("tf_d", &json!({"column": "day", "bucket": "day"}));
     edit(&mut month, &mut day);
-    let tables: HashMap<String, FactTableMetadata> = [month, day]
+    let tables: std::collections::BTreeMap<String, FactTableMetadata> = [month, day]
         .into_iter()
         .map(|t| {
             let t: FactTableMetadata = serde_json::from_value(t).unwrap();

@@ -2656,7 +2656,7 @@ fn wrapped_schema() -> CompiledSchema {
         )
         .unwrap(),
     );
-    schema.hierarchies_config = Some(HashMap::from([(
+    schema.hierarchies_config = Some(std::collections::BTreeMap::from([(
         "team_node".to_string(),
         HierarchyDefinition {
             table:       format!("{SCHEMA}.tb_team_node"),

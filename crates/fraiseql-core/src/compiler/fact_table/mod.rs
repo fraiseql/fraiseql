@@ -35,7 +35,7 @@
 //! );
 //! ```
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -97,7 +97,7 @@ pub struct FactTableMetadata {
     /// this mapping tells the GROUP BY generator to use `GROUP BY "category_id"`
     /// instead of JSONB extraction. Enables btree index usage.
     #[serde(default)]
-    pub native_dimension_mapping: HashMap<String, String>,
+    pub native_dimension_mapping: BTreeMap<String, String>,
     /// The period each row stands for, when the table is rolled up. `None`: a row
     /// stands for its own time value, and every bound and bucket is answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]

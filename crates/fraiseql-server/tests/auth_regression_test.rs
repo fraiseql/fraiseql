@@ -192,7 +192,7 @@ async fn get_graphql_without_auth_passes_when_auth_is_optional() {
 // ---------------------------------------------------------------------------
 
 mod service_accounts {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use axum::body::to_bytes;
     use fraiseql_server::{
@@ -205,14 +205,14 @@ mod service_accounts {
     const SECRET: &str = "s3cr3t-reconciler";
 
     fn accounts() -> Option<Arc<ServiceAccountAuthenticator>> {
-        let config = HashMap::from([(
+        let config = BTreeMap::from([(
             "reconciler".to_string(),
             ServiceAccountConfig {
                 secret_env:      "SA_RECONCILER".to_string(),
                 roles:           vec!["ledger:write".to_string()],
                 scopes:          vec![],
                 tenant:          None,
-                static_enriched: HashMap::new(),
+                static_enriched: BTreeMap::new(),
             },
         )]);
         ServiceAccountAuthenticator::from_config(&config, |_| Some(SECRET.to_string()))

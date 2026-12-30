@@ -173,8 +173,8 @@ fn a_composite_over_the_identity_names_the_id_column_second() {
     assert_eq!(composite.ddl, vec!["CREATE INDEX ON tb_invoice (status, id);"]);
 }
 
-/// `native_columns` is a `HashMap`, so an unsorted report would differ between
-/// runs of the same schema and a reader could not diff two doctor runs.
+/// The report is sorted by column, so a reader can diff two doctor runs of the same
+/// schema.
 #[test]
 fn the_sort_keys_are_reported_in_a_stable_order() {
     let mut q = invoices();

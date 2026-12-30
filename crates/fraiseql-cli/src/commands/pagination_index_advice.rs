@@ -138,8 +138,8 @@ pub fn advise(query: &QueryDefinition, relation: &str, indexes: &[IndexInfo]) ->
             .filter(|column| leads_with(indexes, column))
             .filter(|column| !leads_with_pair(indexes, column, &tie_break))
             .collect();
-        // `native_columns` is a HashMap, so its iteration order is not stable and
-        // an unsorted report would differ between runs of the same schema.
+        // Sorted by column, not by `native_columns` key: two keys can name one column
+        // (`issuedAt`, `issued_at`), and the key order is not the column order.
         sort_keys.sort_unstable();
         sort_keys.dedup();
 

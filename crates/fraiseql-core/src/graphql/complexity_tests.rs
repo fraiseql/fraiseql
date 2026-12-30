@@ -7,13 +7,13 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // Reason: test code, panics acceptable
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use super::*;
 
 /// No `@cost` overrides — the case every test here but one is about.
-fn no_weights() -> HashMap<String, usize> {
-    HashMap::new()
+fn no_weights() -> BTreeMap<String, usize> {
+    BTreeMap::new()
 }
 
 fn score(projection: &DirectReadProjection) -> usize {
@@ -181,7 +181,7 @@ fn a_composed_embed_costs_more_than_the_parent_alone() {
 /// and regardless of what is composed beneath it.
 #[test]
 fn a_cost_weight_short_circuits_the_projection() {
-    let mut weights = HashMap::new();
+    let mut weights = BTreeMap::new();
     weights.insert("users".to_string(), 7_usize);
     let composed = embed(1, Some(100), vec![embed(2, Some(100), vec![])]);
     assert_eq!(estimate_direct_read_cost("users", &weights, &composed), 7);

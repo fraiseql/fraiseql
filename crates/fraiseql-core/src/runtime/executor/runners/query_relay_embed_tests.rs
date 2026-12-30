@@ -467,7 +467,7 @@ async fn the_embed_is_put_to_the_authorizer_as_a_nested_read() {
 // ---------------------------------------------------------------------------
 
 fn cost(projection: &DirectReadProjection) -> u64 {
-    estimate_direct_read_cost("users", &std::collections::HashMap::new(), projection) as u64
+    estimate_direct_read_cost("users", &std::collections::BTreeMap::new(), projection) as u64
 }
 
 /// An embed only ever adds to the page's charge: the tree never scores below the flat

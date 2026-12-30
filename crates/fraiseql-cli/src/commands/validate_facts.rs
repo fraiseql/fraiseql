@@ -318,7 +318,7 @@ pub(crate) fn compare_metadata(
 /// neither is an error naming both reasons, never "no fact tables".
 pub(crate) fn declared_fact_tables(
     schema_json: &str,
-) -> Result<std::collections::HashMap<String, FactTableMetadata>> {
+) -> Result<std::collections::BTreeMap<String, FactTableMetadata>> {
     let authoring_err = match serde_json::from_str::<IntermediateSchema>(schema_json) {
         Ok(authoring) => {
             return authoring

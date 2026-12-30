@@ -164,7 +164,7 @@ fn fact_table(table_name: &str, row_scope: FactRowScope) -> FactTableMetadata {
         }],
         calendar_dimensions: vec![],
         grain: None,
-        native_dimension_mapping: std::collections::HashMap::new(),
+        native_dimension_mapping: std::collections::BTreeMap::new(),
     }
 }
 

@@ -155,7 +155,7 @@ impl SubscriptionManager {
         if !definition.filter_fields.is_empty() {
             let filter =
                 definition.filter.get_or_insert_with(|| crate::schema::SubscriptionFilter {
-                    argument_paths: std::collections::HashMap::new(),
+                    argument_paths: std::collections::BTreeMap::new(),
                     static_filters: Vec::new(),
                 });
             for field in &definition.filter_fields {

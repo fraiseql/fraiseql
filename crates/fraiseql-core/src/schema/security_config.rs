@@ -3,7 +3,7 @@
 //! Contains role definitions, scope types, and injected parameter sources
 //! that are compiled from `fraiseql.toml` into `schema.compiled.json`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -348,7 +348,7 @@ pub struct SecurityConfig {
 
     /// Machine service accounts, keyed by account name (`security.service_accounts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_accounts: Option<HashMap<String, ServiceAccountConfig>>,
+    pub service_accounts: Option<BTreeMap<String, ServiceAccountConfig>>,
 }
 
 /// Controls how much error detail is exposed to API clients.
@@ -936,7 +936,7 @@ pub struct ServiceAccountConfig {
     /// ADR-0018 decision 5) — for a daemon with no natural actor row.
     /// Server-injected, never token-asserted.
     #[serde(default)]
-    pub static_enriched: HashMap<String, serde_json::Value>,
+    pub static_enriched: BTreeMap<String, serde_json::Value>,
 }
 
 /// Compiled `[security.cost_budget]` (#379).

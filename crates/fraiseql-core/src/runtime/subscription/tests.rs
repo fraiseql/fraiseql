@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)] // Reason: test code, panics are acceptable
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use uuid::Uuid;
 
@@ -830,11 +830,9 @@ fn test_filter_condition_null_handling() {
 
 #[tokio::test]
 async fn test_subscription_filter_matching() {
-    use std::collections::HashMap;
-
     use crate::schema::{FilterOperator, StaticFilterCondition, SubscriptionFilter};
 
-    let mut argument_paths = HashMap::new();
+    let mut argument_paths = BTreeMap::new();
     argument_paths.insert("orderId".to_string(), "/id".to_string());
 
     let filter = SubscriptionFilter {
@@ -967,11 +965,9 @@ fn test_filter_fields_auto_generates_argument_paths() {
 
 #[test]
 fn test_filter_fields_does_not_overwrite_explicit_argument_paths() {
-    use std::collections::HashMap;
-
     use crate::schema::SubscriptionFilter;
 
-    let mut argument_paths = HashMap::new();
+    let mut argument_paths = BTreeMap::new();
     argument_paths.insert("user_id".to_string(), "/author/id".to_string());
 
     let mut def = SubscriptionDefinition::new("OrderCreated", "Order")
@@ -1608,11 +1604,9 @@ fn update_rls_conditions_on_a_gone_subscription_is_an_error() {
 ///
 /// When `filter_key` is `"orderId"` the reference resolves; anything else dangles.
 fn subscription_filtering_on(filter_key: &str) -> SubscriptionDefinition {
-    use std::collections::HashMap;
-
     use crate::schema::{ArgumentDefinition, FieldType, SubscriptionFilter};
 
-    let mut argument_paths = HashMap::new();
+    let mut argument_paths = BTreeMap::new();
     argument_paths.insert(filter_key.to_string(), "/id".to_string());
 
     SubscriptionDefinition::new("OrderUpdated", "Order")
