@@ -15,7 +15,9 @@
 //!
 //! Neither test is certain: a two-key map in hash order can arrive in one order up to
 //! about 5/8 of the time, which leaves it about one chance in 3.4 million of passing the
-//! process test and one in 10^13 of passing the probe.
+//! process test and one in 10^13 of passing the probe. Certainty that no field the
+//! artifact writes is a hashed map comes from `tools/check-serialized-maps.py`, which
+//! reads the types.
 //!
 //! **Execution engine:** none · **Infrastructure:** none · **Parallelism:** safe
 

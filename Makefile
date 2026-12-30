@@ -1443,6 +1443,24 @@ lint-config-deny-unknown:
 test-config-deny-unknown-gate:
 	@bash tools/tests/config_deny_unknown_test.sh
 
+# Gate: no type the compiled artifact writes holds a `HashMap` or `HashSet`. With
+# serde_json's `preserve_order`, a hashed collection is written in its iteration order,
+# which the hash seed changes from one process to the next, so one input would compile to
+# different bytes. A field the derive skips (`#[serde(skip)]`) is exempt. A walk from
+# `CompiledArtifact` also requires every type it reaches to live in a scanned or fenced
+# file, so a type moved elsewhere cannot leave the check.
+.PHONY: lint-serialized-maps
+lint-serialized-maps:
+	@python3 tools/check-serialized-maps.py
+
+# Unit tests for the gate above: a hashed field (wrapped, aliased, in a variant, beside a
+# hand-written `Serialize`), a hand-written `Serialize` that iterates one, and a type
+# reached outside the fence must each fail by name; a skipped field, the word in a comment
+# or a string, and an unreached type in a fenced file must not.
+.PHONY: test-serialized-maps-gate
+test-serialized-maps-gate:
+	@bash tools/tests/serialized_maps_test.sh
+
 # Gate: every `bail!` / `anyhow!` on the fraiseql.toml load path is a value check listed with
 # the key it checks and why it carries no code; a refused key is `refusal(...)`, so it exits 2
 # and names its code, table and key.
@@ -2324,6 +2342,8 @@ shell-gates: test-tracker-ids-gate
 # `[rate_limiting] enabled` among them.
 shell-gates: lint-config-deny-unknown
 shell-gates: test-config-deny-unknown-gate
+shell-gates: lint-serialized-maps
+shell-gates: test-serialized-maps-gate
 shell-gates: lint-config-refusals
 shell-gates: test-config-refusals-gate
 shell-gates: lint-audit-lockstep
