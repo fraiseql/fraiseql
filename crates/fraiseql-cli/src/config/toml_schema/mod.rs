@@ -643,9 +643,12 @@ impl TomlSchema {
         }
         self.security.validate_service_accounts()?;
 
-        // Validate hierarchy configs have non-empty values
+        // Validate hierarchy configs have non-empty values, in name order, so that with two
+        // invalid ones the same one is named each run.
         if let Some(ref hierarchies) = self.hierarchies {
-            for (name, config) in hierarchies {
+            let mut by_name: Vec<_> = hierarchies.iter().collect();
+            by_name.sort_unstable_by_key(|&(name, _)| name);
+            for (name, config) in by_name {
                 config
                     .validate()
                     .map_err(|e| anyhow::anyhow!("Invalid hierarchy config '{name}': {e}"))?;
@@ -787,8 +790,9 @@ impl TomlSchema {
             }
         }
 
-        // Validate field hierarchy references exist in hierarchies config
-        let hierarchy_names: std::collections::HashSet<&str> = self
+        // Validate field hierarchy references exist in hierarchies config. Sorted, so that
+        // suggestions at an equal distance are listed in the same order each run.
+        let hierarchy_names: std::collections::BTreeSet<&str> = self
             .hierarchies
             .as_ref()
             .map_or_default(|h| h.keys().map(String::as_str).collect());

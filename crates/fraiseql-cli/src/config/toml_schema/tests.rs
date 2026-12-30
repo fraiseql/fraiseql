@@ -1188,3 +1188,84 @@ mod subscription_connection_bounds {
         );
     }
 }
+
+/// The hierarchy refusals name the same hierarchy, and list suggestions in the same order,
+/// whatever order the table's entries are held in.
+///
+/// `hierarchies` is a `HashMap`, and each parse builds a new one with its own hash seed,
+/// so each test parses its input many times: an order taken from the map would differ
+/// between parses.
+mod hierarchy_refusal_order {
+    use super::super::*;
+
+    /// Parses of one input. Two entries held in hash order come out in one order for
+    /// every parse with a chance of one in 2^15.
+    const PARSES: usize = 16;
+
+    const PROJECT: &str = r#"
+[project]
+name = "myapp"
+version = "1.0.0"
+database_target = "postgresql"
+"#;
+
+    fn refusal(toml: &str) -> String {
+        let schema = TomlSchema::parse_toml(&format!("{PROJECT}{toml}")).unwrap();
+        schema.validate().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn of_two_invalid_hierarchies_the_first_by_name_is_refused() {
+        let toml = r#"
+[hierarchies.beta]
+table = ""
+path_column = "beta_path"
+
+[hierarchies.alpha]
+table = "tb_alpha"
+path_column = ""
+"#;
+        for _ in 0..PARSES {
+            let refusal = refusal(toml);
+            assert!(
+                refusal.contains("Invalid hierarchy config 'alpha'"),
+                "the refusal names `alpha`, the first by name: {refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn suggestions_at_an_equal_distance_are_listed_by_name() {
+        let toml = r#"
+[hierarchies.cat_b]
+table = "tb_cat_b"
+path_column = "cat_b_path"
+
+[hierarchies.cat_a]
+table = "tb_cat_a"
+path_column = "cat_a_path"
+
+[types.Category]
+sql_source = "v_category"
+
+[types.Category.fields.id]
+type = "ID"
+
+[types.Category.fields.category_path]
+type = "String"
+hierarchy = "cat_"
+
+[queries.categories]
+return_type = "Category"
+return_array = true
+sql_source = "v_category"
+"#;
+        for _ in 0..PARSES {
+            let refusal = refusal(toml);
+            assert!(
+                refusal.ends_with("Did you mean: cat_a, cat_b?"),
+                "both hierarchies are one edit from `cat_`, listed by name: {refusal}"
+            );
+        }
+    }
+}

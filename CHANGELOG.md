@@ -4012,6 +4012,11 @@ disagreed, and the promise was the part that was wrong.
   the next, so two compiles of one schema could differ, and a checked-in artifact could
   not be compared with a fresh compile byte for byte.
 
+- **A `[hierarchies]` refusal reads the same each run.** With two invalid hierarchies,
+  `fraiseql compile` refuses the first by name, and a field naming an undeclared
+  hierarchy lists its suggestions by name when two are equally close. Which one was named,
+  and the suggestions' order, changed from one run to the next.
+
 - **A typed client generated from a schema with a Relay type declares its connection
   types once.** `fraiseql generate-client` gives each client one `PageInfo`, `Edge` and
   `Connection`, its own, which stand for the `PageInfo`, `<T>Edge` and `<T>Connection` the
