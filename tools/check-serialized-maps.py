@@ -15,6 +15,7 @@ never counts.
    or `HashSet`, inside `Option`, `Vec`, `Box` or a type alias included; a derived
    type's field marked `#[serde(skip)]` is not written and is exempt. No hand-written
    `impl Serialize` there names `HashMap` or `HashSet` either: it could iterate one.
+   (`HashMap` and `HashSet` stand for every hashed collection in `HASHED_NAMES`.)
 
 2. Fence. The scanned files are a list of directories, so a type the artifact reaches
    from elsewhere would escape check 1. A walk over field types from `CompiledArtifact`,
@@ -26,7 +27,19 @@ never counts.
    written. A type defined elsewhere, or not found at all, fails by name with the path
    that reaches it.
 
-Exit 0 when both hold, 1 with one line per fault.
+3. Renames. Check 1 reads type names, so in the scanned and fenced files a hashed type
+   imported or written under another name (`use std::collections::HashMap as Lookup`)
+   fails: name it as it is.
+
+Limits. This reads types, not code. A field whose type is ordered (a `Vec`, an
+`IndexMap`, a `serde_json::Value` or `Map`) passes even when the code that fills it
+iterates a `HashMap` or `HashSet`: the order it writes is then the hash order. Only
+`compile_reproducible_test` can see that: its process test compares the bytes of
+compiles in separate processes, and its probe names a map (an `IndexMap` or a `Value`
+object) that arrives unsorted; both only for what its input fills, and each by chance,
+with the odds its runs give.
+
+Exit 0 when all hold, 1 with one line per fault.
 """
 
 from __future__ import annotations
@@ -93,7 +106,11 @@ LEAF_TYPES = {
     "Regex",
 }
 
-HASHED = re.compile(r"\b(HashMap|HashSet)\b")
+# The hashed collections, std's and the crates' that wrap one: each iterates in hash order.
+HASHED_NAMES = "HashMap|HashSet|FxHashMap|FxHashSet|AHashMap|AHashSet|DashMap|DashSet"
+HASHED = re.compile(rf"\b({HASHED_NAMES})\b")
+# `use std::collections::HashMap as Lookup;`: check 1 would see only `Lookup`.
+RENAME_RE = re.compile(rf"\b({HASHED_NAMES})\s+as\s+(\w+)")
 
 # `string_newtype!(Name, "...")` (core `schema::domain_types`) declares `pub struct
 # Name(String)`, which no item pattern sees.
@@ -361,7 +378,7 @@ def check_maps(checked: list[Item], hand_written: dict[str, list[tuple[pathlib.P
     """Check 1: no hashed field in a serialised type, no hashed name in a hand-written
     `impl Serialize` of a checked type."""
     faults = []
-    hashed = re.compile(r"\b(HashMap|HashSet" + "".join(f"|{a}" for a in sorted(aliases)) + r")\b")
+    hashed = re.compile(rf"\b({HASHED_NAMES}" + "".join(f"|{a}" for a in sorted(aliases)) + r")\b")
     for item in checked:
         if item.kind == "type":
             if hashed.search(item.body):
@@ -504,7 +521,15 @@ def main() -> int:
         i for i in items if in_scanned(i.path) and (i.serialised or i.name in written)
     ]
     checked += [i for i in reached if under(i.path, FENCE) and i not in checked]
-    faults = check_maps(checked, hand_written, aliases, text) + fence
+    # Check 1 reads type names, so a hashed type imported under another name is refused.
+    renames = [
+        f"{path}:{src.count(chr(10), 0, m.start()) + 1}: `{m.group(1)} as {m.group(2)}`: "
+        f"a hashed type under another name is not seen by this gate; name it as it is"
+        for path, src in every
+        if under(path, SCANNED) or under(path, FENCE)
+        for m in RENAME_RE.finditer(blank(src))
+    ]
+    faults = check_maps(checked, hand_written, aliases, text) + fence + renames
     for fault in faults:
         print(fault)
     if faults:

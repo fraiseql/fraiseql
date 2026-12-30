@@ -7,6 +7,11 @@
 //! (serde cannot know how many keys the flattened part adds): it is recorded as a
 //! flattened struct, not a map, and its fields are walked like any struct's. A map with a
 //! length is a map: a `BTreeMap`, `HashMap`, `IndexMap` or a JSON object.
+//!
+//! Limit: a map inside a `#[serde(flatten)]` field writes its entries straight into the
+//! enclosing struct's `serialize_map` call, so its keys are recorded as that flattened
+//! struct's and their order is not checked here. `tools/check-serialized-maps.py` reads
+//! that field's type, so a hashed map there fails it instead.
 
 use std::fmt;
 

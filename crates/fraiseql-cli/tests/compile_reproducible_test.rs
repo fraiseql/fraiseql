@@ -17,7 +17,7 @@
 //! about 5/8 of the time, which leaves it about one chance in 3.4 million of passing the
 //! process test and one in 10^13 of passing the probe. Certainty that no field the
 //! artifact writes is a hashed map comes from `tools/check-serialized-maps.py`, which
-//! reads the types.
+//! reads the types, within the limits it states.
 //!
 //! **Execution engine:** none · **Infrastructure:** none · **Parallelism:** safe
 

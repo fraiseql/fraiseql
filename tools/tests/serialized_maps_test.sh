@@ -4,8 +4,9 @@
 # Each case is a small tree: `crates/fraiseql-core/src/schema/artifact.rs` holds the root
 # type the walk starts from, and the case adds what it tests. Check 1 (maps): a hashed field
 # in a derived type, inside wrappers or behind an alias, a field `skip_serializing` only
-# exempts, and a hand-written `impl Serialize` that iterates one, each RED by name; a
-# `#[serde(skip)]` field, and the word in a comment or a string, GREEN. Check 2 (fence): a
+# exempts, a hand-written `impl Serialize` that iterates one, a hashed type imported under
+# another name and one from another crate, each RED by name; a `#[serde(skip)]` field, and
+# the word in a comment or a string, GREEN. Check 2 (fence): a
 # type reached outside the scanned and fenced files, an unknown external type, and the
 # `crate::types` re-export of `fraiseql_db::types`, inside and outside the fence.
 set -uo pipefail
@@ -157,6 +158,21 @@ impl Serialize for Schema {
 }'
 run_gate; expect_red "a HashMap field of a type with a hand-written Serialize is red" \
   "Schema.weights: HashMap<String, u64> (Schema is written by a hand-written Serialize"
+
+new_case 10b 'use std::collections::HashMap as Lookup;
+
+#[derive(Serialize)]
+pub struct Schema {
+    pub weights: Lookup<String, u64>,
+}'
+run_gate; expect_red "a hashed type imported under another name is red" \
+  "\`HashMap as Lookup\`: a hashed type under another name"
+
+new_case 10c '#[derive(Serialize)]
+pub struct Schema {
+    pub weights: rustc_hash::FxHashMap<String, u64>,
+}'
+run_gate; expect_red "a hashed map from another crate is red" "Schema.weights: rustc_hash::FxHashMap"
 
 echo "check-serialized-maps: fence"
 
