@@ -30,7 +30,7 @@ fn tutorial_fixture_deserializes() {
     assert_eq!(schema.input_types.len(), 3);
     assert_eq!(schema.interfaces.len(), 1);
     assert_eq!(schema.unions.len(), 1);
-    assert_eq!(schema.queries.len(), 5);
+    assert_eq!(schema.queries.len(), 6);
     assert_eq!(schema.mutations.len(), 3);
 
     // The error type is flagged so the generator can add the injected `status`.

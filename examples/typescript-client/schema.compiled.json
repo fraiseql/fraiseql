@@ -1,5 +1,5 @@
 {
-  "_content_hash": "3a357fc8f4a59278f05832e6061cf3f2",
+  "_content_hash": "25c97894aff668ccdddeebbf173b3308",
   "types": [
     {
       "name": "Tenant",
@@ -565,6 +565,43 @@
       },
       "jsonb_column": "data",
       "pagination_order": "identity"
+    },
+    {
+      "name": "postComment",
+      "return_type": "Comment",
+      "returns_list": false,
+      "nullable": true,
+      "arguments": [
+        {
+          "name": "postId",
+          "arg_type": "ID",
+          "nullable": false
+        },
+        {
+          "name": "id",
+          "arg_type": "ID",
+          "nullable": false
+        }
+      ],
+      "sql_source": "v_comment",
+      "description": "Fetch one comment on a post, by the post's id and its own.",
+      "auto_params": {
+        "has_where": false,
+        "has_order_by": false,
+        "has_limit": false,
+        "has_offset": false
+      },
+      "jsonb_column": "data",
+      "native_columns": {
+        "id": {
+          "pg_type": "uuid",
+          "not_null": false
+        },
+        "postId": {
+          "pg_type": "uuid",
+          "not_null": false
+        }
+      }
     },
     {
       "name": "postsConnection",

@@ -173,6 +173,18 @@
       "arguments": []
     },
     {
+      "name": "postComment",
+      "return_type": "Comment",
+      "returns_list": false,
+      "nullable": true,
+      "description": "Fetch one comment on a post, by the post's id and its own.",
+      "sql_source": "v_comment",
+      "arguments": [
+        {"name": "postId", "type": "ID", "nullable": false},
+        {"name": "id", "type": "ID", "nullable": false}
+      ]
+    },
+    {
       "name": "postsConnection",
       "return_type": "Post",
       "returns_list": true,
