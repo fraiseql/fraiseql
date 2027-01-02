@@ -107,6 +107,14 @@ fn an_undefined_variable_resolves_to_null() {
     assert_eq!(resolve_variables(decoded, &HashMap::new()), json!(null));
 }
 
+/// Inside an object too: a filter whose operand is omitted matches nothing. Without the
+/// key its operator object would be empty, and match every row (#719).
+#[test]
+fn an_undefined_variable_inside_a_filter_resolves_to_null() {
+    let decoded = decode(&encode("{name: {eq: $missing}}")).unwrap();
+    assert_eq!(resolve_variables(decoded, &HashMap::new()), json!({"name": {"eq": null}}));
+}
+
 /// The GraphQL re-serialization used by the multi-root pipeline escapes strings
 /// and emits bare variable references.
 #[test]

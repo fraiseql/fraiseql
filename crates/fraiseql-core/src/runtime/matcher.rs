@@ -827,13 +827,49 @@ impl QueryMatcher {
         arg: &crate::graphql::GraphQLArgument,
         variables: &HashMap<String, serde_json::Value>,
     ) -> Result<Option<serde_json::Value>> {
-        let parsed = crate::graphql::value_json::decode(&arg.value_json)?;
+        Self::resolve_arg(arg, variables, |_| {})
+    }
+
+    /// Resolve an argument a mutation's root field writes, of type `declared`.
+    ///
+    /// As [`resolve_inline_arg`](Self::resolve_inline_arg), and an input object field
+    /// written with a variable the request did not supply is left out rather than null, so
+    /// its default applies (see [`remove_omitted_input_fields`]). Not for a read: removing
+    /// a filter's operand widens the result set (#719).
+    ///
+    /// [`remove_omitted_input_fields`]: crate::runtime::remove_omitted_input_fields
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve_inline_arg`](Self::resolve_inline_arg).
+    pub(crate) fn resolve_write_arg(
+        schema: &CompiledSchema,
+        declared: Option<&crate::schema::FieldType>,
+        arg: &crate::graphql::GraphQLArgument,
+        variables: &HashMap<String, serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        Self::resolve_arg(arg, variables, |parsed| {
+            if let Some(declared) = declared {
+                crate::runtime::remove_omitted_input_fields(schema, declared, parsed, variables);
+            }
+        })
+    }
+
+    /// Resolve `arg` against `variables`, `prepare` seeing its value while it still carries
+    /// its variable references.
+    fn resolve_arg(
+        arg: &crate::graphql::GraphQLArgument,
+        variables: &HashMap<String, serde_json::Value>,
+        prepare: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<Option<serde_json::Value>> {
+        let mut parsed = crate::graphql::value_json::decode(&arg.value_json)?;
         // A whole-argument variable that the request omitted drops the argument
         // rather than binding null, so `limit: $limit` with no `limit` variable
         // falls back to the query's default instead of forcing `LIMIT NULL`.
         if let Some(var_name) = crate::graphql::value_json::variable_name(&parsed) {
             return Ok(variables.get(var_name).cloned());
         }
+        prepare(&mut parsed);
         Ok(Some(crate::graphql::value_json::resolve_variables(parsed, variables)))
     }
 

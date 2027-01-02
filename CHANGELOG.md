@@ -18,6 +18,16 @@ disagreed, and the promise was the part that was wrong.
 
 ### Breaking
 
+- **A mutation's input field written with an omitted variable is left out (GraphQL
+  clients).** `updateUser(input: { id: $id, name: $name })` in a request that supplies no
+  `name` passed `"name": null` to the function, so an update cleared a value the client
+  never sent, and the field's declared default did not apply. The function now receives no
+  `name`, at any depth of the input, as the GraphQL specification requires; a client that
+  relied on the null sends `"name": null`. A list item written with an omitted variable is
+  still `null`. Reads are unchanged: an omitted variable in a `where:` is still `null`,
+  which matches nothing, because a filter without its operand would match every row. A
+  filter type or a `JSON` value inside a mutation's arguments keeps the null too.
+
 - **Flight types each column of a read by its PostgreSQL type (embedders, Flight
   clients).** A described read is typed by its columns' types alone, whatever its rows
   hold: an integer column is `Int64`, a float `Float64`, a `bool` `Boolean`, a `numeric`

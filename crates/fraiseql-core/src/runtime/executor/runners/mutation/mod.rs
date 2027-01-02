@@ -1788,11 +1788,15 @@ async fn prepare_write<'a>(
             let var_map = crate::runtime::matcher::QueryMatcher::extract_arguments(variables);
             let mut obj = serde_json::Map::new();
             for arg in written {
+                let declared = mutation_def.arguments.iter().find(|d| d.name == arg.name);
                 // A malformed stored argument is refused, not skipped: skipping
                 // it would run the mutation with a silently missing input (#719).
-                if let Some(val) =
-                    crate::runtime::matcher::QueryMatcher::resolve_inline_arg(arg, &var_map)?
-                {
+                if let Some(val) = crate::runtime::matcher::QueryMatcher::resolve_write_arg(
+                    &ctx.schema,
+                    declared.map(|d| &d.arg_type),
+                    arg,
+                    &var_map,
+                )? {
                     obj.insert(arg.name.clone(), val);
                 }
             }

@@ -1955,6 +1955,59 @@ mod mutation {
         assert_eq!(captured[0]["name"], "Alice");
     }
 
+    /// An input field written with a variable the request omits is absent from the JSONB
+    /// (GraphQL § 3.10), so the function keeps the stored value; one supplied as `null`
+    /// arrives as `null`, and clears it.
+    #[tokio::test]
+    async fn update_leaves_out_a_field_written_with_an_omitted_variable() {
+        let document = "mutation M($id: ID!, $name: String, $email: String) { \
+                        update_user(input: { id: $id, name: $name, email: $email }) { id } }";
+        for (sent, expected) in [
+            (
+                serde_json::json!({ "id": "abc", "email": null }),
+                serde_json::json!({ "id": "abc", "email": null }),
+            ),
+            (
+                serde_json::json!({ "id": "abc", "name": "Alice" }),
+                serde_json::json!({ "id": "abc", "name": "Alice" }),
+            ),
+        ] {
+            let adapter = Arc::new(CapturingFunctionCallAdapter::new());
+            let adapter_ref = Arc::clone(&adapter);
+            let executor = Executor::new(schema_with_update_mutation(), adapter);
+
+            executor.execute(document, Some(&sent)).await.unwrap();
+
+            assert_eq!(adapter_ref.args(), vec![expected], "the request sent {sent}");
+        }
+    }
+
+    /// The declared default of an input field written with an omitted variable applies, as
+    /// it does for a field the document does not write.
+    #[tokio::test]
+    async fn an_omitted_variable_gives_its_input_field_the_default() {
+        let mut schema = schema_with_update_mutation();
+        for field in &mut schema.input_types[0].fields {
+            if field.name == "name" {
+                field.default_value = Some("\"Unnamed\"".to_string());
+            }
+        }
+        let adapter = Arc::new(CapturingFunctionCallAdapter::new());
+        let adapter_ref = Arc::clone(&adapter);
+        let executor = Executor::new(schema, adapter);
+
+        executor
+            .execute(
+                "mutation M($id: ID!, $name: String) { \
+                 update_user(input: { id: $id, name: $name }) { id } }",
+                Some(&serde_json::json!({ "id": "abc" })),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(adapter_ref.args(), vec![serde_json::json!({ "id": "abc", "name": "Unnamed" })]);
+    }
+
     /// #400 — Update-path payload keys must be re-cased from the GraphQL
     /// (`camelCase`) surface to the schema's canonical (`snake_case`) field names
     /// before the JSONB reaches the SQL function. The Insert path gets this for
