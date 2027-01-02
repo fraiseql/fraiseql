@@ -72,6 +72,7 @@ mod matcher;
 pub mod mutation_result;
 pub(crate) mod native_columns;
 pub mod notices;
+mod omitted_input_fields;
 pub mod period;
 mod planner;
 pub(crate) mod projection;
@@ -169,6 +170,7 @@ pub use matcher::{QueryMatch, QueryMatcher, suggest_similar, suggestions_for};
 pub use mutation_result::{
     ConstraintMetadata, MutationErrorShapeCheck, mutation_error_shape_violations,
 };
+pub(crate) use omitted_input_fields::remove_omitted_input_fields;
 pub use planner::{ExecutionPlan, PlannedProjection, QueryPlanner};
 pub use projection::{
     FieldMapping, ProjectionMapper, ResultProjector, project_entity, stored_key_candidates,
